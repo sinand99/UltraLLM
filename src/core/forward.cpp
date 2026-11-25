@@ -1083,6 +1083,18 @@ namespace fnx {
         return true;
     }
 
+    // VERIFIED 2026-11-25 vs the matched 53-token Strata capture. gpt-j
+    // interleaved beats neox split-half on six metrics: greedy 8/8 vs divergence
+    // at step 2; tf 15/16 vs 14/16; tf RMS 0.159 vs 0.209; tf KL 0.0142 vs
+    // 0.0215; top-20 RMS 0.8197 vs 0.8697; fit a 0.9882 vs 0.9596.
+    // Partial-rotary scope unchanged: both pairings stay inside [0, rope_dims).
+    // Independent of g_ref so the recorded sweep baselines stay valid.
+    static bool rope_gptj_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_ROPE_GPTJ"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
+
     // FNX_HC_FUSED=1 collapses down+inject+silu+up into one round trip.
     // NOT bit-exact: device expf != MSVC expf (<=2 ulp on lo). Gate on the ids.
     static bool hc_fused_wanted() {
@@ -1727,7 +1739,7 @@ namespace fnx {
                 for (int64_t i = 0; i < half; ++i)
                     freq[i] = 1.0 / pow((double)hp.rope_base, (double)(2 * i) / (double)nr);
                 auto rope = [&](float* x, int64_t pos) {
-                    const bool gj = g_ref.on && g_ref.rope == 1;
+                    const bool gj = g_ref.on ? (g_ref.rope == 1) : rope_gptj_wanted();
                     for (int64_t i = 0; i < half; ++i) {
                         const double th = (double)pos * freq[i];
                         const float c = (float)cos(th), s = (float)sin(th);
