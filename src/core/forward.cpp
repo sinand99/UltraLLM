@@ -1039,7 +1039,8 @@ namespace fnx {
     // one would unpin its neighbour. A 64 MB cap bounds the accumulation.
     static bool act_pinned_wanted() {
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
+        // MEASURED 2026-11-25: dense -1.3 ms in both pinned runs, 32/32 ids identical.
+        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
     static void act_pin(const float* p, size_t n) {
@@ -1086,7 +1087,9 @@ namespace fnx {
     // NOT bit-exact: device expf != MSVC expf (<=2 ulp on lo). Gate on the ids.
     static bool hc_fused_wanted() {
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_HC_FUSED"); v = (e && e[0] == '1') ? 1 : 0; }
+        // MEASURED 2026-11-25: 8160/8160 calls fused, dense -1.30, SUM -1.39,
+        // 32/32 ids identical. Device expf != MSVC expf, so NOT bit-exact.
+        if (v < 0) { const char* e = getenv("FNX_HC_FUSED"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
     static bool gemv_gpu_hc_fused(const ModelSpec& m, const std::string& pfx,

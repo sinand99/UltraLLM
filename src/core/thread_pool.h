@@ -144,7 +144,10 @@ namespace fnx {
             //             the other SMT thread when one is busy.
             static int host_core_mode() {
                 const char* e = getenv("FNX_HOST_CORE");
-                if (!e || !*e) return 0;
+                // MEASURED: 'first' (core 0, 1 logical CPU) cost +22 ms/token on dense.
+                // 'last' == 'off' on calm wall, 0 storm steps. Default 'last'.
+                if (!e || !*e) return 2;
+                if (!strcmp(e, "off"))     return 0;
                 if (!strcmp(e, "first"))   return 1;
                 if (!strcmp(e, "last"))    return 2;
                 if (!strcmp(e, "sibling")) return 3;

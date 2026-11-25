@@ -38,6 +38,8 @@ namespace fnx {
         // Measured 2026-11-24: locking all 48 GiB gives +14.7% CPU expert
         // bandwidth for ~25 tokens, then -39% and 127-156 ms tokens, because
         // Windows trims everything else instead (d2h +1.19 ms, 31/32 steps).
+        // MEASURED again: decode faults +32/token, ws flat, in every arm. Nothing to
+        // protect. Locking 48 GiB cost +22 ms via host placement, 6 GiB was neutral.
         if (v < 0) v = env_int("FNX_ARENA_LOCK", 0);
         return v != 0;
     }

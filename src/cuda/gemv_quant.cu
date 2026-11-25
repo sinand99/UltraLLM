@@ -1006,6 +1006,8 @@ namespace fnx {
             // poll into cudaStreamSynchronize; it does not remove it. The
             // "payload-dependent staging" reading was wrong -- that time is the
             // GPU executing the kernels. Default OFF.
+            // MEASURED: d2h+sync conserved to 0.01 ms over 2 pairs. Wait moves,
+            // it does not disappear. Default OFF.
             if (v < 0) { const char* e = getenv("FNX_LAND_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
             return v != 0;
         }
