@@ -121,18 +121,20 @@ namespace fnx {
                 if (!GetLogicalProcessorInformationEx(RelationProcessorCore,
                     (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf.data(), &len))
                     return out;
-                size_t off = 0; int core = 0;
+                size_t off = 0;
                 while (off < len) {
                     auto* p = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf.data() + off);
                     if (p->Relationship == RelationProcessorCore) {
-                        if (core > 0) {
-                            const KAFFINITY m = p->Processor.GroupMask[0].Mask;
-                            if (m) out.push_back(m & (~(m - 1)));   // lowest set bit
-                        }
-                        ++core;
+                        const KAFFINITY m = p->Processor.GroupMask[0].Mask;
+                        if (m) out.push_back(m & (~(m - 1)));       // lowest set bit
                     }
                     off += p->Size;
                 }
+                // Reserve the LAST core for the host: host_mask(mode 2/3) picks the same
+                // one. Previously workers took cores 1..N-1 and the host took core N-1
+                // too, so host and worker N-2 shared a physical core -- which is why
+                // POOL_SPIN>0 cost +2.9 ms on dense. 12 cores -> workers 0..10, host 11.
+                if (!out.empty()) out.pop_back();
                 return out;
             }
             // FNX_HOST_CORE: off (default) | first | last | sibling
