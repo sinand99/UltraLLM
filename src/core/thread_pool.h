@@ -46,13 +46,17 @@ namespace fnx {
                 std::function<void(int, int)> target = [&](int tid, int nn) { f(tid, nn); };
                 fn_ = &target;
                 nth_ = nth;
+                const int64_t t_disp = now_ns();
                 {
                     std::lock_guard<std::mutex> lk(m_);
                     remaining_.store(n_, std::memory_order_relaxed);
+                    // MUST precede the gen bump. A spinning worker observes gen_ within
+                    // ns and would otherwise read the previous region's disp_ns_ (or 0
+                    // at startup, giving a "wake" equal to system uptime). The release
+                    // on gen_ orders this store for every acquire-loader.
+                    disp_ns_.store(t_disp, std::memory_order_relaxed);
                     gen_.fetch_add(1, std::memory_order_release);
                 }
-                const int64_t t_disp = now_ns();
-                disp_ns_.store(t_disp, std::memory_order_relaxed);
                 cv_work_.notify_all();
 
                 const int kspin = spin_count();
@@ -75,6 +79,8 @@ namespace fnx {
                     const int64_t v = wake_[i * 8].load(std::memory_order_relaxed);
                     if (v > w) w = v;
                 }
+                const int64_t region_ns = now_ns() - t_disp;
+                if (w > region_ns) w = region_ns;   // a wake cannot exceed its own region
                 if (w > 2000000) {
                     static std::atomic<int> nrep{ 0 };
                     if (nrep.fetch_add(1) < 60)
