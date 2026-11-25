@@ -1,0 +1,1 @@
+bin\fnx_dumpcmp.exe --list base.fnxd

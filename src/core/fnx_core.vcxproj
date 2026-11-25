@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{A1000001-0000-0000-0000-000000000001}</ProjectGuid>
+    <RootNamespace>fnx</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 13.4.props" />
+  <PropertyGroup>
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <PlatformToolset>v145</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Lib>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+    </Lib>
+    <CudaCompile>
+      <Runtime>MDd</Runtime>
+      <CodeGeneration>compute_86,sm_86;%(CodeGeneration)</CodeGeneration>
+    </CudaCompile>
+    <ClCompile>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Lib>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+    </Lib>
+    <CudaCompile>
+      <Runtime>MD</Runtime>
+      <CodeGeneration>compute_86,sm_86;%(CodeGeneration)</CodeGeneration>
+    </CudaCompile>
+    <ClCompile>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <Import Project="$(SolutionDir)fnx.common.props" />
+  <ItemGroup>
+    <CudaCompile Include="..\cuda\gemv_quant.cu" />
+    <CudaCompile Include="..\cuda\gpu_mat.cuh" />
+    <CudaCompile Include="..\cuda\gemv_quant.cuh" />
+    <ClInclude Include="..\cpu\iq_grids.h" />
+    <ClInclude Include="..\cpu\vec_dot_avx2.h" />
+    <CudaCompile Include="..\cuda\host_pin.cuh" />
+    <CudaCompile Include="..\cuda\moe_stream.cuh" />
+    <CudaCompile Include="..\cuda\hc_fused.cuh" />
+    <ClInclude Include="expert_arena.h" />
+    <ClInclude Include="fnx_conv.h" />
+    <ClInclude Include="fnx_dump.h" />
+    <ClInclude Include="fnx_refmath.h" />
+    <ClInclude Include="host_pin.h" />
+    <ClInclude Include="log.h" />
+    <ClInclude Include="gguf.h" />
+    <ClInclude Include="thread_pool.h" />
+    <ClInclude Include="winmem.h" />
+    <ClInclude Include="sysinfo.h" />
+    <ClInclude Include="metrics.h" />
+    <ClInclude Include="http.h" />
+    <ClInclude Include="model.h" />
+    <ClInclude Include="runtime.h" />
+    <ClInclude Include="fastload.h" />
+    <ClInclude Include="quant_ref.h" />
+    <ClInclude Include="tokenizer.h" />
+    <ClInclude Include="model_spec.h" />
+    <ClInclude Include="..\cuda\bench.h" />
+    <ClInclude Include="forward.h" />
+    <ClInclude Include="infer_context.h" />
+    <ClCompile Include="expert_arena.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\cpu\vec_dot_avx2.cpp" />
+    <ClCompile Include="log.cpp" />
+    <ClCompile Include="gguf.cpp" />
+    <ClCompile Include="scratch.cpp" />
+    <ClCompile Include="winmem.cpp" />
+    <ClCompile Include="sysinfo.cpp" />
+    <ClCompile Include="metrics.cpp" />
+    <ClCompile Include="http.cpp" />
+    <ClCompile Include="model.cpp" />
+    <ClCompile Include="runtime.cpp" />
+    <ClCompile Include="fastload.cpp" />
+    <ClCompile Include="quant_ref.cpp" />
+    <ClCompile Include="tokenizer.cpp" />
+    <ClCompile Include="model_spec.cpp" />
+    <ClCompile Include="forward.cpp" />
+    <ClCompile Include="infer_context.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <CudaCompile Include="..\cuda\bench.cu" />
+    <CudaCompile Include="..\cuda\gemm.cu" />
+    <CudaCompile Include="..\cuda\gemm.cuh" />
+    <CudaCompile Include="..\cuda\gpu_mat.cu" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+  <Import Project="$(VCTargetsPath)\BuildCustomizations\CUDA 13.4.targets" />
+</Project>

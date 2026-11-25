@@ -1,0 +1,361 @@
+#include "expert_arena.h"
+#include "log.h"
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <algorithm>
+
+#pragma comment(lib, "psapi.lib")
+
+// expert_arena.cpp is plain C++ but the project links cudart. Set
+// FNX_HAVE_CUDA=0 in the preprocessor definitions if this file ever lands
+// in a target that does not.
+#ifndef FNX_HAVE_CUDA
+#define FNX_HAVE_CUDA 1
+#endif
+#if FNX_HAVE_CUDA
+#include <cuda_runtime.h>
+#endif
+
+namespace fnx {
+
+    // ---------------- env helpers ----------------
+    static int env_int(const char* k, int def) {
+        const char* e = getenv(k);
+        return (e && *e) ? atoi(e) : def;
+    }
+    static bool arena_lock_wanted() {
+        static int v = -1;
+        // Measured 2026-11-24: locking all 48 GiB gives +14.7% CPU expert
+        // bandwidth for ~25 tokens, then -39% and 127-156 ms tokens, because
+        // Windows trims everything else instead (d2h +1.19 ms, 31/32 steps).
+        if (v < 0) v = env_int("FNX_ARENA_LOCK", 0);
+        return v != 0;
+    }
+    // GiB of the arena to lock when FNX_ARENA_LOCK=1. 0 = all (old behaviour).
+    static size_t arena_lock_budget() {
+        const int gib = env_int("FNX_ARENA_LOCK_GIB", 0);
+        return gib <= 0 ? 0 : (size_t)gib * 1024ull * 1024 * 1024;
+    }
+    static bool arena_large_wanted() {
+        static int v = -1;
+        if (v < 0) v = env_int("FNX_ARENA_LARGE_PAGES", 0);
+        return v != 0;
+    }
+    static size_t arena_slice_bytes() {
+        int mib = env_int("FNX_ARENA_SLICE_MIB", 64);
+        if (mib < 4)    mib = 4;
+        if (mib > 1024) mib = 1024;
+        return (size_t)mib * 1024 * 1024;
+    }
+    static size_t arena_reg_budget() {
+        int gib = env_int("FNX_ARENA_PIN_GIB", 0);
+        if (gib <= 0) return 0;
+        return (size_t)gib * 1024 * 1024 * 1024;
+    }
+
+    // ---------------- process helpers ----------------
+    double avail_phys_gb() {
+        MEMORYSTATUSEX s; s.dwLength = sizeof(s);
+        if (GlobalMemoryStatusEx(&s)) return (double)s.ullAvailPhys / 1e9;
+        return 0.0;
+    }
+
+    unsigned long proc_page_faults() {
+        PROCESS_MEMORY_COUNTERS c; c.cb = sizeof(c);
+        if (GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof(c)))
+            return c.PageFaultCount;
+        return 0UL;
+    }
+
+    static size_t page_size() {
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        return (size_t)si.dwPageSize;
+    }
+
+    // ---------------- shared pin / unpin ----------------
+    void host_pin_range(void* p, size_t bytes, bool want_cuda, HostPinStats& st) {
+        if (!p || !bytes) return;
+        ++st.lock_calls;
+        if (VirtualLock(p, bytes)) {
+            st.lock_bytes += bytes;
+        }
+        else {
+            ++st.lock_fails;
+            if (!st.first_lock_err) st.first_lock_err = GetLastError();
+        }
+#if FNX_HAVE_CUDA
+        if (want_cuda) {
+            ++st.reg_calls;
+            cudaError_t e = cudaHostRegister(p, bytes, cudaHostRegisterDefault);
+            if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered) {
+                st.reg_bytes += bytes;
+            }
+            else {
+                ++st.reg_fails;
+                if (!st.first_reg_err) st.first_reg_err = (int)e;
+                cudaGetLastError();   // clear the sticky error
+            }
+        }
+#else
+        (void)want_cuda;
+#endif
+    }
+
+    void host_unpin_range(void* p, size_t bytes, bool was_registered) {
+        if (!p || !bytes) return;
+#if FNX_HAVE_CUDA
+        if (was_registered) cudaHostUnregister(p);
+#else
+        (void)was_registered;
+#endif
+        VirtualUnlock(p, bytes);
+    }
+
+    void log_host_pin_stats(const char* tag, const HostPinStats& st) {
+        LOGI("%s: VirtualLock=%zu MB (%d slices, %d failed, err=%lu) "
+            "cudaHostRegister=%zu MB (%d slices, %d failed, err=%d) availPhys=%.2f GB",
+            tag ? tag : "host pin",
+            st.lock_bytes >> 20, st.lock_calls, st.lock_fails,
+            st.first_lock_err,
+            st.reg_bytes >> 20, st.reg_calls, st.reg_fails, st.first_reg_err,
+            avail_phys_gb());
+    }
+
+    // ---------------- large-page privilege ----------------
+    static bool enable_lock_privilege() {
+        HANDLE tok = nullptr;
+        if (!OpenProcessToken(GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok))
+            return false;
+        LUID luid;
+        if (!LookupPrivilegeValueW(nullptr, SE_LOCK_MEMORY_NAME, &luid)) {
+            CloseHandle(tok); return false;
+        }
+        TOKEN_PRIVILEGES tp;
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(tok, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+        const DWORD err = GetLastError();
+        CloseHandle(tok);
+        return err == ERROR_SUCCESS;   // ERROR_NOT_ALL_ASSIGNED => policy not granted
+    }
+
+    // ---------------- ExpertArena ----------------
+    ExpertArena::~ExpertArena() { shutdown(); }
+
+    bool ExpertArena::init(size_t capacity_bytes) {
+        if (m_data) return true;
+        if (capacity_bytes == 0) return false;
+
+        const double phys0 = avail_phys_gb();
+        const unsigned long pf0 = proc_page_faults();
+
+        // Raise the working-set minimum so Windows keeps the arena hot and so
+        // sliced VirtualLock has quota. Policy hint, not a synchronous prefault.
+        SIZE_T ws_min = 0, ws_max = 0;
+        GetProcessWorkingSetSize(GetCurrentProcess(), &ws_min, &ws_max);
+        SIZE_T want_min = (SIZE_T)capacity_bytes + (SIZE_T)(2ULL * 1024 * 1024 * 1024);
+        SIZE_T want_max = (SIZE_T)(64ULL * 1024 * 1024 * 1024);
+        if (want_min < ws_min) want_min = ws_min;
+        if (want_max < want_min) want_max = want_min;
+        const BOOL ws_ok = SetProcessWorkingSetSize(GetCurrentProcess(), want_min, want_max);
+
+        // --- try 2 MB large pages first (opt-in) ---
+        if (arena_large_wanted()) {
+            const SIZE_T lp = GetLargePageMinimum();
+            if (lp) {
+                const bool priv = enable_lock_privilege();
+                const size_t rounded = ((capacity_bytes + lp - 1) / lp) * lp;
+                m_data = VirtualAlloc(nullptr, rounded,
+                    MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES,
+                    PAGE_READWRITE);
+                if (m_data) {
+                    m_capacity = rounded;
+                    m_large = true;
+                }
+                else {
+                    LOGI("ExpertArena: large pages refused (priv=%s, err=%lu) -> 4 KB pages",
+                        priv ? "yes" : "NO", GetLastError());
+                }
+            }
+        }
+
+        // --- regular 4 KB pages ---
+        if (!m_data) {
+            m_data = VirtualAlloc(nullptr, capacity_bytes,
+                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            if (!m_data) {
+                LOGI("ExpertArena: VirtualAlloc(%zu) failed (error %lu)",
+                    capacity_bytes, GetLastError());
+                return false;
+            }
+            m_capacity = capacity_bytes;
+            m_large = false;
+        }
+        m_used = 0;
+        m_final = false;
+        m_pin = HostPinStats{};
+        m_slices.clear();
+
+        LOGI("ExpertArena: VirtualAlloc %zu bytes OK (%s pages), working-set %s, "
+            "lock=%s after load, availPhys=%.2f GB faults=%lu",
+            m_capacity, m_large ? "2 MB LARGE" : "4 KB",
+            ws_ok ? "raised" : "FAILED",
+            m_large ? "implicit" : (arena_lock_wanted() ? "sliced" : "OFF"),
+            phys0, pf0);
+        return true;
+    }
+
+    uint8_t* ExpertArena::alloc(size_t bytes) {
+        if (!m_data) return nullptr;
+        const size_t aligned = (bytes + 63) & ~(size_t)63;
+        if (m_used + aligned > m_capacity) return nullptr;
+        uint8_t* p = (uint8_t*)m_data + m_used;
+        m_used += aligned;
+        return p;
+    }
+
+    void ExpertArena::finalize() {
+        if (!m_data || m_final) return;
+        m_final = true;
+
+        const unsigned long pf0 = proc_page_faults();
+        const double phys0 = avail_phys_gb();
+
+        // Round the used span up to a whole page so the last slice is legal.
+        const size_t pg = page_size();
+        size_t span = ((m_used + pg - 1) / pg) * pg;
+        if (span > m_capacity) span = m_capacity;
+        if (span == 0) {
+            LOGI("ExpertArena: finalize skipped, arena empty");
+            return;
+        }
+
+        // Budget the CUDA registration by what physical RAM can actually take.
+        size_t reg_budget = arena_reg_budget();
+        if (reg_budget > span) reg_budget = span;
+        if (reg_budget) {
+            const double avail = avail_phys_gb();
+            const double cap = avail > 2.0 ? avail - 2.0 : 0.0;
+            const size_t cap_b = (size_t)(cap * 1e9);
+            if (reg_budget > cap_b) {
+                LOGI("ExpertArena: cudaHostRegister budget clamped %zu -> %zu MB "
+                    "(availPhys %.2f GB, 2 GB kept free)",
+                    reg_budget >> 20, cap_b >> 20, avail);
+                reg_budget = cap_b;
+            }
+        }
+
+        const bool do_lock = m_large ? false : arena_lock_wanted();
+        size_t lock_span = span;
+        if (do_lock) {
+            const size_t b = arena_lock_budget();
+            if (b && b < span) {
+                lock_span = b;
+                LOGI("ExpertArena: lock budget %zu MB of %zu MB span",
+                    lock_span >> 20, span >> 20);
+            }
+        }
+        const size_t slice = arena_slice_bytes();
+        uint8_t* base = (uint8_t*)m_data;
+
+        for (size_t off = 0; off < span; off += slice) {
+            const size_t n = (std::min)(slice, span - off);
+            void* p = base + off;
+            const bool want_cuda = (off < reg_budget);
+
+            if (m_large) {
+                // Large pages are non-pageable already; only register.
+                if (want_cuda) {
+                    HostPinStats one;
+                    host_pin_range(nullptr, 0, false, one);   // no-op, keeps shape
+#if FNX_HAVE_CUDA
+                    ++m_pin.reg_calls;
+                    cudaError_t e = cudaHostRegister(p, n, cudaHostRegisterDefault);
+                    if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
+                        m_pin.reg_bytes += n;
+                    else {
+                        ++m_pin.reg_fails;
+                        if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                        cudaGetLastError();
+                    }
+#endif
+                }
+                m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
+                continue;
+            }
+
+            if (!do_lock && !want_cuda) continue;
+
+            const size_t before_lock = m_pin.lock_bytes;
+            const size_t before_reg = m_pin.reg_bytes;
+            if (do_lock && off < lock_span) {
+                host_pin_range(p, n, want_cuda, m_pin);
+            }
+            else if (want_cuda) {
+                // registration only, no VirtualLock requested
+                HostPinStats tmp;
+                host_pin_range(nullptr, 0, false, tmp);
+#if FNX_HAVE_CUDA
+                ++m_pin.reg_calls;
+                cudaError_t e = cudaHostRegister(p, n, cudaHostRegisterDefault);
+                if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
+                    m_pin.reg_bytes += n;
+                else {
+                    ++m_pin.reg_fails;
+                    if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                    cudaGetLastError();
+                }
+#endif
+            }
+            m_slices.push_back(Slice{
+                p, n, m_pin.reg_bytes > before_reg });
+            (void)before_lock;
+        }
+
+        if (m_large) m_pin.lock_bytes = span;   // resident by construction
+
+        log_host_pin_stats("ExpertArena: pinned", m_pin);
+        LOGI("ExpertArena: finalize span=%zu MB slice=%zu MB, availPhys %.2f -> %.2f GB, "
+            "page faults +%lu",
+            span >> 20, slice >> 20, phys0, avail_phys_gb(),
+            proc_page_faults() - pf0);
+        if (m_pin.reg_bytes == 0 && arena_reg_budget() == 0)
+            LOGI("ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)");
+    }
+
+    void ExpertArena::shutdown() {
+        if (!m_data) return;
+        for (size_t i = m_slices.size(); i-- > 0; ) {
+            const Slice& s = m_slices[i];
+            if (m_large) {
+#if FNX_HAVE_CUDA
+                if (s.reg) cudaHostUnregister(s.p);
+#endif
+            }
+            else {
+                host_unpin_range(s.p, s.n, s.reg);
+            }
+        }
+        m_slices.clear();
+        VirtualFree(m_data, 0, MEM_RELEASE);
+        m_data = nullptr;
+        m_capacity = 0;
+        m_used = 0;
+        m_large = false;
+        m_final = false;
+        m_pin = HostPinStats{};
+    }
+
+} // namespace fnx

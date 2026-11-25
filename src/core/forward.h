@@ -1,0 +1,36 @@
+#pragma once
+#include "model_spec.h"
+#include "infer_context.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace fnx {
+
+    struct FwdConfig {
+        int  n_layers = -1;
+        // VERIFIED 2026-11-23, 53-token frozen prompt, IQ3_S:
+        //   false = strided (h % Hk)  -> RMS20 0.858724, top1 'We',  18/20  CORRECT
+        //   true  = tiled   (h / grp) -> RMS19 5.702069, top1 'The',  2/20  WRONG
+        // fnx_fwd sets this explicitly; fnx_infer does NOT, so the default must
+        // stay false or every fnx_infer run is silently wrong.
+        bool gdn_tiled = false;
+        int  threads = 8;
+        bool verbose = true;
+        int  dump_layer = -1;
+    };
+
+    struct FwdOutput {
+        std::vector<float> logits;
+        int  layers_run = 0;
+        bool finished = false;
+    };
+
+    bool forward_run(const ModelSpec& m,
+        const std::vector<int32_t>& tokens,
+        const FwdConfig& cfg,
+        FwdOutput& out,
+        std::string& err,
+        InferContext* ctx = nullptr);
+
+} // namespace fnx

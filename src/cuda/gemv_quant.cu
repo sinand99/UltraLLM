@@ -1,0 +1,1914 @@
+#include "gemv_quant.cuh"
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include "../cpu/iq_grids.h"
+#include <chrono>
+#include <map>
+#include <tuple>
+
+namespace fnx {
+    namespace cuda {
+
+#define QK4_NL 32
+#define QK_K   256
+#define QK8_0  32
+
+        // ---- ggml block layouts (field ORDER matters; all sizes verified) ----
+        struct block_iq4_nl { uint16_t d; uint8_t qs[16]; };
+        static_assert(sizeof(block_iq4_nl) == 18, "IQ4_NL block must be 18 bytes");
+
+        struct block_q6_K {
+            uint8_t ql[128];
+            uint8_t qh[64];
+            int8_t  scales[16];
+            uint16_t d;        // LAST
+        };
+        static_assert(sizeof(block_q6_K) == 210, "Q6_K block must be 210 bytes");
+
+        struct block_q4_K {
+            uint16_t d;
+            uint16_t dmin;
+            uint8_t  scales[12];
+            uint8_t  qs[128];
+        };
+        static_assert(sizeof(block_q4_K) == 144, "Q4_K block must be 144 bytes");
+
+        struct block_iq4_xs {
+            uint16_t d;
+            uint16_t scales_h;
+            uint8_t  scales_l[4];
+            uint8_t  qs[128];
+        };
+        static_assert(sizeof(block_iq4_xs) == 136, "IQ4_XS block must be 136 bytes");
+
+        struct block_q5_k {
+            uint16_t d, dmin;
+            uint8_t scales[12];
+            uint8_t qh[32];
+            uint8_t qs[128];
+        };
+        static_assert(sizeof(block_q5_k) == 176, "Q5_K block must be 176 bytes");
+
+        struct block_q8_0 {
+            uint16_t d;
+            int8_t qs[QK8_0];
+        };
+        static_assert(sizeof(block_q8_0) == 34, "Q8_0 block must be 34 bytes");
+
+        __constant__ int8_t c_iq4nl_values[16] = {
+            -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
+        };
+
+        // ggml get_scale_min_k4
+        __device__ __forceinline__ void q4k_scale_min(int j, const uint8_t* s, int& sc, int& m) {
+            if (j < 4) { sc = s[j] & 63; m = s[j + 4] & 63; }
+            else {
+                sc = (s[j + 4] & 0x0F) | ((s[j - 4] >> 6) << 4);
+                m = (s[j + 4] >> 4) | ((s[j] >> 6) << 4);
+            }
+        }
+
+        // ================= Q8_0 =================
+        __global__ void gemv_q8_0_kernel(const block_q8_0* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y,
+            int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK8_0;
+            const block_q8_0* rp = M + (size_t)row * nb;
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q8_0* bk = rp + b;
+                const float d = __half2float(__ushort_as_half(bk->d));
+                const int eidx = b * QK8_0 + lane;
+                acc += (d * (float)bk->qs[lane]) * s_x[eidx];
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= IQ4_NL =================
+        __global__ void gemv_iq4_nl_kernel(const block_iq4_nl* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK4_NL;
+            const block_iq4_nl* rp = M + (size_t)row * nb;
+            const int  j = lane & 15;
+            const bool hi = (lane >= 16);
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_iq4_nl* blk = rp + b;
+                const float d = __half2float(__ushort_as_half(blk->d));
+                const uint8_t q = blk->qs[j];
+                const int nib = hi ? (q >> 4) : (q & 0x0F);
+                float t = (float)c_iq4nl_values[nib] * s_x[b * QK4_NL + lane];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    t += __shfl_down_sync(0xffffffffu, t, off);
+                if (lane == 0) acc += d * t;
+            }
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= Q6_K =================
+        __global__ void gemv_q6k_kernel(const block_q6_K* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_q6_K* rp = M + (size_t)row * nb;
+            const int is = lane >> 4;
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q6_K* b6 = rp + b;
+                const float d = __half2float(__ushort_as_half(b6->d));
+                const uint8_t* ql = b6->ql;
+                const uint8_t* qh = b6->qh;
+                const int8_t* sc = b6->scales;
+                const uint8_t a0 = ql[lane], a1 = ql[lane + 32];
+                const uint8_t a2 = ql[lane + 64], a3 = ql[lane + 96];
+                const uint8_t h0 = qh[lane], h1 = qh[lane + 32];
+                const float* xb = s_x + b * QK_K;
+
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const int h = k >> 2, g = k & 3;
+                    const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
+                    const uint8_t hb = h ? h1 : h0;
+                    const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                    const int q = (nib | (((hb >> (2 * g)) & 3) << 4)) - 32;
+                    const float w = (d * (float)sc[8 * h + is + 2 * g]) * (float)q;
+                    acc += w * xb[k * 32 + lane];
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= Q4_K =================
+        __global__ void gemv_q4k_kernel(const block_q4_K* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_q4_K* rp = M + (size_t)row * nb;
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q4_K* bk = rp + b;
+                const float d = __half2float(__ushort_as_half(bk->d));
+                const float dm = __half2float(__ushort_as_half(bk->dmin));
+                const uint8_t* q = bk->qs;
+                const uint8_t b0 = q[lane], b1 = q[lane + 32];
+                const uint8_t b2 = q[lane + 64], b3 = q[lane + 96];
+                const float* xb = s_x + b * QK_K;
+
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    int sc, m;
+                    q4k_scale_min(k, bk->scales, sc, m);
+                    const uint8_t bb = (k < 2) ? b0 : (k < 4) ? b1 : (k < 6) ? b2 : b3;
+                    const int nib = (k & 1) ? (bb >> 4) : (bb & 0x0F);
+                    const float w = (d * (float)sc) * (float)nib - (dm * (float)m);
+                    acc += w * xb[k * 32 + lane];
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= IQ4_XS =================
+        __global__ void gemv_iq4xs_kernel(const block_iq4_xs* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_iq4_xs* rp = M + (size_t)row * nb;
+            const int  j = lane & 15;
+            const bool hi = (lane >= 16);
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_iq4_xs* bx = rp + b;
+                const float d = __half2float(__ushort_as_half(bx->d));
+                const uint16_t sh = bx->scales_h;
+                const float* xb = s_x + b * QK_K;
+
+#pragma unroll
+                for (int ib = 0; ib < 8; ++ib) {
+                    const int lo = (bx->scales_l[ib >> 1] >> (4 * (ib & 1))) & 0x0F;
+                    const int ls = lo | (((sh >> (2 * ib)) & 3) << 4);
+                    const float dl = d * (float)(ls - 32);
+                    const uint8_t q = bx->qs[16 * ib + j];
+                    const int nib = hi ? (q >> 4) : (q & 0x0F);
+                    const float w = dl * (float)c_iq4nl_values[nib];
+                    acc += w * xb[32 * ib + lane];
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= Q5_K =================
+        // 256 elements/block, 4 groups of 64. Each group = 32 low-nibble + 32 high-nibble.
+        // qh is 32 bytes shared across groups; bit 2*g selects the low-half high bit,
+        // bit 2*g+1 the high-half. q5 = nib + hi_bit*16 (0..31, NO -32).
+        __global__ void gemv_q5k_kernel(const block_q5_k* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y,
+            int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_q5_k* rp = M + (size_t)row * nb;
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q5_k* bk = rp + b;
+                const float d = __half2float(__ushort_as_half(bk->d));
+                const float dm = __half2float(__ushort_as_half(bk->dmin));
+                const float* xb = s_x + b * QK_K;
+
+                for (int g = 0; g < 4; ++g) {
+                    int sc0, m0, sc1, m1;
+                    q4k_scale_min(2 * g, bk->scales, sc0, m0);
+                    q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
+
+                    const float d1 = d * (float)sc0, m1f = dm * (float)m0;
+                    const float d2 = d * (float)sc1, m2f = dm * (float)m1;
+                    const int ql_base = 32 * g;
+                    const int ebase = 64 * g;
+
+                    {
+                        const int l = lane;
+                        const uint8_t ql_byte = bk->qs[ql_base + l];
+                        const int lo4 = ql_byte & 0x0F;
+                        const int hi_bit = (bk->qh[l] >> (2 * g)) & 1;
+                        const int q5 = lo4 + hi_bit * 16;
+                        acc += (d1 * (float)q5 - m1f) * xb[ebase + l];
+                    }
+                    {
+                        const int l = lane;
+                        const uint8_t ql_byte = bk->qs[ql_base + l];
+                        const int hi4 = ql_byte >> 4;
+                        const int hi_bit = (bk->qh[l] >> (2 * g + 1)) & 1;
+                        const int q5 = hi4 + hi_bit * 16;
+                        acc += (d2 * (float)q5 - m2f) * xb[ebase + 32 + l];
+                    }
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= BF16 =================
+        __global__ void gemv_bf16_kernel(const uint16_t* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const uint16_t* rp = M + (size_t)row * cols;
+            float acc = 0.0f;
+            for (int c = lane; c < cols; c += 32) {
+                const uint32_t u = ((uint32_t)rp[c]) << 16;
+                float w; memcpy(&w, &u, 4);
+                acc += w * s_x[c];
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[row] = acc;
+        }
+
+        // ================= R rows per warp (Q6_K, BF16) =================
+        // One warp handles R consecutive rows. The x-fragment is loaded from
+        // shared ONCE per 256-block and reused across all R rows, so shared
+        // traffic drops R-fold and R independent weight-load chains are in
+        // flight instead of one. Per-row accumulation order, lane->element
+        // mapping and the warp reduction tree are UNCHANGED -> bit-exact.
+        //
+        // int->float via the exponent trick, also exact for these ranges:
+        //   q6 in [0,63]  : bitcast(0x4B000000|q6) - 8388640.0f  == (float)(q6-32)
+        //   s8 in [-32,31]: bitcast(0x4B400000+s8) - 12582912.0f == (float)s8
+        // I2F is quarter-rate on Ampere; this replaces 16 of them per block/lane.
+        template<int R>
+        __global__ void gemv_q6k_R_kernel(const block_q6_K* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * R;
+            if (row0 >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const int is = lane >> 4;
+
+            float acc[R];
+#pragma unroll
+            for (int r = 0; r < R; ++r) acc[r] = 0.0f;
+
+            for (int b = 0; b < nb; ++b) {
+                const float* xb = s_x + b * QK_K;
+                float xv[8];
+#pragma unroll
+                for (int k = 0; k < 8; ++k) xv[k] = xb[k * 32 + lane];
+
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row >= rows) continue;
+                    const block_q6_K* b6 = M + (size_t)row * nb + b;
+                    const float d = __half2float(__ushort_as_half(b6->d));
+                    const uint8_t* ql = b6->ql;
+                    const uint8_t* qh = b6->qh;
+                    const int8_t* sc = b6->scales;
+                    const uint8_t a0 = ql[lane], a1 = ql[lane + 32];
+                    const uint8_t a2 = ql[lane + 64], a3 = ql[lane + 96];
+                    const uint8_t h0 = qh[lane], h1 = qh[lane + 32];
+#pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int h = k >> 2, g = k & 3;
+                        const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
+                        const uint8_t hb = h ? h1 : h0;
+                        const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                        const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                        const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
+                        const int s8 = (int)sc[8 * h + is + 2 * g];
+                        const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
+                        const float w = (d * sf) * qf;
+                        acc[r] += w * xv[k];
+                    }
+                }
+            }
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float a = acc[r];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0 && row0 + r < rows) y[row0 + r] = a;
+            }
+        }
+
+        template<int R>
+        __global__ void gemv_bf16_R_kernel(const uint16_t* __restrict__ M,
+            const float* __restrict__ x,
+            float* __restrict__ y, int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * R;
+            if (row0 >= rows) return;
+            const int lane = threadIdx.x;
+
+            float acc[R];
+#pragma unroll
+            for (int r = 0; r < R; ++r) acc[r] = 0.0f;
+
+            for (int c = lane; c < cols; c += 32) {
+                const float xv = s_x[c];
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row >= rows) continue;
+                    const uint32_t u = ((uint32_t)M[(size_t)row * cols + c]) << 16;
+                    float w; memcpy(&w, &u, 4);
+                    acc[r] += w * xv;
+                }
+            }
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float a = acc[r];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0 && row0 + r < rows) y[row0 + r] = a;
+            }
+        }
+
+        // ================= IQ4_NL slot pool (MoE experts, currently unused) =================
+        struct IQScratch {
+            void* dM = nullptr; size_t capM = 0;
+            float* dX = nullptr; size_t capX = 0;
+            float* dY = nullptr; size_t capY = 0;
+            cudaStream_t s = nullptr;
+        };
+        static IQScratch g_iq[IQ4NL_MAX_SLOTS];
+        static bool g_iq_tried = false, g_iq_ok = false;
+
+        static bool iq_init() {
+            if (g_iq_tried) return g_iq_ok;
+            g_iq_tried = true;
+            int n = 0;
+            if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return false;
+            if (cudaSetDevice(0) != cudaSuccess) return false;
+            g_iq_ok = true; return true;
+        }
+        bool iq4_nl_available() { return iq_init(); }
+
+        static bool iq_valid(int slot, int64_t rows, int64_t cols) {
+            return iq_init() && slot >= 0 && slot < IQ4NL_MAX_SLOTS
+                && rows > 0 && cols > 0 && (cols % QK4_NL) == 0
+                && rows <= 0x7fffffff && cols <= 0x7fffffff;
+        }
+
+        bool iq4_nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols) {
+            if (!iq_valid(slot, rows, cols) || !M_host) return false;
+            IQScratch& s = g_iq[slot];
+            if (!s.s && cudaStreamCreate(&s.s) != cudaSuccess) return false;
+            const size_t need = (size_t)rows * (size_t)(cols / QK4_NL) * sizeof(block_iq4_nl);
+            if (need > s.capM) {
+                if (s.dM) { cudaFree(s.dM); s.dM = nullptr; s.capM = 0; }
+                if (cudaMalloc(&s.dM, need) != cudaSuccess) return false;
+                s.capM = need;
+            }
+            if ((size_t)cols > s.capX) {
+                if (s.dX) { cudaFree(s.dX); s.dX = nullptr; s.capX = 0; }
+                if (cudaMalloc(&s.dX, (size_t)cols * 4) != cudaSuccess) return false;
+                s.capX = (size_t)cols;
+            }
+            if ((size_t)rows > s.capY) {
+                if (s.dY) { cudaFree(s.dY); s.dY = nullptr; s.capY = 0; }
+                if (cudaMalloc(&s.dY, (size_t)rows * 4) != cudaSuccess) return false;
+                s.capY = (size_t)rows;
+            }
+            if (cudaMemcpyAsync(s.dM, M_host, need, cudaMemcpyHostToDevice, s.s) != cudaSuccess) return false;
+            return cudaStreamSynchronize(s.s) == cudaSuccess;
+        }
+
+        bool iq4_nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols) {
+            if (!iq_valid(slot, rows, cols) || !x || !y) return false;
+            IQScratch& s = g_iq[slot];
+            if (!s.dM || !s.dX || !s.dY || !s.s) return false;
+            if ((size_t)cols > s.capX || (size_t)rows > s.capY) return false;
+            if (cudaMemcpyAsync(s.dX, x, (size_t)cols * 4, cudaMemcpyHostToDevice, s.s) != cudaSuccess)
+                return false;
+            const int wpb = 8;
+            dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+            gemv_iq4_nl_kernel << <grd, blk, (size_t)cols * 4, s.s >> > (
+                (const block_iq4_nl*)s.dM, s.dX, s.dY, (int)rows, (int)cols);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(y, s.dY, (size_t)rows * 4, cudaMemcpyDeviceToHost, s.s) != cudaSuccess)
+                return false;
+            return cudaStreamSynchronize(s.s) == cudaSuccess;
+        }
+
+        void iq4_nl_shutdown() {
+            for (int i = 0; i < IQ4NL_MAX_SLOTS; ++i) {
+                IQScratch& s = g_iq[i];
+                if (s.dM) { cudaFree(s.dM); s.dM = nullptr; s.capM = 0; }
+                if (s.dX) { cudaFree(s.dX); s.dX = nullptr; s.capX = 0; }
+                if (s.dY) { cudaFree(s.dY); s.dY = nullptr; s.capY = 0; }
+                if (s.s) { cudaStreamDestroy(s.s); s.s = nullptr; }
+            }
+        }
+
+        // ================= Native pool + per-slot CUDA graph =================
+        struct NatSlot {
+            void* dM = nullptr; size_t capM = 0;
+            cudaGraphExec_t gexec = nullptr;
+            int64_t g_rows = -1, g_cols = -1;
+            int     g_kind = -1;
+        };
+        static NatSlot      g_nat[NATIVE_MAX_SLOTS];
+        static float* g_natX = nullptr; static size_t g_natXcap = 0;
+        static float* g_natY = nullptr; static size_t g_natYcap = 0;
+        static cudaStream_t g_natS = nullptr;
+        static bool g_nat_tried = false, g_nat_ok = false;
+
+        // Pinned staging used ONLY by the graph path. Graph nodes bake in host
+        // addresses, so the caller's x/y must be copied through fixed buffers.
+        static float* g_pinX = nullptr; static size_t g_pinXcap = 0;
+        static float* g_pinY = nullptr; static size_t g_pinYcap = 0;
+
+        static int64_t g_graph_launches = 0;
+        static int64_t g_graph_builds = 0;
+        static int64_t g_direct_calls = 0;
+
+        static int64_t g_ns_h2d = 0, g_ns_launch = 0, g_ns_d2h = 0, g_ns_sync = 0;
+        void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync) {
+            h2d = g_ns_h2d; launch = g_ns_launch; d2h = g_ns_d2h; sync = g_ns_sync;
+            g_ns_h2d = g_ns_launch = g_ns_d2h = g_ns_sync = 0;
+        }
+
+        // Must cover the LARGEST tensor we ever run: output.weight has 248320 rows.
+        // Pre-sizing means nat_xy()/pin_xy() never reallocate, so captured graphs
+        // (when enabled) are never invalidated mid-run.
+        static const size_t NAT_PREALLOC = 262144;  // >= max cols 10240, max rows 248320
+
+        // Measured 2026-11-22 on this box: per-GEMV graphs are ~9 ms/token SLOWER
+        // than the direct path. One cudaStreamSynchronize per GEMV dominates, and the
+        // graph adds two host memcpys through pinned staging that the direct path
+        // doesn't pay. Default OFF; set FNX_CUDA_GRAPH=1 to re-run the A/B.
+        // Graphs only pay off as a WHOLE-STEP capture (one sync per token), which
+        // requires the HC norms / silu / combine / MoE to live on device.
+        static bool graph_wanted() {
+            static int v = -1;
+            if (v < 0) {
+                const char* e = getenv("FNX_CUDA_GRAPH");
+                v = (e && e[0] == '1') ? 1 : 0;
+            }
+            return v != 0;
+        }
+
+        static void graphs_invalidate_all() {
+            for (int i = 0; i < NATIVE_MAX_SLOTS; ++i) {
+                if (g_nat[i].gexec) {
+                    cudaGraphExecDestroy(g_nat[i].gexec);
+                    g_nat[i].gexec = nullptr;
+                }
+                g_nat[i].g_rows = -1; g_nat[i].g_cols = -1; g_nat[i].g_kind = -1;
+            }
+        }
+
+        static bool nat_xy(int64_t rows, int64_t cols);   // defined below; needed for pre-size
+        static bool nat_init() {
+            if (g_nat_tried) return g_nat_ok;
+            g_nat_tried = true;
+            int n = 0;
+            if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return false;
+            if (cudaSetDevice(0) != cudaSuccess) return false;
+            if (cudaStreamCreate(&g_natS) != cudaSuccess) return false;
+            // Pre-size once: max rows = 248320 (output.weight), max cols = 10240.
+            // Both < NAT_PREALLOC, so nat_xy() never reallocates mid-run and an
+            // in-flight async D2H out of g_natY can never be freed under it.
+            if (!nat_xy(248320, 10240)) return false;
+            g_nat_ok = true; return true;
+        }
+        bool native_available() { return nat_init(); }
+
+        static int64_t g_pinned_calls = 0;
+        static int64_t g_group_calls = 0;
+        int64_t native_group_calls() { return g_group_calls; }
+        int64_t native_graph_launches() { return g_graph_launches; }
+        int64_t native_graph_builds() { return g_graph_builds; }
+        int64_t native_direct_calls() { return g_direct_calls; }
+        int64_t native_pinned_calls() { return g_pinned_calls; }
+
+        // ---- stride helpers ----
+        int64_t q6k_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK_K) != 0) return -1;
+            return (cols / QK_K) * (int64_t)sizeof(block_q6_K);
+        }
+        int64_t bf16_row_bytes(int64_t cols) { return cols > 0 ? cols * 2 : -1; }
+        int64_t q4k_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK_K) != 0) return -1;
+            return (cols / QK_K) * (int64_t)sizeof(block_q4_K);
+        }
+        int64_t iq4xs_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK_K) != 0) return -1;
+            return (cols / QK_K) * (int64_t)sizeof(block_iq4_xs);
+        }
+        int64_t q5k_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK_K) != 0) return -1;
+            return (cols / QK_K) * (int64_t)sizeof(block_q5_k);
+        }
+        int64_t q8_0_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK8_0) != 0) return -1;
+            return (cols / QK8_0) * (int64_t)sizeof(block_q8_0);
+        }
+
+        static bool nat_valid(int slot, int64_t rows, int64_t cols) {
+            return nat_init() && slot >= 0 && slot < NATIVE_MAX_SLOTS
+                && rows > 0 && cols > 0 && rows <= 0x7fffffff && cols <= 0x7fffffff;
+        }
+
+        static bool nat_kind_cols_ok(int kind, int64_t cols) {
+            if (kind == 1) return true;                 // BF16: any cols
+            if (kind == 5) return (cols % QK8_0) == 0;  // Q8_0
+            if (kind == 6) return (cols % QK4_NL) == 0; // IQ4_NL dense
+            return (cols % QK_K) == 0;                  // Q6_K / Q4_K / IQ4_XS / Q5_K
+        }
+
+        static bool nat_xy(int64_t rows, int64_t cols) {
+            if ((size_t)cols > g_natXcap) {
+                if (g_natX) { cudaFree(g_natX); g_natX = nullptr; g_natXcap = 0; }
+                size_t n = (size_t)cols; if (n < NAT_PREALLOC) n = NAT_PREALLOC;
+                if (cudaMalloc(&g_natX, n * 4) != cudaSuccess) return false;
+                g_natXcap = n;
+                graphs_invalidate_all();
+            }
+            if ((size_t)rows > g_natYcap) {
+                if (g_natY) { cudaFree(g_natY); g_natY = nullptr; g_natYcap = 0; }
+                size_t n = (size_t)rows; if (n < NAT_PREALLOC) n = NAT_PREALLOC;
+                if (cudaMalloc(&g_natY, n * 4) != cudaSuccess) return false;
+                g_natYcap = n;
+                graphs_invalidate_all();
+            }
+            return true;
+        }
+
+        static bool pin_xy(int64_t rows, int64_t cols) {
+            if ((size_t)cols > g_pinXcap) {
+                if (g_pinX) { cudaFreeHost(g_pinX); g_pinX = nullptr; g_pinXcap = 0; }
+                size_t n = (size_t)cols; if (n < NAT_PREALLOC) n = NAT_PREALLOC;
+                if (cudaHostAlloc(&g_pinX, n * 4, cudaHostAllocDefault) != cudaSuccess) return false;
+                g_pinXcap = n;
+                graphs_invalidate_all();
+            }
+            if ((size_t)rows > g_pinYcap) {
+                if (g_pinY) { cudaFreeHost(g_pinY); g_pinY = nullptr; g_pinYcap = 0; }
+                size_t n = (size_t)rows; if (n < NAT_PREALLOC) n = NAT_PREALLOC;
+                if (cudaHostAlloc(&g_pinY, n * 4, cudaHostAllocDefault) != cudaSuccess) return false;
+                g_pinYcap = n;
+                graphs_invalidate_all();
+            }
+            return true;
+        }
+
+        static bool nat_upload(int slot, const void* M, size_t need) {
+            NatSlot& s = g_nat[slot];
+            if (need > s.capM) {
+                if (s.dM) { cudaFree(s.dM); s.dM = nullptr; s.capM = 0; }
+                if (cudaMalloc(&s.dM, need) != cudaSuccess) return false;
+                s.capM = need;
+            }
+            if (cudaMemcpyAsync(s.dM, M, need, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+        }
+
+        // ---- upload entry points ----
+        bool q6k_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = q6k_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+        bool bf16_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            if (!nat_valid(slot, rows, cols) || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)cols * 2);
+        }
+        bool q4k_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = q4k_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+        bool iq4xs_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = iq4xs_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+        bool q5k_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = q5k_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+        bool q8_0_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = q8_0_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+
+        // ---- one place that launches the right kernel (used by BOTH paths) ----
+        static void launch_kind(int kind, const void* dM, const float* dX, float* dY,
+            int rows, int cols, cudaStream_t st) {
+            const int wpb = 8;
+            dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+            const size_t smem = (size_t)cols * 4;
+            switch (kind) {
+            case 0:
+                gemv_q6k_kernel << <grd, blk, smem, st >> > (
+                    (const block_q6_K*)dM, dX, dY, rows, cols); break;
+            case 1:
+                gemv_bf16_kernel << <grd, blk, smem, st >> > (
+                    (const uint16_t*)dM, dX, dY, rows, cols); break;
+            case 2:
+                gemv_q4k_kernel << <grd, blk, smem, st >> > (
+                    (const block_q4_K*)dM, dX, dY, rows, cols); break;
+            case 3:
+                gemv_iq4xs_kernel << <grd, blk, smem, st >> > (
+                    (const block_iq4_xs*)dM, dX, dY, rows, cols); break;
+            case 4:
+                gemv_q5k_kernel << <grd, blk, smem, st >> > (
+                    (const block_q5_k*)dM, dX, dY, rows, cols); break;
+            case 5:
+                gemv_q8_0_kernel << <grd, blk, smem, st >> > (
+                    (const block_q8_0*)dM, dX, dY, rows, cols); break;
+            case 6:
+                gemv_iq4_nl_kernel << <grd, blk, smem, st >> > (
+                    (const block_iq4_nl*)dM, dX, dY, rows, cols); break;
+            default: break;
+            }
+        }
+
+        // R-aware launch. Kinds other than 0 (Q6_K) and 1 (BF16) ignore R and
+        // take the original single-row kernel.
+        static void launch_kind_r(int kind, const void* dM, const float* dX, float* dY,
+            int rows, int cols, int R, cudaStream_t st) {
+            if (R <= 1 || (kind != 0 && kind != 1)) {
+                launch_kind(kind, dM, dX, dY, rows, cols, st);
+                return;
+            }
+            const int wpb = 8;
+            const int per = wpb * R;
+            dim3 blk(32, wpb), grd((unsigned)((rows + per - 1) / per));
+            const size_t smem = (size_t)cols * 4;
+            if (kind == 0) {
+                if (R == 2) gemv_q6k_R_kernel<2> << <grd, blk, smem, st >> > (
+                    (const block_q6_K*)dM, dX, dY, rows, cols);
+                else        gemv_q6k_R_kernel<4> << <grd, blk, smem, st >> > (
+                    (const block_q6_K*)dM, dX, dY, rows, cols);
+            }
+            else {
+                if (R == 2) gemv_bf16_R_kernel<2> << <grd, blk, smem, st >> > (
+                    (const uint16_t*)dM, dX, dY, rows, cols);
+                else        gemv_bf16_R_kernel<4> << <grd, blk, smem, st >> > (
+                    (const uint16_t*)dM, dX, dY, rows, cols);
+            }
+        }
+
+        // Autotune scratch. MUST NOT be g_natY: in the group path, member i's
+        // autotune would overwrite member 0..i-1's already-computed output.
+        // That produced max_abs 2.32 / cos 0.9748 on the logits (2026-11-24).
+        // Two halves: A for timing, B for the bit-exactness cross-check.
+        static float* g_tuneY = nullptr;
+        static bool tune_buf() {
+            if (g_tuneY) return true;
+            return cudaMalloc(&g_tuneY, 2 * NAT_PREALLOC * 4) == cudaSuccess;
+        }
+
+        // Pick R per (kind, rows, cols) by measuring, once. TinyInfer's autotune
+        // found R=2 for down and R=1 for most others -- not guessable. Strata's
+        // Ada table flipped 10-14 of 20 entries between runs of the same card,
+        // so: 5 reps, best-of, and cache the decision for the process.
+        // FNX_GEMV_R=1 forces the old single-row path for the bit-exactness A/B.
+        static int r_pick(int kind, int64_t rows, int64_t cols, const void* dM) {
+            if (kind != 0 && kind != 1) return 1;
+            static int forced = -2;
+            if (forced == -2) {
+                const char* e = getenv("FNX_GEMV_R");
+                forced = (e && *e) ? atoi(e) : 0;
+            }
+            if (forced == 1 || forced == 2 || forced == 4) return forced;
+
+            typedef std::tuple<int, int64_t, int64_t> K;
+            static std::map<K, int> pick;
+            const K k(kind, rows, cols);
+            auto it = pick.find(k);
+            if (it != pick.end()) return it->second;
+
+            if (!tune_buf() || rows > (int64_t)NAT_PREALLOC) { pick[k] = 1; return 1; }
+            float* yA = g_tuneY;
+            float* yB = g_tuneY + NAT_PREALLOC;
+
+            int best = 1; float bestms = 1e30f; float ms1 = 0.0f;
+            cudaEvent_t e0 = nullptr, e1 = nullptr;
+            if (cudaEventCreate(&e0) != cudaSuccess) { pick[k] = 1; return 1; }
+            if (cudaEventCreate(&e1) != cudaSuccess) { cudaEventDestroy(e0); pick[k] = 1; return 1; }
+            const int cand[3] = { 1, 2, 4 };
+            for (int ci = 0; ci < 3; ++ci) {
+                const int R = cand[ci];
+                launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, R, g_natS);
+                cudaEventRecord(e0, g_natS);
+                for (int rep = 0; rep < 5; ++rep)
+                    launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, R, g_natS);
+                cudaEventRecord(e1, g_natS);
+                if (cudaEventSynchronize(e1) != cudaSuccess) { cudaGetLastError(); break; }
+                float ms = 0.0f;
+                cudaEventElapsedTime(&ms, e0, e1);
+                if (ci == 0) ms1 = ms;
+                if (ms > 0.0f && ms < bestms) { bestms = ms; best = R; }
+            }
+            cudaEventDestroy(e0); cudaEventDestroy(e1);
+            // >=3% over R=1 to switch. Below that the choice is noise and the
+            // table flips run-to-run (Strata saw 10-14 of 20 entries flip).
+            if (best != 1 && ms1 > 0.0f && bestms > 0.97f * ms1) best = 1;
+
+            // Verify the winner against R=1 on THIS card, THIS shape. The claim
+            // "same order, therefore bit-exact" is a claim; this is a measurement.
+            // Any difference forces R=1 and says so loudly.
+            if (best != 1) {
+                launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, 1, g_natS);
+                launch_kind_r(kind, dM, g_natX, yB, (int)rows, (int)cols, best, g_natS);
+                bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+                if (!ok) { cudaGetLastError(); best = 1; }
+                else {
+                    std::vector<float> ha((size_t)rows), hb((size_t)rows);
+                    ok = (cudaMemcpy(ha.data(), yA, (size_t)rows * 4, cudaMemcpyDeviceToHost) == cudaSuccess)
+                        && (cudaMemcpy(hb.data(), yB, (size_t)rows * 4, cudaMemcpyDeviceToHost) == cudaSuccess);
+                    if (!ok) { cudaGetLastError(); best = 1; }
+                    else {
+                        for (int64_t i = 0; i < rows; ++i) {
+                            if (ha[i] != hb[i]) {
+                                fprintf(stderr, "gemv autotune: kind=%d rows=%lld cols=%lld R=%d "
+                                    "NOT bit-exact at row %lld (%.9g vs %.9g) -> R=1\n",
+                                    kind, (long long)rows, (long long)cols, best,
+                                    (long long)i, ha[i], hb[i]);
+                                best = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            pick[k] = best;
+            fprintf(stderr, "gemv autotune: kind=%d rows=%lld cols=%lld -> R=%d (%.3f ms/5)\n",
+                kind, (long long)rows, (long long)cols, best, bestms);
+            return best;
+        }
+
+        // The 3-node sequence captured into a graph. Host addresses are the FIXED
+        // pinned staging buffers, so the graph stays valid across calls.
+        static void enqueue_pinned(int slot, int64_t rows, int64_t cols, int kind) {
+            NatSlot& s = g_nat[slot];
+            cudaMemcpyAsync(g_natX, g_pinX, (size_t)cols * 4, cudaMemcpyHostToDevice, g_natS);
+            launch_kind(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, g_natS);
+            cudaMemcpyAsync(g_pinY, g_natY, (size_t)rows * 4, cudaMemcpyDeviceToHost, g_natS);
+        }
+
+        static bool graph_get(int slot, int64_t rows, int64_t cols, int kind) {
+            NatSlot& s = g_nat[slot];
+            if (s.gexec && s.g_rows == rows && s.g_cols == cols && s.g_kind == kind) return true;
+            if (s.gexec) { cudaGraphExecDestroy(s.gexec); s.gexec = nullptr; }
+            s.g_rows = -1; s.g_cols = -1; s.g_kind = -1;
+
+            // Capture must start on an idle stream.
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) return false;
+
+            cudaGraph_t graph = nullptr;
+            if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess)
+                return false;
+            enqueue_pinned(slot, rows, cols, kind);
+            if (cudaStreamEndCapture(g_natS, &graph) != cudaSuccess) {
+                cudaGetLastError();
+                return false;
+            }
+            if (cudaGraphInstantiate(&s.gexec, graph, 0) != cudaSuccess) {
+                cudaGraphDestroy(graph);
+                cudaGetLastError();
+                s.gexec = nullptr;
+                return false;
+            }
+            cudaGraphDestroy(graph);
+            s.g_rows = rows; s.g_cols = cols; s.g_kind = kind;
+            ++g_graph_builds;
+            return true;
+        }
+
+        // Measured 2026-11-22 (5900X + RTX 3070 Ti, WDDM): pinned x/y staging made the
+        // dense path ~5.3 ms/token SLOWER (31.7 -> 37.0 ms over 641 GEMVs). Pageable
+        // small transfers already bounce through the driver's own pinned staging
+        // buffer, and the pageable D2H blocks by polling a user-mode fence; routing
+        // through our buffers adds two host memcpys (~21 MB/token) and turns that
+        // poll into an explicit cudaStreamSynchronize (kernel-mode wait on WDDM).
+        // Default OFF. FNX_PINNED_XY=1 re-runs the A/B.
+        static bool pinned_xy_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_PINNED_XY"); v = (e && e[0] == '1') ? 1 : 0; }
+            return v != 0;
+        }
+
+        // ================= async single GEMV (shared-expert down) =================
+        // Submit-only variant of nat_run: H2D + launch + D2H queued on g_natS, NO sync.
+        // x -> pinned g_asX at submit; y <- pinned g_asY at finish. Uses the SAME
+        // g_natX/g_natY scratch as nat_run, so nat_run/group drain a pending one first.
+        static float* g_asX = nullptr;                 // pinned host in  (cudaHostAlloc)
+        static float* g_asY = nullptr;                 // pinned host out (cudaHostAlloc)
+        static float* g_asDst = nullptr;               // caller's y, filled at finish
+        static size_t g_asDstN = 0;
+        static bool   g_asPend = false;                // submit outstanding
+        static bool   g_asNeedSync = false;            // g_natS not yet awaited
+
+        static bool as_ensure() {
+            if (!g_asX && cudaHostAlloc(&g_asX, NAT_PREALLOC * 4, cudaHostAllocDefault) != cudaSuccess) { g_asX = nullptr; return false; }
+            if (!g_asY && cudaHostAlloc(&g_asY, NAT_PREALLOC * 4, cudaHostAllocDefault) != cudaSuccess) { g_asY = nullptr; return false; }
+            return true;
+        }
+
+        bool native_gemv_submit(int slot, int kind, const float* x, float* y,
+            int64_t rows, int64_t cols) {
+            if (g_asPend) return false;
+            if (!nat_valid(slot, rows, cols) || !x || !y) return false;
+            NatSlot& s = g_nat[slot];
+            if (!s.dM || !g_natS || kind < 0 || kind > 6) return false;
+            if (!nat_kind_cols_ok(kind, cols)) return false;
+            if ((size_t)rows > NAT_PREALLOC || (size_t)cols > NAT_PREALLOC) return false;
+            if (!nat_xy(rows, cols) || !as_ensure()) return false;
+
+            const auto t0 = std::chrono::steady_clock::now();
+            memcpy(g_asX, x, (size_t)cols * 4);
+            if (cudaMemcpyAsync(g_natX, g_asX, (size_t)cols * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                return false;
+            const auto t1 = std::chrono::steady_clock::now();
+            launch_kind(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, g_natS);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto t2 = std::chrono::steady_clock::now();
+            if (cudaMemcpyAsync(g_asY, g_natY, (size_t)rows * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+                return false;
+            const auto t3 = std::chrono::steady_clock::now();
+            typedef std::chrono::nanoseconds ns;
+            g_ns_h2d += std::chrono::duration_cast<ns>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns>(t2 - t1).count();
+            g_ns_d2h += std::chrono::duration_cast<ns>(t3 - t2).count();
+            ++g_direct_calls;
+            g_asDst = y; g_asDstN = (size_t)rows;
+            g_asPend = true; g_asNeedSync = true;
+            return true;
+        }
+
+        bool native_gemv_finish() {
+            if (!g_asPend) return true;
+            bool ok = true;
+            if (g_asNeedSync) ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            if (ok && g_asDst) memcpy(g_asDst, g_asY, g_asDstN * 4);
+            g_asPend = false; g_asNeedSync = false; g_asDst = nullptr; g_asDstN = 0;
+            if (!ok) cudaGetLastError();
+            return ok;
+        }
+
+        // Page-lock a D2H landing buffer once per (re)allocation. A pageable D2H
+        // stages through the driver's own buffer: measured ~10.25 ms/token for
+        // ~9.1 MB = 888 MB/s, i.e. staging, not DMA. FNX_ACT_PINNED pins the
+        // caller's Act buffers and does NOT cover these internal vectors.
+        // Both call sites already cudaStreamSynchronize after the copy.
+        static bool land_pin_wanted() {
+            static int v = -1;
+            // MEASURED 2026-11-25, 2 pairs: d2h+sync conserved to 0.01 ms.
+            // Pinning the landing buffer moves the wait from the pageable-D2H
+            // poll into cudaStreamSynchronize; it does not remove it. The
+            // "payload-dependent staging" reading was wrong -- that time is the
+            // GPU executing the kernels. Default OFF.
+            if (v < 0) { const char* e = getenv("FNX_LAND_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
+            return v != 0;
+        }
+        static void land_pin(std::vector<float>& v, const float*& reg) {
+            if (!land_pin_wanted() || v.empty() || v.data() == reg) return;
+            cudaError_t e = cudaHostRegister(v.data(), v.size() * 4, cudaHostRegisterDefault);
+            if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered) reg = v.data();
+            else cudaGetLastError();
+        }
+
+        // ---- GEMV dispatch ----
+        // kind: 0=Q6_K 1=BF16 2=Q4_K 3=IQ4_XS 4=Q5_K 5=Q8_0 6=IQ4_NL
+        //
+        // ONE code path, ONE set of stage timestamps. `pin` only selects which host
+        // buffers the DMA reads/writes; it does not change the kernels or their order.
+        //
+        // Pageable is the DEFAULT. Measured 2026-11-22 (5900X + RTX 3070 Ti, WDDM):
+        // routing through our own pinned buffers made the dense path ~5.3 ms/token
+        // SLOWER (31.7 -> 37.0 ms over 641 GEMVs). Pageable small transfers already
+        // bounce through the driver's pinned staging area, and the pageable D2H
+        // blocks by polling a user-mode fence; our pinned version adds two host
+        // memcpys and turns that poll into an explicit cudaStreamSynchronize
+        // (kernel-mode wait on WDDM). FNX_PINNED_XY=1 re-runs the A/B.
+        static bool nat_run(int slot, const float* x, float* y, int64_t rows, int64_t cols, int kind) {
+            if (g_asPend && !native_gemv_finish()) return false;   // drain: g_natX/g_natY about to be reused
+            if (!nat_valid(slot, rows, cols) || !x || !y) return false;
+            NatSlot& s = g_nat[slot];
+            if (!s.dM || !g_natS) return false;
+            if (kind < 0 || kind > 6) return false;
+            if (!nat_kind_cols_ok(kind, cols)) return false;
+            if (!nat_xy(rows, cols)) return false;
+
+            const size_t xb = (size_t)cols * 4;
+            const size_t yb = (size_t)rows * 4;
+
+            // ---- graph replay path (opt-in, FNX_CUDA_GRAPH=1) ----
+            if (graph_wanted() && pin_xy(rows, cols) && graph_get(slot, rows, cols, kind)) {
+                memcpy(g_pinX, x, xb);
+                if (cudaGraphLaunch(s.gexec, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                memcpy(y, g_pinY, yb);
+                ++g_graph_launches;
+                return true;
+            }
+
+            // ---- direct path ----
+            const bool pin = pinned_xy_wanted() && pin_xy(rows, cols);
+            const float* xsrc = x;
+            float* ydst = y;
+            if (pin) { memcpy(g_pinX, x, xb); xsrc = g_pinX; ydst = g_pinY; }
+
+            // Before t0: the first call per shape autotunes, and that must not
+            // be billed to the launch timer.
+            const int R = r_pick(kind, rows, cols, s.dM);
+
+            const auto t0 = std::chrono::steady_clock::now();
+            if (cudaMemcpyAsync(g_natX, xsrc, xb, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                return false;
+            const auto t1 = std::chrono::steady_clock::now();
+
+            launch_kind_r(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, R, g_natS);
+            const cudaError_t le = cudaGetLastError();
+            if (le != cudaSuccess) {
+                static bool w = false;
+                if (!w) { fprintf(stderr, "native launch: %s\n", cudaGetErrorString(le)); w = true; }
+                return false;
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+
+            if (cudaMemcpyAsync(ydst, g_natY, yb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+                return false;
+            const auto t3 = std::chrono::steady_clock::now();
+
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                static bool w = false;
+                if (!w) { fprintf(stderr, "native exec: %s\n", cudaGetErrorString(cudaGetLastError())); w = true; }
+                return false;
+            }
+            const auto t4 = std::chrono::steady_clock::now();
+
+            if (pin) { memcpy(y, g_pinY, yb); ++g_pinned_calls; }
+
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t3 - t2).count();
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            ++g_direct_calls;
+            return true;
+        }
+
+        // silu(v*s) in place. Matches the host: a = v*s; a * (1/(1+expf(-a))).
+        // expf here is CUDA's, not MSVC's -> <=2 ulp difference, NOT bit-exact.
+        static long long g_hc_fused_calls = 0;
+        long long native_hc_fused_calls() { return g_hc_fused_calls; }
+
+        __global__ void hc_silu_scale_kernel(float* v, int n, float s) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= n) return;
+            const float a = v[i] * s;
+            v[i] = a * (1.0f / (1.0f + expf(-a)));
+        }
+
+        // HC chain in one round trip. Inputs land at g_natY[0 .. lr+hc),
+        // up output at g_natY[UP_OFF .. UP_OFF+W). No overlap, same stream,
+        // so down -> inject -> silu -> up is ordered without extra waits.
+        bool native_hc_fused(int sg, int kg, int si, int ki, int su, int ku,
+            const float* xn, float* lo, float* inj, float* gate,
+            int64_t lr, int64_t W, int64_t hc, float inv_hc) {
+            if (g_asPend && !native_gemv_finish()) return false;
+            if (!g_natS || !xn || !lo || !inj || !gate) return false;
+            if (lr <= 0 || W <= 0 || hc <= 0) return false;
+            if (!nat_valid(sg, lr, W) || !nat_valid(si, hc, W) || !nat_valid(su, W, lr)) return false;
+            if (kg < 0 || kg > 6 || ki < 0 || ki > 6 || ku < 0 || ku > 6) return false;
+            if (!nat_kind_cols_ok(kg, W) || !nat_kind_cols_ok(ki, W) || !nat_kind_cols_ok(ku, lr)) return false;
+            if (!g_nat[sg].dM || !g_nat[si].dM || !g_nat[su].dM) return false;
+
+            const int64_t UP_OFF = 1024;              // lr=320, hc=4 -> inputs end at 324
+            if (lr + hc > UP_OFF) return false;
+            const int64_t tot = UP_OFF + W;
+            if (!nat_xy(tot, W)) return false;
+
+            // Resolve R before any real launch: r_pick may autotune into g_natY.
+            const int Rg = r_pick(kg, lr, W, g_nat[sg].dM);
+            const int Ri = r_pick(ki, hc, W, g_nat[si].dM);
+            const int Ru = r_pick(ku, W, lr, g_nat[su].dM);
+
+            static std::vector<float> land;
+            static const float* land_reg = nullptr;
+            if (land.size() < (size_t)tot) land.resize((size_t)tot);
+            land_pin(land, land_reg);
+
+            const auto t0 = std::chrono::steady_clock::now();
+            if (cudaMemcpyAsync(g_natX, xn, (size_t)W * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                return false;
+            const auto t1 = std::chrono::steady_clock::now();
+
+            launch_kind_r(kg, g_nat[sg].dM, g_natX, g_natY, (int)lr, (int)W, Rg, g_natS);
+            launch_kind_r(ki, g_nat[si].dM, g_natX, g_natY + lr, (int)hc, (int)W, Ri, g_natS);
+            hc_silu_scale_kernel << <(int)((lr + 255) / 256), 256, 0, g_natS >> > (g_natY, (int)lr, inv_hc);
+            launch_kind_r(ku, g_nat[su].dM, g_natY, g_natY + UP_OFF, (int)W, (int)lr, Ru, g_natS);
+            const cudaError_t le = cudaGetLastError();
+            if (le != cudaSuccess) {
+                static bool w = false;
+                if (!w) { fprintf(stderr, "hc fused launch: %s\n", cudaGetErrorString(le)); w = true; }
+                return false;
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+
+            if (cudaMemcpyAsync(land.data(), g_natY, (size_t)tot * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            const auto t3 = std::chrono::steady_clock::now();
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto t4 = std::chrono::steady_clock::now();
+
+            memcpy(lo, land.data(), (size_t)lr * 4);              // already silu'd
+            memcpy(inj, land.data() + lr, (size_t)hc * 4);
+            memcpy(gate, land.data() + UP_OFF, (size_t)W * 4);
+
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t3 - t2).count();
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            g_direct_calls += 3;
+            ++g_group_calls;
+            ++g_hc_fused_calls;
+            return true;
+        }
+
+        // N projections sharing ONE input x -> one H2D, N launches, ONE D2H, one wait.
+        //
+        // Measured 2026-11-22: pageable D2H is 69% of all GEMV time (22.8 of 33.1 ms)
+        // at 35.6 us per call, while the payloads average only 13 KB (~1 us of actual
+        // transfer). It is per-CALL overhead, not bandwidth. g_natY is already
+        // contiguous per group, so we land the whole group with ONE D2H and memcpy
+        // the slices out. Same kernels, same order -> bit-identical.
+        bool native_gemv_group(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* x, float* const* ys) {
+            if (g_asPend && !native_gemv_finish()) return false;   // drain: g_natX/g_natY about to be reused
+            if (n <= 0 || !slots || !kinds || !rows || !cols || !x || !ys) return false;
+            if (!g_natS) return false;
+
+            const int64_t xc = cols[0];
+            int64_t tot = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], cols[i])) return false;
+                if (cols[i] != xc) return false;              // shared x => same length
+                if (!g_nat[slots[i]].dM || !ys[i]) return false;
+                tot += rows[i];
+            }
+            if (!nat_xy(tot, xc)) return false;
+
+            // Resolve EVERY member's R here, before the H2D and before any real
+            // launch. r_pick may autotune; doing it up front means it can never
+            // interleave with a member's live output.
+            std::vector<int> Rs((size_t)n, 1);
+            for (int i = 0; i < n; ++i)
+                Rs[i] = r_pick(kinds[i], rows[i], cols[i], g_nat[slots[i]].dM);
+
+            // Host landing buffer for the coalesced D2H. Main thread only (dense path).
+            // Largest group is GDN qkv+gate = 16384 floats, so this grows once.
+            static std::vector<float> s_land;
+            static const float* s_land_reg = nullptr;
+            if (s_land.size() < (size_t)tot) s_land.resize((size_t)tot);
+            land_pin(s_land, s_land_reg);
+            float* land = s_land.data();
+
+            const auto t0 = std::chrono::steady_clock::now();
+            if (cudaMemcpyAsync(g_natX, x, (size_t)xc * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                return false;
+            const auto t1 = std::chrono::steady_clock::now();
+
+            int64_t off = 0;
+            for (int i = 0; i < n; ++i) {
+                launch_kind_r(kinds[i], g_nat[slots[i]].dM, g_natX, g_natY + off,
+                    (int)rows[i], (int)cols[i], Rs[i], g_natS);
+                off += rows[i];
+            }
+            const cudaError_t le = cudaGetLastError();
+            if (le != cudaSuccess) {
+                static bool w = false;
+                if (!w) { fprintf(stderr, "native group launch: %s\n", cudaGetErrorString(le)); w = true; }
+                return false;
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+
+            // ONE pageable D2H for the whole group. It blocks until complete, which is
+            // the wait we would otherwise pay N times.
+            if (cudaMemcpyAsync(land, g_natY, (size_t)tot * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            const auto t3 = std::chrono::steady_clock::now();
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto t4 = std::chrono::steady_clock::now();
+
+            off = 0;
+            for (int i = 0; i < n; ++i) {
+                memcpy(ys[i], land + off, (size_t)rows[i] * 4);
+                off += rows[i];
+            }
+
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t3 - t2).count();
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            g_direct_calls += n;
+            ++g_group_calls;
+            return true;
+        }
+
+        bool q6k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 0); }
+        bool bf16_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 1); }
+        bool q4k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 2); }
+        bool iq4xs_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 3); }
+        bool q5k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 4); }
+        bool q8_0_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 5); }
+        bool iq4nl_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 6); }
+
+        int64_t iq4nl_row_bytes(int64_t cols) {
+            if (cols <= 0 || (cols % QK4_NL) != 0) return -1;
+            return (cols / QK4_NL) * (int64_t)sizeof(block_iq4_nl);
+        }
+        bool iq4nl_upload(int slot, const void* M, int64_t rows, int64_t cols) {
+            const int64_t rb = iq4nl_row_bytes(cols);
+            if (!nat_valid(slot, rows, cols) || rb < 0 || !M) return false;
+            return nat_upload(slot, M, (size_t)rows * (size_t)rb);
+        }
+
+        void native_shutdown() {
+            graphs_invalidate_all();
+            for (int i = 0; i < NATIVE_MAX_SLOTS; ++i)
+                if (g_nat[i].dM) { cudaFree(g_nat[i].dM); g_nat[i].dM = nullptr; g_nat[i].capM = 0; }
+            if (g_natX) { cudaFree(g_natX); g_natX = nullptr; g_natXcap = 0; }
+            if (g_natY) { cudaFree(g_natY); g_natY = nullptr; g_natYcap = 0; }
+            if (g_tuneY) { cudaFree(g_tuneY); g_tuneY = nullptr; }
+            if (g_pinX) { cudaFreeHost(g_pinX); g_pinX = nullptr; g_pinXcap = 0; }
+            if (g_pinY) { cudaFreeHost(g_pinY); g_pinY = nullptr; g_pinYcap = 0; }
+            if (g_asPend) native_gemv_finish();   // drain before freeing its buffers
+            if (g_asX) { cudaFreeHost(g_asX); g_asX = nullptr; }   // cudaHostAlloc -> cudaFreeHost
+            if (g_asY) { cudaFreeHost(g_asY); g_asY = nullptr; }   // cudaHostAlloc -> cudaFreeHost
+            g_asDst = nullptr; g_asDstN = 0;
+            if (g_natS) { cudaStreamDestroy(g_natS); g_natS = nullptr; }
+        }
+
+        // ================= resident MoE down cache + batched kernel =================
+// One slab, bump-allocated, no eviction: residency is fixed for the session so
+// results are reproducible run-to-run. blockIdx.y = expert, blockIdx.x = rows/8.
+        __global__ void moe_down_kernel(const uint8_t* __restrict__ base,
+            const size_t* __restrict__ boff,
+            const float* __restrict__ x,
+            float* __restrict__ y,
+            int rows, int cols, int kind) {
+            extern __shared__ float s_x[];
+            const int e = blockIdx.y;
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const float* xe = x + (size_t)e * cols;
+            for (int i = tid; i < cols; i += nth) s_x[i] = xe[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const size_t rb = (kind == 0) ? (size_t)(cols / 32) * 18 : (size_t)(cols / 64) * 18;
+            const uint8_t* rp = base + boff[e] + (size_t)row * rb;
+
+            float acc = 0.0f;
+            if (kind == 0) {
+                const int nb = cols / 32;
+                const int  j = lane & 15;
+                const bool hi = (lane >= 16);
+                for (int b = 0; b < nb; ++b) {
+                    const uint8_t* p = rp + (size_t)b * 18;
+                    const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+                    const uint8_t q = p[2 + j];
+                    const int nib = hi ? (q >> 4) : (q & 0x0F);
+                    float t = (float)c_iq4nl_values[nib] * s_x[b * 32 + lane];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        t += __shfl_down_sync(0xffffffffu, t, off);
+                    if (lane == 0) acc += d * t;
+                }
+            }
+            else {
+                const int nb = cols / 64;
+                for (int b = 0; b < nb; ++b) {
+                    const uint8_t* p = rp + (size_t)b * 18;
+                    const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+                    float t = 0.0f;
+#pragma unroll
+                    for (int k = 0; k < 2; ++k) {
+                        const int idx = k * 32 + lane;              // 0..63
+                        const int q = (p[2 + idx / 4] >> ((idx % 4) * 2)) & 3;
+                        t += (float)(q - 1) * s_x[b * 64 + idx];
+                    }
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        t += __shfl_down_sync(0xffffffffu, t, off);
+                    if (lane == 0) acc += d * t;
+                }
+            }
+            if (lane == 0) y[(size_t)e * rows + row] = acc;
+        }
+
+        static uint8_t* g_moe_slab = nullptr;
+        static size_t   g_moe_cap = 0, g_moe_used = 0;
+        static std::vector<size_t> g_moe_off;
+        static size_t* g_moe_boff = nullptr;
+        static float* g_moe_bx = nullptr; static size_t g_moe_bxcap = 0;
+        static float* g_moe_by = nullptr; static size_t g_moe_bycap = 0;
+        static int64_t  g_moe_calls = 0;
+
+        // Scratch for the full-expert (gate+up+down) path. Declared HERE because
+        // moe_down_shutdown() below frees them; declaration must precede use.
+        static float* g_moe_x = nullptr; static size_t g_moe_xcap = 0;
+        static float* g_moe_g = nullptr;
+        static float* g_moe_u = nullptr;
+        static float* g_moe_h = nullptr; static size_t g_moe_fcap = 0;
+        static float* g_moe_o = nullptr; static size_t g_moe_ocap = 0;
+        static size_t* g_moe_boff3 = nullptr;
+        static bool    g_moe_pending = false;
+
+        bool native_mem_info(size_t& fb, size_t& tb) {
+            if (!nat_init()) return false;
+            return cudaMemGetInfo(&fb, &tb) == cudaSuccess;
+        }
+
+        int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols) {
+            if (rows <= 0 || cols <= 0) return -1;
+            if (kind == 0) { if (cols % 32) return -1; return rows * (cols / 32) * 18; }
+            if (kind == 1) { if (cols % 64) return -1; return rows * (cols / 64) * 18; }
+            return -1;
+        }
+
+        bool moe_down_init(size_t budget) {
+            if (g_moe_slab) return true;
+            if (!nat_init() || budget < (size_t)64 * 1024 * 1024) return false;
+            if (cudaMalloc(&g_moe_slab, budget) != cudaSuccess) { g_moe_slab = nullptr; return false; }
+            if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
+                cudaFree(g_moe_slab); g_moe_slab = nullptr; g_moe_boff = nullptr; return false;
+            }
+            g_moe_cap = budget; g_moe_used = 0; g_moe_off.clear();
+            return true;
+        }
+
+        int moe_down_alloc(int64_t nbytes) {
+            if (!g_moe_slab || nbytes <= 0 || g_moe_off.size() >= 65536) return -1;
+            const size_t need = ((size_t)nbytes + 255) & ~(size_t)255;
+            if (g_moe_used + need > g_moe_cap) return -1;
+            g_moe_off.push_back(g_moe_used);
+            g_moe_used += need;
+            return (int)g_moe_off.size() - 1;
+        }
+
+        bool moe_down_upload(int slot, const void* host, int64_t nbytes) {
+            if (!g_moe_slab || !host || slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
+            if (cudaMemcpyAsync(g_moe_slab + g_moe_off[slot], host, (size_t)nbytes,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+        }
+
+        // Stream-ordered upload, no wait. Used by the PCIe miss tier: the
+        // expert kernels are launched on g_natS afterwards, so they see the
+        // bytes. moe_gu_batch_finish() is the only sync point.
+        bool moe_down_upload_async(int slot, const void* host, int64_t nbytes) {
+            if (!g_moe_slab || !host || nbytes <= 0) return false;
+            if (slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
+            if (cudaMemcpyAsync(g_moe_slab + g_moe_off[slot], host, (size_t)nbytes,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError();
+                return false;
+            }
+            return true;
+        }
+
+        bool moe_down_batch(int kind, const int* slots, int n, int64_t rows, int64_t cols,
+            const float* x, float* y) {
+            if (!g_moe_slab || !g_moe_boff || !slots || !x || !y) return false;
+            if (n <= 0 || n > MOE_MAX_BATCH || rows <= 0 || cols <= 0) return false;
+            if (rows > 0x7fffffff || cols > 0x7fffffff) return false;
+            if (moe_down_slice_bytes(kind, rows, cols) < 0) return false;
+
+            size_t ho[MOE_MAX_BATCH];
+            for (int i = 0; i < n; ++i) {
+                const int s = slots[i];
+                if (s < 0 || (size_t)s >= g_moe_off.size()) return false;
+                ho[i] = g_moe_off[s];
+            }
+            const size_t nx = (size_t)n * cols, ny = (size_t)n * rows;
+            if (nx > g_moe_bxcap) {
+                if (g_moe_bx) { cudaFree(g_moe_bx); g_moe_bx = nullptr; g_moe_bxcap = 0; }
+                if (cudaMalloc(&g_moe_bx, nx * 4) != cudaSuccess) return false;
+                g_moe_bxcap = nx;
+            }
+            if (ny > g_moe_bycap) {
+                if (g_moe_by) { cudaFree(g_moe_by); g_moe_by = nullptr; g_moe_bycap = 0; }
+                if (cudaMalloc(&g_moe_by, ny * 4) != cudaSuccess) return false;
+                g_moe_bycap = ny;
+            }
+            if (cudaMemcpyAsync(g_moe_boff, ho, (size_t)n * sizeof(size_t),
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_moe_bx, x, nx * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+
+            const int wpb = 8;
+            dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb), (unsigned)n);
+            moe_down_kernel << <grd, blk, (size_t)cols * 4, g_natS >> > (
+                g_moe_slab, g_moe_boff, g_moe_bx, g_moe_by, (int)rows, (int)cols, kind);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(y, g_moe_by, ny * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) return false;
+            ++g_moe_calls;
+            return true;
+        }
+
+        size_t  moe_down_used() { return g_moe_used; }
+
+        // Byte offset of a slab slot. Used to VERIFY that a per-class ring
+        // slot's gate|up|down are contiguous before doing one combined copy.
+        int64_t moe_down_offset(int slot) {
+            if (slot < 0 || (size_t)slot >= g_moe_off.size()) return -1;
+            return (int64_t)g_moe_off[slot];
+        }
+        int64_t moe_down_gpu_calls() { return g_moe_calls; }
+
+        void moe_down_shutdown() {
+            if (g_moe_slab) { cudaFree(g_moe_slab); g_moe_slab = nullptr; }
+            if (g_moe_boff) { cudaFree(g_moe_boff); g_moe_boff = nullptr; }
+            if (g_moe_bx) { cudaFree(g_moe_bx);   g_moe_bx = nullptr; }
+            if (g_moe_by) { cudaFree(g_moe_by);   g_moe_by = nullptr; }
+            g_moe_cap = g_moe_used = g_moe_bxcap = g_moe_bycap = 0;
+            if (g_moe_x) { cudaFree(g_moe_x); g_moe_x = nullptr; }
+            if (g_moe_g) { cudaFree(g_moe_g); g_moe_g = nullptr; }
+            if (g_moe_u) { cudaFree(g_moe_u); g_moe_u = nullptr; }
+            if (g_moe_h) { cudaFree(g_moe_h); g_moe_h = nullptr; }
+            if (g_moe_o) { cudaFree(g_moe_o); g_moe_o = nullptr; }
+            if (g_moe_boff3) { cudaFree(g_moe_boff3); g_moe_boff3 = nullptr; }
+            g_moe_xcap = g_moe_fcap = g_moe_ocap = 0;
+            g_moe_pending = false;
+            g_moe_off.clear();
+        }
+
+        // ================= resident expert: IQ grid tables on device =================
+        __device__ uint32_t d_iq3xxs_grid[256];
+        __device__ uint32_t d_iq3s_grid[512];
+        __device__ uint64_t d_iq2s_grid[1024];
+        __device__ uint8_t  d_ksigns[128];
+        static bool g_moe_tab_ok = false;
+
+        static bool moe_tables_init() {
+            if (g_moe_tab_ok) return true;
+            if (!nat_init()) return false;
+            if (cudaMemcpyToSymbol(d_iq3xxs_grid, iq::iq3xxs_grid, sizeof(iq::iq3xxs_grid)) != cudaSuccess) return false;
+            if (cudaMemcpyToSymbol(d_iq3s_grid, iq::iq3s_grid, sizeof(iq::iq3s_grid)) != cudaSuccess) return false;
+            if (cudaMemcpyToSymbol(d_iq2s_grid, iq::iq2s_grid, sizeof(iq::iq2s_grid)) != cudaSuccess) return false;
+            if (cudaMemcpyToSymbol(d_ksigns, iq::ksigns_iq2xs, sizeof(iq::ksigns_iq2xs)) != cudaSuccess) return false;
+            g_moe_tab_ok = true;
+            return true;
+        }
+
+        // gate/up GEMV. Warp per row; lane = element within a 32-value group.
+        // l = lane/8 selects the 8-value sub-group, j = lane%8 the element in it.
+        __global__ void moe_gu_kernel(const uint8_t* __restrict__ base,
+            const size_t* __restrict__ offs,
+            const float* __restrict__ x,
+            float* __restrict__ y,
+            int rows, int cols, int kind) {
+            extern __shared__ float s_x[];
+            const int e = blockIdx.y;
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int l = lane >> 3, j = lane & 7;
+            const int nb = cols / 256;
+            const size_t rb = (kind == 0) ? 98 : (kind == 1) ? 82 : 110;
+            const uint8_t* rp = base + offs[e] + (size_t)row * (size_t)nb * rb;
+
+            float acc = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const uint8_t* p = rp + (size_t)b * rb;
+                const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+                const float* xb = s_x + (size_t)b * 256;
+
+                if (kind == 0) {                                  // IQ3_XXS
+                    const uint8_t* qs = p + 2;
+                    const uint8_t* ss = qs + 64;
+#pragma unroll
+                    for (int ib = 0; ib < 8; ++ib) {
+                        uint32_t aux; memcpy(&aux, ss + 4 * ib, 4);
+                        const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
+                        const uint32_t w = d_iq3xxs_grid[qs[8 * ib + 2 * l + (j >> 2)]];
+                        int v = (int)((w >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t sg = d_ksigns[(aux >> (7 * l)) & 127];
+                        if (sg & (1u << j)) v = -v;
+                        acc += (db * (float)v) * xb[ib * 32 + lane];
+                    }
+                }
+                else if (kind == 1) {                             // IQ2_S
+                    const uint8_t* qs = p + 2;
+                    const uint8_t* qh = p + 66;
+                    const uint8_t* sc = p + 74;
+#pragma unroll
+                    for (int ib = 0; ib < 8; ++ib) {
+                        const int nib = (l < 2) ? (sc[ib] & 15) : (sc[ib] >> 4);
+                        const float db = d * (0.5f + (float)nib) * 0.25f;
+                        const uint32_t hi = ((uint32_t)qh[ib] << (8 - 2 * l)) & 0x300u;
+                        const uint64_t g8 = d_iq2s_grid[(uint32_t)qs[4 * ib + l] | hi];
+                        int v = (int)((g8 >> (8 * j)) & 0xFFull);
+                        const uint8_t sg = qs[32 + 4 * ib + l];
+                        if (sg & (1u << j)) v = -v;
+                        acc += (db * (float)v) * xb[ib * 32 + lane];
+                    }
+                }
+                else {                                            // IQ3_S
+                    const uint8_t* qs = p + 2;
+                    const uint8_t* qh = p + 66;
+                    const uint8_t* sg = p + 74;
+                    const uint8_t* sc = p + 106;
+#pragma unroll
+                    for (int g = 0; g < 8; ++g) {
+                        const int pr = g >> 1, hf = g & 1;
+                        const int nib = hf ? (sc[pr] >> 4) : (sc[pr] & 15);
+                        const float db = d * (float)(1 + 2 * nib);
+                        const uint32_t hb = qh[2 * pr + hf];
+                        const uint32_t h1 = (hb << (8 - 2 * l)) & 256u;
+                        const uint32_t h2 = (hb << (7 - 2 * l)) & 256u;
+                        const int qb = 16 * pr + 8 * hf;
+                        const uint32_t qi = (j < 4) ? ((uint32_t)qs[qb + 2 * l] | h1)
+                            : ((uint32_t)qs[qb + 2 * l + 1] | h2);
+                        const uint32_t w = d_iq3s_grid[qi];
+                        int v = (int)((w >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t s = sg[8 * pr + 4 * hf + l];
+                        if (s & (1u << j)) v = -v;
+                        acc += (db * (float)v) * xb[g * 32 + lane];
+                    }
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[(size_t)e * rows + row] = acc;
+        }
+
+        __global__ void moe_swiglu_kernel(const float* __restrict__ g,
+            const float* __restrict__ u,
+            float* __restrict__ h, size_t n) {
+            const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= n) return;
+            const float gv = g[i];
+            h[i] = (gv / (1.0f + expf(-gv))) * u[i];
+        }
+
+        // ================= pinned-staged resident-expert batch =================
+        // Pageable cudaMemcpyAsync is NOT async: H2D syncs the stream first, D2H
+        // blocks until complete. That serialised the GPU batch against the CPU
+        // workers and cost ~600 us/layer on WDDM. Everything below is pinned.
+        static uint8_t* g_mx_stgd = nullptr;                 // device stage
+        static uint8_t* g_mx_stgh = nullptr;                 // pinned host stage
+        static size_t   g_mx_stgcap = 0;
+        static float* g_mx_h = nullptr; static size_t g_mx_hcap = 0;   // device h
+        static float* g_mx_o = nullptr; static size_t g_mx_ocap = 0;   // device out
+        static float* g_mx_y = nullptr; static size_t g_mx_ycap = 0;   // pinned out
+        static float* g_mx_dst = nullptr; static size_t g_mx_dstn = 0;
+        static bool     g_mx_pend = false;
+        // stage layout: [gate offs | up offs | down offs][x floats]
+        static const size_t MOE_OFF_BYTES = 3 * MOE_MAX_BATCH * sizeof(size_t);
+
+        static bool moe_pin_ensure(int64_t E, int64_t FE) {
+            const size_t need = MOE_OFF_BYTES + (size_t)E * 4;
+            if (need > g_mx_stgcap) {
+                if (g_mx_stgd) { cudaFree(g_mx_stgd); g_mx_stgd = nullptr; }
+                if (g_mx_stgh) { cudaFreeHost(g_mx_stgh); g_mx_stgh = nullptr; }
+                g_mx_stgcap = 0;
+                if (cudaMalloc(&g_mx_stgd, need) != cudaSuccess) { g_mx_stgd = nullptr; return false; }
+                if (cudaHostAlloc(&g_mx_stgh, need, cudaHostAllocDefault) != cudaSuccess) {
+                    cudaFree(g_mx_stgd); g_mx_stgd = nullptr; g_mx_stgh = nullptr; return false;
+                }
+                g_mx_stgcap = need;
+            }
+            const size_t nh = (size_t)MOE_MAX_BATCH * (size_t)FE;
+            if (nh > g_mx_hcap) {
+                if (g_mx_h) { cudaFree(g_mx_h); g_mx_h = nullptr; g_mx_hcap = 0; }
+                if (cudaMalloc(&g_mx_h, nh * 4) != cudaSuccess) { g_mx_h = nullptr; return false; }
+                g_mx_hcap = nh;
+            }
+            const size_t no = (size_t)MOE_MAX_BATCH * (size_t)E;
+            if (no > g_mx_ocap) {
+                if (g_mx_o) { cudaFree(g_mx_o); g_mx_o = nullptr; g_mx_ocap = 0; }
+                if (cudaMalloc(&g_mx_o, no * 4) != cudaSuccess) { g_mx_o = nullptr; return false; }
+                g_mx_ocap = no;
+            }
+            if (no > g_mx_ycap) {
+                if (g_mx_y) { cudaFreeHost(g_mx_y); g_mx_y = nullptr; g_mx_ycap = 0; }
+                if (cudaHostAlloc(&g_mx_y, no * 4, cudaHostAllocDefault) != cudaSuccess) {
+                    g_mx_y = nullptr; return false;
+                }
+                g_mx_ycap = no;
+            }
+            return true;
+        }
+
+        // Fused gate + up + SwiGLU. One warp per row, two accumulators, lane = element
+        // within a 32-value group (l = lane/8 sub-group, j = lane%8 element).
+        // Writes h directly, so no g/u round-trip and one launch instead of three.
+        __global__ void moe_gu_swiglu_kernel(const uint8_t* __restrict__ base,
+            const size_t* __restrict__ offg,
+            const size_t* __restrict__ offu,
+            const float* __restrict__ x,
+            float* __restrict__ h,
+            int rows, int cols, int kind) {
+            extern __shared__ float s_x[];
+            const int e = blockIdx.y;
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int l = lane >> 3, j = lane & 7;
+            const int nb = cols / 256;
+            const size_t rb = (kind == 0) ? 98 : (kind == 1) ? 82 : 110;
+            const size_t rowb = (size_t)row * (size_t)nb * rb;
+            const uint8_t* rg = base + offg[e] + rowb;
+            const uint8_t* ru = base + offu[e] + rowb;
+
+            float ag = 0.0f, au = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const uint8_t* pg = rg + (size_t)b * rb;
+                const uint8_t* pu = ru + (size_t)b * rb;
+                const float dg = __half2float(__ushort_as_half(*(const uint16_t*)pg));
+                const float du = __half2float(__ushort_as_half(*(const uint16_t*)pu));
+                const float* xb = s_x + (size_t)b * 256;
+
+                if (kind == 0) {                                  // IQ3_XXS
+                    const uint8_t* qg = pg + 2; const uint8_t* sg = qg + 64;
+                    const uint8_t* qu = pu + 2; const uint8_t* su = qu + 64;
+#pragma unroll
+                    for (int ib = 0; ib < 8; ++ib) {
+                        uint32_t ag32, au32;
+                        memcpy(&ag32, sg + 4 * ib, 4);
+                        memcpy(&au32, su + 4 * ib, 4);
+                        const float dbg = dg * (0.5f + (float)(ag32 >> 28)) * 0.5f;
+                        const float dbu = du * (0.5f + (float)(au32 >> 28)) * 0.5f;
+                        const int gi = 8 * ib + 2 * l + (j >> 2);
+                        const uint32_t wg = d_iq3xxs_grid[qg[gi]];
+                        const uint32_t wu = d_iq3xxs_grid[qu[gi]];
+                        int vg = (int)((wg >> (8 * (j & 3))) & 0xFFu);
+                        int vu = (int)((wu >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t sgb = d_ksigns[(ag32 >> (7 * l)) & 127];
+                        const uint8_t sub = d_ksigns[(au32 >> (7 * l)) & 127];
+                        if (sgb & (1u << j)) vg = -vg;
+                        if (sub & (1u << j)) vu = -vu;
+                        const float xv = xb[ib * 32 + lane];
+                        ag += (dbg * (float)vg) * xv;
+                        au += (dbu * (float)vu) * xv;
+                    }
+                }
+                else if (kind == 1) {                             // IQ2_S
+                    const uint8_t* qg = pg + 2; const uint8_t* hg = pg + 66; const uint8_t* cg = pg + 74;
+                    const uint8_t* qu = pu + 2; const uint8_t* hu = pu + 66; const uint8_t* cu = pu + 74;
+#pragma unroll
+                    for (int ib = 0; ib < 8; ++ib) {
+                        const int ng = (l < 2) ? (cg[ib] & 15) : (cg[ib] >> 4);
+                        const int nu = (l < 2) ? (cu[ib] & 15) : (cu[ib] >> 4);
+                        const float dbg = dg * (0.5f + (float)ng) * 0.25f;
+                        const float dbu = du * (0.5f + (float)nu) * 0.25f;
+                        const uint32_t hig = ((uint32_t)hg[ib] << (8 - 2 * l)) & 0x300u;
+                        const uint32_t hiu = ((uint32_t)hu[ib] << (8 - 2 * l)) & 0x300u;
+                        const uint64_t gg = d_iq2s_grid[(uint32_t)qg[4 * ib + l] | hig];
+                        const uint64_t gu = d_iq2s_grid[(uint32_t)qu[4 * ib + l] | hiu];
+                        int vg = (int)((gg >> (8 * j)) & 0xFFull);
+                        int vu = (int)((gu >> (8 * j)) & 0xFFull);
+                        const uint8_t sgb = qg[32 + 4 * ib + l];
+                        const uint8_t sub = qu[32 + 4 * ib + l];
+                        if (sgb & (1u << j)) vg = -vg;
+                        if (sub & (1u << j)) vu = -vu;
+                        const float xv = xb[ib * 32 + lane];
+                        ag += (dbg * (float)vg) * xv;
+                        au += (dbu * (float)vu) * xv;
+                    }
+                }
+                else {                                            // IQ3_S
+                    const uint8_t* qg = pg + 2; const uint8_t* hg = pg + 66;
+                    const uint8_t* sg = pg + 74; const uint8_t* cg = pg + 106;
+                    const uint8_t* qu = pu + 2; const uint8_t* hu = pu + 66;
+                    const uint8_t* su = pu + 74; const uint8_t* cu = pu + 106;
+#pragma unroll
+                    for (int g = 0; g < 8; ++g) {
+                        const int pr = g >> 1, hf = g & 1;
+                        const int ng = hf ? (cg[pr] >> 4) : (cg[pr] & 15);
+                        const int nu = hf ? (cu[pr] >> 4) : (cu[pr] & 15);
+                        const float dbg = dg * (float)(1 + 2 * ng);
+                        const float dbu = du * (float)(1 + 2 * nu);
+                        const uint32_t hbg = hg[2 * pr + hf], hbu = hu[2 * pr + hf];
+                        const uint32_t h1g = (hbg << (8 - 2 * l)) & 256u;
+                        const uint32_t h2g = (hbg << (7 - 2 * l)) & 256u;
+                        const uint32_t h1u = (hbu << (8 - 2 * l)) & 256u;
+                        const uint32_t h2u = (hbu << (7 - 2 * l)) & 256u;
+                        const int qb = 16 * pr + 8 * hf;
+                        const uint32_t qig = (j < 4) ? ((uint32_t)qg[qb + 2 * l] | h1g)
+                            : ((uint32_t)qg[qb + 2 * l + 1] | h2g);
+                        const uint32_t qiu = (j < 4) ? ((uint32_t)qu[qb + 2 * l] | h1u)
+                            : ((uint32_t)qu[qb + 2 * l + 1] | h2u);
+                        const uint32_t wg = d_iq3s_grid[qig], wu = d_iq3s_grid[qiu];
+                        int vg = (int)((wg >> (8 * (j & 3))) & 0xFFu);
+                        int vu = (int)((wu >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t sgb = sg[8 * pr + 4 * hf + l];
+                        const uint8_t sub = su[8 * pr + 4 * hf + l];
+                        if (sgb & (1u << j)) vg = -vg;
+                        if (sub & (1u << j)) vu = -vu;
+                        const float xv = xb[g * 32 + lane];
+                        ag += (dbg * (float)vg) * xv;
+                        au += (dbu * (float)vu) * xv;
+                    }
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1) {
+                ag += __shfl_down_sync(0xffffffffu, ag, off);
+                au += __shfl_down_sync(0xffffffffu, au, off);
+            }
+            if (lane == 0) {
+                // same expression order as the CPU: silu(g) = g * (1/(1+expf(-g)))
+                const float s = 1.0f / (1.0f + expf(-ag));
+                h[(size_t)e * rows + row] = (ag * s) * au;
+            }
+        }
+
+        bool moe_gu_batch_submit(int gu_kind, int down_kind,
+            const int* gs, const int* us, const int* ds, int n,
+            int64_t E, int64_t FE, const float* x, float* y) {
+            if (!g_moe_slab || !g_natS) return false;
+            if (g_mx_pend) return false;                       // one batch in flight
+            if (!moe_tables_init()) return false;
+            if (n <= 0 || n > MOE_MAX_BATCH) return false;
+            if (E <= 0 || FE <= 0 || (E % 256) != 0 || (FE % 64) != 0) return false;
+            if (E > 0x7fffffff || FE > 0x7fffffff) return false;
+            if (gu_kind < 0 || gu_kind > 2 || down_kind < 0 || down_kind > 1) return false;
+            if (!gs || !us || !ds || !x || !y) return false;
+            if (moe_down_slice_bytes(down_kind, E, FE) < 0) return false;
+            if (!moe_pin_ensure(E, FE)) return false;
+
+            size_t* off = (size_t*)g_mx_stgh;
+            for (int i = 0; i < n; ++i) {
+                const int a = gs[i], b = us[i], c = ds[i];
+                if (a < 0 || b < 0 || c < 0) return false;
+                if ((size_t)a >= g_moe_off.size() ||
+                    (size_t)b >= g_moe_off.size() ||
+                    (size_t)c >= g_moe_off.size()) return false;
+                off[i] = g_moe_off[a];
+                off[MOE_MAX_BATCH + i] = g_moe_off[b];
+                off[2 * MOE_MAX_BATCH + i] = g_moe_off[c];
+            }
+            memcpy(g_mx_stgh + MOE_OFF_BYTES, x, (size_t)E * 4);
+
+            const size_t stg = MOE_OFF_BYTES + (size_t)E * 4;
+            if (cudaMemcpyAsync(g_mx_stgd, g_mx_stgh, stg,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+
+            const size_t* doff = (const size_t*)g_mx_stgd;
+            const float* dx = (const float*)(g_mx_stgd + MOE_OFF_BYTES);
+            const int wpb = 8;
+            dim3 blk(32, wpb);
+            dim3 ggu((unsigned)((FE + wpb - 1) / wpb), (unsigned)n);
+            moe_gu_swiglu_kernel << <ggu, blk, (size_t)E * 4, g_natS >> > (
+                g_moe_slab, doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+            if (cudaGetLastError() != cudaSuccess) return false;
+
+            dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
+            moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
+                g_moe_slab, doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+            if (cudaGetLastError() != cudaSuccess) return false;
+
+            const size_t ny = (size_t)n * (size_t)E;
+            if (cudaMemcpyAsync(g_mx_y, g_mx_o, ny * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            g_mx_dst = y; g_mx_dstn = ny; g_mx_pend = true;
+            ++g_moe_calls;
+            return true;
+        }
+
+        bool moe_gu_batch_finish() {
+            if (!g_mx_pend) {
+                // No batch, but an async single GEMV may be in flight on g_natS.
+                if (g_asNeedSync) {
+                    const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+                    if (ok) g_asNeedSync = false;
+                    if (!ok) { cudaGetLastError(); return false; }
+                }
+                return true;
+            }
+            const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            if (ok && g_mx_dst) memcpy(g_mx_dst, g_mx_y, g_mx_dstn * 4);
+            g_mx_pend = false; g_mx_dst = nullptr; g_mx_dstn = 0;
+            if (ok) g_asNeedSync = false;   // our sync covered the async GEMV too
+            if (!ok) cudaGetLastError();
+            return ok;
+        }
+
+        // ================= host pinning + DMA bandwidth probe =================
+        // Split out of the arena path on purpose. The 2026-11-21 22:45 failure
+        // (resident=0.00 GB, fallback=33816) was NOT slow pinning: 50 GB was
+        // locked before any cudaMalloc, so WDDM could not allocate the 4.11 GB
+        // of dense weights. Registration must happen AFTER dense upload, capped,
+        // with commit and physical headroom checked by the caller.
+        bool host_register(void* ptr, size_t bytes) {
+            if (!ptr || bytes == 0) return false;
+            if (!nat_init()) return false;
+            if (cudaHostRegister(ptr, bytes, cudaHostRegisterDefault) != cudaSuccess) {
+                cudaGetLastError();
+                return false;
+            }
+            return true;
+        }
+
+        void host_unregister(void* ptr) {
+            if (!ptr) return;
+            if (cudaHostUnregister(ptr) != cudaSuccess) cudaGetLastError();
+        }
+
+        double h2d_bandwidth(const void* host_src, size_t bytes, int reps) {
+            if (!host_src || bytes == 0 || reps <= 0) return 0.0;
+            if (!nat_init() || !g_natS) return 0.0;
+            void* d = nullptr;
+            if (cudaMalloc(&d, bytes) != cudaSuccess) { cudaGetLastError(); return 0.0; }
+            cudaEvent_t e0 = nullptr, e1 = nullptr;
+            if (cudaEventCreate(&e0) != cudaSuccess || cudaEventCreate(&e1) != cudaSuccess) {
+                cudaGetLastError();
+                if (e0) cudaEventDestroy(e0);
+                if (e1) cudaEventDestroy(e1);
+                cudaFree(d);
+                return 0.0;
+            }
+            // warm-up (first touch of the destination pages)
+            cudaMemcpyAsync(d, host_src, bytes, cudaMemcpyHostToDevice, g_natS);
+            cudaStreamSynchronize(g_natS);
+            cudaEventRecord(e0, g_natS);
+            for (int i = 0; i < reps; ++i)
+                cudaMemcpyAsync(d, host_src, bytes, cudaMemcpyHostToDevice, g_natS);
+            cudaEventRecord(e1, g_natS);
+            double gbs = 0.0;
+            if (cudaEventSynchronize(e1) == cudaSuccess) {
+                float ms = 0.0f;
+                cudaEventElapsedTime(&ms, e0, e1);
+                if (ms > 0.0f)
+                    gbs = ((double)bytes * (double)reps) / ((double)ms * 1e6);
+            }
+            else cudaGetLastError();
+            cudaEventDestroy(e0);
+            cudaEventDestroy(e1);
+            cudaFree(d);
+            return gbs;
+        }
+
+    } // namespace cuda
+} // namespace fnx

@@ -1,0 +1,2323 @@
+#include "forward.h"
+#include "quant_ref.h"
+#include "log.h"
+#include "thread_pool.h"
+#include "fnx_conv.h"
+#include "../cuda/moe_stream.cuh"
+#include "../cuda/gpu_mat.cuh"
+#include "../cuda/gemv_quant.cuh"
+
+// Set to 0 if src/cpu/vec_dot_avx2.cpp is not in the project yet.
+#ifndef FNX_USE_FUSED_VDOT
+#define FNX_USE_FUSED_VDOT 1
+#endif
+#if FNX_USE_FUSED_VDOT
+#include "../cpu/vec_dot_avx2.h"
+#endif
+
+#include <cmath>
+#include <cstring>
+#include <algorithm>
+#include <numeric>
+#include <thread>
+#include <atomic>
+#include <unordered_map>
+#include <unordered_set>
+#include <cuda_runtime.h>
+#include "../cuda/hc_fused.cuh"
+#include <immintrin.h>
+#include <chrono>
+#include <cstdlib>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+
+namespace fnx {
+
+    // ---------------- per-pass memory / fault diagnostic ----------------
+    // The 100-180 ms decode outliers show CPU expert bandwidth collapsing
+    // (24 -> 7 GB/s) while gemv d2h jumps. Two possible causes: Windows is
+    // trimming this process, or WDDM is paging VRAM. PageFaultCount +
+    // WorkingSet + availPhys + VRAM-free, per pass, separates them.
+    // Cost: 2 syscalls + 1 cudaMemGetInfo, a few microseconds, main thread.
+    struct MemSnap {
+        DWORD     faults = 0;
+        SIZE_T    ws = 0, peak = 0;
+        ULONGLONG avail = 0;
+        ULONGLONG cpu100ns = 0;   // process kernel+user CPU time
+        bool      valid = false;
+    };
+    static MemSnap g_mem_prev;
+
+    static MemSnap mem_take() {
+        MemSnap s;
+        PROCESS_MEMORY_COUNTERS pmc{};
+        pmc.cb = sizeof pmc;
+        if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) {
+            s.faults = pmc.PageFaultCount;
+            s.ws = pmc.WorkingSetSize;
+            s.peak = pmc.PeakWorkingSetSize;
+        }
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof ms;
+        if (GlobalMemoryStatusEx(&ms)) s.avail = ms.ullAvailPhys;
+        FILETIME tc, te, tk, tu;
+        if (GetProcessTimes(GetCurrentProcess(), &tc, &te, &tk, &tu)) {
+            ULARGE_INTEGER kk, uu;
+            kk.LowPart = tk.dwLowDateTime; kk.HighPart = tk.dwHighDateTime;
+            uu.LowPart = tu.dwLowDateTime; uu.HighPart = tu.dwHighDateTime;
+            s.cpu100ns = kk.QuadPart + uu.QuadPart;
+        }
+        s.valid = true;
+        return s;
+    }
+
+    // Delta covers one whole pass INCLUDING the sampler and log write that
+    // main.cpp does between passes, because the previous snapshot was taken
+    // at the end of the previous pass.
+    static void mem_log_pass() {
+        const MemSnap cur = mem_take();
+        const DWORD df = g_mem_prev.valid ? (cur.faults - g_mem_prev.faults) : 0;
+        const double dws = g_mem_prev.valid
+            ? ((double)cur.ws - (double)g_mem_prev.ws) / 1e6 : 0.0;
+        size_t vfree = 0, vtot = 0;
+        cuda::native_mem_info(vfree, vtot);
+        const double dcpu = g_mem_prev.valid
+            ? (double)(cur.cpu100ns - g_mem_prev.cpu100ns) / 1e4 : 0.0;
+        LOGI("fwd: mem: faults=%lu (+%lu) ws=%.0f MB (%+.0f) peak=%.0f MB "
+            "availPhys=%.2f GB vramFree=%.2f GB cpu=%.1f ms",
+            (unsigned long)cur.faults, (unsigned long)df,
+            (double)cur.ws / 1e6, dws, (double)cur.peak / 1e6,
+            (double)cur.avail / 1e9, (double)vfree / 1e9, dcpu);
+        g_mem_prev = cur;
+    }
+
+    // ---- phase timing (nanoseconds, accumulated per forward pass) ----
+    static std::atomic<int64_t> g_ns_dense{ 0 };
+    static std::atomic<int64_t> g_ns_moe{ 0 };
+    static std::atomic<int64_t> g_ns_gdn{ 0 };
+    static std::atomic<int64_t> g_ns_head{ 0 };
+    struct ScopedNs {
+        std::atomic<int64_t>& acc;
+        std::chrono::steady_clock::time_point t0;
+        explicit ScopedNs(std::atomic<int64_t>& a)
+            : acc(a), t0(std::chrono::steady_clock::now()) {}
+        ~ScopedNs() {
+            acc.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+        }
+    };
+
+    // ---- sub-phase timing: attribute the untimed gap and split MoE ----
+    enum SubPhase {
+        P_WEIGHTS = 0,   // constant-vector dequant (cached after first call)
+        P_HC_NORM,       // hc_mix: 4x rms_norm + weight scale
+        P_HC_COMB,       // hc_mix: sigmoid combine + inv_hc scale
+        P_HC_INJ,        // hc_combine: res += blk * w
+        P_MOE_A,         // gate + up + SwiGLU
+        P_MOE_B,         // down projection
+        P_MOE_REDUCE,    // NU x E weighted reduction
+        P_GDN_AB,        // alpha/beta fp64 mat_vec
+        P_GDN_CONV,      // conv taps + silu
+        P_GDN_EPI,       // per-head rms_norm + gate (gemv excluded)
+        P_QSA_ATT,       // scores + softmax + value accumulation
+        P_MOE_PLAN,      // bucket/active build + split/cr loops
+        P_MOE_SUBMIT,    // moe_gu_batch_submit (host submission only)
+        P_MOE_WAIT,      // moe_gu_batch_finish + async shexp collect (stream waits)
+        P_SHEXP,         // post-reduce shared-expert block (gate/silu/GEMV now elsewhere)
+        P_COUNT
+    };
+    static std::atomic<int64_t> g_ns_sub[P_COUNT] = {};
+    struct SubNs {
+        int idx;
+        std::chrono::steady_clock::time_point t0;
+        explicit SubNs(int i) : idx(i), t0(std::chrono::steady_clock::now()) {}
+        ~SubNs() {
+            g_ns_sub[idx].fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count());
+        }
+    };
+
+    // ================================================================== P1a variants
+    // Formula-variant selector, read from the environment at the top of EVERY
+    // forward_run (never a static init) so fnx_fwd --sweep can change it between
+    // passes. Read-only for the rest of the pass, including worker threads.
+    //
+    // Deliberately reads the env directly rather than ref::Variant's fields, so
+    // this file depends on no spellings inside fnx_refmath.h. The env contract is
+    // the one main.cpp's clear_ref_env() writes and ref::describe() prints.
+    //
+    // hc_low : 0 silu(d/hc)   1 silu(d)/hc     2 silu(d)
+    // hc_rd  : 0 mean(xn*sig) 1 sum(xn*sig)   2 mean(xn)*mean(sig)
+    // hc_wr  : 0 2*sig(inj/hc) 1 2*sig(inj)  2 sig(inj/hc)  3 2*silu(inj/hc)
+    // ple_sc : 0 1/sqrt(E)    1 none          2 1/sqrt(E*hc) 3 1/E
+    // ple_sh : 0 signed sqrt, floor 1e-6      1 no floor     2 plain  3 sqrt(|s|)
+    // hmap   : 0 consecutive (h/grp)          1 strided (h%Hk)   <- 1 VERIFIED
+    // qsplit : 0 per-head interleaved         1 two halves
+    // gdn_gate / qsa_gate : 0 sigmoid         1 silu
+    // rope   : 0 neox split-half              1 gpt-j interleaved
+    struct RefSel {
+        bool on = false;
+        int hc_low = 0, hc_rd = 0, hc_wr = 0;
+        int ple_sc = 0, ple_sh = 0;
+        int hmap = 1, qsplit = 0;
+        int gdn_gate = 0, qsa_gate = 0, rope = 0;
+        // ---- round 2: ORDER-of-operations variants (all 0 = today) ----
+        int gdn_normord = 0;   // 0 norm(o)*w*sig(z)   1 norm(o*sig(z))*w
+        int hc_src = 0;   // 0 gated mean of xn   1 gated mean of raw x
+        int hc_inj = 0;   // 0 inject reads xn    1 inject reads raw x
+        int ple_add = 0;   // 0 gated+cout         1 cout only   2 gated only
+        int gdn_qsc = 0;   // 0 1/sqrt(Sk)         1 none
+        int qsa_sc = 0;   // 0 1/sqrt(Dh)         1 1/sqrt(nr)  2 none
+        int qsa_knorm = 0;   // 0 rms_norm_w(Kf,nk)  1 raw copy
+    };
+    static RefSel g_ref;
+
+    static int ref_env(const char* k, int def) {
+        const char* e = getenv(k);
+        return (e && *e) ? atoi(e) : def;
+    }
+    static void ref_load() {
+        g_ref.on = ref_env("FNX_REF_MATH", 0) != 0;
+        g_ref.hc_low = ref_env("FNX_REF_HC_LOW", 0);
+        g_ref.hc_rd = ref_env("FNX_REF_HC_READ", 0);
+        g_ref.hc_wr = ref_env("FNX_REF_HC_WRITE", 0);
+        g_ref.ple_sc = ref_env("FNX_REF_PLE_SCALE", 0);
+        g_ref.ple_sh = ref_env("FNX_REF_PLE_SHAPE", 0);
+        g_ref.hmap = ref_env("FNX_REF_HEADMAP", 1);
+        g_ref.qsplit = ref_env("FNX_REF_QSPLIT", 0);
+        g_ref.gdn_gate = ref_env("FNX_REF_GDN_GATE", 0);
+        g_ref.qsa_gate = ref_env("FNX_REF_QSA_GATE", 0);
+        g_ref.rope = ref_env("FNX_REF_ROPE", 0);
+        g_ref.gdn_normord = ref_env("FNX_REF_GDN_NORMORD", 0);
+        g_ref.hc_src = ref_env("FNX_REF_HC_SRC", 0);
+        g_ref.hc_inj = ref_env("FNX_REF_HC_INJ", 0);
+        g_ref.ple_add = ref_env("FNX_REF_PLE_ADD", 0);
+        g_ref.gdn_qsc = ref_env("FNX_REF_GDN_QSC", 0);
+        g_ref.qsa_sc = ref_env("FNX_REF_QSA_SC", 0);
+        g_ref.qsa_knorm = ref_env("FNX_REF_QSA_KNORM", 0);
+    }
+
+    // ================================================================== switches
+    // IQ4_NL MoE GPU kernel is validated but streaming ~900 KB/expert from pageable
+    // file-backed mmap costs more than the compute it replaces. Re-enable at P5
+    // (pinned arena + resident VRAM expert cache).
+    static constexpr bool MOE_GPU_DOWN = false;
+
+    // FP64 accumulation by default: float*float is EXACT in double, so products are
+    // bit-identical to the scalar reference; only summation order differs (~1e-14
+    // relative vs ~6e-8 float output granularity) -> parity preserved.
+    // Set to 1 for ~2x more speed, but each product rounds to 24 bits and the
+    // logprob RMS delta WILL move. Re-baseline parity before enabling.
+#define FNX_DOT_FP32 0
+
+// ================================================================== small math
+    static inline float sig(float x) { return 1.0f / (1.0f + expf(-x)); }
+    static inline float silu(float x) { return x * sig(x); }
+    static inline float splus(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
+
+#if FNX_DOT_FP32
+    static inline double dot(const float* a, const float* b, int64_t n) {
+        int64_t i = 0;
+        __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+        for (; i + 16 <= n; i += 16) {
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+            s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+        }
+        for (; i + 8 <= n; i += 8)
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+        __m256 s = _mm256_add_ps(s0, s1);
+        __m128 t = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+        t = _mm_hadd_ps(t, t); t = _mm_hadd_ps(t, t);
+        double r = (double)_mm_cvtss_f32(t);
+        for (; i < n; ++i) r += (double)a[i] * (double)b[i];
+        return r;
+    }
+#else
+    static inline double dot(const float* a, const float* b, int64_t n) {
+        int64_t i = 0;
+        __m256d s0 = _mm256_setzero_pd(), s1 = _mm256_setzero_pd();
+        __m256d s2 = _mm256_setzero_pd(), s3 = _mm256_setzero_pd();
+        for (; i + 16 <= n; i += 16) {
+            const __m256 va0 = _mm256_loadu_ps(a + i), vb0 = _mm256_loadu_ps(b + i);
+            const __m256 va1 = _mm256_loadu_ps(a + i + 8), vb1 = _mm256_loadu_ps(b + i + 8);
+            s0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(va0)),
+                _mm256_cvtps_pd(_mm256_castps256_ps128(vb0)), s0);
+            s1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(va0, 1)),
+                _mm256_cvtps_pd(_mm256_extractf128_ps(vb0, 1)), s1);
+            s2 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(va1)),
+                _mm256_cvtps_pd(_mm256_castps256_ps128(vb1)), s2);
+            s3 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(va1, 1)),
+                _mm256_cvtps_pd(_mm256_extractf128_ps(vb1, 1)), s3);
+        }
+        for (; i + 4 <= n; i += 4)
+            s0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm_loadu_ps(a + i)),
+                _mm256_cvtps_pd(_mm_loadu_ps(b + i)), s0);
+        const __m256d s = _mm256_add_pd(_mm256_add_pd(s0, s1), _mm256_add_pd(s2, s3));
+        const __m128d t = _mm_add_pd(_mm256_castpd256_pd128(s), _mm256_extractf128_pd(s, 1));
+        double r = _mm_cvtsd_f64(t) + _mm_cvtsd_f64(_mm_unpackhi_pd(t, t));
+        for (; i < n; ++i) r += (double)a[i] * (double)b[i];
+        return r;
+    }
+#endif
+
+    // CPU rate yardstick. PBO2 + Curve Optimizer pulls clocks continuously under
+    // AVX2 load, so a probe taken BEFORE the work misses it. Called at entry and
+    // at exit; the EXIT number reflects the clock the pass actually ran at.
+    static double cpu_probe_ns() {
+        const int NP = 4096;
+        std::vector<float> pa(NP), pb(NP);
+        for (int i = 0; i < NP; ++i) {
+            pa[i] = (float)(i % 97) * 0.01f;
+            pb[i] = (float)(i % 89) * 0.01f;
+        }
+        volatile double sink = 0.0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int rep = 0; rep < 200; ++rep) sink += dot(pa.data(), pb.data(), NP);
+        return (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t0).count() / 200.0;
+    }
+
+    static void rms_norm(const float* x, float* y, int64_t n, float eps) {
+        double ss = 0.0;
+        for (int64_t i = 0; i < n; ++i) ss += (double)x[i] * x[i];
+        const float sc = (float)(1.0 / sqrt(ss / (double)n + eps));
+        for (int64_t i = 0; i < n; ++i) y[i] = x[i] * sc;
+    }
+    static void rms_norm_w(const float* x, float* y, int64_t n, float eps, const float* w) {
+        rms_norm(x, y, n, eps);
+        for (int64_t i = 0; i < n; ++i) y[i] *= w[i];
+    }
+    static void l2_norm(const float* x, float* y, int64_t n, float eps) {
+        double ss = 0.0;
+        for (int64_t i = 0; i < n; ++i) ss += (double)x[i] * x[i];
+        const float sc = (float)(1.0 / sqrt(ss + eps));
+        for (int64_t i = 0; i < n; ++i) y[i] = x[i] * sc;
+    }
+    static void softmax(float* v, int64_t n) {
+        float mx = v[0];
+        for (int64_t i = 1; i < n; ++i) mx = std::max(mx, v[i]);
+        double s = 0.0;
+        for (int64_t i = 0; i < n; ++i) { v[i] = expf(v[i] - mx); s += v[i]; }
+        const float inv = (float)(1.0 / s);
+        for (int64_t i = 0; i < n; ++i) v[i] *= inv;
+    }
+
+    // Default ON. Measured 2026-11-22: fwd logprob RMS 0.845685 and top20 17/20
+    // UNCHANGED vs MSVC expf; all 8 generated ids identical across three runs.
+    // Individual logprobs move <=1.3e-5. FNX_FAST_SIG=0 restores the scalar path.
+    static bool fast_sig() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_FAST_SIG"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
+
+    // e^x, x clamped to [-87,88]. That range maps to k in [-126,127], so 2^k is
+    // always a normal float and the result stays in [1.6e-38, 2.4e38] — no overflow,
+    // no subnormal intermediate. Saturation is correct at both ends.
+    static inline __m256 exp_ps256(__m256 x) {
+        x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(-87.0f)), _mm256_set1_ps(88.0f));
+        const __m256 kf = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504088896341f)),
+            _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        // two-step ln2 reduction keeps f accurate to ~1e-9
+        __m256 f = _mm256_fnmadd_ps(kf, _mm256_set1_ps(0.693145752f), x);
+        f = _mm256_fnmadd_ps(kf, _mm256_set1_ps(1.42860682e-6f), f);
+        __m256 p = _mm256_set1_ps(1.9875691500E-4f);
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.3981999507E-3f));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(8.3334519073E-3f));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(4.1665795894E-2f));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(1.6666665459E-1f));
+        p = _mm256_fmadd_ps(p, f, _mm256_set1_ps(5.0000001201E-1f));
+        p = _mm256_fmadd_ps(_mm256_mul_ps(p, f), f, _mm256_add_ps(f, _mm256_set1_ps(1.0f)));
+        const __m256i e = _mm256_slli_epi32(
+            _mm256_add_epi32(_mm256_cvtps_epi32(kf), _mm256_set1_epi32(127)), 23);
+        return _mm256_mul_ps(p, _mm256_castsi256_ps(e));
+    }
+
+    static inline __m256 sig_ps256(__m256 x) {
+        const __m256 nx = _mm256_xor_ps(x, _mm256_set1_ps(-0.0f));   // -x
+        return _mm256_div_ps(_mm256_set1_ps(1.0f),
+            _mm256_add_ps(_mm256_set1_ps(1.0f), exp_ps256(nx)));
+    }
+
+    // v[i] = v[i] * sig(v[i])
+    static void silu_inplace(float* v, int64_t n) {
+        int64_t i = 0;
+        if (fast_sig()) {
+            for (; i + 8 <= n; i += 8) {
+                const __m256 x = _mm256_loadu_ps(v + i);
+                _mm256_storeu_ps(v + i, _mm256_mul_ps(x, sig_ps256(x)));
+            }
+        }
+        for (; i < n; ++i) v[i] = silu(v[i]);
+    }
+
+    // dst[i] = (g[i] * sig(g[i])) * u[i]   — same order as silu(g)*u
+    static void swiglu_block(float* dst, const float* g, const float* u, int64_t n) {
+        int64_t i = 0;
+        if (fast_sig()) {
+            for (; i + 8 <= n; i += 8) {
+                const __m256 gv = _mm256_loadu_ps(g + i);
+                const __m256 s = _mm256_mul_ps(gv, sig_ps256(gv));
+                _mm256_storeu_ps(dst + i, _mm256_mul_ps(s, _mm256_loadu_ps(u + i)));
+            }
+        }
+        for (; i < n; ++i) dst[i] = silu(g[i]) * u[i];
+    }
+
+    // ================================================================== host matrix
+    struct Mat {
+        int64_t rows = 0, cols = 0;
+        std::vector<float> w;
+        float* row(int64_t r) { return w.data() + (size_t)r * cols; }
+        const float* row(int64_t r) const { return w.data() + (size_t)r * cols; }
+        void alloc(int64_t r, int64_t c) { rows = r; cols = c; w.resize((size_t)r * c); }
+    };
+
+    static bool mat_load(const ModelSpec& m, const char* name, Mat& M, std::string& err,
+        int64_t slice = 0) {
+        const ModelSpec::Tensor* t = m.find(name);
+        if (!t) { err = std::string("missing tensor ") + name; return false; }
+        M.alloc(t->ne[1], t->ne[0]);
+        for (int64_t r = 0; r < M.rows; ++r) {
+            const uint8_t* p = m.row(*t, r, slice);
+            if (!p) { err = std::string("row out of range ") + name; return false; }
+            if (!dequantize_row(t->type, p, M.row(r), M.cols)) {
+                err = std::string("dequant failed ") + name; return false;
+            }
+        }
+        return true;
+    }
+    static bool vec_load(const ModelSpec& m, const char* name, std::vector<float>& v,
+        std::string& err) {
+        const ModelSpec::Tensor* t = m.find(name);
+        if (!t) { err = std::string("missing tensor ") + name; return false; }
+        v.resize((size_t)t->ne[0]);
+        return dequantize_row(t->type, m.row(*t, 0, 0), v.data(), t->ne[0]);
+    }
+    static bool flat_load(const ModelSpec& m, const char* name, std::vector<float>& v,
+        std::string& err) {
+        const ModelSpec::Tensor* t = m.find(name);
+        if (!t) { err = std::string("missing tensor ") + name; return false; }
+        v.resize((size_t)t->nelem);
+        const int64_t n2 = (t->n_dims >= 3) ? t->ne[2] : 1;
+        for (int64_t i2 = 0; i2 < n2; ++i2) {
+            for (int64_t i1 = 0; i1 < t->ne[1]; ++i1) {
+                const uint8_t* p = m.row(*t, i1, i2);
+                if (!p) { err = std::string("row out of range ") + name; return false; }
+                float* dst = v.data() + ((size_t)i2 * (size_t)t->ne[1] + (size_t)i1) * (size_t)t->ne[0];
+                if (!dequantize_row(t->type, p, dst, t->ne[0])) {
+                    err = std::string("dequant failed ") + name; return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Per-layer CONSTANT vectors (hc norms, ssm_conv1d, ssm_dt/a/norm, q/k norms,
+    // shexp router, PLE norms/conv). These were re-dequantized EVERY token:
+    // ~2.7M floats = 10.7 MB of alloc + memcpy across ~230 std::vector allocations,
+    // 132 of them >16 KB (NT heap, not LFH). Dequantize once, keep forever.
+    // Same bytes, same dequantize_row -> bit-identical values.
+    static std::unordered_map<std::string, std::vector<float>> g_vec_cache;
+    static std::unordered_map<std::string, std::vector<float>> g_flat_cache;
+
+    static const std::vector<float>* cached_vec(const ModelSpec& m, const std::string& name,
+        std::string& err) {
+        SubNs _t(P_WEIGHTS);
+        auto it = g_vec_cache.find(name);
+        if (it != g_vec_cache.end()) return &it->second;
+        std::vector<float> v;
+        if (!vec_load(m, name.c_str(), v, err)) return nullptr;
+        it = g_vec_cache.emplace(name, std::move(v)).first;
+        return &it->second;
+    }
+    static const std::vector<float>* cached_flat(const ModelSpec& m, const std::string& name,
+        std::string& err) {
+        SubNs _t(P_WEIGHTS);
+        auto it = g_flat_cache.find(name);
+        if (it != g_flat_cache.end()) return &it->second;
+        std::vector<float> v;
+        if (!flat_load(m, name.c_str(), v, err)) return nullptr;
+        it = g_flat_cache.emplace(name, std::move(v)).first;
+        return &it->second;
+    }
+
+    // ssm_conv1d / ple_conv1d arrive as [C][K] from flat_load. The channel-major
+    // scalar loop reads K source rows at a C*4-byte stride. Transposing to
+    // [K][C] ONCE makes the inner loop K contiguous 8-wide mul+adds.
+    // fnx_convtest: mul+add is bit-exact vs the compiled scalar loop; FMA is not
+    // (MSVC did not contract). use_fma=false always.
+    static std::unordered_map<std::string, std::vector<float>> g_convT_cache;
+    static const std::vector<float>* cached_convT(const ModelSpec& m, const std::string& name,
+        int64_t C, int64_t K, std::string& err) {
+        auto it = g_convT_cache.find(name);
+        if (it != g_convT_cache.end()) return &it->second;
+        const std::vector<float>* w = cached_flat(m, name, err);
+        if (!w) return nullptr;
+        if (w->size() != (size_t)(C * K)) { err = "conv size mismatch " + name; return nullptr; }
+        std::vector<float> t((size_t)(C * K));
+        for (int64_t k = 0; k < K; ++k)
+            for (int64_t c = 0; c < C; ++c)
+                t[(size_t)k * C + c] = (*w)[(size_t)c * K + k];
+        it = g_convT_cache.emplace(name, std::move(t)).first;
+        return &it->second;
+    }
+
+    static inline void mat_vec(const Mat& M, const float* x, float* y) {
+        for (int64_t r = 0; r < M.rows; ++r) y[r] = (float)dot(M.row(r), x, M.cols);
+    }
+    // Per-layer constant small matrices (ssm_alpha / ssm_beta: BF16 [48 x 2560]).
+    // mat_load() every token cost 36 layers x 2 x 491 KB = 35 MB of alloc + memset
+    // + dequant per token. Dequantize once, keep forever. Values bit-identical.
+    static std::unordered_map<std::string, Mat> g_small_mat_cache;
+    static const Mat* small_mat(const ModelSpec& m, const std::string& name, std::string& err) {
+        auto it = g_small_mat_cache.find(name);
+        if (it == g_small_mat_cache.end()) {
+            Mat tmp;
+            if (!mat_load(m, name.c_str(), tmp, err)) return nullptr;
+            it = g_small_mat_cache.emplace(name, std::move(tmp)).first;
+        }
+        return &it->second;
+    }
+
+    static std::string L_name(uint32_t L, const char* sfx) {
+        return "blk." + std::to_string(L) + "." + sfx;
+    }
+
+    // ================================================================== fused helpers
+    static inline bool fused_ok(uint32_t type, int64_t n) {
+#if FNX_USE_FUSED_VDOT
+        return vec_dot_fused_supported(type, n);
+#else
+        (void)type; (void)n; return false;
+#endif
+    }
+    static inline bool fused_dot(uint32_t type, const uint8_t* row, const float* x,
+        int64_t n, float& out) {
+#if FNX_USE_FUSED_VDOT
+        return vec_dot_fused(type, row, x, n, out);
+#else
+        (void)type; (void)row; (void)x; (void)n; out = 0.0f; return false;
+#endif
+    }
+
+    // ================================================================== GPU caches
+    static std::unordered_map<std::string, cuda::GpuMat> g_gpu_cache;
+    static size_t g_gpu_bytes = 0;
+    static const size_t GPU_BUDGET_BYTES = (size_t)6 * 1024 * 1024 * 1024
+        + (size_t)800 * 1024 * 1024; // 6.8 GB
+
+    static std::atomic<int64_t> g_gpu_ok_count{ 0 };
+    static std::atomic<int64_t> g_gpu_fail_count{ 0 };
+    static std::atomic<int64_t> g_gpu_upload_count{ 0 };
+
+    static std::atomic<int64_t> g_moe_upload_count{ 0 };
+    static std::atomic<int64_t> g_moe_gpu_count{ 0 };
+    static std::atomic<int64_t> g_moe_fused_count{ 0 };
+    static std::atomic<int64_t> g_moe_cpu_count{ 0 };
+    // Compulsory CPU expert weight traffic. Counts each distinct (layer,expert)
+    // ONCE: rows sharing an expert re-read the same bytes, and phase A/B keep a
+    // thread's row slice L2-resident. Lower bound on actual DRAM traffic.
+    static std::atomic<int64_t> g_moe_cpu_bytes{ 0 };
+
+    // Native-format dense cache: weights stay quantized in VRAM, dequant in-kernel.
+    struct NativeEntry { int slot; int kind; int64_t rows, cols; };
+    static std::unordered_map<std::string, NativeEntry> g_native_cache;
+    static int g_native_next_slot = 0;
+    static std::atomic<int64_t> g_native_upload_count{ 0 };
+    static std::atomic<int64_t> g_native_ok_count{ 0 };
+
+    // Which formats still take the FP32 upload path (diagnostic).
+    static std::unordered_map<uint32_t, std::pair<int, size_t>> g_fp32_by_type;
+
+    // kind: 0=Q6_K 1=BF16 2=Q4_K 3=IQ4_XS 4=Q5_K
+    static bool native_upload(int kind, int slot, const uint8_t* raw, int64_t rows, int64_t cols) {
+        switch (kind) {
+        case 0:  return cuda::q6k_upload(slot, raw, rows, cols);
+        case 1:  return cuda::bf16_upload(slot, raw, rows, cols);
+        case 2:  return cuda::q4k_upload(slot, raw, rows, cols);
+        case 3:  return cuda::iq4xs_upload(slot, raw, rows, cols);
+        case 4:  return cuda::q5k_upload(slot, raw, rows, cols);
+        case 5:  return cuda::q8_0_upload(slot, raw, rows, cols);
+        case 6:  return cuda::iq4nl_upload(slot, raw, rows, cols);
+        default: return false;
+        }
+    }
+    static bool native_gemv(int kind, int slot, const float* x, float* y, int64_t rows, int64_t cols) {
+        switch (kind) {
+        case 0:  return cuda::q6k_gemv(slot, x, y, rows, cols);
+        case 1:  return cuda::bf16_gemv(slot, x, y, rows, cols);
+        case 2:  return cuda::q4k_gemv(slot, x, y, rows, cols);
+        case 3:  return cuda::iq4xs_gemv(slot, x, y, rows, cols);
+        case 4:  return cuda::q5k_gemv(slot, x, y, rows, cols);
+        case 5:  return cuda::q8_0_gemv(slot, x, y, rows, cols);
+        case 6:  return cuda::iq4nl_gemv(slot, x, y, rows, cols);
+        default: return false;
+        }
+    }
+
+    // Defined below; gemv_gpu_group falls back to it.
+    static void gemv_gpu(const ModelSpec& m, const std::string& name,
+        const float* x, float* y, std::string& err);
+
+
+    // Resolve a tensor to a resident native slot, admitting on first use.
+    // false => it must take the FP32/CPU path. Same admission rules as gemv_gpu.
+    static bool native_resolve(const ModelSpec& m, const std::string& name, NativeEntry& out) {
+        auto it = g_native_cache.find(name);
+        if (it != g_native_cache.end()) { out = it->second; return true; }
+        const ModelSpec::Tensor* t = m.find(name);
+        if (!t || t->n_dims > 2) return false;
+        if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS || !cuda::native_available()) return false;
+        const int64_t rows = t->ne[1], cols = t->ne[0], rb = (int64_t)t->row_bytes;
+        int kind = -1;
+        if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) kind = 0;
+        else if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) kind = 1;
+        else if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) kind = 2;
+        else if (t->type == 23 && cuda::iq4xs_row_bytes(cols) == rb) kind = 3;
+        else if (t->type == 13 && cuda::q5k_row_bytes(cols) == rb) kind = 4;
+        else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == rb) kind = 5;
+        else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == rb) kind = 6;
+        if (kind < 0) return false;
+        const size_t bytes = (size_t)rows * (size_t)rb;
+        if (g_gpu_bytes + bytes > GPU_BUDGET_BYTES) return false;
+        const uint8_t* raw = m.row(*t, 0, 0);
+        if (!raw) return false;
+        const int slot = g_native_next_slot;
+        if (!native_upload(kind, slot, raw, rows, cols)) return false;
+        g_gpu_bytes += bytes;
+        ++g_native_next_slot;
+        out = NativeEntry{ slot, kind, rows, cols };
+        g_native_cache.emplace(name, out);
+        g_native_upload_count.fetch_add(1);
+        return true;
+    }
+
+    // N projections sharing ONE input x -> one upload, one wait. If any tensor is
+    // not native-resident, fall back to N separate gemv_gpu calls. Bit-identical
+    // either way: same kernels, same per-row accumulation.
+    static void gemv_gpu_group(const ModelSpec& m, const std::string* names, int n,
+        const float* x, float* const* ys, std::string& err) {
+        if (n <= 1 || n > 8) {
+            for (int i = 0; i < n; ++i) gemv_gpu(m, names[i], x, ys[i], err);
+            return;
+        }
+        NativeEntry e[8];
+        int slots[8], kinds[8];
+        int64_t rows[8], cols[8];
+        for (int i = 0; i < n; ++i) {
+            if (!native_resolve(m, names[i], e[i])) {
+                for (int j = 0; j < n; ++j) gemv_gpu(m, names[j], x, ys[j], err);
+                return;
+            }
+            slots[i] = e[i].slot; kinds[i] = e[i].kind;
+            rows[i] = e[i].rows; cols[i] = e[i].cols;
+        }
+        bool ok;
+        { ScopedNs _t(g_ns_dense); ok = cuda::native_gemv_group(n, slots, kinds, rows, cols, x, ys); }
+        if (ok) { g_native_ok_count.fetch_add(n); return; }
+        for (int j = 0; j < n; ++j) gemv_gpu(m, names[j], x, ys[j], err);
+    }
+
+    static void gemv_gpu(const ModelSpec& m, const std::string& name,
+        const float* x, float* y, std::string& err) {
+        ScopedNs _timer(g_ns_dense);
+        // ---- 1) native hit ----
+        auto nit = g_native_cache.find(name);
+        if (nit != g_native_cache.end()) {
+            const NativeEntry e = nit->second;
+            if (native_gemv(e.kind, e.slot, x, y, e.rows, e.cols)) {
+                g_native_ok_count.fetch_add(1);
+                return;
+            }
+            Mat M;
+            if (mat_load(m, name.c_str(), M, err)) mat_vec(M, x, y);
+            g_gpu_fail_count.fetch_add(1);
+            return;
+        }
+        // ---- 2) native admit ----
+        {
+            const ModelSpec::Tensor* t = m.find(name);
+            if (t && t->n_dims <= 2 && g_native_next_slot < cuda::NATIVE_MAX_SLOTS
+                && cuda::native_available()) {
+                const int64_t rows = t->ne[1], cols = t->ne[0];
+                const int64_t rb = (int64_t)t->row_bytes;
+                int kind = -1;
+                // stride check guards against a wrong type enum
+                if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) kind = 0;
+                else if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) kind = 1;
+                else if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) kind = 2;
+                else if (t->type == 23 && cuda::iq4xs_row_bytes(cols) == rb) kind = 3;
+                else if (t->type == 13 && cuda::q5k_row_bytes(cols) == (int64_t)t->row_bytes) kind = 4;
+                else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == (int64_t)t->row_bytes) kind = 5;
+                else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == (int64_t)t->row_bytes) kind = 6;
+                if (kind >= 0) {
+                    const size_t bytes = (size_t)rows * (size_t)rb;
+                    if (g_gpu_bytes + bytes <= GPU_BUDGET_BYTES) {
+                        const uint8_t* raw = m.row(*t, 0, 0);
+                        const int slot = g_native_next_slot;
+                        if (raw && native_upload(kind, slot, raw, rows, cols)) {
+                            g_gpu_bytes += bytes;
+                            ++g_native_next_slot;
+                            g_native_cache.emplace(name, NativeEntry{ slot, kind, rows, cols });
+                            g_native_upload_count.fetch_add(1);
+                            if (native_gemv(kind, slot, x, y, rows, cols)) {
+                                g_native_ok_count.fetch_add(1);
+                                return;
+                            }
+                            Mat M;
+                            if (mat_load(m, name.c_str(), M, err)) mat_vec(M, x, y);
+                            g_gpu_fail_count.fetch_add(1);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        // ---- 3) FP32 upload path (F32 / Q5_K / anything not yet native) ----
+        auto it = g_gpu_cache.find(name);
+        if (it == g_gpu_cache.end()) {
+            Mat M;
+            if (!mat_load(m, name.c_str(), M, err)) { g_gpu_fail_count.fetch_add(1); return; }
+            const size_t tensor_bytes = (size_t)M.rows * (size_t)M.cols * sizeof(float);
+            if (g_gpu_bytes + tensor_bytes > GPU_BUDGET_BYTES) {
+                mat_vec(M, x, y);
+                g_gpu_fail_count.fetch_add(1);
+                return;
+            }
+            cuda::GpuMat gm;
+            if (gm.upload(M.w.data(), M.rows, M.cols)) {
+                g_gpu_bytes += tensor_bytes;
+                it = g_gpu_cache.emplace(name, std::move(gm)).first;
+                g_gpu_upload_count.fetch_add(1);
+                if (const ModelSpec::Tensor* tt = m.find(name)) {
+                    auto& e = g_fp32_by_type[tt->type];
+                    e.first += 1; e.second += tensor_bytes;
+                }
+            }
+            else {
+                mat_vec(M, x, y);
+                g_gpu_fail_count.fetch_add(1);
+                return;
+            }
+        }
+        if (!it->second.gemv(x, y)) {
+            Mat M;
+            if (mat_load(m, name.c_str(), M, err)) mat_vec(M, x, y);
+            g_gpu_fail_count.fetch_add(1);
+        }
+        else {
+            g_gpu_ok_count.fetch_add(1);
+        }
+    }
+
+    // ================================================================== output head on GPU
+    // output.weight is Q6_K [E x V] = 248320 x 2560, row_bytes 2100 -> 521 MB.
+    // Residency turns a per-token 521 MB HOST mmap read into a VRAM read.
+    //
+    // Native-only by design: on ANY failure return false and let the caller use
+    // the parallel CPU fused path. We must NEVER mat_load() here — that would
+    // allocate V*E*4 = 2.54 GB of host RAM on top of the locked 48 GiB arena.
+    static bool head_gpu(const ModelSpec& m, const float* x, float* y, std::string& err) {
+        (void)err;
+        const ModelSpec::Tensor* t = m.find("output.weight");
+        if (!t || t->n_dims != 2 || t->type != 14) return false;   // Q6_K only
+        const int64_t rows = t->ne[1], cols = t->ne[0];
+        if (rows <= 0 || cols <= 0) return false;
+        if (cuda::q6k_row_bytes(cols) != (int64_t)t->row_bytes) return false;
+
+        auto it = g_native_cache.find("output.weight");
+        if (it == g_native_cache.end()) {
+            if (!cuda::native_available()) return false;
+            if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS) return false;
+            const size_t bytes = (size_t)rows * (size_t)t->row_bytes;
+            if (g_gpu_bytes + bytes > GPU_BUDGET_BYTES) return false;
+            const uint8_t* raw = m.row(*t, 0, 0);
+            if (!raw) return false;
+            const int slot = g_native_next_slot;
+            if (!cuda::q6k_upload(slot, raw, rows, cols)) return false;
+            g_gpu_bytes += bytes;
+            ++g_native_next_slot;
+            g_native_cache.emplace("output.weight", NativeEntry{ slot, 0, rows, cols });
+            g_native_upload_count.fetch_add(1);
+            it = g_native_cache.find("output.weight");
+        }
+        const NativeEntry e = it->second;
+        if (e.kind != 0 || e.rows != rows || e.cols != cols) return false;
+        if (!cuda::q6k_gemv(e.slot, x, y, rows, cols)) return false;
+        g_native_ok_count.fetch_add(1);
+        return true;
+    }
+
+    // ================================================================== MoE down VRAM cache
+    // Residency is chosen ONCE from the prefill routing profile and never evicted,
+    // so the same prompt always produces the same GPU/CPU split -> reproducible.
+    // ===== resident expert VRAM cache (gate+up+down), profile-ranked, no eviction
+    struct MoeRes { int g = -1, u = -1, d = -1; };
+    static std::unordered_map<uint64_t, MoeRes> g_moe_res;
+
+    // PCIe miss-tier ring. 16 slots x (gate,up,down), carved from the slab
+    // BEFORE the resident cache fills it. Sized for the largest expert class
+    // (IQ4_XS gate/up 640x1360, IQ4_NL down 2560x360) = 2.66 MB/slot, 42.6 MB.
+    // Reused every layer: moe_gu_batch_finish() syncs before the next layer,
+    // so 16 slots is far more than the ~3 streamed per layer.
+    // PCIe miss-tier ring, PER SIZE CLASS. The hot arena stores gate|up|down
+    // contiguously; a max-stride ring did not, which forced 3 copies per expert
+    // (267 cudaMemcpyAsync/token at ~13.5 us of host submission = 3.6 ms, which
+    // ate the 2.9 ms of CPU savings). With exact per-class sizes the bump
+    // allocator lays g|u|d contiguously (all rows*row_bytes are 256-multiples),
+    // verified via moe_down_offset, so ONE copy per expert suffices.
+    struct RingSlot { int g = -1, u = -1, d = -1; bool contig = false; };
+    struct RingClass {
+        int64_t gb = 0, ub = 0, db = 0;
+        RingSlot s[4];
+        int used = 0;
+    };
+    static std::vector<RingClass> g_ring_cls;
+    static bool g_ring_ok = false;
+    static std::atomic<int64_t> g_moe_stream_count{ 0 };
+
+    static bool pcie_tier_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_PCIE_TIER"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
+    static std::vector<uint32_t> g_moe_route;
+    static bool g_moe_built = false;
+    static bool g_moe_on = false;
+
+    // Resident expert cache (gate+up+down), profile-ranked, no eviction.
+    // MEASURED 2026-11-24, 32 decode steps each, threads=11, 4K ctx:
+    //   OFF: phase sum 74.4 ms, moe 40.3, cpu traffic 982.3 MB/token, ~12.0 t/s
+    //   ON : phase sum 61.6 ms, moe 28.5, cpu traffic 425-722 MB,     ~14.3 t/s
+    //   => -12.8 ms/token (-17%).
+    // The earlier "+5 ms/token" note was the DOWN-ONLY cache (2595 slices,
+    // 48 extra round-trips/token). This is the full-expert cache: ONE async
+    // submit before the CPU phases and ONE finish after, so the GPU work
+    // overlaps the CPU experts instead of serialising against them.
+    // Default ON. FNX_MOE_GPU=0 disables for A/B.
+    // Skipped if free VRAM < reserve+64MB; disabled if the 3-spike self-check
+    // against the CPU fused path exceeds 2e-5.
+    // fnx_fwd passes ctx=nullptr so moe_cache_build() never runs there --
+    // the parity/dumpcmp baseline is independent of this default.
+    static bool moe_gpu_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_MOE_GPU"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
+    // Which routed-expert projections use the fused fp32 SIMD dot.
+    // Bit 1 = gate, 2 = up, 4 = down. Default 7 = all fused (today).
+    // Clearing a bit forces mat_load + mat_vec, i.e. fp64 accumulation over
+    // dequantised weights — the path that produced Strata-identical greedy
+    // tokens on 2026-11-21 23:13 and 2026-11-22 01:36.
+    //
+    // MEMORY: each cleared bit allocates ncr x 6.55 MB of fp32 weights per
+    // layer (freed at layer end). ncr = 530 in prefill, 480 in decode with
+    // FNX_MOE_GPU=0. One bit ~3.4 GB, all three ~10.4 GB on top of the 48 GiB
+    // arena. Test ONE bit at a time.
+    static int moe_fused_mask() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_MOE_FUSED"); v = (e && *e) ? atoi(e) : 7; }
+        return v;
+    }
+
+    static inline uint64_t moe_key(uint32_t L, int32_t e) {
+        return ((uint64_t)L << 32) | (uint32_t)e;
+    }
+    static inline int moe_gu_kind(uint32_t t) {
+        return t == 18 ? 0 : (t == 22 ? 1 : (t == 21 ? 2 : -1));
+    }
+    static inline int moe_dn_kind(uint32_t t) {
+        return t == 20 ? 0 : (t == 42 ? 1 : -1);
+    }
+    static inline const MoeRes* moe_lookup(uint32_t L, int32_t e) {
+        auto it = g_moe_res.find(moe_key(L, e));
+        return it == g_moe_res.end() ? nullptr : &it->second;
+    }
+
+    static void moe_cache_build(const ModelSpec& m) {
+        if (g_moe_built) return;
+        g_moe_built = true;
+        // REMOVED 2026-11-24: pinning a main-arena prefix here locked 3.96 GB of
+        // the 5.45 GB physical available. The 2.15 GB slab's cudaMalloc succeeded
+        // but its uploads and moe_pin_ensure's cudaHostAlloc then failed:
+        // 684 experts / 1.39 GB, self-check 1e30, cache disabled, +14 ms/token.
+        // The prefix was also useless -- tensor order means it covers layers 0-3,
+        // ~8% of misses. It already gave us the bandwidth number (pinned 26.30 vs
+        // pageable 15.07 GB/s). The HOT arena below is the ranked one that matters.
+        // register_pinned_arena() stays available for A/B via FNX_ARENA_PIN_GIB.
+        if (!moe_gpu_wanted()) { LOGI("moe cache: disabled by FNX_MOE_GPU=0"); return; }
+
+        size_t fb = 0, tb = 0;
+        if (!cuda::native_mem_info(fb, tb)) return;
+        const size_t reserve = (size_t)1024 * 1024 * 1024;
+        if (fb <= reserve + (size_t)64 * 1024 * 1024) {
+            LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
+        }
+        size_t budget = fb - reserve;
+        const size_t cap = (size_t)2200 * 1024 * 1024;
+        if (budget > cap) budget = cap;
+        if (!cuda::moe_down_init(budget)) { LOGI("moe cache: slab alloc failed"); return; }
+
+        // Ring first, so the resident cache fills what remains. One class per
+        // distinct (gate,up,down) byte triple; 4 slots each. ~1.9 experts stream
+        // per layer, so 4 per class is ample; overflow stays on CPU.
+        if (pcie_tier_wanted()) {
+            for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
+                const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                if (!tg || !tu || !td) continue;
+                const int64_t gb = (int64_t)tg->ne[1] * tg->row_bytes;
+                const int64_t ub = (int64_t)tu->ne[1] * tu->row_bytes;
+                const int64_t db = (int64_t)td->ne[1] * td->row_bytes;
+                bool found = false;
+                for (const auto& c : g_ring_cls)
+                    if (c.gb == gb && c.ub == ub && c.db == db) { found = true; break; }
+                if (found) continue;
+                RingClass c; c.gb = gb; c.ub = ub; c.db = db;
+                g_ring_cls.push_back(c);
+            }
+            size_t ring_bytes = 0; int nslot = 0, ncontig = 0;
+            g_ring_ok = !g_ring_cls.empty();
+            for (auto& c : g_ring_cls) {
+                for (int j = 0; j < 4; ++j) {
+                    RingSlot& s = c.s[j];
+                    s.g = cuda::moe_down_alloc(c.gb);
+                    s.u = cuda::moe_down_alloc(c.ub);
+                    s.d = cuda::moe_down_alloc(c.db);
+                    if (s.g < 0 || s.u < 0 || s.d < 0) { g_ring_ok = false; break; }
+                    const int64_t og = cuda::moe_down_offset(s.g);
+                    const int64_t ou = cuda::moe_down_offset(s.u);
+                    const int64_t od = cuda::moe_down_offset(s.d);
+                    s.contig = (og >= 0 && ou == og + c.gb && od == ou + c.ub);
+                    if (s.contig) ++ncontig;
+                    ring_bytes += (size_t)(c.gb + c.ub + c.db);
+                    ++nslot;
+                }
+                if (!g_ring_ok) break;
+            }
+            LOGI("moe ring: %s, %zu classes, %d slots (%d contiguous), %.1f MB of slab",
+                g_ring_ok ? "ok" : "FAILED", g_ring_cls.size(), nslot, ncontig,
+                (double)ring_bytes / 1e6);
+        }
+        else {
+            LOGI("moe ring: disabled (FNX_PCIE_TIER=0)");
+        }
+
+        const int64_t NX = m.hp.n_expert, E = m.hp.n_embd, FE = m.hp.n_ff_exp;
+        if (g_moe_route.size() != (size_t)(m.hp.n_layers * NX)) {
+            LOGI("moe cache: no routing profile -> skipped"); return;
+        }
+        struct Cand { uint32_t cnt; uint32_t L; int32_t e; };
+        std::vector<Cand> c;
+        for (uint32_t L = 0; L < m.hp.n_layers; ++L)
+            for (int32_t e = 0; e < NX; ++e) {
+                const uint32_t n = g_moe_route[(size_t)L * NX + e];
+                if (n) c.push_back(Cand{ n, L, e });
+            }
+        std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) {
+            if (a.cnt != b.cnt) return a.cnt > b.cnt;
+            if (a.L != b.L)     return a.L < b.L;
+            return a.e < b.e;
+            });
+
+        int ok = 0; size_t used = 0;
+        for (const auto& x : c) {
+            const ModelSpec::Tensor* tg = m.find(L_name(x.L, "ffn_gate_exps.weight").c_str());
+            const ModelSpec::Tensor* tu = m.find(L_name(x.L, "ffn_up_exps.weight").c_str());
+            const ModelSpec::Tensor* td = m.find(L_name(x.L, "ffn_down_exps.weight").c_str());
+            if (!tg || !tu || !td) continue;
+            if (tg->n_dims < 3 || tu->n_dims < 3 || td->n_dims < 3) continue;
+            if (tg->ne[0] != E || tg->ne[1] != FE) continue;
+            if (tu->ne[0] != E || tu->ne[1] != FE) continue;
+            if (td->ne[0] != FE || td->ne[1] != E) continue;
+            if (tg->type != tu->type) continue;
+            const int guk = moe_gu_kind(tg->type), dk = moe_dn_kind(td->type);
+            if (guk < 0 || dk < 0) continue;
+            if (cuda::moe_down_slice_bytes(dk, E, FE) != (int64_t)td->row_bytes * E) continue;
+
+            const size_t bg = (size_t)FE * tg->row_bytes;
+            const size_t bu = (size_t)FE * tu->row_bytes;
+            const size_t bd = (size_t)E * td->row_bytes;
+            const uint8_t* pg = m.row(*tg, 0, x.e);
+            const uint8_t* pu = m.row(*tu, 0, x.e);
+            const uint8_t* pd = m.row(*td, 0, x.e);
+            if (!pg || !pu || !pd) continue;
+
+            const int sg = cuda::moe_down_alloc((int64_t)bg);
+            if (sg < 0) break;
+            const int su = cuda::moe_down_alloc((int64_t)bu);
+            if (su < 0) break;
+            const int sd = cuda::moe_down_alloc((int64_t)bd);
+            if (sd < 0) break;
+            if (!cuda::moe_down_upload(sg, pg, (int64_t)bg)) break;
+            if (!cuda::moe_down_upload(su, pu, (int64_t)bu)) break;
+            if (!cuda::moe_down_upload(sd, pd, (int64_t)bd)) break;
+            g_moe_res[moe_key(x.L, x.e)] = MoeRes{ sg, su, sd };
+            used += bg + bu + bd; ++ok;
+        }
+        g_moe_on = ok > 0;
+        LOGI("moe cache: %d experts resident (gate+up+down), %.2f GB of %.2f GB (%zu candidates)",
+            ok, (double)used / 1e9, (double)budget / 1e9, c.size());
+        if (!g_moe_on) { cuda::moe_down_shutdown(); return; }
+
+        // end-to-end self-check vs the validated CPU fused path on 3 spike inputs
+        const Cand& x = c[0];
+        const MoeRes r = g_moe_res[moe_key(x.L, x.e)];
+        const ModelSpec::Tensor* tg = m.find(L_name(x.L, "ffn_gate_exps.weight").c_str());
+        const ModelSpec::Tensor* tu = m.find(L_name(x.L, "ffn_up_exps.weight").c_str());
+        const ModelSpec::Tensor* td = m.find(L_name(x.L, "ffn_down_exps.weight").c_str());
+        const int guk = moe_gu_kind(tg->type), dk = moe_dn_kind(td->type);
+        std::vector<float> xx((size_t)E, 0.f), yg((size_t)E, 0.f);
+        std::vector<float> g((size_t)FE), u((size_t)FE), h((size_t)FE);
+        double worst = 0.0;
+        for (int64_t j = 0; j < E; j += 811) {
+            std::fill(xx.begin(), xx.end(), 0.f);
+            xx[(size_t)j] = 1.f;
+            if (!cuda::moe_gu_batch_submit(guk, dk, &r.g, &r.u, &r.d, 1, E, FE,
+                xx.data(), yg.data()) ||
+                !cuda::moe_gu_batch_finish()) {
+                worst = 1e30; break;
+            }
+            for (int64_t q = 0; q < FE; ++q) {
+                float s = 0.f;
+                if (!fused_dot(tg->type, m.row(*tg, q, x.e), xx.data(), E, s)) { worst = 1e30; break; }
+                g[(size_t)q] = s;
+            }
+            for (int64_t q = 0; q < FE; ++q) {
+                float s = 0.f;
+                if (!fused_dot(tu->type, m.row(*tu, q, x.e), xx.data(), E, s)) { worst = 1e30; break; }
+                u[(size_t)q] = s;
+            }
+            for (int64_t q = 0; q < FE; ++q) h[(size_t)q] = silu(g[(size_t)q]) * u[(size_t)q];
+            for (int64_t q = 0; q < E; q += 211) {
+                float s = 0.f;
+                if (!fused_dot(td->type, m.row(*td, q, x.e), h.data(), FE, s)) { worst = 1e30; break; }
+                worst = std::max(worst, (double)fabsf(yg[(size_t)q] - s));
+            }
+            if (worst >= 1e30) break;
+        }
+        if (worst > 2e-5) {
+            LOGI("moe cache: SELF-CHECK FAILED worst_abs=%.3e -> disabling", worst);
+            g_moe_on = false; g_moe_res.clear(); cuda::moe_down_shutdown();
+        }
+        else {
+            LOGI("moe cache: self-check worst_abs=%.3e OK", worst);
+        }
+
+        // Ranked hot-miss arena. Everything VRAM-resident is excluded; the rest
+        // is ranked by the prefill routing profile and copied into a small
+        // page-locked buffer the PCIe tier can stream from.
+        {
+            std::vector<uint32_t> miss((size_t)(m.hp.n_layers * m.hp.n_expert), 0u);
+            for (uint32_t L = 0; L < m.hp.n_layers; ++L)
+                for (int32_t e = 0; e < m.hp.n_expert; ++e) {
+                    if (moe_lookup(L, e)) continue;              // resident -> not a miss
+                    miss[(size_t)L * m.hp.n_expert + e] =
+                        g_moe_route[(size_t)L * m.hp.n_expert + e];
+                }
+            const_cast<ModelSpec&>(m).build_hot_arena(miss);
+        }
+    }
+
+    // ================================================================== activations
+    // FNX_ACT_PINNED=1 page-locks activation buffers so cudaMemcpyAsync H2D/D2H are
+    // truly async. A pageable D2H returns only after the copy completes, so every
+    // GEMV pays a WDDM fence poll: 641 calls x ~27 us = the 17.7 ms d2h we measure.
+    // Registering the caller's buffer removes the per-copy poll; only the stream
+    // sync waits. DEFAULT OFF -- the 32-id gate must pass before this is trusted.
+    // Ranges are never unregistered: heap blocks can share a page, and unpinning
+    // one would unpin its neighbour. A 64 MB cap bounds the accumulation.
+    static bool act_pinned_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v != 0;
+    }
+    static void act_pin(const float* p, size_t n) {
+        if (!act_pinned_wanted() || !p || !n) return;
+        static std::unordered_set<const void*> seen;
+        static size_t bytes = 0;
+        if (!seen.insert(p).second) return;          // already registered, no driver call
+        if (bytes > 64ull * 1024 * 1024) { seen.erase(p); return; }
+        cudaError_t e = cudaHostRegister((void*)p, n * sizeof(float), cudaHostRegisterDefault);
+        if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
+            bytes += n * sizeof(float);
+        else { cudaGetLastError(); seen.erase(p); }
+    }
+    struct Act {
+        int64_t T = 0, D = 0;
+        std::vector<float> v;
+        void alloc(int64_t t, int64_t d) { T = t; D = d; v.assign((size_t)t * d, 0.0f); act_pin(v.data(), v.size()); }
+        // Grow-only, NOT zeroed. Only for buffers where every element read was
+        // written first in this pass (MoE part/hb). accumulators must use alloc().
+        void alloc_nz(int64_t t, int64_t d) {
+            T = t; D = d;
+            const size_t n = (size_t)t * d;
+            if (v.size() < n) v.resize(n);
+            act_pin(v.data(), v.size());
+        }
+        float* at(int64_t t) { return v.data() + (size_t)t * D; }
+        const float* at(int64_t t) const { return v.data() + (size_t)t * D; }
+    };
+
+    // ================================================================== HC
+    struct HcW {
+        const std::vector<float>* norm = nullptr;
+        bool have_inject = false;
+    };
+    static bool hc_load(const ModelSpec& m, const std::string& pfx, HcW& W, bool inj,
+        std::string& err) {
+        W.norm = cached_vec(m, pfx + "_norm.weight", err);
+        if (!W.norm) return false;
+        W.have_inject = inj;
+        return true;
+    }
+
+    // FNX_HC_FUSED=1 collapses down+inject+silu+up into one round trip.
+    // NOT bit-exact: device expf != MSVC expf (<=2 ulp on lo). Gate on the ids.
+    static bool hc_fused_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_HC_FUSED"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v != 0;
+    }
+    static bool gemv_gpu_hc_fused(const ModelSpec& m, const std::string& pfx,
+        const float* xn, float* lo, float* inj, float* gate,
+        int64_t lr, int64_t W, int64_t hc, float inv_hc, std::string& err) {
+        NativeEntry a, b, c;
+        if (!native_resolve(m, pfx + "_down.weight", a)) return false;
+        if (!native_resolve(m, pfx + "_inject.weight", b)) return false;
+        if (!native_resolve(m, pfx + "_up.weight", c)) return false;
+        ScopedNs _t(g_ns_dense);   // same bucket as gemv_gpu / gemv_gpu_group
+        return cuda::native_hc_fused(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
+            xn, lo, inj, gate, lr, W, hc, inv_hc);
+    }
+
+    static void hc_mix(const HcW& W, const std::string& pfx, const ModelSpec& m,
+        const float* x, float* out, float* inject_out,
+        int64_t E, int64_t hc, float eps,
+        std::vector<float>& xn, std::vector<float>& lo, std::vector<float>& gate,
+        std::string& err) {
+        const float inv_hc = 1.0f / (float)hc;
+        {
+            SubNs _t(P_HC_NORM);
+            for (int64_t h = 0; h < hc; ++h) {
+                const float* xs = x + h * E;
+                float* ys = xn.data() + h * E;
+                rms_norm(xs, ys, E, eps);
+                const float* g = W.norm->data() + h * E;
+                for (int64_t i = 0; i < E; ++i) ys[i] *= g[i];
+            }
+        }
+        bool fused = false;
+        if (hc_fused_wanted() && !g_ref.on && inject_out && W.have_inject) {
+            fused = gemv_gpu_hc_fused(m, pfx, xn.data(), lo.data(), inject_out,
+                gate.data(), (int64_t)lo.size(), (int64_t)gate.size(),
+                hc, inv_hc, err);
+        }
+        if (!fused) {
+            if (g_ref.on && g_ref.hc_inj == 1 && inject_out && W.have_inject) {
+                gemv_gpu(m, pfx + "_down.weight", xn.data(), lo.data(), err);
+                gemv_gpu(m, pfx + "_inject.weight", x, inject_out, err);
+            }
+            else if (inject_out && W.have_inject) {
+                const std::string hn[2] = { pfx + "_down.weight", pfx + "_inject.weight" };
+                float* hy[2] = { lo.data(), inject_out };
+                gemv_gpu_group(m, hn, 2, xn.data(), hy, err);
+            }
+            else {
+                gemv_gpu(m, pfx + "_down.weight", xn.data(), lo.data(), err);
+            }
+            if (!g_ref.on || g_ref.hc_low == 0) {
+                for (int64_t i = 0; i < (int64_t)lo.size(); ++i) lo[i] = silu(lo[i] * inv_hc);
+            }
+            else {
+                const double s = 1.0 / (double)hc;
+                for (int64_t i = 0; i < (int64_t)lo.size(); ++i) {
+                    const double d = (double)lo[i];
+                    const double sl = d / (1.0 + exp(-d));
+                    lo[i] = (float)(g_ref.hc_low == 1 ? sl * s : sl);
+                }
+            }
+            gemv_gpu(m, pfx + "_up.weight", lo.data(), gate.data(), err);
+        }
+        {
+            SubNs _t(P_HC_COMB);
+            std::fill(out, out + E, 0.0f);
+            if (g_ref.on && g_ref.hc_src == 1) {
+                const double s = 1.0 / (double)hc;
+                for (int64_t i = 0; i < E; ++i) {
+                    double a = 0.0;
+                    for (int64_t h = 0; h < hc; ++h) {
+                        const double gv = (double)gate[(size_t)h * E + i];
+                        a += (double)x[(size_t)h * E + i] * (1.0 / (1.0 + exp(-gv)));
+                    }
+                    out[i] = (float)(a * s);
+                }
+            }
+            else if (g_ref.on && g_ref.hc_rd == 2) {
+                const double s = 1.0 / (double)hc;
+                for (int64_t i = 0; i < E; ++i) {
+                    double mx = 0.0, mg = 0.0;
+                    for (int64_t h = 0; h < hc; ++h) {
+                        mx += (double)xn[(size_t)h * E + i];
+                        mg += 1.0 / (1.0 + exp(-(double)gate[(size_t)h * E + i]));
+                    }
+                    out[i] = (float)((mx * s) * (mg * s));
+                }
+            }
+            else {
+                const bool fs = fast_sig() && !g_ref.on;
+            for (int64_t h = 0; h < hc; ++h) {
+                const float* xs = xn.data() + h * E;
+                const float* gs = gate.data() + h * E;
+                int64_t i = 0;
+                if (fs) {
+                    for (; i + 8 <= E; i += 8) {
+                        const __m256 s = sig_ps256(_mm256_loadu_ps(gs + i));
+                        const __m256 o = _mm256_loadu_ps(out + i);
+                        _mm256_storeu_ps(out + i,
+                            _mm256_add_ps(o, _mm256_mul_ps(_mm256_loadu_ps(xs + i), s)));
+                    }
+                }
+                for (; i < E; ++i) out[i] += xs[i] * sig(gs[i]);
+            }
+            if (!g_ref.on || g_ref.hc_rd == 0) {
+                const __m256 vh = _mm256_set1_ps(inv_hc);
+                int64_t i = 0;
+                for (; i + 8 <= E; i += 8)
+                    _mm256_storeu_ps(out + i, _mm256_mul_ps(_mm256_loadu_ps(out + i), vh));
+                for (; i < E; ++i) out[i] *= inv_hc;
+            }
+            }
+        }
+        // inject was computed above, batched with down (shared xn).
+    }
+
+    static void hc_combine(float* res, const float* blk, const float* inj, int64_t E, int64_t hc) {
+        SubNs _t(P_HC_INJ);
+        for (int64_t h = 0; h < hc; ++h) {
+            float w;
+            if (!g_ref.on || g_ref.hc_wr == 0) {
+                w = 2.0f * sig(inj[h] * (1.0f / (float)hc));
+            }
+            else {
+                const double a = (double)inj[h];
+                const double s = 1.0 / (double)hc;
+                const double sg = 1.0 / (1.0 + exp(-a));
+                const double sh = 1.0 / (1.0 + exp(-(a * s)));
+                if (g_ref.hc_wr == 1)      w = (float)(2.0 * sg);
+                else if (g_ref.hc_wr == 2) w = (float)sh;
+                else                       w = (float)(2.0 * (a * s) * sh);
+            }
+            float* r = res + h * E;
+            for (int64_t i = 0; i < E; ++i) r[i] += blk[i] * w;
+        }
+    }
+
+    // ================================================================== PLE
+    static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
+        int64_t start, int64_t count, std::vector<int32_t>& rows) {
+        const auto& hp = m.hp;
+        const int64_t ng = hp.ple_ngram, nh = hp.ple_n_heads, pg = hp.ple_heads_per_ngram;
+        rows.resize((size_t)(count * nh));
+
+        // Bounds-safe absolute lookup. `tok` MUST be the full history when
+        // start > 0. Out-of-range degrades to EOS instead of reading garbage.
+        auto at = [&](int64_t idx) -> int64_t {
+            if (idx < 0 || (size_t)idx >= tok.size()) return (int64_t)hp.ple_eos;
+            return (int64_t)tok[(size_t)idx];
+            };
+
+        for (int64_t t = 0; t < count; ++t) {
+            const int64_t i = start + t;
+            int64_t ctx[16];
+            ctx[0] = at(i);
+            bool cut = false;
+            for (int64_t s = 1; s < ng && s < 16; ++s) {
+                const int64_t prev = cut ? -1 : at(i - s);
+                cut = cut || prev < 0 || prev == (int64_t)hp.ple_eos;
+                ctx[s] = cut ? (int64_t)hp.ple_eos : prev;
+            }
+            for (int64_t n = 2; n <= ng; ++n) {
+                uint64_t mixed = (uint64_t)ctx[0] * hp.ple_mult[0];
+                for (int64_t j = 1; j < n; ++j) mixed ^= (uint64_t)ctx[j] * hp.ple_mult[j];
+                const int64_t base = (n - 2) * pg;
+                for (int64_t g = 0; g < pg; ++g) {
+                    const int64_t h = base + g;
+                    rows[(size_t)(t * nh + h)] =
+                        (int32_t)(mixed % hp.ple_vocab[h] + hp.ple_offsets[h]);
+                }
+            }
+        }
+    }
+
+    // ================================================================== forward
+    bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
+        const FwdConfig& cfg, FwdOutput& out, std::string& err,
+        InferContext* ctx) {
+        const auto& hp = m.hp;
+        const int64_t E = hp.n_embd;
+        const int64_t HC = hp.hc_count;
+        const int64_t W = hp.hc_width();
+        const int64_t T = (int64_t)tokens.size();
+        const int64_t NL = cfg.n_layers < 0 ? (int64_t)hp.n_layers
+            : std::min<int64_t>(cfg.n_layers, hp.n_layers);
+        const float eps = hp.rms_eps;
+        const auto _fwd_t0 = std::chrono::steady_clock::now();
+        ref_load();
+        if (g_ref.on)
+            LOGI("fwd: ref math ON hc_low=%d hc_rd=%d hc_wr=%d ple_sc=%d ple_sh=%d hmap=%d qsplit=%d gdn_gate=%d qsa_gate=%d rope=%d",
+                g_ref.hc_low, g_ref.hc_rd, g_ref.hc_wr, g_ref.ple_sc, g_ref.ple_sh,
+                g_ref.hmap, g_ref.qsplit, g_ref.gdn_gate, g_ref.qsa_gate, g_ref.rope);
+        if (T == 0) { err = "empty token list"; return false; }
+
+        const bool use_cache = (ctx != nullptr);
+        const int64_t pos_start = use_cache ? ctx->n_ctx : 0;
+        if (use_cache)
+            ctx->tok_hist.insert(ctx->tok_hist.end(), tokens.begin(), tokens.end());
+        const int nt = std::max(1, cfg.threads);
+
+        g_gpu_ok_count.store(0);
+        g_gpu_fail_count.store(0);
+        g_gpu_upload_count.store(0);
+        g_moe_upload_count.store(0);
+        g_moe_gpu_count.store(0);
+        g_moe_fused_count.store(0);
+        g_moe_cpu_count.store(0);
+        g_moe_cpu_bytes.store(0);
+        g_moe_stream_count.store(0);
+        g_native_upload_count.store(0);
+        g_native_ok_count.store(0);
+        g_fp32_by_type.clear();
+        g_ns_dense.store(0);
+        g_ns_moe.store(0);
+        g_ns_gdn.store(0);
+        g_ns_head.store(0);
+        for (int i = 0; i < P_COUNT; ++i) g_ns_sub[i].store(0);
+        // Baseline before the FIRST pass, so prefill's faults are counted too
+        // (194602 stalled 4 s in prefill; we want that number).
+        if (!g_mem_prev.valid) g_mem_prev = mem_take();
+
+        LOGI("fwd: T=%lld E=%lld hc=%lld W=%lld layers=%lld threads=%d gdn_bcast=%s cache=%s pos_start=%lld",
+            (long long)T, (long long)E, (long long)HC, (long long)W, (long long)NL,
+            cfg.threads, cfg.gdn_tiled ? "tiled" : "interleaved",
+            use_cache ? "ON" : "OFF", (long long)pos_start);
+
+        {
+            static bool probed = false;
+            if (!probed) { probed = true; LOGI("cpu probe: %.0f ns (entry)", cpu_probe_ns()); }
+        }
+
+        // ---- embeddings ----
+        Act emb; emb.alloc(T, E);
+        {
+            const ModelSpec::Tensor* te = m.find("token_embd.weight");
+            if (!te) { err = "token_embd.weight missing"; return false; }
+            for (int64_t t = 0; t < T; ++t) {
+                const uint8_t* p = m.row(*te, tokens[(size_t)t], 0);
+                if (!p) { err = "token id out of range"; return false; }
+                dequantize_row(te->type, p, emb.at(t), E);
+            }
+        }
+        Act res; res.alloc(T, W);
+        for (int64_t t = 0; t < T; ++t)
+            for (int64_t h = 0; h < HC; ++h)
+                std::copy(emb.at(t), emb.at(t) + E, res.at(t) + h * E);
+
+        // ---- PLE embeddings ----
+        Act ple_emb;
+        std::vector<int32_t> ple_idx;
+        bool have_ple = hp.ple_n_heads > 0 && !hp.ple_layers.empty();
+        if (have_ple) {
+            const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
+            if (!pt) { err = "per_layer_token_embd.weight missing"; return false; }
+            const std::vector<int32_t>& ptok = use_cache ? ctx->tok_hist : tokens;
+            ple_rows(m, ptok, pos_start, T, ple_idx);
+            ple_emb.alloc(T, (int64_t)hp.n_embd_ple * hp.ple_n_heads);
+            for (int64_t t = 0; t < T; ++t)
+                for (int64_t h = 0; h < hp.ple_n_heads; ++h) {
+                    const int32_t r = ple_idx[(size_t)(t * hp.ple_n_heads + h)];
+                    dequantize_row(pt->type, m.row(*pt, r, 0),
+                        ple_emb.at(t) + h * hp.n_embd_ple, hp.n_embd_ple);
+                }
+        }
+
+        // ---- scratch ----
+        std::vector<float> xn((size_t)W), lo((size_t)hp.hc_low_rank), gate((size_t)W);
+        Act cur; cur.alloc(T, E);
+        Act inj; inj.alloc(T, HC);
+        Act blk; blk.alloc(T, E);
+
+        // ---- layer loop ----
+        for (uint32_t L = 0; L < (uint32_t)NL; ++L) {
+            const bool full = hp.is_full_attn(L);
+
+            // ---------- PLE ----------
+            if (have_ple && hp.has_ple(L)) {
+                const std::vector<float>* pnk = cached_vec(m, L_name(L, "ple_norm_key.weight"), err);
+                const std::vector<float>* pnq = cached_vec(m, L_name(L, "ple_norm_query.weight"), err);
+                const std::vector<float>* pnc = cached_vec(m, L_name(L, "ple_norm_conv.weight"), err);
+                const std::vector<float>* pwc = cached_flat(m, L_name(L, "ple_conv1d.weight"), err);
+                if (!pnk || !pnq || !pnc || !pwc) return false;
+                const std::vector<float>& nk = *pnk;  const std::vector<float>& nq = *pnq;
+                const std::vector<float>& nc = *pnc;  const std::vector<float>& wconv = *pwc;
+
+                const int64_t kern = hp.ple_conv, dil = hp.ple_ngram;
+                const int64_t hist = (kern - 1) * dil;
+
+                Act keyn, val, gated, normed, cout;
+                keyn.alloc(T, W); val.alloc(T, E); gated.alloc(T, W);
+                normed.alloc(T, W); cout.alloc(T, W);
+                std::vector<float> tmpk((size_t)W), tmpq((size_t)W);
+                const float inv_sqrtE = 1.0f / sqrtf((float)E);
+
+                for (int64_t t = 0; t < T; ++t) {
+                    const std::string pln[2] = { L_name(L, "ple_key.weight"), L_name(L, "ple_value.weight") };
+                    float* ply[2] = { tmpk.data(), val.at(t) };
+                    gemv_gpu_group(m, pln, 2, ple_emb.at(t), ply, err);
+                    for (int64_t h = 0; h < HC; ++h) {
+                        rms_norm_w(tmpk.data() + h * E, keyn.at(t) + h * E, E, eps, nk.data() + h * E);
+                        rms_norm_w(res.at(t) + h * E, tmpq.data() + h * E, E, eps, nq.data() + h * E);
+                    }
+                    for (int64_t h = 0; h < HC; ++h) {
+                        float g;
+                        if (!g_ref.on) {
+                            const float s = (float)dot(keyn.at(t) + h * E, tmpq.data() + h * E, E) * inv_sqrtE;
+                            const float mag = sqrtf(std::max(fabsf(s), 1e-6f));
+                            g = sig((s < 0.0f ? -1.0f : (s > 0.0f ? 1.0f : 0.0f)) * mag);
+                        }
+                        else {
+                            const double d = dot(keyn.at(t) + h * E, tmpq.data() + h * E, E);
+                            double sc;
+                            if (g_ref.ple_sc == 1)      sc = 1.0;
+                            else if (g_ref.ple_sc == 2) sc = 1.0 / sqrt((double)E * (double)HC);
+                            else if (g_ref.ple_sc == 3) sc = 1.0 / (double)E;
+                            else                        sc = 1.0 / sqrt((double)E);
+                            const double s = d * sc;
+                            const double a = fabs(s);
+                            const double sn = (s < 0.0) ? -1.0 : ((s > 0.0) ? 1.0 : 0.0);
+                            double arg;
+                            if (g_ref.ple_sh == 1)      arg = sn * sqrt(a);
+                            else if (g_ref.ple_sh == 2) arg = s;
+                            else if (g_ref.ple_sh == 3) arg = sqrt(a);
+                            else                        arg = sn * sqrt(a > 1e-6 ? a : 1e-6);
+                            g = (float)(1.0 / (1.0 + exp(-arg)));
+                        }
+                        for (int64_t i = 0; i < E; ++i) gated.at(t)[h * E + i] = val.at(t)[i] * g;
+                    }
+                    for (int64_t h = 0; h < HC; ++h)
+                        rms_norm_w(gated.at(t) + h * E, normed.at(t) + h * E, E, eps, nc.data() + h * E);
+                }
+
+                const std::vector<float>* pwcT = cached_convT(m, L_name(L, "ple_conv1d.weight"),
+                    W, kern, err);
+                if (!pwcT) return false;
+                for (int64_t t = 0; t < T; ++t) {
+                    const float* srcs[16];
+                    for (int64_t k = 0; k < kern && k < 16; ++k) {
+                        const int64_t src = t - (kern - 1 - k) * dil;
+                        if (src >= 0) srcs[k] = normed.at(src);
+                        else {
+                            const int64_t hi2 = hist + src;
+                            srcs[k] = (use_cache && hi2 >= 0)
+                                ? ctx->ple_conv.data() + (size_t)(hi2 * W)
+                                : nullptr;
+                        }
+                    }
+                    conv::rows_avx2(pwcT->data(), W, kern, srcs, cout.at(t), false);
+                    // scalar silu: the original wrote silu(acc) per element with
+                    // MSVC expf. silu_inplace() uses the AVX2 exp approximation
+                    // and moved logits by 1.35e-5. PLE is ONE layer; keep it exact.
+                    for (int64_t c = 0; c < W; ++c) cout.at(t)[c] = silu(cout.at(t)[c]);
+                }
+
+                if (use_cache) {
+                    for (int64_t i = 0; i < hist - T && i < hist; ++i)
+                        std::copy(ctx->ple_conv.begin() + (size_t)((i + T) * W),
+                            ctx->ple_conv.begin() + (size_t)((i + T + 1) * W),
+                            ctx->ple_conv.begin() + (size_t)(i * W));
+                    const int64_t cc = std::min(T, hist);
+                    for (int64_t i = 0; i < cc; ++i)
+                        std::copy(normed.at(T - cc + i), normed.at(T - cc + i) + W,
+                            ctx->ple_conv.begin() + (size_t)((hist - cc + i) * W));
+                }
+
+                for (int64_t t = 0; t < T; ++t)
+                    for (int64_t c = 0; c < W; ++c) {
+                        if (g_ref.on && g_ref.ple_add == 1)      res.at(t)[c] += cout.at(t)[c];
+                        else if (g_ref.on && g_ref.ple_add == 2) res.at(t)[c] += gated.at(t)[c];
+                        else res.at(t)[c] += gated.at(t)[c] + cout.at(t)[c];
+                    }
+                if (cfg.verbose) LOGI("fwd: L%u PLE done", L);
+            }
+
+            // ---------- HC mix (attn) ----------
+            HcW ha;
+            if (!hc_load(m, L_name(L, "hc_attn"), ha, true, err)) return false;
+            for (int64_t t = 0; t < T; ++t)
+                hc_mix(ha, L_name(L, "hc_attn"), m, res.at(t), cur.at(t), inj.at(t),
+                    E, HC, eps, xn, lo, gate, err);
+
+            // ---------- token mixer ----------
+            if (!full) {
+                // ===== GDN =====
+                const int64_t Sk = hp.ssm_state, Hk = hp.ssm_groups, Hv = hp.ssm_dt_rank;
+                const int64_t qkvD = hp.gdn_qkv(), inner = hp.ssm_inner;
+                const std::vector<float>* pdt = cached_vec(m, L_name(L, "ssm_dt.bias"), err);
+                const std::vector<float>* psa = cached_vec(m, L_name(L, "ssm_a"), err);
+                const std::vector<float>* psn = cached_vec(m, L_name(L, "ssm_norm.weight"), err);
+                const std::vector<float>* pwc = cached_flat(m, L_name(L, "ssm_conv1d.weight"), err);
+                if (!pdt || !psa || !psn || !pwc) return false;
+                const std::vector<float>& dt = *pdt;  const std::vector<float>& sa = *psa;
+                const std::vector<float>& sn = *psn;  const std::vector<float>& wconv = *pwc;
+
+                // Every element of these is written before it is read in this
+                // pass, so grow-only (no memset) is safe. ~12 MB/token of
+                // alloc+zero removed across GDN+QSA.
+                static Act qkv, z, al, be, gg, conv, qn, kn, o;
+                qkv.alloc_nz(T, qkvD); z.alloc_nz(T, inner); al.alloc_nz(T, Hv); be.alloc_nz(T, Hv);
+                gg.alloc_nz(T, Hv); conv.alloc_nz(T, qkvD); qn.alloc_nz(T, Hk* Sk); kn.alloc_nz(T, Hk* Sk);
+                o.alloc_nz(T, inner);
+
+                const Mat* Wa = small_mat(m, L_name(L, "ssm_alpha.weight"), err);
+                const Mat* Wb = small_mat(m, L_name(L, "ssm_beta.weight"), err);
+                if (!Wa || !Wb) return false;
+
+                for (int64_t t = 0; t < T; ++t) {
+                    {
+                        const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
+                        float* gy[2] = { qkv.at(t), z.at(t) };
+                        gemv_gpu_group(m, gn, 2, cur.at(t), gy, err);
+                    }
+                }
+                // 2 x [2560 x 48] fp64 dots per token were SERIAL: 8.85M MACs per
+                // token on one thread (~2.2 ms). Rows are independent, so a block
+                // partition over the 96 rows gives identical values.
+                {
+                    SubNs _t(P_GDN_AB);
+                    const int64_t tot = 2 * Hv;
+                    parallel_for(nt, [&](int tid, int nth) {
+                        const int64_t j0 = (tot * tid) / nth, j1 = (tot * (tid + 1)) / nth;
+                        for (int64_t t = 0; t < T; ++t) {
+                            const float* x = cur.at(t);
+                            for (int64_t j = j0; j < j1; ++j) {
+                                if (j < Hv) al.at(t)[j] = (float)dot(Wa->row(j), x, Wa->cols);
+                                else        be.at(t)[j - Hv] = (float)dot(Wb->row(j - Hv), x, Wb->cols);
+                            }
+                        }
+                        });
+                }
+                for (int64_t t = 0; t < T; ++t)
+                    for (int64_t h = 0; h < Hv; ++h) {
+                        be.at(t)[h] = sig(be.at(t)[h]);
+                        gg.at(t)[h] = splus(al.at(t)[h] + dt[h]) * sa[h];
+                    }
+
+                const int64_t kern = hp.ssm_conv;
+                const int64_t conv_hist = kern - 1;
+                const std::vector<float>* pwT = cached_convT(m, L_name(L, "ssm_conv1d.weight"),
+                    qkvD, kern, err);
+                if (!pwT) return false;
+                {
+                    SubNs _t(P_GDN_CONV);
+                    const int gidx = use_cache ? ctx->gdn_layer_idx[L] : -1;
+                    for (int64_t t = 0; t < T; ++t) {
+                        const float* srcs[16];
+                        for (int64_t k = 0; k < kern && k < 16; ++k) {
+                            const int64_t src = t + k - (kern - 1);
+                            if (src >= 0) srcs[k] = qkv.at(src);
+                            else {
+                                const int64_t hi2 = conv_hist + src;
+                                srcs[k] = (gidx >= 0 && hi2 >= 0)
+                                    ? ctx->gdn_conv[gidx].data() + (size_t)(hi2 * qkvD)
+                                    : nullptr;
+                            }
+                        }
+                        conv::rows_avx2(pwT->data(), qkvD, kern, srcs, conv.at(t), false);
+                    }
+                }
+
+                if (use_cache) {
+                    const int gidx = ctx->gdn_layer_idx[L];
+                    if (gidx >= 0) {
+                        for (int64_t i = 0; i < conv_hist - T && i < conv_hist; ++i)
+                            std::copy(ctx->gdn_conv[gidx].begin() + (size_t)((i + T) * qkvD),
+                                ctx->gdn_conv[gidx].begin() + (size_t)((i + T + 1) * qkvD),
+                                ctx->gdn_conv[gidx].begin() + (size_t)(i * qkvD));
+                        const int64_t cc = std::min(T, conv_hist);
+                        for (int64_t i = 0; i < cc; ++i)
+                            std::copy(qkv.at(T - cc + i), qkv.at(T - cc + i) + qkvD,
+                                ctx->gdn_conv[gidx].begin() + (size_t)((conv_hist - cc + i) * qkvD));
+                    }
+                }
+
+                // 10240 contiguous floats per token -> one 8-wide pass instead of 10240
+                // scalar expf inside the channel/tap loop. Same values, same order.
+                for (int64_t t = 0; t < T; ++t) silu_inplace(conv.at(t), qkvD);
+
+                const float qsc = (g_ref.on && g_ref.gdn_qsc == 1)
+                    ? 1.0f : 1.0f / sqrtf((float)Sk);
+                for (int64_t t = 0; t < T; ++t) {
+                    for (int64_t h = 0; h < Hk; ++h) {
+                        l2_norm(conv.at(t) + h * Sk, qn.at(t) + h * Sk, Sk, eps);
+                        for (int64_t i = 0; i < Sk; ++i) qn.at(t)[h * Sk + i] *= qsc;
+                        l2_norm(conv.at(t) + Hk * Sk + h * Sk, kn.at(t) + h * Sk, Sk, eps);
+                    }
+                }
+
+                // Operate DIRECTLY on the cached state. The old path zero-init a
+                // 3.1 MB local, copied the cache in, and copied it back out:
+                // 9.4 MB per GDN layer = 338 MB/token of pure memcpy (~15 ms),
+                // all of it outside the recurrence timer. Same values, zero copies.
+                std::vector<float> S_local;
+                float* Sptr = nullptr;
+                if (use_cache) {
+                    const int gidx = ctx->gdn_layer_idx[L];
+                    if (gidx >= 0) Sptr = ctx->gdn_state[gidx].data();
+                }
+                if (!Sptr) {
+                    S_local.assign((size_t)(Hv * Sk * Sk), 0.0f);
+                    Sptr = S_local.data();
+                }
+
+                // ---- recurrence: parallel over V-heads, sequential in t within a head.
+                // Heads are independent (disjoint Sh and o ranges); kv/d MUST be
+                // per-thread. Bit-identical to the serial h-inner/t-outer order.
+                const int64_t grp = Hv / Hk;
+                {
+                    ScopedNs _timer(g_ns_gdn);
+                    const int gnt = (int)std::min<int64_t>((int64_t)nt, Hv);
+                    auto gdn_body = [&](int tid, int nth) {
+                            std::vector<float> kv((size_t)Sk), d((size_t)Sk);
+                            for (int64_t h = tid; h < Hv; h += nth) {
+                                const bool tiled = g_ref.on ? (g_ref.hmap == 0) : cfg.gdn_tiled;
+                                const int64_t hk = tiled ? (h / grp) : (h % Hk);
+                                float* Sh = Sptr + (size_t)h * Sk * Sk;
+                                for (int64_t t = 0; t < T; ++t) {
+                                    const float* k = kn.at(t) + hk * Sk;
+                                    const float* q = qn.at(t) + hk * Sk;
+                                    const float* v = conv.at(t) + 2 * Hk * Sk;
+                                    const float dec = expf(gg.at(t)[h]);
+                                    const float bet = be.at(t)[h];
+                                    for (int64_t j = 0; j < Sk; ++j) {
+                                        float* r = Sh + (size_t)j * Sk;
+                                        kv[j] = (float)dot(r, k, Sk) * dec;
+                                        d[j] = (v[h * Sk + j] - kv[j]) * bet;
+                                    }
+                                    for (int64_t j = 0; j < Sk; ++j) {
+                                        float* r = Sh + (size_t)j * Sk;
+                                        const float dj = d[j];
+                                        double acc = 0.0;
+                                        for (int64_t i = 0; i < Sk; ++i) {
+                                            const float nv = dec * r[i] + k[i] * dj;
+                                            r[i] = nv;
+                                            acc += (double)nv * q[i];
+                                        }
+                                        o.at(t)[(size_t)h * Sk + j] = (float)acc;
+                                    }
+                                }
+                            }
+                        };
+                    parallel_for(gnt, gdn_body);
+                }
+
+                // state was updated in place — no write-back needed
+                /*
+                if (use_cache) {
+                    const int gidx = ctx->gdn_layer_idx[L];
+                    if (gidx >= 0) ctx->gdn_state[gidx] = S;
+                }
+                */
+
+                // epilogue stays SERIAL: gemv_gpu uses shared native x/y scratch
+                for (int64_t t = 0; t < T; ++t) {
+                    for (int64_t h = 0; h < Hv; ++h) {
+                        SubNs _epi(P_GDN_EPI);
+                        float tmp[512];
+                        rms_norm(o.at(t) + h * Sk, tmp, Sk, eps);
+                        float* od = o.at(t) + h * Sk;
+                        const float* zd = z.at(t) + h * Sk;
+                        if (g_ref.on && g_ref.gdn_normord == 1) {
+                            // gate BEFORE the norm: rms_norm(o * sig(z)) * w
+                            for (int64_t j = 0; j < Sk; ++j) {
+                                const double a = (double)zd[j];
+                                od[j] = (float)((double)od[j] * (1.0 / (1.0 + exp(-a))));
+                            }
+                            rms_norm(od, tmp, Sk, eps);
+                            for (int64_t j = 0; j < Sk; ++j) od[j] = tmp[j] * sn[j];
+                            continue;
+                        }
+                        if (g_ref.on && g_ref.gdn_gate == 1) {
+                            for (int64_t j = 0; j < Sk; ++j) {
+                                const double a = (double)zd[j];
+                                od[j] = (float)((double)tmp[j] * (double)sn[j] * (a / (1.0 + exp(-a))));
+                            }
+                            continue;
+                        }
+                        int64_t i = 0;
+                        if (fast_sig() && !g_ref.on) {
+                            for (; i + 8 <= Sk; i += 8) {
+                                const __m256 s = sig_ps256(_mm256_loadu_ps(zd + i));
+                                const __m256 w = _mm256_mul_ps(_mm256_loadu_ps(tmp + i),
+                                    _mm256_loadu_ps(sn.data() + i));
+                                _mm256_storeu_ps(od + i, _mm256_mul_ps(w, s));
+                            }
+                        }
+                        for (; i < Sk; ++i) od[i] = tmp[i] * sn[i] * sig(zd[i]);
+                    }
+                    gemv_gpu(m, L_name(L, "ssm_out.weight"), o.at(t), blk.at(t), err);
+                }
+            }
+            else {
+                // ===== QSA =====
+                const int64_t Dh = hp.head_dim, Hq = hp.n_head, Hkv = hp.n_head_kv;
+                const int64_t grp = Hq / Hkv;
+                const std::vector<float>* pnq = cached_vec(m, L_name(L, "attn_q_norm.weight"), err);
+                const std::vector<float>* pnk = cached_vec(m, L_name(L, "attn_k_norm.weight"), err);
+                if (!pnq || !pnk) return false;
+                const std::vector<float>& nq = *pnq;  const std::vector<float>& nk = *pnk;
+
+                static Act Qf, Kf, Vf, q, k, v, g, ao;
+                Qf.alloc_nz(T, 2 * Hq * Dh); Kf.alloc_nz(T, Hkv* Dh); Vf.alloc_nz(T, Hkv* Dh);
+                q.alloc_nz(T, Hq* Dh); k.alloc_nz(T, Hkv* Dh); v.alloc_nz(T, Hkv* Dh);
+                g.alloc_nz(T, Hq* Dh); ao.alloc_nz(T, Hq* Dh);
+                for (int64_t t = 0; t < T; ++t) {
+                    {
+                        const std::string qn[3] = { L_name(L, "attn_q.weight"), L_name(L, "attn_k.weight"),
+                                                    L_name(L, "attn_v.weight") };
+                        float* qy[3] = { Qf.at(t), Kf.at(t), Vf.at(t) };
+                        gemv_gpu_group(m, qn, 3, cur.at(t), qy, err);
+                    }
+                    if (g_ref.on && g_ref.qsplit == 1) {
+                        const int64_t n = Hq * Dh;
+                        for (int64_t h = 0; h < Hq; ++h)
+                            rms_norm_w(Qf.at(t) + h * Dh, q.at(t) + h * Dh, Dh, eps, nq.data());
+                        std::copy(Qf.at(t) + n, Qf.at(t) + 2 * n, g.at(t));
+                    }
+                    else {
+                        for (int64_t h = 0; h < Hq; ++h) {
+                            rms_norm_w(Qf.at(t) + h * 2 * Dh, q.at(t) + h * Dh, Dh, eps, nq.data());
+                            std::copy(Qf.at(t) + h * 2 * Dh + Dh, Qf.at(t) + h * 2 * Dh + 2 * Dh,
+                                g.at(t) + h * Dh);
+                        }
+                    }
+                    for (int64_t h = 0; h < Hkv; ++h) {
+                        if (g_ref.on && g_ref.qsa_knorm == 1)
+                            std::copy(Kf.at(t) + h * Dh, Kf.at(t) + (h + 1) * Dh, k.at(t) + h * Dh);
+                        else
+                            rms_norm_w(Kf.at(t) + h * Dh, k.at(t) + h * Dh, Dh, eps, nk.data());
+                        std::copy(Vf.at(t) + h * Dh, Vf.at(t) + (h + 1) * Dh, v.at(t) + h * Dh);
+                    }
+                }
+
+                const int64_t nr = hp.rope_dims, half = nr / 2;
+                std::vector<double> freq((size_t)half);
+                for (int64_t i = 0; i < half; ++i)
+                    freq[i] = 1.0 / pow((double)hp.rope_base, (double)(2 * i) / (double)nr);
+                auto rope = [&](float* x, int64_t pos) {
+                    const bool gj = g_ref.on && g_ref.rope == 1;
+                    for (int64_t i = 0; i < half; ++i) {
+                        const double th = (double)pos * freq[i];
+                        const float c = (float)cos(th), s = (float)sin(th);
+                        const int64_t ia = gj ? 2 * i : i;
+                        const int64_t ib = gj ? 2 * i + 1 : i + half;
+                        const float a = x[ia], b = x[ib];
+                        x[ia] = a * c - b * s;
+                        x[ib] = a * s + b * c;
+                    }
+                    };
+                for (int64_t t = 0; t < T; ++t) {
+                    for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
+                    for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                }
+
+                const int64_t kv_dim = Hkv * Dh;
+                int64_t n_kv_total = T;
+                if (use_cache) {
+                    const int qidx = ctx->qsa_layer_idx[L];
+                    if (qidx >= 0) {
+                        for (int64_t t = 0; t < T; ++t) {
+                            const int64_t cp = ctx->n_ctx + t;
+                            if (cp < ctx->n_max_ctx) {
+                                std::copy(k.at(t), k.at(t) + kv_dim,
+                                    ctx->qsa_k[qidx].begin() + (size_t)(cp * kv_dim));
+                                std::copy(v.at(t), v.at(t) + kv_dim,
+                                    ctx->qsa_v[qidx].begin() + (size_t)(cp * kv_dim));
+                            }
+                        }
+                        n_kv_total = ctx->n_ctx + T;
+                    }
+                }
+
+                float kqsc = 1.0f / sqrtf((float)Dh);
+                if (g_ref.on && g_ref.qsa_sc == 1)      kqsc = 1.0f / sqrtf((float)nr);
+                else if (g_ref.on && g_ref.qsa_sc == 2) kqsc = 1.0f;
+                std::vector<float> sc((size_t)n_kv_total);
+                for (int64_t h = 0; h < Hq; ++h) {
+                    SubNs _att(P_QSA_ATT);
+                    const int64_t hk = h / grp;
+                    for (int64_t t = 0; t < T; ++t) {
+                        for (int64_t s = 0; s < n_kv_total; ++s) {
+                            if (s > pos_start + t) sc[s] = -1e9f;
+                            else {
+                                const float* ks;
+                                if (use_cache && s < ctx->n_ctx) {
+                                    const int qidx = ctx->qsa_layer_idx[L];
+                                    ks = ctx->qsa_k[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
+                                }
+                                else ks = k.at(s - pos_start) + hk * Dh;
+                                sc[s] = (float)dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
+                            }
+                        }
+                        softmax(sc.data(), n_kv_total);
+                        float* o = ao.at(t) + h * Dh;
+                        std::fill(o, o + Dh, 0.0f);
+                        for (int64_t s = 0; s < n_kv_total; ++s) {
+                            const float p = sc[s];
+                            const float* vv;
+                            if (use_cache && s < ctx->n_ctx) {
+                                const int qidx = ctx->qsa_layer_idx[L];
+                                vv = ctx->qsa_v[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
+                            }
+                            else vv = v.at(s - pos_start) + hk * Dh;
+                            for (int64_t i = 0; i < Dh; ++i) o[i] += p * vv[i];
+                        }
+                    }
+                }
+                for (int64_t t = 0; t < T; ++t) {
+                    if (g_ref.on && g_ref.qsa_gate == 1) {
+                        for (int64_t i = 0; i < Hq * Dh; ++i) {
+                            const double a = (double)g.at(t)[i];
+                            ao.at(t)[i] = (float)((double)ao.at(t)[i] * (a / (1.0 + exp(-a))));
+                        }
+                    }
+                    else {
+                        for (int64_t i = 0; i < Hq * Dh; ++i) ao.at(t)[i] *= sig(g.at(t)[i]);
+                    }
+                    gemv_gpu(m, L_name(L, "attn_output.weight"), ao.at(t), blk.at(t), err);
+                }
+            }
+
+            for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+
+            // ---------- HC mix (ffn) ----------
+            HcW hf;
+            if (!hc_load(m, L_name(L, "hc_ffn"), hf, true, err)) return false;
+            for (int64_t t = 0; t < T; ++t)
+                hc_mix(hf, L_name(L, "hc_ffn"), m, res.at(t), cur.at(t), inj.at(t),
+                    E, HC, eps, xn, lo, gate, err);
+
+            // ---------- MoE ----------
+            {
+                const int64_t NX = hp.n_expert, NU = hp.n_expert_used, FE = hp.n_ff_exp;
+                const int64_t FS = hp.n_ff_shexp;
+                const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
+                if (!prsh) return false;
+                const std::vector<float>& rsh = *prsh;
+
+                std::vector<int32_t> sel((size_t)(T * NU));
+                std::vector<float>   sw((size_t)(T * NU));
+                std::vector<float>   pr((size_t)NX);
+                // router + shared-expert gate/up all read cur -> one upload, ONE D2H.
+                // Their outputs are consumed later by the shared-expert block below.
+                Act shg; shg.alloc(T, FS);
+                Act shu; shu.alloc(T, FS);
+                for (int64_t t = 0; t < T; ++t) {
+                    const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
+                    L_name(L, "ffn_gate_shexp.weight"),
+                    L_name(L, "ffn_up_shexp.weight") };
+                    float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
+                    gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
+                    softmax(pr.data(), NX);
+                    std::vector<int32_t> idx((size_t)NX);
+                    std::iota(idx.begin(), idx.end(), 0);
+                    std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
+                        [&](int32_t a, int32_t b) { return pr[a] > pr[b]; });
+                    double sum = 0.0;
+                    for (int64_t j = 0; j < NU; ++j) sum += pr[idx[j]];
+                    const float inv = (float)(1.0 / std::max(sum, (double)6.103515625e-5f));
+                    for (int64_t j = 0; j < NU; ++j) {
+                        sel[(size_t)(t * NU + j)] = idx[j];
+                        sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
+                    }
+                }
+
+                // ---- shared expert: h now, down GEMV async on g_natS ----
+                // shg/shu came from the router group above (already synced). Same scalar
+                // silu expression, same kernel, same stream -> bit-identical to the sync path.
+                std::vector<float> sh_h, sh_o;
+                bool sh_async = false;
+                struct ShAsyncGuard {
+                    bool* on;
+                    ~ShAsyncGuard() { if (*on) cuda::native_gemv_finish(); }
+                } sh_guard{ &sh_async };
+                if (T == 1) {
+                    ScopedNs _t(g_ns_dense);
+                    sh_h.resize((size_t)FS); sh_o.resize((size_t)E);
+                    for (int64_t j = 0; j < FS; ++j) sh_h[(size_t)j] = silu(shg.at(0)[j]) * shu.at(0)[j];
+                    NativeEntry she;
+                    if (native_resolve(m, L_name(L, "ffn_down_shexp.weight"), she))
+                        sh_async = cuda::native_gemv_submit(she.slot, she.kind,
+                            sh_h.data(), sh_o.data(), she.rows, she.cols);
+                    if (sh_async) g_native_ok_count.fetch_add(1);   // submit bypasses gemv_gpu's counter
+                }
+                struct MoeTask { int32_t t; float w; int32_t slot; };
+                std::vector<std::vector<MoeTask>> bucket((size_t)NX);
+                std::vector<int32_t> active;
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    for (int64_t t = 0; t < T; ++t)
+                        for (int64_t j = 0; j < NU; ++j)
+                            bucket[sel[(size_t)(t * NU + j)]].push_back(
+                                MoeTask{ (int32_t)t, sw[(size_t)(t * NU + j)], (int32_t)j });
+                    for (int64_t e = 0; e < NX; ++e) if (!bucket[e].empty()) active.push_back((int32_t)e);
+                }
+
+                if (use_cache && !g_moe_built) {
+                    if (g_moe_route.size() != (size_t)(hp.n_layers * NX))
+                        g_moe_route.assign((size_t)(hp.n_layers * NX), 0u);
+                    for (int32_t e : active)
+                        g_moe_route[(size_t)L * NX + e] += (uint32_t)bucket[e].size();
+                }
+
+                const auto _moe_t0 = std::chrono::steady_clock::now();
+                Act acc; acc.alloc(T, E);                 // accumulator: MUST be zeroed
+                static Act part; part.alloc_nz(T* NU, E); // fully overwritten (phase B / GPU)
+                std::atomic<bool> bad{ false };
+                std::string terr;
+
+                const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                const ModelSpec::Tensor* tdn = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                const int mf = moe_fused_mask();
+                const bool fused_g = (mf & 1) && tg && tg->ne[0] == E && tg->ne[1] == FE && fused_ok(tg->type, tg->ne[0]);
+                const bool fused_u = (mf & 2) && tu && tu->ne[0] == E && tu->ne[1] == FE && fused_ok(tu->type, tu->ne[0]);
+                const bool fused_d = (mf & 4) && tdn && tdn->ne[0] == FE && tdn->ne[1] == E && fused_ok(tdn->type, tdn->ne[0]);
+
+                // ---- resident experts -> GPU (decode only: shared input cur.at(0)) ----
+                // part layout: rows [0,ngpu) = GPU batch results (D2H lands here
+                // directly), rows [ngpu,ngpu+ncr) = CPU results. rowmap restores
+                // router-slot order for the reduction. Removes ~101 MB/token of
+                // collect memcpy. Same values, same summation order.
+                std::vector<int32_t> active_cpu;
+                std::vector<int> gs, us, ds;
+                std::vector<size_t> gslot;                       // batch idx -> router slot (fallback only)
+                std::vector<size_t> rowmap((size_t)(T* NU), 0);
+                int guk = -1, dk = -1;
+                if (g_moe_on && T == 1 && tg && tu && tdn && tg->type == tu->type) {
+                    guk = moe_gu_kind(tg->type);
+                    dk = moe_dn_kind(tdn->type);
+                }
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    for (int32_t e : active) {
+                        const MoeRes* r = (guk >= 0 && dk >= 0) ? moe_lookup(L, e) : nullptr;
+                        if (!r) { active_cpu.push_back(e); continue; }
+                        for (auto& tw : bucket[e]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            rowmap[sl] = gs.size();
+                            gslot.push_back(sl);
+                            gs.push_back(r->g); us.push_back(r->u); ds.push_back(r->d);
+                        }
+                    }
+                }
+                // ---- PCIe miss tier ----
+                // The i-quant CPU is arithmetic-bound (~24 GB/s) and leaves RAM
+                // bandwidth free; pinned DMA runs 26.30 GB/s measured. They are
+                // independent resources, so splitting the misses makes the MoE
+                // phase max(CPU, DMA) instead of their sum.
+                //   k = m * 26.3/(24+26.3) = 0.523*m, capped at the streamable set.
+                // Deterministic in (m, s): same prompt -> same split.
+                // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
+                // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
+                // parity baseline never sees this.
+                if (g_ring_ok && guk >= 0 && dk >= 0 && T == 1 && m.hot_base()) {
+                    for (auto& c : g_ring_cls) c.used = 0;
+                    std::vector<int32_t> hot, cold;
+                    for (int32_t e : active_cpu) {
+                        const ModelSpec::HotEntry* he = m.hot_find(L, e);
+                        bool ok = false;
+                        if (he) {
+                            for (const auto& c : g_ring_cls)
+                                if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
+                                    c.db == (int64_t)he->db) {
+                                    ok = true; break;
+                                }
+                        }
+                        if (ok) hot.push_back(e); else cold.push_back(e);
+                    }
+                    const int mc = (int)active_cpu.size();
+                    const int sc = (int)hot.size();
+                    int k = (int)((double)mc * 0.523 + 0.5);
+                    if (k > sc) k = sc;
+
+                    // ONE copy per expert: the class slot's g|u|d are contiguous
+                    // and the hot arena's source is contiguous, so a single
+                    // cudaMemcpyAsync of gb+ub+db lands all three correctly.
+                    std::vector<int32_t> streamed;
+                    for (int i = 0; i < k; ++i) {
+                        const ModelSpec::HotEntry* he = m.hot_find(L, hot[i]);
+                        RingClass* pc = nullptr;
+                        for (auto& c : g_ring_cls)
+                            if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
+                                c.db == (int64_t)he->db) {
+                                pc = &c; break;
+                            }
+                        if (!pc || pc->used >= 4) continue;
+                        RingSlot& s = pc->s[pc->used];
+                        if (!s.contig) continue;
+                        const size_t total = (size_t)(pc->gb + pc->ub + pc->db);
+                        if (!cuda::moe_down_upload_async(s.g, m.hot_base() + he->off, (int64_t)total))
+                            continue;
+                        ++pc->used;
+                        for (auto& tw : bucket[hot[i]]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            rowmap[sl] = gs.size();
+                            gslot.push_back(sl);
+                            gs.push_back(s.g); us.push_back(s.u); ds.push_back(s.d);
+                        }
+                        streamed.push_back(hot[i]);
+                    }
+                    if (!streamed.empty()) {
+                        g_moe_stream_count.fetch_add((int64_t)streamed.size());
+                        std::vector<int32_t> rest;
+                        for (int32_t e : cold) rest.push_back(e);
+                        for (int32_t e : hot) {
+                            bool done = false;
+                            for (int32_t s2 : streamed) if (s2 == e) { done = true; break; }
+                            if (!done) rest.push_back(e);
+                        }
+                        active_cpu.swap(rest);
+                    }
+                }
+
+                const int ngpu = (int)gs.size();
+
+                struct CpuRow { int32_t e; int32_t t; int32_t slot; size_t row; };
+                std::vector<CpuRow> cr;
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    for (int32_t e : active_cpu)
+                        for (auto& tw : bucket[e]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            const size_t row = (size_t)ngpu + cr.size();
+                            rowmap[sl] = row;
+                            cr.push_back(CpuRow{ e, tw.t, tw.slot, row });
+                        }
+                }
+                const int64_t ncr = (int64_t)cr.size();
+                {
+                    int64_t by = 0;
+                    for (int32_t e : active_cpu) {
+                        (void)e;
+                        if (tg)  by += (int64_t)FE * (int64_t)tg->row_bytes;
+                        if (tu)  by += (int64_t)FE * (int64_t)tu->row_bytes;
+                        if (tdn) by += (int64_t)E * (int64_t)tdn->row_bytes;
+                    }
+                    g_moe_cpu_bytes.fetch_add(by);
+                }
+
+                bool gpu_ok = false;
+                if (ngpu > 0 && ngpu <= cuda::MOE_MAX_BATCH) {
+                    SubNs _t(P_MOE_SUBMIT);
+                    gpu_ok = cuda::moe_gu_batch_submit(guk, dk,
+                        gs.data(), us.data(), ds.data(),
+                        ngpu, E, FE, cur.at(0), part.at(0));
+                }
+
+                static Act hb; if (ncr) hb.alloc_nz((int)ncr, FE);   // indexed by CPU row
+
+                // Non-fused types: dequantize once per expert-token before the phases.
+                // Never taken for this model (all gate/up/down formats are fused).
+                std::vector<Mat> Mg, Mu, Md;
+                if (ncr && (!fused_g || !fused_u || !fused_d)) {
+                    if (!fused_g) Mg.resize((size_t)ncr);
+                    if (!fused_u) Mu.resize((size_t)ncr);
+                    if (!fused_d) Md.resize((size_t)ncr);
+                    for (int64_t k = 0; k < ncr; ++k) {
+                        const int32_t e = cr[(size_t)k].e;
+                        if (!fused_g && !mat_load(m, L_name(L, "ffn_gate_exps.weight").c_str(), Mg[(size_t)k], terr, e)) { err = terr; return false; }
+                        if (!fused_u && !mat_load(m, L_name(L, "ffn_up_exps.weight").c_str(), Mu[(size_t)k], terr, e)) { err = terr; return false; }
+                        if (!fused_d && !mat_load(m, L_name(L, "ffn_down_exps.weight").c_str(), Md[(size_t)k], terr, e)) { err = terr; return false; }
+                    }
+                }
+
+                // Phase A: gate + up + SwiGLU. Contiguous row block per thread.
+                auto phaseA = [&](int tid, int nth) {
+                    const int64_t r0 = (FE * tid) / nth, r1 = (FE * (tid + 1)) / nth;
+                    if (r0 >= r1) return;
+                    const int64_t nb = r1 - r0;
+                    // one small per-thread buffer, reused across all expert-token rows
+                    std::vector<float> gb((size_t)nb), ub((size_t)nb);
+                    for (int64_t k = 0; k < ncr; ++k) {
+                        if (bad.load(std::memory_order_relaxed)) return;
+                        const CpuRow& c = cr[(size_t)k];
+                        const float* x = cur.at(c.t);
+                        float* hv = hb.at(k);
+                        for (int64_t r = r0; r < r1; ++r) {
+                            const int64_t j = r - r0;
+                            float g = 0.f, u = 0.f;
+                            bool ok = true;
+                            if (fused_g) ok = fused_dot(tg->type, m.row(*tg, r, c.e), x, E, g);
+                            else         g = (float)dot(Mg[(size_t)k].row(r), x, E);
+                            if (ok) {
+                                if (fused_u) ok = fused_dot(tu->type, m.row(*tu, r, c.e), x, E, u);
+                                else         u = (float)dot(Mu[(size_t)k].row(r), x, E);
+                            }
+                            if (!ok) { bad.store(true); return; }
+                            gb[(size_t)j] = g;
+                            ub[(size_t)j] = u;
+                        }
+                        swiglu_block(hv + r0, gb.data(), ub.data(), nb);
+                    }
+                    };
+                { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
+                if (bad.load()) { err = "moe gate/up row failed"; return false; }
+
+                // Phase B: down projection straight into the slot's output row.
+                auto phaseB = [&](int tid, int nth) {
+                    const int64_t r0 = (E * tid) / nth, r1 = (E * (tid + 1)) / nth;
+                    if (r0 >= r1) return;
+                    for (int64_t k = 0; k < ncr; ++k) {
+                        if (bad.load(std::memory_order_relaxed)) return;
+                        const CpuRow& c = cr[(size_t)k];
+                        const float* hv = hb.at(k);
+                        float* pv = part.at(c.row);
+                        for (int64_t r = r0; r < r1; ++r) {
+                            float s = 0.f;
+                            bool ok = true;
+                            if (fused_d) ok = fused_dot(tdn->type, m.row(*tdn, r, c.e), hv, FE, s);
+                            else         s = (float)dot(Md[(size_t)k].row(r), hv, FE);
+                            if (!ok) { bad.store(true); return; }
+                            pv[r] = s;
+                        }
+                    }
+                    };
+                { SubNs _t(P_MOE_B); if (ncr) parallel_for(nt, phaseB); }
+                if (bad.load()) { err = "moe down row failed"; return false; }
+                if (fused_d) g_moe_fused_count.fetch_add(ncr);
+                else         g_moe_cpu_count.fetch_add(ncr);
+
+                // ---- collect the GPU batch (ran concurrently with phases A/B) ----
+                if (ngpu > 0) {
+                    {
+                        SubNs _t(P_MOE_WAIT);
+                        if (!cuda::moe_gu_batch_finish()) gpu_ok = false;
+                    }
+                    if (gpu_ok) {
+                        // already in place: D2H wrote part rows [0,ngpu)
+                        g_moe_gpu_count.fetch_add(ngpu);
+                    }
+                    else {
+                        for (int i = 0; i < ngpu && !bad.load(); ++i) {
+                            const size_t row = gslot[i];
+                            const int32_t t = (int32_t)(row / NU), sl = (int32_t)(row % NU);
+                            const int32_t e = sel[(size_t)t * NU + sl];
+                            const float* x = cur.at(t);
+                            std::vector<float> h((size_t)FE);
+                            for (int64_t r = 0; r < FE; ++r) {
+                                float g = 0.f, u = 0.f;
+                                if (!fused_dot(tg->type, m.row(*tg, r, e), x, E, g)) { bad.store(true); break; }
+                                if (!fused_dot(tu->type, m.row(*tu, r, e), x, E, u)) { bad.store(true); break; }
+                                h[(size_t)r] = silu(g) * u;
+                            }
+                            float* a = part.at((size_t)i);
+                            for (int64_t r = 0; r < E && !bad.load(); ++r) {
+                                float s = 0.f;
+                                if (!fused_dot(tdn->type, m.row(*tdn, r, e), h.data(), FE, s)) { bad.store(true); break; }
+                                a[r] = s;
+                            }
+                            g_moe_cpu_count.fetch_add(1);
+                        }
+                        if (bad.load()) { err = "moe GPU fallback failed"; return false; }
+                    }
+                }
+
+                // collect the async shared-expert GEMV (awaited by the batch sync when
+                // ngpu > 0; otherwise this does the stream wait itself)
+                {
+                    SubNs _t(P_MOE_WAIT);
+                    if (sh_async && !cuda::native_gemv_finish()) sh_async = false;
+                }
+                // fixed-order reduction over router slots (deterministic)
+                {
+                    SubNs _t(P_MOE_REDUCE);
+                    for (int64_t t = 0; t < T; ++t) {
+                        float* dst = acc.at(t);
+                        for (int64_t k = 0; k < NU; ++k) {
+                            const float* src = part.at(rowmap[(size_t)t * NU + k]);
+                            const float  w = sw[(size_t)(t * NU + k)];
+                            for (int64_t j = 0; j < E; ++j) dst[j] += w * src[j];
+                        }
+                    }
+                }
+                g_ns_moe.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - _moe_t0).count());
+
+                // shared expert (main thread only: gemv_gpu shared scratch)
+                {
+                    SubNs _t(P_SHEXP);
+                    std::vector<float> h((size_t)FS), o((size_t)E);
+                    for (int64_t t = 0; t < T; ++t) {
+                        const float* op;
+                        if (sh_async) {
+                            op = sh_o.data();   // T==1: down GEMV already ran async, collected above
+                        }
+                        else {
+                            // gate/up were computed above, batched with the router (shared cur).
+                            const float* gp = shg.at(t);
+                            const float* up = shu.at(t);
+                            for (int64_t j = 0; j < FS; ++j) h[j] = silu(gp[j]) * up[j];
+                            gemv_gpu(m, L_name(L, "ffn_down_shexp.weight"), h.data(), o.data(), err);
+                            op = o.data();
+                        }
+                        const float sg = sig((float)dot(rsh.data(), cur.at(t), E));
+                        for (int64_t j = 0; j < E; ++j) acc.at(t)[j] += sg * op[j];
+                    }
+                }
+                for (int64_t t = 0; t < T; ++t) std::copy(acc.at(t), acc.at(t) + E, blk.at(t));
+                if (cfg.verbose)
+                    LOGI("fwd: L%u %s  moe experts=%zu/%lld gpu=%d cpu=%lld", L, full ? "QSA" : "GDN",
+                        active.size(), (long long)NX, ngpu, (long long)ncr);
+            }
+
+            for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+
+            if (cfg.dump_layer == (int)L) {
+                double mn = 1e30, mx = -1e30, s = 0; size_t n = 0, nnan = 0, ninf = 0;
+                for (float f : res.v) {
+                    if (std::isnan(f)) { ++nnan; continue; }
+                    if (std::isinf(f)) { ++ninf; continue; }
+                    mn = std::min(mn, (double)f); mx = std::max(mx, (double)f); s += f; ++n;
+                }
+                LOGI("fwd: L%u res_hc n=%zu finite=%zu nan=%zu inf=%zu min=%.6g max=%.6g mean=%.6g",
+                    L, res.v.size(), n, nnan, ninf, n ? mn : 0.0, n ? mx : 0.0, n ? s / (double)n : 0.0);
+            }
+            out.layers_run = (int)L + 1;
+        }
+
+        if (use_cache && NL == (int64_t)hp.n_layers) moe_cache_build(m);
+        if (use_cache) ctx->n_ctx += T;
+
+        auto log_diag = [&]() {
+            LOGI("fwd: GPU native: uploads=%lld ok=%lld | fp32: uploads=%lld ok=%lld fallback=%lld | resident=%.2f GB",
+                (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
+                (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
+                (long long)g_gpu_fail_count.load(), (double)g_gpu_bytes / 1e9);
+
+            LOGI("fwd: MoE down: uploads=%lld gpu=%lld fused=%lld cpu=%lld streamed=%lld",
+                (long long)g_moe_upload_count.load(), (long long)g_moe_gpu_count.load(),
+                (long long)g_moe_fused_count.load(), (long long)g_moe_cpu_count.load(),
+                (long long)g_moe_stream_count.load());
+
+            LOGI("fwd: graph: builds=%lld replays=%lld direct=%lld pinned=%lld",
+                (long long)cuda::native_graph_builds(),
+                (long long)cuda::native_graph_launches(),
+                (long long)cuda::native_direct_calls(),
+                (long long)cuda::native_pinned_calls());
+
+            const double dms = (double)g_ns_dense.load() / 1e6;
+            const double mms = (double)g_ns_moe.load() / 1e6;
+            const double gms = (double)g_ns_gdn.load() / 1e6;
+            const double hms = (double)g_ns_head.load() / 1e6;
+
+            LOGI("fwd: phase ms: dense=%.1f moe_routed=%.1f gdn_recur=%.1f head=%.1f (sum=%.1f)",
+                dms, mms, gms, hms, dms + mms + gms + hms);
+
+            auto sm = [](int i) { return (double)g_ns_sub[i].load() / 1e6; };
+            LOGI("fwd: sub ms: weights=%.2f hc_norm=%.1f hc_comb=%.1f hc_inj=%.1f",
+                sm(P_WEIGHTS), sm(P_HC_NORM), sm(P_HC_COMB), sm(P_HC_INJ));
+
+            const double ma = sm(P_MOE_A), mb = sm(P_MOE_B), mr = sm(P_MOE_REDUCE);
+            LOGI("fwd: sub ms: moe A=%.1f B=%.1f reduce=%.1f rest=%.1f",
+                ma, mb, mr, mms - ma - mb - mr);
+            const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
+            LOGI("fwd: sub ms: moe plan=%.2f submit=%.2f wait=%.2f shexp=%.2f | wall=%.1f gap=%.1f",
+                sm(P_MOE_PLAN), sm(P_MOE_SUBMIT), sm(P_MOE_WAIT), sm(P_SHEXP),
+                wall, wall - (dms + mms + gms + hms));
+
+            LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
+                sm(P_GDN_AB), sm(P_GDN_CONV), sm(P_GDN_EPI), sm(P_QSA_ATT));
+            const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
+            LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
+                traf, ma + mb, traf / std::max(0.001, ma + mb));
+
+            int64_t nh = 0, nl = 0, nd = 0, nsy = 0;
+            cuda::native_stage_take(nh, nl, nd, nsy);
+            LOGI("fwd: gemv ms: h2d=%.2f launch=%.2f d2h=%.2f sync=%.2f (n=%lld groups=%lld, %.1f us/call)",
+                (double)nh / 1e6, (double)nl / 1e6, (double)nd / 1e6, (double)nsy / 1e6,
+                (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls(),
+                (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
+
+            LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+            LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());
+            mem_log_pass();
+            };
+
+        if (NL != (int64_t)hp.n_layers) {
+            LOGI("fwd: stopped after %lld layers (partial run, no logits)", (long long)NL);
+            log_diag();
+            out.finished = false;
+            return true;
+        }
+
+        // ---- final head ----
+        HcW ho;
+        if (!hc_load(m, "output_hc", ho, false, err)) return false;
+        std::vector<float> head((size_t)E);
+        hc_mix(ho, "output_hc", m, res.at(T - 1), head.data(), nullptr, E, HC, eps, xn, lo, gate, err);
+
+        const ModelSpec::Tensor* ow = m.find("output.weight");
+        if (!ow) { err = "output.weight missing"; return false; }
+        const int64_t V = (int64_t)hp.n_vocab;
+        out.logits.assign((size_t)V, 0.0f);
+        {
+            ScopedNs _timer(g_ns_head);
+
+            // Preferred: ONE native Q6_K GEMV over the whole [E x V] matrix.
+            // 521 MB stays resident in VRAM; per token we read it at VRAM bandwidth
+            // instead of streaming 521 MB through the host mmap on 8 CPU threads.
+            if (!head_gpu(m, head.data(), out.logits.data(), err)) {
+                // Fallback: parallel CPU fused Q6_K. Rows are independent,
+                // partitions exact and disjoint -> bit-identical to the serial loop.
+                const bool ofused = fused_ok(ow->type, E);
+                auto head_body = [&](int tid, int nth) {
+                    const int64_t lo2 = (V * tid) / nth;
+                    const int64_t hi2 = (V * (tid + 1)) / nth;
+                    std::vector<float> wr((size_t)E);
+                    for (int64_t r = lo2; r < hi2; ++r) {
+                        const uint8_t* p = m.row(*ow, r, 0);
+                        float s = 0.0f;
+                        if (ofused && fused_dot(ow->type, p, head.data(), E, s)) {
+                            out.logits[(size_t)r] = s;
+                        }
+                        else {
+                            dequantize_row(ow->type, p, wr.data(), E);
+                            out.logits[(size_t)r] = (float)dot(wr.data(), head.data(), E);
+                        }
+                    }
+                    };
+                parallel_for(nt, head_body);
+            }
+        }
+        out.finished = true;
+
+        LOGI("fwd: logits computed for last position (%u vocab)", hp.n_vocab);
+        log_diag();
+        for (const auto& kv : g_fp32_by_type)
+            LOGI("fwd: fp32-path type=%s count=%d bytes=%.2f GB",
+                spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
+        return true;
+    }
+
+} // namespace fnx

@@ -1,0 +1,101 @@
+#pragma once
+#include <cstdint>
+#include <cstddef>
+
+namespace fnx {
+    namespace cuda {
+
+        // ---------------- IQ4_NL (legacy per-slot MoE path, currently unused) --------
+        // Per-slot scratch: safe to call concurrently from distinct slots.
+        static constexpr int IQ4NL_MAX_SLOTS = 64;
+        bool iq4_nl_available();
+        bool iq4_nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool iq4_nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        void iq4_nl_shutdown();
+
+        // ---------------- native dense pool ----------------------------------------
+        // Weights stay in on-disk format in VRAM; dequant is fused into the GEMV.
+        // Each cached tensor owns a persistent slot. x/y scratch is SHARED:
+        // these entry points must be called from ONE thread at a time (the dense
+        // path in forward_run is main-thread only).
+        static constexpr int NATIVE_MAX_SLOTS = 700;
+        bool native_available();
+
+        // Stride helpers so callers never hardcode block sizes. -1 if invalid.
+        int64_t q6k_row_bytes(int64_t cols);    // (cols/256)*210
+        int64_t bf16_row_bytes(int64_t cols);   // cols*2
+        int64_t q4k_row_bytes(int64_t cols);    // (cols/256)*144
+        int64_t iq4xs_row_bytes(int64_t cols);  // (cols/256)*136
+        int64_t q5k_row_bytes(int64_t cols);    // (cols/256)*176
+        int64_t q8_0_row_bytes(int64_t cols);   // (cols/32)*34
+        int64_t iq4nl_row_bytes(int64_t cols);  // (cols/32)*18
+
+        bool q6k_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool q6k_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool bf16_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool bf16_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool q4k_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool q4k_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool iq4xs_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool iq4xs_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool q5k_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool q5k_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool q8_0_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool q8_0_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        bool iq4nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
+        bool iq4nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+
+        // ---------------- diagnostics / A/B counters -------------------------------
+        int64_t native_graph_launches();
+        int64_t native_graph_builds();
+        int64_t native_direct_calls();   // GEMVs executed (group of N counts N)
+        int64_t native_pinned_calls();   // of those, how many used pinned staging
+        int64_t native_group_calls();    // how many BATCHED submissions were made
+
+        // Per-forward stage breakdown, in nanoseconds. Reading RESETS the counters.
+        void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync);
+
+        // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
+        // + ONE stream wait, instead of N of each. Kernels and their order are
+        // unchanged -> bit-identical to N separate calls.
+        bool native_gemv_group(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* x, float* const* ys);
+
+        void native_shutdown();
+
+        // ---------------- resident MoE down-projection cache -----------------------
+        static constexpr int MOE_MAX_BATCH = 64;
+        bool    native_mem_info(size_t& free_bytes, size_t& total_bytes);
+        bool    moe_down_init(size_t budget_bytes);
+        int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
+        int     moe_down_alloc(int64_t nbytes);
+        bool    moe_down_upload(int slot, const void* host, int64_t nbytes);
+        bool    moe_down_batch(int kind, const int* slots, int n,
+            int64_t rows, int64_t cols, const float* x, float* y);
+        size_t  moe_down_used();
+        int64_t moe_down_gpu_calls();
+        void    moe_down_shutdown();
+
+        // ---------------- resident full-expert (gate+up+down) GPU path -------------
+        // gu_kind:   0=IQ3_XXS(18) 1=IQ2_S(22) 2=IQ3_S(21)
+        // down_kind: 0=IQ4_NL(20)  1=Q2_0(42)
+        // submit is ASYNC on the native stream; finish() syncs and copies out.
+        // y must stay alive until finish() returns. One batch in flight at a time.
+        bool moe_gu_batch_submit(int gu_kind, int down_kind,
+            const int* gate_slots, const int* up_slots,
+            const int* down_slots, int n,
+            int64_t E, int64_t FE,
+            const float* x, float* y);
+        bool moe_gu_batch_finish();
+        // Async single GEMV on the native stream (shared-expert down). No sync inside.
+        // x is consumed at submit; y is filled by native_gemv_finish(). Both buffers
+        // must stay valid until native_gemv_finish() returns. One in flight max;
+        // returns false if busy/unsupported -> caller uses the sync path.
+        // moe_gu_batch_finish() awaits the same stream, so after it, finish() is a memcpy.
+        bool native_gemv_submit(int slot, int kind, const float* x, float* y,
+            int64_t rows, int64_t cols);
+        bool native_gemv_finish();
+
+    } // namespace cuda
+} // namespace fnx
