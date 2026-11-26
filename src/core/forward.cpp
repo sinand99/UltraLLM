@@ -643,13 +643,48 @@ namespace fnx {
         const float* x, float* y, std::string& err);
 
     // ================================================================== P3e: HC Q8_0 requantization
-    struct block_q8_0 { float d; int8_t qs[32]; };
+    // ggml's block_q8_0 uses an FP16 scale (2 bytes) + 32 int8 quants = 34 bytes.
+    struct block_q8_0_ggml { uint16_t d; int8_t qs[32]; };
+
+    static inline uint16_t float_to_half_bits(float f) {
+        uint32_t x; std::memcpy(&x, &f, 4);
+        uint32_t sg = (x >> 16) & 0x8000u;
+        uint32_t re = (x >> 23) & 0xFFu;
+        uint32_t mt = x & 0x7FFFFFu;
+        int e = (int)re - 112;
+        uint16_t m;
+        if (re == 0xFFu) {
+            return (uint16_t)(sg | 0x7C00u | (mt ? 0x0200u : 0u));
+        }
+        else if (e >= 31) {
+            return (uint16_t)(sg | 0x7C00u);
+        }
+        else if (e <= 0) {
+            if (e < -10) return (uint16_t)sg;
+            mt |= 0x800000u;
+            uint32_t sh = (uint32_t)(14 - e);
+            m = (uint16_t)(mt >> sh);
+            uint32_t rem = mt & ((1u << sh) - 1u);
+            uint32_t hf = 1u << (sh - 1);
+            if (rem > hf || (rem == hf && (m & 1u))) ++m;
+            if (m >= 0x400u) { e = 1; m = 0; }
+            else { e = 0; }
+        }
+        else {
+            m = (uint16_t)(mt >> 13);
+            uint32_t rem = mt & 0x1FFFu;
+            if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) ++m;
+            if (m >= 0x400u) { m = 0; ++e; }
+            if (e >= 31) return (uint16_t)(sg | 0x7C00u);
+        }
+        return (uint16_t)(sg | (e << 10) | (m & 0x3FFu));
+    }
 
     static void quantize_bf16_to_q8_0(const uint8_t* src_bf16, std::vector<uint8_t>& dst_q8_0, int64_t rows, int64_t cols) {
         const uint16_t* bf16 = (const uint16_t*)src_bf16;
-        size_t row_bytes = cols + (cols / 32) * 4; // 1 byte per val + 4 bytes scale per 32 vals
+        size_t row_bytes = (cols / 32) * sizeof(block_q8_0_ggml); // 34 bytes per block
         dst_q8_0.resize(rows * row_bytes);
-        block_q8_0* y = (block_q8_0*)dst_q8_0.data();
+        block_q8_0_ggml* y = (block_q8_0_ggml*)dst_q8_0.data();
         for (int64_t r = 0; r < rows; ++r) {
             for (int64_t c = 0; c < cols; c += 32) {
                 float amax = 0.0f;
@@ -663,7 +698,7 @@ namespace fnx {
                 }
                 float d = amax / 127.0f;
                 float id = d ? 1.0f / d : 0.0f;
-                y->d = d;
+                y->d = float_to_half_bits(d);
                 for (int j = 0; j < 32; ++j) {
                     int q = (int)roundf(vals[j] * id);
                     if (q > 127) q = 127;
