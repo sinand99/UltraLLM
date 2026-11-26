@@ -642,6 +642,45 @@ namespace fnx {
     static void gemv_gpu(const ModelSpec& m, const std::string& name,
         const float* x, float* y, std::string& err);
 
+    // ================================================================== P3e: HC Q8_0 requantization
+    struct block_q8_0 { float d; int8_t qs[32]; };
+
+    static void quantize_bf16_to_q8_0(const uint8_t* src_bf16, std::vector<uint8_t>& dst_q8_0, int64_t rows, int64_t cols) {
+        const uint16_t* bf16 = (const uint16_t*)src_bf16;
+        size_t row_bytes = cols + (cols / 32) * 4; // 1 byte per val + 4 bytes scale per 32 vals
+        dst_q8_0.resize(rows * row_bytes);
+        block_q8_0* y = (block_q8_0*)dst_q8_0.data();
+        for (int64_t r = 0; r < rows; ++r) {
+            for (int64_t c = 0; c < cols; c += 32) {
+                float amax = 0.0f;
+                float vals[32];
+                for (int j = 0; j < 32; ++j) {
+                    uint32_t bits = (uint32_t)bf16[r * cols + c + j] << 16;
+                    float v; std::memcpy(&v, &bits, 4);
+                    vals[j] = v;
+                    float av = fabsf(v);
+                    if (av > amax) amax = av;
+                }
+                float d = amax / 127.0f;
+                float id = d ? 1.0f / d : 0.0f;
+                y->d = d;
+                for (int j = 0; j < 32; ++j) {
+                    int q = (int)roundf(vals[j] * id);
+                    if (q > 127) q = 127;
+                    if (q < -128) q = -128;
+                    y->qs[j] = (int8_t)q;
+                }
+                y++;
+            }
+        }
+    }
+
+    static bool is_hc_tensor(const std::string& name) {
+        return name.find("hc_attn") != std::string::npos ||
+            name.find("hc_ffn") != std::string::npos ||
+            name.find("output_hc") != std::string::npos;
+    }
+
 
     // Resolve a tensor to a resident native slot, admitting on first use.
     // false => it must take the FP32/CPU path. Same admission rules as gemv_gpu.
@@ -661,9 +700,19 @@ namespace fnx {
         else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == rb) kind = 5;
         else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == rb) kind = 6;
         if (kind < 0) return false;
-        const size_t bytes = (size_t)rows * (size_t)rb;
+
+        // P3e: Force HC tensors to Q8_0
+        bool hc_forced_q8 = false;
+        std::vector<uint8_t> hc_q8_buf;
+        if (kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
+            quantize_bf16_to_q8_0(m.row(*t, 0, 0), hc_q8_buf, rows, cols);
+            kind = 5; // Q8_0
+            hc_forced_q8 = true;
+        }
+
+        const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)rb;
         if (g_gpu_bytes + bytes > GPU_BUDGET_BYTES) return false;
-        const uint8_t* raw = m.row(*t, 0, 0);
+        const uint8_t* raw = hc_forced_q8 ? hc_q8_buf.data() : m.row(*t, 0, 0);
         if (!raw) return false;
         const int slot = g_native_next_slot;
         if (!native_upload(kind, slot, raw, rows, cols)) return false;
@@ -672,6 +721,7 @@ namespace fnx {
         out = NativeEntry{ slot, kind, rows, cols };
         g_native_cache.emplace(name, out);
         g_native_upload_count.fetch_add(1);
+        if (hc_forced_q8) LOGI("native: forced HC tensor %s to Q8_0 (%.2f MB)", name.c_str(), (double)bytes / 1e6);
         return true;
     }
 
@@ -734,15 +784,25 @@ namespace fnx {
                 else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == (int64_t)t->row_bytes) kind = 5;
                 else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == (int64_t)t->row_bytes) kind = 6;
                 if (kind >= 0) {
-                    const size_t bytes = (size_t)rows * (size_t)rb;
+                    // P3e: Force HC tensors to Q8_0
+                    bool hc_forced_q8 = false;
+                    std::vector<uint8_t> hc_q8_buf;
+                    if (kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
+                        quantize_bf16_to_q8_0(m.row(*t, 0, 0), hc_q8_buf, rows, cols);
+                        kind = 5;
+                        hc_forced_q8 = true;
+                    }
+
+                    const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)rb;
                     if (g_gpu_bytes + bytes <= GPU_BUDGET_BYTES) {
-                        const uint8_t* raw = m.row(*t, 0, 0);
+                        const uint8_t* raw = hc_forced_q8 ? hc_q8_buf.data() : m.row(*t, 0, 0);
                         const int slot = g_native_next_slot;
                         if (raw && native_upload(kind, slot, raw, rows, cols)) {
                             g_gpu_bytes += bytes;
                             ++g_native_next_slot;
                             g_native_cache.emplace(name, NativeEntry{ slot, kind, rows, cols });
                             g_native_upload_count.fetch_add(1);
+                            if (hc_forced_q8) LOGI("native: forced HC tensor %s to Q8_0 (%.2f MB)", name.c_str(), (double)bytes / 1e6);
                             if (native_gemv(kind, slot, x, y, rows, cols)) {
                                 g_native_ok_count.fetch_add(1);
                                 return;
@@ -1446,6 +1506,12 @@ namespace fnx {
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
         InferContext* ctx) {
+        static bool stack_limit_set = false;
+        if (!stack_limit_set) {
+            cudaDeviceSetLimit(cudaLimitStackSize, 0);
+            stack_limit_set = true;
+            LOGI("cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)");
+        }
         const auto& hp = m.hp;
         const int64_t E = hp.n_embd;
         const int64_t HC = hp.hc_count;
