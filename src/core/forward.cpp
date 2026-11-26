@@ -227,6 +227,72 @@ namespace fnx {
     static inline float silu(float x) { return x * sig(x); }
     static inline float splus(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
 
+    // llama.cpp defaults cparams.type_k/type_v to GGML_TYPE_F16; our QSA KV is F32.
+    // F16 carries ~2.4e-4 RMS relative error per stored K/V value vs 6e-8 for F32.
+    // Emulate the reference's storage rounding to test whether that is the P1a
+    // residual. Default OFF; ids may move, so this is gated, not shipped.
+    static bool kv_f16_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_KV_F16"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v != 0;
+    }
+
+    // F32 -> F16 (round-to-nearest-even) -> F32. Integer only: MSVC 14.52 does
+    // not expose _cvtss_sh / _cvtsh_ss here, and this needs no header.
+    // Matches ggml's F32->F16 KV storage rounding bit-for-bit.
+    static inline float f16_round(float f) {
+        uint32_t x; std::memcpy(&x, &f, 4);
+        const uint32_t sg = (x >> 16) & 0x8000u;
+        const uint32_t re = (x >> 23) & 0xFFu;
+        uint32_t mt = x & 0x7FFFFFu;
+        int      e = (int)re - 112;              // unbiased - 127 + 15
+        uint32_t m;
+        if (re == 0xFFu) {                        // Inf / NaN
+            e = 31; m = 0x400u | (mt ? 0x200u : 0u);
+        }
+        else if (e >= 31) {                     // overflow -> Inf
+            e = 31; m = 0x400u;
+        }
+        else if (e <= 0) {                      // half subnormal or zero
+            if (e < -10) { e = 0; m = 0; }
+            else {
+                mt |= 0x800000u;                  // restore implicit 1
+                const uint32_t sh = (uint32_t)(14 - e);
+                m = mt >> sh;
+                const uint32_t rem = mt & ((1u << sh) - 1u);
+                const uint32_t hf = 1u << (sh - 1);
+                if (rem > hf || (rem == hf && (m & 1u))) ++m;
+                e = 0;
+                if (m >= 0x400u) { e = 1; m = 0; }   // carried into smallest normal
+            }
+        }
+        else {                                  // half normal
+            m = mt >> 13;
+            const uint32_t rem = mt & 0x1FFFu;
+            if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) ++m;
+            if (m >= 0x400u) { m = 0; ++e; }
+            if (e >= 31) { e = 31; m = 0x400u; }
+        }
+        const uint32_t hm = m & 0x3FFu;
+        uint32_t out;
+        if (e == 0) {
+            if (hm == 0) out = sg;
+            else {
+                int k = -1; uint32_t v = hm;
+                do { v <<= 1; ++k; } while (!(v & 0x400u));
+                out = sg | ((uint32_t)(112 - k) << 23) | ((v & 0x3FFu) << 13);
+            }
+        }
+        else if (e == 31) {
+            out = sg | 0x7F800000u | (hm << 13);
+        }
+        else {
+            out = sg | ((uint32_t)(e + 112) << 23) | (hm << 13);
+        }
+        float r; std::memcpy(&r, &out, 4);
+        return r;
+    }
+
 #if FNX_DOT_FP32
     static inline double dot(const float* a, const float* b, int64_t n) {
         int64_t i = 0;
@@ -1757,6 +1823,21 @@ namespace fnx {
                 for (int64_t t = 0; t < T; ++t) {
                     for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
                     for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                }
+
+                // Round to F16 and back BEFORE both the cache write and the
+                // attention read, so prefill and decode see the same values a
+                // F16 cache would return. q is not cached -> left at F32.
+                if (kv_f16_wanted()) {
+                    const int64_t kd = Hkv * Dh;
+                    for (int64_t t = 0; t < T; ++t) {
+                        float* kp = k.at(t);
+                        float* vp = v.at(t);
+                        for (int64_t i = 0; i < kd; ++i) {
+                            kp[i] = f16_round(kp[i]);
+                            vp[i] = f16_round(vp[i]);
+                        }
+                    }
                 }
 
                 const int64_t kv_dim = Hkv * Dh;
