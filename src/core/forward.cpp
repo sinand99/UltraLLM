@@ -1100,6 +1100,14 @@ namespace fnx {
                 }
             const_cast<ModelSpec&>(m).build_hot_arena(miss);
         }
+
+        // P3b gate: fault-injection self-test (FNX_MOE_GATE_TEST=1). Does not
+        // alter the live cache; restores state before returning.
+        if (getenv("FNX_MOE_GATE_TEST")) {
+            const bool gt = cuda::moe_down_gate_test();
+            LOGI("moe cache: gate self-test %s, cache still valid=%d",
+                gt ? "PASS" : "FAIL", (int)cuda::moe_down_valid());
+        }
     }
 
     // ================================================================== activations

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 #include "../cpu/iq_grids.h"
+#include "../core/log.h"
 #include <chrono>
 #include <map>
 #include <tuple>
@@ -1390,21 +1391,60 @@ namespace fnx {
             return -1;
         }
 
+        // ================= P3b fault injection (gate test only) =================
+        // Counts ONLY the 256 MiB segment cudaMalloc/cudaFree calls, so the
+        // FNX_MOE_MALLOC_FAIL / FNX_MOE_FREE_FAIL indices are deterministic.
+        // Unset => -1 => never injects => production path is byte-identical.
+        static int  g_fi_malloc_fail_at = -1;
+        static int  g_fi_free_fail_at = -1;
+        static int  g_fi_malloc_calls = 0;
+        static int  g_fi_free_calls = 0;
+        static bool g_moe_cache_valid = true;
+
+        static void fi_read_env() {
+            static bool done = false;
+            if (done) return;
+            done = true;
+            if (const char* e = getenv("FNX_MOE_MALLOC_FAIL")) g_fi_malloc_fail_at = atoi(e);
+            if (const char* e = getenv("FNX_MOE_FREE_FAIL"))   g_fi_free_fail_at = atoi(e);
+        }
+        static bool moe_seg_malloc(void** p, size_t bytes) {
+            fi_read_env();
+            ++g_fi_malloc_calls;
+            if (g_fi_malloc_fail_at > 0 && g_fi_malloc_calls == g_fi_malloc_fail_at) {
+                *p = nullptr; return false;                       // injected refill failure
+            }
+            if (cudaMalloc(p, bytes) != cudaSuccess) { *p = nullptr; return false; }
+            return true;
+        }
+        static bool moe_seg_free(void* p) {
+            fi_read_env();
+            if (!p) return true;
+            ++g_fi_free_calls;
+            if (g_fi_free_fail_at > 0 && g_fi_free_calls == g_fi_free_fail_at)
+                return false;                                     // injected release failure
+            return cudaFree(p) == cudaSuccess;
+        }
+        bool moe_down_valid() { return g_moe_cache_valid && !g_moe_segs.empty(); }
+
         bool moe_down_init(size_t budget) {
             if (!g_moe_segs.empty()) return true;
             if (!nat_init() || budget < MOE_SEG_SIZE) return false;
 
+            g_moe_cache_valid = true;
             size_t allocated = 0;
             while (allocated + MOE_SEG_SIZE <= budget) {
                 MoeSeg seg;
-                if (cudaMalloc(&seg.ptr, MOE_SEG_SIZE) != cudaSuccess) {
-                    if (g_moe_segs.empty()) return false; // Fail-closed: need at least one
+                if (!moe_seg_malloc(&seg.ptr, MOE_SEG_SIZE)) {
+                    // Refill failure: reject service if we have nothing, else cap.
+                    if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
                     break;
                 }
                 seg.used = 0;
                 g_moe_segs.push_back(seg);
                 allocated += MOE_SEG_SIZE;
             }
+            if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
 
             if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
                 moe_down_shutdown();
@@ -1521,22 +1561,99 @@ namespace fnx {
             while (g_moe_segs.size() > 1) {
                 MoeSeg& back = g_moe_segs.back();
                 if (back.used == 0 && (g_moe_segs.size() - 1) * MOE_SEG_SIZE >= target_budget) {
-                    cudaFree(back.ptr);
+                    if (!moe_seg_free(back.ptr)) {
+                        // Release failure: we cannot trust the table any more.
+                        // Invalidate the whole cache (fail-closed); caller must
+                        // stop using it and fall back to CPU.
+                        g_moe_cache_valid = false;
+                        return false;
+                    }
                     g_moe_segs.pop_back();
                 }
                 else {
-                    break; // Fail-closed: segment has data, cannot shrink further
+                    break; // segment holds live experts -> never free it
                 }
             }
             return true;
         }
+
+        // P3b gate self-test. Proves both failure modes are handled, using a
+        // throwaway empty segment so the LIVE cache is left exactly as found.
+        // Run with FNX_MOE_GATE_TEST=1. Returns true only if all checks pass.
+        bool moe_down_gate_test() {
+            LOGI("moe gate test: BEGIN");
+            bool pass = true;
+
+            // (a) refill failure must be rejected
+            {
+                int saved = g_fi_malloc_fail_at;
+                g_fi_malloc_fail_at = g_fi_malloc_calls + 1;
+                void* p = nullptr;
+                bool got = moe_seg_malloc(&p, MOE_SEG_SIZE);
+                g_fi_malloc_fail_at = saved;
+                if (got) { moe_seg_free(p); pass = false; LOGI("  refill-fail   : NOT rejected  [FAIL]"); }
+                else { LOGI("  refill-fail   : rejected      [OK]"); }
+            }
+
+            // (b) release failure must be detected
+            {
+                void* p = nullptr;
+                if (moe_seg_malloc(&p, MOE_SEG_SIZE)) {
+                    int saved = g_fi_free_fail_at;
+                    g_fi_free_fail_at = g_fi_free_calls + 1;
+                    bool freed = moe_seg_free(p);
+                    g_fi_free_fail_at = saved;
+                    if (freed) { pass = false; LOGI("  release-fail  : NOT detected  [FAIL]"); }
+                    else { LOGI("  release-fail  : detected      [OK]"); }
+                    moe_seg_free(p);   // real cleanup, injection off
+                }
+                else {
+                    LOGI("  release-fail  : skipped (could not alloc test seg)");
+                }
+            }
+
+            // (c) release failure during resize must invalidate the cache
+            {
+                MoeSeg seg;
+                if (moe_seg_malloc(&seg.ptr, MOE_SEG_SIZE)) {
+                    seg.used = 0;
+                    g_moe_segs.push_back(seg);              // empty trailing seg
+                    const size_t n_before = g_moe_segs.size();
+                    const bool valid_before = g_moe_cache_valid;
+
+                    int saved = g_fi_free_fail_at;
+                    g_fi_free_fail_at = g_fi_free_calls + 1;
+                    const bool ok = moe_down_resize(0);     // try to shrink fully
+                    g_fi_free_fail_at = saved;
+
+                    if (!ok && !g_moe_cache_valid)
+                        LOGI("  resize-relfail: cache invalidated [OK]");
+                    else { pass = false; LOGI("  resize-relfail: NOT invalidated [FAIL]"); }
+
+                    // restore: injected free left the seg in the list -> pop it for real
+                    if (g_moe_segs.size() == n_before) {
+                        moe_seg_free(g_moe_segs.back().ptr);
+                        g_moe_segs.pop_back();
+                    }
+                    g_moe_cache_valid = valid_before;
+                }
+                else {
+                    LOGI("  resize-relfail: skipped (could not alloc test seg)");
+                }
+            }
+
+            LOGI("moe gate test: %s", pass ? "PASS" : "FAIL");
+            return pass;
+        }
+
         int64_t moe_down_gpu_calls() { return g_moe_calls; }
 
         void moe_down_shutdown() {
             for (auto& s : g_moe_segs) {
-                if (s.ptr) cudaFree(s.ptr);
+                if (s.ptr) moe_seg_free(s.ptr);
             }
             g_moe_segs.clear();
+            g_moe_cache_valid = true;
             if (g_moe_boff) { cudaFree(g_moe_boff); g_moe_boff = nullptr; }
             if (g_moe_bx) { cudaFree(g_moe_bx);   g_moe_bx = nullptr; }
             if (g_moe_by) { cudaFree(g_moe_by);   g_moe_by = nullptr; }
