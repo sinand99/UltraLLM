@@ -871,6 +871,11 @@ namespace fnx {
         if (v < 0) { const char* e = getenv("FNX_ADAPT"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
+    static int adapt_interval() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 64; if (v < 1) v = 1; }
+        return v;
+    }
     static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
 
     // ---- P3c: PCIe split-fraction autotune ----
@@ -1088,7 +1093,7 @@ namespace fnx {
         if (adapt_wanted()) {
             g_adapt_cnt.assign((size_t)m.hp.n_layers * m.hp.n_expert, 0.0);
             g_adapt_step = 0;
-            LOGI("moe cache: adaptive admission armed (interval=64, decay=0.97)");
+            LOGI("moe cache: adaptive admission armed (interval=%d, decay=0.97)", adapt_interval());
         }
 
         // end-to-end self-check vs the validated CPU fused path on 3 spike inputs
@@ -2592,7 +2597,7 @@ namespace fnx {
         // ---- P3d: adaptive admission tick ----
         if (use_cache && T == 1 && !g_adapt_cnt.empty() && g_moe_on) {
             g_adapt_step++;
-            if (g_adapt_step % 64 == 0) {
+            if (g_adapt_step % adapt_interval() == 0) {
                 // decay
                 for (auto& c : g_adapt_cnt) c *= 0.97;
 
