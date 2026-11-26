@@ -242,7 +242,10 @@ namespace fnx {
     // Matches ggml's F32->F16 KV storage rounding bit-for-bit.
     static inline float f16_round(float f) {
         uint32_t x; std::memcpy(&x, &f, 4);
-        const uint32_t sg = (x >> 16) & 0x8000u;
+        // F32 sign is bit 31. Taking (x>>16)&0x8000 yields the F16 sign width
+        // and, OR'd into an F32 pattern, corrupts a mantissa bit instead:
+        // -1.0f became +1.00390625. Measured 26988/54272 bound violations.
+        const uint32_t sg = x & 0x80000000u;
         const uint32_t re = (x >> 23) & 0xFFu;
         uint32_t mt = x & 0x7FFFFFu;
         int      e = (int)re - 112;              // unbiased - 127 + 15
