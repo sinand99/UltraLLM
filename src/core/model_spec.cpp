@@ -968,32 +968,43 @@ namespace fnx {
             ++kept;
         }
 
-        // Register in 64 MiB chunks. Base is VirtualAlloc-aligned, so every
-        // chunk is page-aligned by construction.
-        const size_t CHUNK = 64ull * 1024 * 1024;
+        // P3b / F13: register the hot arena as ONE region. A streamed expert is
+        // copied as one contiguous gate|up|down block; if that block straddles a
+        // cudaHostRegister boundary, compute-sanitizer rejects the copy
+        // ("Copy is larger than memobj size") and the WDDM driver is only
+        // tolerating it by accident. The arena is a few GB, far below the
+        // ~34 GB single-range limit that fails on Windows, so one lock is safe
+        // and makes every expert copy lie inside a single memobj.
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        const size_t pg = (size_t)si.dwPageSize;
+        const size_t used_pg = ((m_hot_used + pg - 1) / pg) * pg;
         size_t off = 0; int chunks = 0;
-        while (off + CHUNK <= m_hot_used) {
-            if (!cuda::host_register(m_hot_base + off, CHUNK)) {
-                LOGW("hot arena: register failed at chunk %d, stopping", chunks);
-                break;
-            }
-            off += CHUNK; ++chunks;
+
+        if (used_pg <= m_hot_cap && cuda::host_register(m_hot_base, used_pg)) {
+            off = used_pg;          // whole arena locked as one range
+            chunks = 1;
         }
-        // TAIL FIX: the whole-chunk loop leaves up to CHUNK-1 bytes unregistered
-        // and real experts live there. A copy from that span is PAGEABLE: on
-        // WDDM it stream-syncs first and serialises the ring against the CPU.
-        // m_hot_cap is a CHUNK multiple >= m_hot_used, so the rounded tail fits.
-        if (off < m_hot_used) {
-            SYSTEM_INFO si; GetSystemInfo(&si);
-            const size_t pg = (size_t)si.dwPageSize;
-            const size_t tail = ((m_hot_used - off) + pg - 1) & ~(pg - 1);
-            if (off + tail <= m_hot_cap &&
-                cuda::host_register(m_hot_base + off, tail)) {
-                off += tail; ++chunks;
+        else {
+            // Fallback: 64 MiB chunks (only if the single lock is refused).
+            LOGW("hot arena: single-region register failed -> 64 MiB chunk fallback");
+            const size_t CHUNK = 64ull * 1024 * 1024;
+            while (off + CHUNK <= m_hot_used) {
+                if (!cuda::host_register(m_hot_base + off, CHUNK)) {
+                    LOGW("hot arena: register failed at chunk %d, stopping", chunks);
+                    break;
+                }
+                off += CHUNK; ++chunks;
             }
-            else {
-                LOGW("hot arena: TAIL %.2f MB NOT registered -> pageable",
-                    (double)tail / 1e6);
+            if (off < m_hot_used) {
+                const size_t tail = ((m_hot_used - off) + pg - 1) & ~(pg - 1);
+                if (off + tail <= m_hot_cap &&
+                    cuda::host_register(m_hot_base + off, tail)) {
+                    off += tail; ++chunks;
+                }
+                else {
+                    LOGW("hot arena: TAIL %.2f MB NOT registered -> pageable",
+                        (double)tail / 1e6);
+                }
             }
         }
         const double sec = std::chrono::duration<double>(
