@@ -74,6 +74,7 @@ namespace fnx {
         bool    moe_down_batch(int kind, const int* slots, int n,
             int64_t rows, int64_t cols, const float* x, float* y);
         size_t  moe_down_used();
+        bool    moe_down_resize(size_t target_budget);
         int64_t moe_down_gpu_calls();
         void    moe_down_shutdown();
 

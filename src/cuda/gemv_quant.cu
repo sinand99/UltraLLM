@@ -1297,10 +1297,9 @@ namespace fnx {
         }
 
         // ================= resident MoE down cache + batched kernel =================
-// One slab, bump-allocated, no eviction: residency is fixed for the session so
-// results are reproducible run-to-run. blockIdx.y = expert, blockIdx.x = rows/8.
-        __global__ void moe_down_kernel(const uint8_t* __restrict__ base,
-            const size_t* __restrict__ boff,
+        // One slab, bump-allocated, no eviction: residency is fixed for the session so
+        // results are reproducible run-to-run. blockIdx.y = expert, blockIdx.x = rows/8.
+        __global__ void moe_down_kernel(const size_t* __restrict__ boff,
             const float* __restrict__ x,
             float* __restrict__ y,
             int rows, int cols, int kind) {
@@ -1316,7 +1315,7 @@ namespace fnx {
             if (row >= rows) return;
             const int lane = threadIdx.x;
             const size_t rb = (kind == 0) ? (size_t)(cols / 32) * 18 : (size_t)(cols / 64) * 18;
-            const uint8_t* rp = base + boff[e] + (size_t)row * rb;
+            const uint8_t* rp = (const uint8_t*)boff[e] + (size_t)row * rb;
 
             float acc = 0.0f;
             if (kind == 0) {
@@ -1356,8 +1355,13 @@ namespace fnx {
             if (lane == 0) y[(size_t)e * rows + row] = acc;
         }
 
-        static uint8_t* g_moe_slab = nullptr;
-        static size_t   g_moe_cap = 0, g_moe_used = 0;
+        // P3b: Segmented cache. N disjoint 256 MiB cudaMallocs instead of one
+        // giant slab. Allows fail-closed shrinking (freeing empty tail segments)
+        // for prefill VRAM lending in P6c. g_moe_off now stores ABSOLUTE device
+        // pointers (cast to size_t) instead of byte offsets.
+        static constexpr size_t MOE_SEG_SIZE = 256ull * 1024 * 1024;
+        struct MoeSeg { void* ptr = nullptr; size_t used = 0; };
+        static std::vector<MoeSeg> g_moe_segs;
         static std::vector<size_t> g_moe_off;
         static size_t* g_moe_boff = nullptr;
         static float* g_moe_bx = nullptr; static size_t g_moe_bxcap = 0;
@@ -1387,39 +1391,71 @@ namespace fnx {
         }
 
         bool moe_down_init(size_t budget) {
-            if (g_moe_slab) return true;
-            if (!nat_init() || budget < (size_t)64 * 1024 * 1024) return false;
-            if (cudaMalloc(&g_moe_slab, budget) != cudaSuccess) { g_moe_slab = nullptr; return false; }
-            if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
-                cudaFree(g_moe_slab); g_moe_slab = nullptr; g_moe_boff = nullptr; return false;
+            if (!g_moe_segs.empty()) return true;
+            if (!nat_init() || budget < MOE_SEG_SIZE) return false;
+
+            size_t allocated = 0;
+            while (allocated + MOE_SEG_SIZE <= budget) {
+                MoeSeg seg;
+                if (cudaMalloc(&seg.ptr, MOE_SEG_SIZE) != cudaSuccess) {
+                    if (g_moe_segs.empty()) return false; // Fail-closed: need at least one
+                    break;
+                }
+                seg.used = 0;
+                g_moe_segs.push_back(seg);
+                allocated += MOE_SEG_SIZE;
             }
-            g_moe_cap = budget; g_moe_used = 0; g_moe_off.clear();
+
+            if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
+                moe_down_shutdown();
+                return false;
+            }
+            g_moe_off.clear();
             return true;
         }
 
         int moe_down_alloc(int64_t nbytes) {
-            if (!g_moe_slab || nbytes <= 0 || g_moe_off.size() >= 65536) return -1;
+            if (g_moe_segs.empty() || nbytes <= 0 || g_moe_off.size() >= 65536) return -1;
             const size_t need = ((size_t)nbytes + 255) & ~(size_t)255;
-            if (g_moe_used + need > g_moe_cap) return -1;
-            g_moe_off.push_back(g_moe_used);
-            g_moe_used += need;
+            if (need > MOE_SEG_SIZE) return -1; // Expert larger than segment (shouldn't happen)
+
+            int seg_idx = -1;
+            for (size_t i = 0; i < g_moe_segs.size(); ++i) {
+                if (g_moe_segs[i].used + need <= MOE_SEG_SIZE) {
+                    seg_idx = (int)i;
+                    break;
+                }
+            }
+
+            if (seg_idx < 0) {
+                MoeSeg seg;
+                if (cudaMalloc(&seg.ptr, MOE_SEG_SIZE) != cudaSuccess) return -1; // OOM
+                seg.used = 0;
+                g_moe_segs.push_back(seg);
+                seg_idx = (int)g_moe_segs.size() - 1;
+            }
+
+            MoeSeg& s = g_moe_segs[seg_idx];
+            void* addr = (uint8_t*)s.ptr + s.used;
+            s.used += need;
+
+            g_moe_off.push_back((size_t)addr); // Store absolute device pointer
             return (int)g_moe_off.size() - 1;
         }
 
         bool moe_down_upload(int slot, const void* host, int64_t nbytes) {
-            if (!g_moe_slab || !host || slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
-            if (cudaMemcpyAsync(g_moe_slab + g_moe_off[slot], host, (size_t)nbytes,
+            if (g_moe_segs.empty() || !host || slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
+            void* dst = (void*)g_moe_off[slot];
+            if (cudaMemcpyAsync(dst, host, (size_t)nbytes,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
             return cudaStreamSynchronize(g_natS) == cudaSuccess;
         }
 
-        // Stream-ordered upload, no wait. Used by the PCIe miss tier: the
-        // expert kernels are launched on g_natS afterwards, so they see the
-        // bytes. moe_gu_batch_finish() is the only sync point.
         bool moe_down_upload_async(int slot, const void* host, int64_t nbytes) {
-            if (!g_moe_slab || !host || nbytes <= 0) return false;
+            if (g_moe_segs.empty() || !host || nbytes <= 0) return false;
             if (slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
-            if (cudaMemcpyAsync(g_moe_slab + g_moe_off[slot], host, (size_t)nbytes,
+            void* dst = (void*)g_moe_off[slot];
+            if (cudaMemcpyAsync(dst, host, (size_t)nbytes,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError();
                 return false;
@@ -1429,7 +1465,7 @@ namespace fnx {
 
         bool moe_down_batch(int kind, const int* slots, int n, int64_t rows, int64_t cols,
             const float* x, float* y) {
-            if (!g_moe_slab || !g_moe_boff || !slots || !x || !y) return false;
+            if (g_moe_segs.empty() || !g_moe_boff || !slots || !x || !y) return false;
             if (n <= 0 || n > MOE_MAX_BATCH || rows <= 0 || cols <= 0) return false;
             if (rows > 0x7fffffff || cols > 0x7fffffff) return false;
             if (moe_down_slice_bytes(kind, rows, cols) < 0) return false;
@@ -1458,7 +1494,7 @@ namespace fnx {
             const int wpb = 8;
             dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb), (unsigned)n);
             moe_down_kernel << <grd, blk, (size_t)cols * 4, g_natS >> > (
-                g_moe_slab, g_moe_boff, g_moe_bx, g_moe_by, (int)rows, (int)cols, kind);
+                g_moe_boff, g_moe_bx, g_moe_by, (int)rows, (int)cols, kind);
             if (cudaGetLastError() != cudaSuccess) return false;
             if (cudaMemcpyAsync(y, g_moe_by, ny * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) return false;
@@ -1466,22 +1502,47 @@ namespace fnx {
             return true;
         }
 
-        size_t  moe_down_used() { return g_moe_used; }
+        size_t moe_down_used() {
+            size_t total = 0;
+            for (const auto& s : g_moe_segs) total += s.used;
+            return total;
+        }
 
-        // Byte offset of a slab slot. Used to VERIFY that a per-class ring
-        // slot's gate|up|down are contiguous before doing one combined copy.
+        // Returns the absolute device pointer of the slot. The PCIe ring uses
+        // this to verify that gate|up|down landed contiguously in the same
+        // segment before doing one combined cudaMemcpyAsync.
         int64_t moe_down_offset(int slot) {
             if (slot < 0 || (size_t)slot >= g_moe_off.size()) return -1;
             return (int64_t)g_moe_off[slot];
         }
+
+        // P3b: Fail-closed resize. Frees empty tail segments to lend VRAM back
+        // to the system (e.g. for P6c prefill chunk lending). Refuses to free
+        // any segment that still holds resident experts.
+        bool moe_down_resize(size_t target_budget) {
+            while (g_moe_segs.size() > 1) {
+                MoeSeg& back = g_moe_segs.back();
+                if (back.used == 0 && (g_moe_segs.size() - 1) * MOE_SEG_SIZE >= target_budget) {
+                    cudaFree(back.ptr);
+                    g_moe_segs.pop_back();
+                }
+                else {
+                    break; // Fail-closed: segment has data, cannot shrink further
+                }
+            }
+            return true;
+        }
         int64_t moe_down_gpu_calls() { return g_moe_calls; }
 
         void moe_down_shutdown() {
-            if (g_moe_slab) { cudaFree(g_moe_slab); g_moe_slab = nullptr; }
+            for (auto& s : g_moe_segs) {
+                if (s.ptr) cudaFree(s.ptr);
+            }
+            g_moe_segs.clear();
             if (g_moe_boff) { cudaFree(g_moe_boff); g_moe_boff = nullptr; }
             if (g_moe_bx) { cudaFree(g_moe_bx);   g_moe_bx = nullptr; }
             if (g_moe_by) { cudaFree(g_moe_by);   g_moe_by = nullptr; }
-            g_moe_cap = g_moe_used = g_moe_bxcap = g_moe_bycap = 0;
+            g_moe_bxcap = g_moe_bycap = 0;
             if (g_moe_x) { cudaFree(g_moe_x); g_moe_x = nullptr; }
             if (g_moe_g) { cudaFree(g_moe_g); g_moe_g = nullptr; }
             if (g_moe_u) { cudaFree(g_moe_u); g_moe_u = nullptr; }
@@ -1660,8 +1721,7 @@ namespace fnx {
         // Fused gate + up + SwiGLU. One warp per row, two accumulators, lane = element
         // within a 32-value group (l = lane/8 sub-group, j = lane%8 element).
         // Writes h directly, so no g/u round-trip and one launch instead of three.
-        __global__ void moe_gu_swiglu_kernel(const uint8_t* __restrict__ base,
-            const size_t* __restrict__ offg,
+        __global__ void moe_gu_swiglu_kernel(const size_t* __restrict__ offg,
             const size_t* __restrict__ offu,
             const float* __restrict__ x,
             float* __restrict__ h,
@@ -1680,8 +1740,8 @@ namespace fnx {
             const int nb = cols / 256;
             const size_t rb = (kind == 0) ? 98 : (kind == 1) ? 82 : 110;
             const size_t rowb = (size_t)row * (size_t)nb * rb;
-            const uint8_t* rg = base + offg[e] + rowb;
-            const uint8_t* ru = base + offu[e] + rowb;
+            const uint8_t* rg = (const uint8_t*)offg[e] + rowb;
+            const uint8_t* ru = (const uint8_t*)offu[e] + rowb;
 
             float ag = 0.0f, au = 0.0f;
             for (int b = 0; b < nb; ++b) {
@@ -1789,7 +1849,7 @@ namespace fnx {
         bool moe_gu_batch_submit(int gu_kind, int down_kind,
             const int* gs, const int* us, const int* ds, int n,
             int64_t E, int64_t FE, const float* x, float* y) {
-            if (!g_moe_slab || !g_natS) return false;
+            if (g_moe_segs.empty() || !g_natS) return false;
             if (g_mx_pend) return false;                       // one batch in flight
             if (!moe_tables_init()) return false;
             if (n <= 0 || n > MOE_MAX_BATCH) return false;
@@ -1823,12 +1883,12 @@ namespace fnx {
             dim3 blk(32, wpb);
             dim3 ggu((unsigned)((FE + wpb - 1) / wpb), (unsigned)n);
             moe_gu_swiglu_kernel << <ggu, blk, (size_t)E * 4, g_natS >> > (
-                g_moe_slab, doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
             moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
-                g_moe_slab, doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+                doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             const size_t ny = (size_t)n * (size_t)E;
