@@ -1427,13 +1427,11 @@ namespace fnx {
                 }
             }
 
-            if (seg_idx < 0) {
-                MoeSeg seg;
-                if (cudaMalloc(&seg.ptr, MOE_SEG_SIZE) != cudaSuccess) return -1; // OOM
-                seg.used = 0;
-                g_moe_segs.push_back(seg);
-                seg_idx = (int)g_moe_segs.size() - 1;
-            }
+            // P3b: Do not dynamically grow the cache during the initial build.
+            // Respect the budget allocated by moe_down_init. If we run out of
+            // space in the pre-allocated segments, return -1 so the caller
+            // stops admitting experts (fail-closed).
+            if (seg_idx < 0) return -1;
 
             MoeSeg& s = g_moe_segs[seg_idx];
             void* addr = (uint8_t*)s.ptr + s.used;
