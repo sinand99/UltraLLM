@@ -1173,7 +1173,13 @@ namespace fnx {
     // Independent of g_ref so the recorded sweep baselines stay valid.
     static bool rope_gptj_wanted() {
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_ROPE_GPTJ"); v = (e && e[0] == '0') ? 0 : 1; }
+        // DEFAULT NEOX 2026-11-26. ours(neox) reproduces the stock llama.cpp
+        // release's greedy 16/16 EXACTLY; ours(gpt-j) matches Strata only
+        // through position 9. The earlier flip to gpt-j came from inferring
+        // IMROPE=interleaved from Strata's FORK source, which the user warned
+        // may differ from the release. The 0.8697->0.8197 "gain" vs Strata was
+        // movement toward a different engine's numerics, not toward correctness.
+        if (v < 0) { const char* e = getenv("FNX_ROPE_GPTJ"); v = (e && e[0] == '1') ? 1 : 0; }
         return v != 0;
     }
 
