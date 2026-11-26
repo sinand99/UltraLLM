@@ -1716,16 +1716,34 @@ namespace fnx {
                                         kv[j] = (float)dot(r, k, Sk) * ((g_ref.on && g_ref.gdn_dec == 1) ? 1.0f : dec);
                                         d[j] = (v[h * Sk + j] - kv[j]) * bet;
                                     }
+                                    // P2c: the serial fp64 accumulator is a 128-deep dependency
+                                    // chain (~512 cycles). Four independent accumulators cut it to
+                                    // ~128; one hsum at the end. State writes r[i] stay in element
+                                    // order, so the state trajectory is bit-identical to the scalar
+                                    // loop; only the o[j] summation tree changes (plan allows this:
+                                    // "order change -> re-baseline").
                                     for (int64_t j = 0; j < Sk; ++j) {
                                         float* r = Sh + (size_t)j * Sk;
                                         const float dj = d[j];
-                                        double acc = 0.0;
-                                        for (int64_t i = 0; i < Sk; ++i) {
+                                        double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
+                                        int64_t i = 0;
+                                        for (; i + 4 <= Sk; i += 4) {
+                                            const float nv0 = dec * r[i + 0] + k[i + 0] * dj;
+                                            const float nv1 = dec * r[i + 1] + k[i + 1] * dj;
+                                            const float nv2 = dec * r[i + 2] + k[i + 2] * dj;
+                                            const float nv3 = dec * r[i + 3] + k[i + 3] * dj;
+                                            r[i + 0] = nv0; r[i + 1] = nv1; r[i + 2] = nv2; r[i + 3] = nv3;
+                                            a0 += (double)nv0 * q[i + 0];
+                                            a1 += (double)nv1 * q[i + 1];
+                                            a2 += (double)nv2 * q[i + 2];
+                                            a3 += (double)nv3 * q[i + 3];
+                                        }
+                                        for (; i < Sk; ++i) {
                                             const float nv = dec * r[i] + k[i] * dj;
                                             r[i] = nv;
-                                            acc += (double)nv * q[i];
+                                            a0 += (double)nv * q[i];
                                         }
-                                        o.at(t)[(size_t)h * Sk + j] = (float)acc;
+                                        o.at(t)[(size_t)h * Sk + j] = (float)((a0 + a1) + (a2 + a3));
                                     }
                                 }
                             }

@@ -32,6 +32,8 @@ made in an earlier plan and later falsified by measurement.
 | 8 | ubatch 16384 is reachable on an 8 GB card | **WRONG** | Measured on an 8151 MiB Windows AVX2 card: chunk **2048** with head-alias; every chunk above 768 without it needed 0 MiB free. Autotune the ladder, do not predict |
 | 9 | Speculation depth guidance is universal | **CONFLATED** | MTP on prose wants 2–4; ngram on copy-heavy wants 24–64 |
 | 10 | The QSA indexer is a 262K optimization | **WRONG** | It is a **correctness requirement**. Above 2048 + tail, dense attention is not the model. Moved ahead of prefill and the server (P6a) |
+| 11 | RMS<0.05 on top-20 logprobs is a valid cross-engine correctness gate | WRONG | llama.cpp vs Strata = RMS 0.743293 / KL 0.031438 / 17/20 on the same 53-token capture — two correct implementations cannot meet 0.05. Metric is tail-dominated (73% of ours-vs-Strata RMS² sat in four p≈1e-5 tokens contributing −0.0056 to KL). Re-specify P1a on §19b metrics: top-1 + KL + greedy + teacher-forced; RMS reported, not gating.
+| 12 | cudaHostRegister on heap-owned activation buffers is safe | WRONG | FNX_ACT_PINNED=1 corrupted generation from the 2nd forward_run call (greedy step 1 → garbage; tf 1/16). Cause: registered heap ranges never unregistered; Act growth reallocates+frees the old block; the heap reuses it (S_local = 3.1 MB × 36 layers/cacheless call); AlreadyRegistered was treated as success. Defaulted OFF 2026-11-26. Single-call runs were unaffected, which masked it.
 
 **Consequence of #5.** Because the i-quant CPU is arithmetic-bound it leaves
 RAM bandwidth free, so DMA and CPU compute are *independent* resources. The
