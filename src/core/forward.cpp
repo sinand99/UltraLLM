@@ -1830,13 +1830,44 @@ namespace fnx {
                 // F16 cache would return. q is not cached -> left at F32.
                 if (kv_f16_wanted()) {
                     const int64_t kd = Hkv * Dh;
+                    static bool once = false;
+                    static std::atomic<long long> g_ovf{ 0 };
+                    double mx = 0.0; long long ninf = 0, nidem = 0, nrel = 0;
                     for (int64_t t = 0; t < T; ++t) {
                         float* kp = k.at(t);
                         float* vp = v.at(t);
                         for (int64_t i = 0; i < kd; ++i) {
-                            kp[i] = f16_round(kp[i]);
-                            vp[i] = f16_round(vp[i]);
+                            const float a = kp[i], b = vp[i];
+                            const float ra = f16_round(a), rb = f16_round(b);
+                            if (!once) {
+                                const double aa = fabs((double)a), ab = fabs((double)b);
+                                if (aa > mx) mx = aa;
+                                if (ab > mx) mx = ab;
+                                if (std::isfinite(a) && !std::isfinite(ra)) ++ninf;
+                                if (std::isfinite(b) && !std::isfinite(rb)) ++ninf;
+                                if (f16_round(ra) != ra) ++nidem;
+                                if (f16_round(rb) != rb) ++nidem;
+                                // half ULP is 2^-11 relative; allow 2^-10 slack
+                                if (aa > 6.2e-5 && aa < 65504.0 &&
+                                    fabs((double)ra - a) > aa * 9.765625e-4) ++nrel;
+                                if (ab > 6.2e-5 && ab < 65504.0 &&
+                                    fabs((double)rb - b) > ab * 9.765625e-4) ++nrel;
+                            }
+                            if (!std::isfinite(ra) && std::isfinite(a)) g_ovf.fetch_add(1);
+                            if (!std::isfinite(rb) && std::isfinite(b)) g_ovf.fetch_add(1);
+                            kp[i] = ra; vp[i] = rb;
                         }
+                    }
+                    if (!once) {
+                        once = true;
+                        LOGI("kv_f16 probe: n=%lld max|k,v|=%.6g overflow=%lld "
+                            "non_idempotent=%lld rel_bound_violations=%lld",
+                            (long long)(T * kd * 2), mx, ninf, nidem, nrel);
+                    }
+                    const long long ov = g_ovf.load();
+                    if (ov > 0) {
+                        static bool warned = false;
+                        if (!warned) { warned = true; LOGW("kv_f16: %lld values overflowed to inf", ov); }
                     }
                 }
 
