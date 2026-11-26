@@ -1112,8 +1112,17 @@ namespace fnx {
     // one would unpin its neighbour. A 64 MB cap bounds the accumulation.
     static bool act_pinned_wanted() {
         static int v = -1;
-        // MEASURED 2026-11-25: dense -1.3 ms in both pinned runs, 32/32 ids identical.
-        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '0') ? 0 : 1; }
+        // DEFAULT OFF 2026-11-26. Bisect A/B/C/D: pinning ON corrupts generation
+        // from the SECOND forward_run call onward (greedy step 1 -> 'OUS'/'OME',
+        // tf 1/16). OFF is correct in all four arms. Cause: heap-owned ranges are
+        // registered and never unregistered; Act growth reallocates and frees the
+        // old block while its registration persists; the heap reuses it (S_local
+        // is 3.1 MB x 36 layers per cacheless call); and AlreadyRegistered is
+        // treated as success, which it is not. The -1.3 ms was measured only in
+        // fnx_infer (ctx ON, T=1, stable sizes) where the hazard does not fire.
+        // Rebuild as a dedicated pinned scratch arena, or restrict to T==1, before
+        // this is ever defaulted on again.
+        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
         return v != 0;
     }
     static void act_pin(const float* p, size_t n) {
