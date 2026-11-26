@@ -1454,10 +1454,24 @@ namespace fnx {
             return true;
         }
 
+        // P3d: per-size free-list so evicted resident slots are recycled by
+        // adaptive admission instead of growing the slab. Keyed by 256-byte
+        // aligned size; slot indices (and their device pointers) are reused.
+        static std::map<int64_t, std::vector<int>> g_moe_freelist;
+
         int moe_down_alloc(int64_t nbytes) {
             if (g_moe_segs.empty() || nbytes <= 0 || g_moe_off.size() >= 65536) return -1;
             const size_t need = ((size_t)nbytes + 255) & ~(size_t)255;
-            if (need > MOE_SEG_SIZE) return -1; // Expert larger than segment (shouldn't happen)
+            if (need > MOE_SEG_SIZE) return -1;
+            // P3d: recycle an exact-size freed slot first (stable resident count).
+            {
+                auto fl = g_moe_freelist.find((int64_t)need);
+                if (fl != g_moe_freelist.end() && !fl->second.empty()) {
+                    const int slot = fl->second.back();
+                    fl->second.pop_back();
+                    return slot;
+                }
+            }
 
             int seg_idx = -1;
             for (size_t i = 0; i < g_moe_segs.size(); ++i) {
@@ -1479,6 +1493,15 @@ namespace fnx {
 
             g_moe_off.push_back((size_t)addr); // Store absolute device pointer
             return (int)g_moe_off.size() - 1;
+        }
+
+        // P3d: return a resident slot to the free-list for reuse. The device
+        // pointer stays valid; only the index is recycled. Call only at a
+        // quiescent point (window boundary, no batch in flight).
+        void moe_down_free(int slot, int64_t nbytes) {
+            if (slot < 0 || (size_t)slot >= g_moe_off.size() || nbytes <= 0) return;
+            const int64_t need = (nbytes + 255) & ~(int64_t)255;
+            g_moe_freelist[need].push_back(slot);
         }
 
         bool moe_down_upload(int slot, const void* host, int64_t nbytes) {
@@ -1653,6 +1676,7 @@ namespace fnx {
                 if (s.ptr) moe_seg_free(s.ptr);
             }
             g_moe_segs.clear();
+            g_moe_freelist.clear();
             g_moe_cache_valid = true;
             if (g_moe_boff) { cudaFree(g_moe_boff); g_moe_boff = nullptr; }
             if (g_moe_bx) { cudaFree(g_moe_bx);   g_moe_bx = nullptr; }

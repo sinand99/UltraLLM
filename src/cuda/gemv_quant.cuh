@@ -70,6 +70,7 @@ namespace fnx {
         bool    moe_down_init(size_t budget_bytes);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
+        void    moe_down_free(int slot, int64_t nbytes);   // P3d
         bool    moe_down_upload(int slot, const void* host, int64_t nbytes);
         bool    moe_down_batch(int kind, const int* slots, int n,
             int64_t rows, int64_t cols, const float* x, float* y);

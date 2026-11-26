@@ -1,0 +1,843 @@
+01:02:56.319 [INFO ] [t13252] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+01:02:56.323 [INFO ] [t13252] spec: shard 0 data_off=11024384 (align 32)
+01:02:56.323 [INFO ] [t13252] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+01:02:56.323 [INFO ] [t13252] spec: shard 1 data_off=192 (align 32)
+01:02:56.323 [INFO ] [t13252] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+01:02:56.323 [INFO ] [t13252] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+01:02:56.324 [INFO ] [t13252] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=58.95 GB faults=48097
+01:03:13.016 [INFO ] [t13252] spec: pinned 144 expert tensors (50.29 GB) in 16.7 s (3.01 GB/s, 4 readers)
+01:03:13.016 [INFO ] [t13252] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=8.15 GB
+01:03:13.016 [INFO ] [t13252] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 8.15 -> 8.15 GB, page faults +1
+01:03:13.016 [INFO ] [t13252] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+01:03:13.112 [INFO ] [t13252] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+01:03:13.175 [INFO ] [t13252] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+01:03:13.175 [INFO ] [t13252]   GDN state: 36 x 786432 floats (113.2 MB)
+01:03:13.175 [INFO ] [t13252]   GDN conv:  36 x 30720 floats (4.4 MB)
+01:03:13.175 [INFO ] [t13252]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+01:03:13.175 [INFO ] [t13252]   PLE conv:  92160 floats (0.4 MB)
+01:03:13.175 [INFO ] [t13252] prompt: 53 tokens
+01:03:13.175 [INFO ] [t13252] === prefill (53 tokens) ===
+01:03:13.175 [INFO ] [t13252] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+01:03:13.175 [INFO ] [t13252] cpu probe: 731 ns (entry)
+gemv autotune: kind=1 rows=320 cols=10240 -> R=1 (0.096 ms/5)
+gemv autotune: kind=1 rows=4 cols=10240 -> R=1 (0.044 ms/5)
+gemv autotune: kind=1 rows=10240 cols=320 -> R=1 (0.081 ms/5)
+gemv autotune: kind=0 rows=10240 cols=2560 -> R=2 (0.318 ms/5)
+pool: slow wake 367.83 ms (nth=11 spin=0 region=368.05 ms)
+gemv autotune: kind=0 rows=2560 cols=6144 -> R=1 (0.226 ms/5)
+gemv autotune: kind=1 rows=512 cols=2560 -> R=1 (0.037 ms/5)
+gemv autotune: kind=1 rows=10240 cols=2560 -> R=1 (0.489 ms/5)
+gemv autotune: kind=1 rows=2560 cols=2560 -> R=1 (0.142 ms/5)
+gemv autotune: kind=0 rows=6144 cols=2560 -> R=1 (0.205 ms/5)
+gemv autotune: kind=0 rows=640 cols=2560 -> R=1 (0.062 ms/5)
+gemv autotune: kind=0 rows=512 cols=2560 -> R=2 (0.055 ms/5)
+pool: slow wake 319.85 ms (nth=11 spin=0 region=320.11 ms)
+pool: slow wake 280.38 ms (nth=11 spin=0 region=302.19 ms)
+gemv autotune: kind=0 rows=12288 cols=2560 -> R=2 (0.360 ms/5)
+pool: slow wake 15.78 ms (nth=11 spin=0 region=16.01 ms)
+pool: slow wake 4.68 ms (nth=11 spin=0 region=32.89 ms)
+01:03:20.698 [INFO ] [t13252] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+01:03:20.990 [INFO ] [t13252] moe cache: 1029 experts resident (gate+up+down), 2.09 GB of 2.15 GB (6650 candidates)
+01:03:20.994 [INFO ] [t13252] moe cache: self-check worst_abs=1.273e-11 OK
+01:03:20.994 [INFO ] [t13252] hot arena: physical available 4.38 GB, cap 1.88 GB
+01:03:21.439 [INFO ] [t13252] hot arena: 879 experts, 1.81 GB used of 1.81 GB, 1 chunks, 0.45 s
+01:03:21.439 [INFO ] [t13252] hot arena: registered 1.81 GB of 1.81 GB used, pageable tail 0.0 MB
+01:03:21.439 [INFO ] [t13252] hot arena: route coverage 35.5% of non-resident routes (4445/12510)
+01:03:21.522 [INFO ] [t13252] pcie tier: probed H2D 25.57 GB/s (2 MB x32) from hot arena
+gemv autotune: kind=0 rows=248320 cols=2560 -> R=2 (6.155 ms/5)
+01:03:21.996 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:21.996 [INFO ] [t13252] fwd: GPU native: uploads=641 ok=18553 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:21.996 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=0 fused=25440 cpu=0 streamed=0 (0.0 MB)
+01:03:21.996 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=33817 pinned=0
+01:03:21.996 [INFO ] [t13252] fwd: phase ms: dense=1910.9 moe_routed=1995.3 gdn_recur=69.8 head=462.3 (sum=4438.3)
+01:03:21.996 [INFO ] [t13252] fwd: sub ms: weights=55.83 hc_norm=38.3 hc_comb=26.1 hc_inj=8.0
+01:03:21.996 [INFO ] [t13252] fwd: sub ms: moe A=1510.3 B=428.2 reduce=49.5 rest=7.4
+01:03:21.996 [INFO ] [t13252] fwd: sub ms: moe plan=2.38 submit=0.00 wait=0.00 shexp=236.12 | wall=8811.9 gap=4373.6
+01:03:21.996 [INFO ] [t13252] fwd: sub ms: gdn ab=718.3 conv=7.6 epi=22.0 | qsa att=39.0
+01:03:21.996 [INFO ] [t13252] fwd: moe cpu traffic=13618.1 MB, A+B=1938.4 ms -> 7.0 GB/s effective
+01:03:21.996 [INFO ] [t13252] fwd: gemv ms: h2d=147.28 launch=293.14 d2h=889.16 sync=7.69 (n=33817 groups=10229, 39.5 us/call)
+01:03:21.996 [INFO ] [t13252] fwd: hc fused calls=5088
+01:03:21.996 [INFO ] [t13252] cpu probe: 774 ns (exit)
+01:03:21.996 [INFO ] [t13252] fwd: mem: faults=13963418 (+1516310) ws=57036 MB (+6164) peak=57036 MB availPhys=2.06 GB vramFree=0.47 GB cpu=24328.1 ms
+01:03:21.996 [INFO ] [t13252] prefill done, n_ctx=53
+01:03:21.996 [INFO ] [t13252] === generating up to 32 tokens ===
+01:03:21.996 [INFO ] [t13252] step 0: id=1596  total=54  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We'
+01:03:21.996 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+pool: slow wake 2.00 ms (nth=11 spin=0 region=2.08 ms)
+pool: slow wake 3.62 ms (nth=11 spin=0 region=3.74 ms)
+pool: slow wake 10.87 ms (nth=11 spin=0 region=10.89 ms)
+pool: slow wake 5.97 ms (nth=11 spin=0 region=6.02 ms)
+01:03:22.087 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.087 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.087 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=320 fused=160 cpu=0 streamed=48 (97.9 MB)
+01:03:22.087 [INFO ] [t13252] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.087 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=34458 pinned=0
+01:03:22.087 [INFO ] [t13252] fwd: phase ms: dense=27.4 moe_routed=32.3 gdn_recur=12.8 head=1.4 (sum=73.8)
+01:03:22.087 [INFO ] [t13252] fwd: sub ms: weights=0.08 hc_norm=0.9 hc_comb=0.5 hc_inj=0.1
+01:03:22.087 [INFO ] [t13252] fwd: sub ms: moe A=19.4 B=7.4 reduce=0.5 rest=5.0
+01:03:22.087 [INFO ] [t13252] fwd: sub ms: moe plan=0.28 submit=1.51 wait=2.70 shexp=0.27 | wall=98.1 gap=24.3
+01:03:22.087 [INFO ] [t13252] fwd: sub ms: gdn ab=14.9 conv=0.4 epi=0.5 | qsa att=1.2
+01:03:22.087 [INFO ] [t13252] fwd: moe cpu traffic=334.5 MB, A+B=26.8 ms -> 12.5 GB/s effective
+01:03:22.087 [INFO ] [t13252] fwd: gemv ms: h2d=4.14 launch=6.11 d2h=17.06 sync=0.21 (n=34458 groups=10422, 0.8 us/call)
+01:03:22.087 [INFO ] [t13252] fwd: hc fused calls=5184
+01:03:22.096 [INFO ] [t13252] cpu probe: 952 ns (exit)
+01:03:22.096 [INFO ] [t13252] fwd: mem: faults=13964011 (+593) ws=57036 MB (+0) peak=57036 MB availPhys=2.07 GB vramFree=0.44 GB cpu=187.5 ms
+01:03:22.096 [INFO ] [t13252] step 1: id=1144  total=55  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need'
+01:03:22.096 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+01:03:22.151 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.151 [INFO ] [t13252] pcie tier: autotune cpu=15.0 GB/s pcie=25.6 GB/s -> f=0.630
+01:03:22.151 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.151 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=309 fused=171 cpu=0 streamed=64 (129.4 MB)
+01:03:22.151 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.151 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=35099 pinned=0
+01:03:22.151 [INFO ] [t13252] fwd: phase ms: dense=25.9 moe_routed=25.1 gdn_recur=4.1 head=1.4 (sum=56.5)
+01:03:22.151 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.151 [INFO ] [t13252] fwd: sub ms: moe A=12.9 B=6.0 reduce=0.5 rest=5.8
+01:03:22.151 [INFO ] [t13252] fwd: sub ms: moe plan=0.28 submit=1.49 wait=3.40 shexp=0.25 | wall=67.7 gap=11.2
+01:03:22.151 [INFO ] [t13252] fwd: sub ms: gdn ab=1.9 conv=0.3 epi=0.5 | qsa att=1.2
+01:03:22.151 [INFO ] [t13252] fwd: moe cpu traffic=350.2 MB, A+B=18.9 ms -> 18.5 GB/s effective
+01:03:22.151 [INFO ] [t13252] fwd: gemv ms: h2d=4.23 launch=5.77 d2h=16.37 sync=0.20 (n=35099 groups=10615, 0.8 us/call)
+01:03:22.151 [INFO ] [t13252] fwd: hc fused calls=5280
+01:03:22.164 [INFO ] [t13252] cpu probe: 824 ns (exit)
+01:03:22.164 [INFO ] [t13252] fwd: mem: faults=13964044 (+33) ws=57037 MB (+0) peak=57037 MB availPhys=2.07 GB vramFree=0.47 GB cpu=62.5 ms
+01:03:22.164 [INFO ] [t13252] step 2: id=310  total=56  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to'
+01:03:22.164 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+01:03:22.229 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.229 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.229 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=305 fused=175 cpu=0 streamed=64 (129.5 MB)
+01:03:22.229 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.229 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=35740 pinned=0
+01:03:22.229 [INFO ] [t13252] fwd: phase ms: dense=25.4 moe_routed=25.5 gdn_recur=4.0 head=1.4 (sum=56.4)
+01:03:22.229 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.229 [INFO ] [t13252] fwd: sub ms: moe A=12.9 B=6.7 reduce=0.5 rest=5.5
+01:03:22.229 [INFO ] [t13252] fwd: sub ms: moe plan=0.26 submit=1.49 wait=3.14 shexp=0.24 | wall=67.6 gap=11.2
+01:03:22.229 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.5 | qsa att=1.2
+01:03:22.229 [INFO ] [t13252] fwd: moe cpu traffic=359.7 MB, A+B=19.6 ms -> 18.4 GB/s effective
+01:03:22.229 [INFO ] [t13252] fwd: gemv ms: h2d=4.08 launch=5.63 d2h=16.24 sync=0.20 (n=35740 groups=10808, 0.7 us/call)
+01:03:22.229 [INFO ] [t13252] fwd: hc fused calls=5376
+01:03:22.232 [INFO ] [t13252] cpu probe: 802 ns (exit)
+01:03:22.232 [INFO ] [t13252] fwd: mem: faults=13964076 (+32) ws=57037 MB (+0) peak=57037 MB availPhys=2.07 GB vramFree=0.47 GB cpu=390.6 ms
+01:03:22.232 [INFO ] [t13252] step 3: id=5707  total=57  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond'
+01:03:22.232 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+01:03:22.292 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.292 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.292 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=279 fused=201 cpu=0 streamed=68 (139.5 MB)
+01:03:22.292 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.292 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=36381 pinned=0
+01:03:22.292 [INFO ] [t13252] fwd: phase ms: dense=25.6 moe_routed=26.5 gdn_recur=4.0 head=1.4 (sum=57.5)
+01:03:22.292 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.292 [INFO ] [t13252] fwd: sub ms: moe A=14.5 B=6.7 reduce=0.5 rest=4.9
+01:03:22.292 [INFO ] [t13252] fwd: sub ms: moe plan=0.27 submit=1.50 wait=2.45 shexp=0.25 | wall=68.6 gap=11.2
+01:03:22.292 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.6 | qsa att=1.3
+01:03:22.292 [INFO ] [t13252] fwd: moe cpu traffic=416.0 MB, A+B=21.2 ms -> 19.7 GB/s effective
+01:03:22.292 [INFO ] [t13252] fwd: gemv ms: h2d=4.05 launch=5.73 d2h=16.27 sync=0.20 (n=36381 groups=11001, 0.7 us/call)
+01:03:22.292 [INFO ] [t13252] fwd: hc fused calls=5472
+01:03:22.301 [INFO ] [t13252] cpu probe: 924 ns (exit)
+01:03:22.301 [INFO ] [t13252] fwd: mem: faults=13964109 (+33) ws=57037 MB (+0) peak=57037 MB availPhys=2.07 GB vramFree=0.47 GB cpu=375.0 ms
+01:03:22.301 [INFO ] [t13252] step 4: id=310  total=58  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to'
+01:03:22.301 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+01:03:22.371 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.371 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.371 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=204 fused=276 cpu=0 streamed=50 (100.8 MB)
+01:03:22.371 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.371 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=37022 pinned=0
+01:03:22.371 [INFO ] [t13252] fwd: phase ms: dense=25.6 moe_routed=30.4 gdn_recur=3.9 head=1.4 (sum=61.3)
+01:03:22.371 [INFO ] [t13252] fwd: sub ms: weights=0.08 hc_norm=0.9 hc_comb=0.5 hc_inj=0.1
+01:03:22.371 [INFO ] [t13252] fwd: sub ms: moe A=18.5 B=8.5 reduce=0.5 rest=3.0
+01:03:22.371 [INFO ] [t13252] fwd: sub ms: moe plan=0.27 submit=1.47 wait=0.69 shexp=0.26 | wall=72.5 gap=11.2
+01:03:22.371 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.5 | qsa att=1.4
+01:03:22.371 [INFO ] [t13252] fwd: moe cpu traffic=571.1 MB, A+B=27.0 ms -> 21.2 GB/s effective
+01:03:22.371 [INFO ] [t13252] fwd: gemv ms: h2d=4.03 launch=5.88 d2h=16.14 sync=0.20 (n=37022 groups=11194, 0.7 us/call)
+01:03:22.371 [INFO ] [t13252] fwd: hc fused calls=5568
+01:03:22.374 [INFO ] [t13252] cpu probe: 807 ns (exit)
+01:03:22.374 [INFO ] [t13252] fwd: mem: faults=13964144 (+35) ws=57037 MB (+0) peak=57037 MB availPhys=2.08 GB vramFree=0.47 GB cpu=62.5 ms
+01:03:22.374 [INFO ] [t13252] step 5: id=1156  total=59  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user'
+01:03:22.374 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+01:03:22.434 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.434 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.434 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=185 fused=295 cpu=0 streamed=47 (96.5 MB)
+01:03:22.434 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.434 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=37663 pinned=0
+01:03:22.434 [INFO ] [t13252] fwd: phase ms: dense=24.8 moe_routed=31.3 gdn_recur=3.8 head=1.4 (sum=61.2)
+01:03:22.434 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.9 hc_comb=0.5 hc_inj=0.1
+01:03:22.434 [INFO ] [t13252] fwd: sub ms: moe A=19.5 B=8.5 reduce=0.5 rest=2.7
+01:03:22.434 [INFO ] [t13252] fwd: sub ms: moe plan=0.26 submit=1.43 wait=0.56 shexp=0.24 | wall=72.3 gap=11.1
+01:03:22.434 [INFO ] [t13252] fwd: sub ms: gdn ab=1.7 conv=0.3 epi=0.5 | qsa att=1.3
+01:03:22.434 [INFO ] [t13252] fwd: moe cpu traffic=611.9 MB, A+B=28.0 ms -> 21.8 GB/s effective
+01:03:22.434 [INFO ] [t13252] fwd: gemv ms: h2d=3.74 launch=5.34 d2h=16.22 sync=0.18 (n=37663 groups=11387, 0.7 us/call)
+01:03:22.434 [INFO ] [t13252] fwd: hc fused calls=5664
+01:03:22.447 [INFO ] [t13252] cpu probe: 1134 ns (exit)
+01:03:22.447 [INFO ] [t13252] fwd: mem: faults=13964177 (+33) ws=57037 MB (+0) peak=57037 MB availPhys=2.08 GB vramFree=0.47 GB cpu=234.4 ms
+01:03:22.447 [INFO ] [t13252] step 6: id=25  total=60  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user:'
+01:03:22.447 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+pool: slow wake 18.08 ms (nth=11 spin=0 region=18.10 ms)
+01:03:22.529 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.529 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.529 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=276 fused=204 cpu=0 streamed=54 (111.6 MB)
+01:03:22.529 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.529 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=38304 pinned=0
+01:03:22.529 [INFO ] [t13252] fwd: phase ms: dense=24.8 moe_routed=26.3 gdn_recur=3.9 head=1.4 (sum=56.4)
+01:03:22.529 [INFO ] [t13252] fwd: sub ms: weights=0.06 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.529 [INFO ] [t13252] fwd: sub ms: moe A=14.4 B=6.4 reduce=0.5 rest=5.0
+01:03:22.529 [INFO ] [t13252] fwd: sub ms: moe plan=0.26 submit=1.44 wait=2.78 shexp=0.23 | wall=85.0 gap=28.6
+01:03:22.529 [INFO ] [t13252] fwd: sub ms: gdn ab=19.7 conv=0.3 epi=0.4 | qsa att=1.3
+01:03:22.529 [INFO ] [t13252] fwd: moe cpu traffic=418.4 MB, A+B=20.9 ms -> 20.0 GB/s effective
+01:03:22.529 [INFO ] [t13252] fwd: gemv ms: h2d=3.59 launch=5.07 d2h=16.69 sync=0.16 (n=38304 groups=11580, 0.7 us/call)
+01:03:22.529 [INFO ] [t13252] fwd: hc fused calls=5760
+01:03:22.533 [INFO ] [t13252] cpu probe: 786 ns (exit)
+01:03:22.533 [INFO ] [t13252] fwd: mem: faults=13964210 (+33) ws=57037 MB (+0) peak=57037 MB availPhys=2.10 GB vramFree=0.47 GB cpu=484.4 ms
+01:03:22.533 [INFO ] [t13252] step 7: id=328  total=61  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "'
+01:03:22.533 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+01:03:22.592 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.592 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.592 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=194 fused=286 cpu=0 streamed=43 (86.3 MB)
+01:03:22.592 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.592 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=38945 pinned=0
+01:03:22.592 [INFO ] [t13252] fwd: phase ms: dense=24.5 moe_routed=30.4 gdn_recur=4.3 head=1.4 (sum=60.5)
+01:03:22.592 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.6 hc_inj=0.1
+01:03:22.592 [INFO ] [t13252] fwd: sub ms: moe A=19.1 B=8.2 reduce=0.5 rest=2.7
+01:03:22.592 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.41 wait=0.60 shexp=0.23 | wall=71.5 gap=11.0
+01:03:22.592 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.592 [INFO ] [t13252] fwd: moe cpu traffic=590.8 MB, A+B=27.2 ms -> 21.7 GB/s effective
+01:03:22.592 [INFO ] [t13252] fwd: gemv ms: h2d=3.56 launch=5.23 d2h=16.23 sync=0.16 (n=38945 groups=11773, 0.6 us/call)
+01:03:22.592 [INFO ] [t13252] fwd: hc fused calls=5856
+01:03:22.605 [INFO ] [t13252] cpu probe: 1152 ns (exit)
+01:03:22.605 [INFO ] [t13252] fwd: mem: faults=13964245 (+35) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=500.0 ms
+01:03:22.605 [INFO ] [t13252] step 8: id=5834  total=62  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi'
+01:03:22.605 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+01:03:22.670 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.670 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.670 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=185 fused=295 cpu=0 streamed=49 (100.2 MB)
+01:03:22.670 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.670 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=39586 pinned=0
+01:03:22.670 [INFO ] [t13252] fwd: phase ms: dense=24.3 moe_routed=30.3 gdn_recur=3.5 head=1.4 (sum=59.5)
+01:03:22.670 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.670 [INFO ] [t13252] fwd: sub ms: moe A=19.0 B=8.2 reduce=0.5 rest=2.6
+01:03:22.670 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.41 wait=0.47 shexp=0.22 | wall=69.7 gap=10.2
+01:03:22.670 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.670 [INFO ] [t13252] fwd: moe cpu traffic=604.2 MB, A+B=27.1 ms -> 22.3 GB/s effective
+01:03:22.670 [INFO ] [t13252] fwd: gemv ms: h2d=3.56 launch=5.09 d2h=16.26 sync=0.16 (n=39586 groups=11966, 0.6 us/call)
+01:03:22.670 [INFO ] [t13252] fwd: hc fused calls=5952
+01:03:22.675 [INFO ] [t13252] cpu probe: 794 ns (exit)
+01:03:22.675 [INFO ] [t13252] fwd: mem: faults=13964277 (+32) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=375.0 ms
+01:03:22.675 [INFO ] [t13252] step 9: id=3158  total=63  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi".'
+01:03:22.675 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+01:03:22.733 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.733 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.733 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=203 fused=277 cpu=0 streamed=42 (87.3 MB)
+01:03:22.733 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.733 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=40227 pinned=0
+01:03:22.733 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=28.8 gdn_recur=3.7 head=1.4 (sum=57.9)
+01:03:22.733 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.733 [INFO ] [t13252] fwd: sub ms: moe A=17.4 B=7.6 reduce=0.5 rest=3.3
+01:03:22.733 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.34 wait=1.32 shexp=0.22 | wall=68.7 gap=10.8
+01:03:22.733 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.733 [INFO ] [t13252] fwd: moe cpu traffic=563.8 MB, A+B=25.0 ms -> 22.6 GB/s effective
+01:03:22.733 [INFO ] [t13252] fwd: gemv ms: h2d=3.45 launch=5.05 d2h=16.17 sync=0.15 (n=40227 groups=12159, 0.6 us/call)
+01:03:22.733 [INFO ] [t13252] fwd: hc fused calls=6048
+01:03:22.744 [INFO ] [t13252] cpu probe: 1050 ns (exit)
+01:03:22.744 [INFO ] [t13252] fwd: mem: faults=13964310 (+33) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=265.6 ms
+01:03:22.744 [INFO ] [t13252] step 10: id=14235  total=64  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need'
+01:03:22.744 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=63
+01:03:22.797 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.797 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.797 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=260 fused=220 cpu=0 streamed=62 (126.3 MB)
+01:03:22.797 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.797 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=40868 pinned=0
+01:03:22.797 [INFO ] [t13252] fwd: phase ms: dense=24.0 moe_routed=26.5 gdn_recur=3.8 head=1.4 (sum=55.7)
+01:03:22.797 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.797 [INFO ] [t13252] fwd: sub ms: moe A=14.4 B=6.6 reduce=0.5 rest=5.0
+01:03:22.797 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.45 wait=2.80 shexp=0.20 | wall=66.2 gap=10.5
+01:03:22.797 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.797 [INFO ] [t13252] fwd: moe cpu traffic=450.9 MB, A+B=21.0 ms -> 21.4 GB/s effective
+01:03:22.797 [INFO ] [t13252] fwd: gemv ms: h2d=3.49 launch=5.00 d2h=16.14 sync=0.16 (n=40868 groups=12352, 0.6 us/call)
+01:03:22.797 [INFO ] [t13252] fwd: hc fused calls=6144
+01:03:22.811 [INFO ] [t13252] cpu probe: 786 ns (exit)
+01:03:22.811 [INFO ] [t13252] fwd: mem: faults=13964345 (+35) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=218.8 ms
+01:03:22.811 [INFO ] [t13252] step 11: id=1534  total=65  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final'
+01:03:22.811 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=64
+01:03:22.876 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.876 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.876 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=234 fused=246 cpu=0 streamed=44 (90.4 MB)
+01:03:22.876 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.876 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=41509 pinned=0
+01:03:22.876 [INFO ] [t13252] fwd: phase ms: dense=24.5 moe_routed=26.8 gdn_recur=3.6 head=1.4 (sum=56.2)
+01:03:22.876 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.876 [INFO ] [t13252] fwd: sub ms: moe A=15.9 B=7.5 reduce=0.5 rest=2.9
+01:03:22.876 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.43 wait=0.86 shexp=0.19 | wall=66.7 gap=10.5
+01:03:22.876 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.876 [INFO ] [t13252] fwd: moe cpu traffic=508.1 MB, A+B=23.4 ms -> 21.8 GB/s effective
+01:03:22.876 [INFO ] [t13252] fwd: gemv ms: h2d=3.39 launch=5.09 d2h=16.56 sync=0.15 (n=41509 groups=12545, 0.6 us/call)
+01:03:22.876 [INFO ] [t13252] fwd: hc fused calls=6240
+01:03:22.878 [INFO ] [t13252] cpu probe: 790 ns (exit)
+01:03:22.878 [INFO ] [t13252] fwd: mem: faults=13964377 (+32) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=359.4 ms
+01:03:22.878 [INFO ] [t13252] step 12: id=4087  total=66  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer'
+01:03:22.878 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=65
+01:03:22.939 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:22.939 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:22.939 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=244 fused=236 cpu=0 streamed=54 (110.6 MB)
+01:03:22.939 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:22.939 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=42150 pinned=0
+01:03:22.939 [INFO ] [t13252] fwd: phase ms: dense=24.2 moe_routed=26.0 gdn_recur=3.6 head=1.4 (sum=55.1)
+01:03:22.939 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:22.939 [INFO ] [t13252] fwd: sub ms: moe A=15.0 B=6.8 reduce=0.5 rest=3.6
+01:03:22.939 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.45 wait=1.42 shexp=0.19 | wall=64.3 gap=9.2
+01:03:22.939 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.4
+01:03:22.939 [INFO ] [t13252] fwd: moe cpu traffic=489.3 MB, A+B=21.9 ms -> 22.4 GB/s effective
+01:03:22.939 [INFO ] [t13252] fwd: gemv ms: h2d=3.46 launch=5.05 d2h=16.24 sync=0.15 (n=42150 groups=12738, 0.6 us/call)
+01:03:22.939 [INFO ] [t13252] fwd: hc fused calls=6336
+01:03:22.943 [INFO ] [t13252] cpu probe: 788 ns (exit)
+01:03:22.943 [INFO ] [t13252] fwd: mem: faults=13964394 (+17) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=359.4 ms
+01:03:22.943 [INFO ] [t13252] step 13: id=13  total=67  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer.'
+01:03:22.943 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=66
+01:03:23.008 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.008 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.008 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=239 fused=241 cpu=0 streamed=47 (96.6 MB)
+01:03:23.008 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.008 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=42791 pinned=0
+01:03:23.008 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=27.9 gdn_recur=3.6 head=1.9 (sum=57.4)
+01:03:23.008 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.008 [INFO ] [t13252] fwd: sub ms: moe A=16.8 B=7.0 reduce=0.5 rest=3.6
+01:03:23.008 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.44 wait=1.46 shexp=0.20 | wall=65.2 gap=7.8
+01:03:23.008 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.5
+01:03:23.008 [INFO ] [t13252] fwd: moe cpu traffic=495.0 MB, A+B=23.8 ms -> 20.8 GB/s effective
+01:03:23.008 [INFO ] [t13252] fwd: gemv ms: h2d=3.46 launch=4.97 d2h=16.72 sync=0.15 (n=42791 groups=12931, 0.6 us/call)
+01:03:23.008 [INFO ] [t13252] fwd: hc fused calls=6432
+01:03:23.008 [INFO ] [t13252] cpu probe: 754 ns (exit)
+01:03:23.008 [INFO ] [t13252] fwd: mem: faults=13964394 (+0) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.37 GB cpu=234.4 ms
+01:03:23.008 [INFO ] [t13252] step 14: id=8722  total=68  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple'
+01:03:23.008 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=67
+pool: slow wake 3.03 ms (nth=11 spin=0 region=3.11 ms)
+pool: slow wake 2.38 ms (nth=11 spin=0 region=2.43 ms)
+pool: slow wake 3.14 ms (nth=11 spin=0 region=3.31 ms)
+pool: slow wake 3.72 ms (nth=11 spin=0 region=3.75 ms)
+pool: slow wake 8.15 ms (nth=11 spin=0 region=8.49 ms)
+01:03:23.098 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.098 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.098 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=207 fused=273 cpu=0 streamed=58 (117.3 MB)
+01:03:23.098 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.098 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=43432 pinned=0
+01:03:23.098 [INFO ] [t13252] fwd: phase ms: dense=26.6 moe_routed=47.2 gdn_recur=11.1 head=1.4 (sum=86.2)
+01:03:23.098 [INFO ] [t13252] fwd: sub ms: weights=0.08 hc_norm=0.9 hc_comb=0.5 hc_inj=0.1
+01:03:23.098 [INFO ] [t13252] fwd: sub ms: moe A=31.6 B=12.5 reduce=0.5 rest=2.6
+01:03:23.098 [INFO ] [t13252] fwd: sub ms: moe plan=0.26 submit=1.47 wait=0.35 shexp=0.21 | wall=102.1 gap=15.9
+01:03:23.098 [INFO ] [t13252] fwd: sub ms: gdn ab=6.4 conv=0.3 epi=0.5 | qsa att=1.5
+01:03:23.098 [INFO ] [t13252] fwd: moe cpu traffic=560.4 MB, A+B=44.0 ms -> 12.7 GB/s effective
+01:03:23.098 [INFO ] [t13252] fwd: gemv ms: h2d=4.06 launch=5.98 d2h=16.97 sync=0.19 (n=43432 groups=13124, 0.6 us/call)
+01:03:23.098 [INFO ] [t13252] fwd: hc fused calls=6528
+01:03:23.111 [INFO ] [t13252] cpu probe: 816 ns (exit)
+01:03:23.111 [INFO ] [t13252] fwd: mem: faults=13964430 (+36) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=234.4 ms
+01:03:23.111 [INFO ] [t13252] step 15: id=40719  total=69  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting'
+01:03:23.111 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=68
+01:03:23.176 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.176 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.176 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=180 fused=300 cpu=0 streamed=53 (109.4 MB)
+01:03:23.176 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.176 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=44073 pinned=0
+01:03:23.176 [INFO ] [t13252] fwd: phase ms: dense=25.4 moe_routed=31.7 gdn_recur=3.8 head=1.4 (sum=62.3)
+01:03:23.176 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.176 [INFO ] [t13252] fwd: sub ms: moe A=20.0 B=8.5 reduce=0.5 rest=2.7
+01:03:23.176 [INFO ] [t13252] fwd: sub ms: moe plan=0.26 submit=1.49 wait=0.44 shexp=0.21 | wall=73.7 gap=11.4
+01:03:23.176 [INFO ] [t13252] fwd: sub ms: gdn ab=1.7 conv=0.3 epi=0.5 | qsa att=1.5
+01:03:23.176 [INFO ] [t13252] fwd: moe cpu traffic=614.5 MB, A+B=28.5 ms -> 21.6 GB/s effective
+01:03:23.176 [INFO ] [t13252] fwd: gemv ms: h2d=4.00 launch=5.52 d2h=16.32 sync=0.19 (n=44073 groups=13317, 0.6 us/call)
+01:03:23.176 [INFO ] [t13252] fwd: hc fused calls=6624
+01:03:23.185 [INFO ] [t13252] cpu probe: 791 ns (exit)
+01:03:23.185 [INFO ] [t13252] fwd: mem: faults=13964466 (+36) ws=57037 MB (+0) peak=57037 MB availPhys=2.09 GB vramFree=0.47 GB cpu=359.4 ms
+01:03:23.185 [INFO ] [t13252] step 16: id=13  total=70  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting.'
+01:03:23.185 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=69
+01:03:23.239 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.239 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.239 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=211 fused=269 cpu=0 streamed=42 (86.9 MB)
+01:03:23.239 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.239 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=44714 pinned=0
+01:03:23.239 [INFO ] [t13252] fwd: phase ms: dense=24.4 moe_routed=27.9 gdn_recur=3.6 head=1.4 (sum=57.4)
+01:03:23.239 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.239 [INFO ] [t13252] fwd: sub ms: moe A=16.6 B=7.5 reduce=0.5 rest=3.4
+01:03:23.239 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.40 wait=1.33 shexp=0.19 | wall=68.1 gap=10.8
+01:03:23.239 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.4 | qsa att=1.5
+01:03:23.239 [INFO ] [t13252] fwd: moe cpu traffic=549.3 MB, A+B=24.0 ms -> 22.9 GB/s effective
+01:03:23.239 [INFO ] [t13252] fwd: gemv ms: h2d=3.42 launch=5.15 d2h=16.45 sync=0.16 (n=44714 groups=13510, 0.6 us/call)
+01:03:23.239 [INFO ] [t13252] fwd: hc fused calls=6720
+01:03:23.254 [INFO ] [t13252] cpu probe: 1063 ns (exit)
+01:03:23.254 [INFO ] [t13252] fwd: mem: faults=13964499 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=218.8 ms
+01:03:23.254 [INFO ] [t13252] step 17: id=28320  total=71  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure'
+01:03:23.254 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=70
+pool: slow wake 2.72 ms (nth=11 spin=0 region=2.74 ms)
+01:03:23.324 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.324 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.324 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=261 fused=219 cpu=0 streamed=69 (138.3 MB)
+01:03:23.324 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.324 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=45355 pinned=0
+01:03:23.324 [INFO ] [t13252] fwd: phase ms: dense=24.4 moe_routed=27.4 gdn_recur=3.8 head=1.4 (sum=57.0)
+01:03:23.324 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.324 [INFO ] [t13252] fwd: sub ms: moe A=15.5 B=7.0 reduce=0.5 rest=4.4
+01:03:23.324 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.47 wait=2.14 shexp=0.19 | wall=70.5 gap=13.4
+01:03:23.324 [INFO ] [t13252] fwd: sub ms: gdn ab=4.3 conv=0.3 epi=0.4 | qsa att=1.6
+01:03:23.324 [INFO ] [t13252] fwd: moe cpu traffic=454.5 MB, A+B=22.5 ms -> 20.2 GB/s effective
+01:03:23.324 [INFO ] [t13252] fwd: gemv ms: h2d=3.52 launch=5.19 d2h=16.30 sync=0.16 (n=45355 groups=13703, 0.6 us/call)
+01:03:23.324 [INFO ] [t13252] fwd: hc fused calls=6816
+01:03:23.324 [INFO ] [t13252] cpu probe: 750 ns (exit)
+01:03:23.324 [INFO ] [t13252] fwd: mem: faults=13964530 (+31) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=78.1 ms
+01:03:23.324 [INFO ] [t13252] step 18: id=874  total=72  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no'
+01:03:23.324 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+01:03:23.382 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.382 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.382 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=181 fused=299 cpu=0 streamed=43 (87.5 MB)
+01:03:23.382 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.382 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=45996 pinned=0
+01:03:23.382 [INFO ] [t13252] fwd: phase ms: dense=24.2 moe_routed=30.6 gdn_recur=3.6 head=1.4 (sum=59.7)
+01:03:23.382 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.382 [INFO ] [t13252] fwd: sub ms: moe A=19.2 B=8.2 reduce=0.5 rest=2.6
+01:03:23.382 [INFO ] [t13252] fwd: sub ms: moe plan=0.24 submit=1.40 wait=0.57 shexp=0.19 | wall=70.5 gap=10.7
+01:03:23.382 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.6
+01:03:23.382 [INFO ] [t13252] fwd: moe cpu traffic=612.6 MB, A+B=27.4 ms -> 22.3 GB/s effective
+01:03:23.382 [INFO ] [t13252] fwd: gemv ms: h2d=3.43 launch=5.15 d2h=16.24 sync=0.15 (n=45996 groups=13896, 0.5 us/call)
+01:03:23.382 [INFO ] [t13252] fwd: hc fused calls=6912
+01:03:23.395 [INFO ] [t13252] cpu probe: 1144 ns (exit)
+01:03:23.395 [INFO ] [t13252] fwd: mem: faults=13964564 (+34) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=390.6 ms
+01:03:23.395 [INFO ] [t13252] step 19: id=7920  total=73  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden'
+01:03:23.395 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+01:03:23.461 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.461 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.461 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=199 fused=281 cpu=0 streamed=50 (101.3 MB)
+01:03:23.461 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.461 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=46637 pinned=0
+01:03:23.461 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=28.7 gdn_recur=3.6 head=1.4 (sum=57.7)
+01:03:23.461 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.461 [INFO ] [t13252] fwd: sub ms: moe A=17.5 B=7.6 reduce=0.5 rest=3.1
+01:03:23.461 [INFO ] [t13252] fwd: sub ms: moe plan=0.24 submit=1.42 wait=0.86 shexp=0.19 | wall=68.4 gap=10.7
+01:03:23.461 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.6
+01:03:23.461 [INFO ] [t13252] fwd: moe cpu traffic=573.8 MB, A+B=25.1 ms -> 22.9 GB/s effective
+01:03:23.461 [INFO ] [t13252] fwd: gemv ms: h2d=3.49 launch=5.02 d2h=16.18 sync=0.15 (n=46637 groups=14089, 0.5 us/call)
+01:03:23.461 [INFO ] [t13252] fwd: hc fused calls=7008
+01:03:23.464 [INFO ] [t13252] cpu probe: 789 ns (exit)
+01:03:23.464 [INFO ] [t13252] fwd: mem: faults=13964598 (+34) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=265.6 ms
+01:03:23.464 [INFO ] [t13252] step 20: id=8516  total=74  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain'
+01:03:23.464 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+01:03:23.524 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.524 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.524 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=197 fused=283 cpu=0 streamed=36 (72.5 MB)
+01:03:23.524 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.524 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=47278 pinned=0
+01:03:23.524 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=30.5 gdn_recur=3.6 head=1.4 (sum=59.7)
+01:03:23.524 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.524 [INFO ] [t13252] fwd: sub ms: moe A=18.3 B=8.5 reduce=0.5 rest=3.2
+01:03:23.524 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.38 wait=1.19 shexp=0.19 | wall=70.7 gap=11.1
+01:03:23.524 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.6
+01:03:23.524 [INFO ] [t13252] fwd: moe cpu traffic=580.6 MB, A+B=26.8 ms -> 21.6 GB/s effective
+01:03:23.524 [INFO ] [t13252] fwd: gemv ms: h2d=3.44 launch=5.09 d2h=16.19 sync=0.16 (n=47278 groups=14282, 0.5 us/call)
+01:03:23.524 [INFO ] [t13252] fwd: hc fused calls=7104
+01:03:23.535 [INFO ] [t13252] cpu probe: 1025 ns (exit)
+01:03:23.535 [INFO ] [t13252] fwd: mem: faults=13964631 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=125.0 ms
+01:03:23.535 [INFO ] [t13252] step 21: id=30  total=75  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain?'
+01:03:23.535 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+01:03:23.602 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.602 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.602 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=171 fused=309 cpu=0 streamed=39 (79.5 MB)
+01:03:23.602 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.602 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=47919 pinned=0
+01:03:23.602 [INFO ] [t13252] fwd: phase ms: dense=24.9 moe_routed=30.7 gdn_recur=3.7 head=1.4 (sum=60.6)
+01:03:23.602 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.602 [INFO ] [t13252] fwd: sub ms: moe A=18.7 B=8.4 reduce=0.5 rest=3.0
+01:03:23.602 [INFO ] [t13252] fwd: sub ms: moe plan=0.24 submit=1.25 wait=1.14 shexp=0.19 | wall=71.7 gap=11.1
+01:03:23.602 [INFO ] [t13252] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.4 | qsa att=1.7
+01:03:23.602 [INFO ] [t13252] fwd: moe cpu traffic=630.3 MB, A+B=27.1 ms -> 23.3 GB/s effective
+01:03:23.602 [INFO ] [t13252] fwd: gemv ms: h2d=3.57 launch=5.22 d2h=16.65 sync=0.15 (n=47919 groups=14475, 0.5 us/call)
+01:03:23.602 [INFO ] [t13252] fwd: hc fused calls=7200
+01:03:23.608 [INFO ] [t13252] cpu probe: 791 ns (exit)
+01:03:23.608 [INFO ] [t13252] fwd: mem: faults=13964665 (+34) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=437.5 ms
+01:03:23.608 [INFO ] [t13252] step 22: id=1534  total=76  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final'
+01:03:23.608 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=75
+01:03:23.665 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.665 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.665 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=204 fused=276 cpu=0 streamed=47 (97.0 MB)
+01:03:23.665 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.665 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=48560 pinned=0
+01:03:23.665 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=28.5 gdn_recur=3.6 head=1.4 (sum=57.6)
+01:03:23.665 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.665 [INFO ] [t13252] fwd: sub ms: moe A=17.0 B=7.5 reduce=0.5 rest=3.5
+01:03:23.665 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.43 wait=1.42 shexp=0.19 | wall=68.6 gap=11.0
+01:03:23.665 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.7
+01:03:23.665 [INFO ] [t13252] fwd: moe cpu traffic=567.8 MB, A+B=24.4 ms -> 23.2 GB/s effective
+01:03:23.665 [INFO ] [t13252] fwd: gemv ms: h2d=3.45 launch=5.02 d2h=16.24 sync=0.15 (n=48560 groups=14668, 0.5 us/call)
+01:03:23.665 [INFO ] [t13252] fwd: hc fused calls=7296
+01:03:23.677 [INFO ] [t13252] cpu probe: 1052 ns (exit)
+01:03:23.677 [INFO ] [t13252] fwd: mem: faults=13964695 (+30) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=359.4 ms
+01:03:23.677 [INFO ] [t13252] step 23: id=61446  total=77  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise'
+01:03:23.677 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=76
+01:03:23.729 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.729 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.729 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=234 fused=246 cpu=0 streamed=70 (141.8 MB)
+01:03:23.729 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.729 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=49201 pinned=0
+01:03:23.729 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=27.5 gdn_recur=3.6 head=1.4 (sum=56.6)
+01:03:23.729 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.9 hc_comb=0.5 hc_inj=0.1
+01:03:23.729 [INFO ] [t13252] fwd: sub ms: moe A=15.4 B=7.0 reduce=0.5 rest=4.6
+01:03:23.729 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.45 wait=2.32 shexp=0.20 | wall=67.7 gap=11.1
+01:03:23.729 [INFO ] [t13252] fwd: sub ms: gdn ab=1.7 conv=0.4 epi=0.4 | qsa att=1.7
+01:03:23.729 [INFO ] [t13252] fwd: moe cpu traffic=508.0 MB, A+B=22.4 ms -> 22.7 GB/s effective
+01:03:23.729 [INFO ] [t13252] fwd: gemv ms: h2d=3.44 launch=5.04 d2h=16.21 sync=0.15 (n=49201 groups=14861, 0.5 us/call)
+01:03:23.729 [INFO ] [t13252] fwd: hc fused calls=7392
+01:03:23.729 [INFO ] [t13252] cpu probe: 755 ns (exit)
+01:03:23.745 [INFO ] [t13252] fwd: mem: faults=13964730 (+35) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=296.9 ms
+01:03:23.745 [INFO ] [t13252] step 24: id=13  total=78  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.'
+01:03:23.745 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+01:03:23.808 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.808 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.808 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=236 fused=244 cpu=0 streamed=38 (79.3 MB)
+01:03:23.808 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.808 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=49842 pinned=0
+01:03:23.808 [INFO ] [t13252] fwd: phase ms: dense=24.0 moe_routed=25.9 gdn_recur=3.6 head=1.4 (sum=54.9)
+01:03:23.808 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.808 [INFO ] [t13252] fwd: sub ms: moe A=14.8 B=6.9 reduce=0.5 rest=3.6
+01:03:23.808 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.43 wait=1.57 shexp=0.19 | wall=65.9 gap=11.0
+01:03:23.808 [INFO ] [t13252] fwd: sub ms: gdn ab=1.7 conv=0.3 epi=0.4 | qsa att=1.7
+01:03:23.808 [INFO ] [t13252] fwd: moe cpu traffic=501.6 MB, A+B=21.8 ms -> 23.1 GB/s effective
+01:03:23.808 [INFO ] [t13252] fwd: gemv ms: h2d=3.47 launch=4.97 d2h=16.17 sync=0.15 (n=49842 groups=15054, 0.5 us/call)
+01:03:23.808 [INFO ] [t13252] fwd: hc fused calls=7488
+01:03:23.811 [INFO ] [t13252] cpu probe: 790 ns (exit)
+01:03:23.811 [INFO ] [t13252] fwd: mem: faults=13964763 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=171.9 ms
+01:03:23.811 [INFO ] [t13252] step 25: id=198  total=79  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+'
+01:03:23.811 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+01:03:23.871 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.871 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.871 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=324 fused=156 cpu=0 streamed=62 (128.7 MB)
+01:03:23.871 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.871 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=50483 pinned=0
+01:03:23.871 [INFO ] [t13252] fwd: phase ms: dense=24.2 moe_routed=24.2 gdn_recur=3.7 head=1.4 (sum=53.5)
+01:03:23.871 [INFO ] [t13252] fwd: sub ms: weights=0.06 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.871 [INFO ] [t13252] fwd: sub ms: moe A=10.8 B=5.5 reduce=0.4 rest=7.5
+01:03:23.871 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.44 wait=5.28 shexp=0.19 | wall=64.2 gap=10.7
+01:03:23.871 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.7
+01:03:23.871 [INFO ] [t13252] fwd: moe cpu traffic=322.6 MB, A+B=16.3 ms -> 19.8 GB/s effective
+01:03:23.871 [INFO ] [t13252] fwd: gemv ms: h2d=3.49 launch=5.02 d2h=16.27 sync=0.15 (n=50483 groups=15247, 0.5 us/call)
+01:03:23.871 [INFO ] [t13252] fwd: hc fused calls=7584
+01:03:23.876 [INFO ] [t13252] cpu probe: 786 ns (exit)
+01:03:23.876 [INFO ] [t13252] fwd: mem: faults=13964796 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=218.8 ms
+01:03:23.876 [INFO ] [t13252] step 26: id=248069  total=80  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>'
+01:03:23.876 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+01:03:23.934 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.934 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.934 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=335 fused=145 cpu=0 streamed=64 (130.2 MB)
+01:03:23.934 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.934 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=51124 pinned=0
+01:03:23.934 [INFO ] [t13252] fwd: phase ms: dense=24.4 moe_routed=23.5 gdn_recur=3.8 head=1.4 (sum=53.0)
+01:03:23.934 [INFO ] [t13252] fwd: sub ms: weights=0.06 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.934 [INFO ] [t13252] fwd: sub ms: moe A=10.7 B=5.3 reduce=0.4 rest=7.1
+01:03:23.934 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.51 wait=4.84 shexp=0.19 | wall=64.7 gap=11.7
+01:03:23.934 [INFO ] [t13252] fwd: sub ms: gdn ab=2.5 conv=0.3 epi=0.4 | qsa att=1.7
+01:03:23.934 [INFO ] [t13252] fwd: moe cpu traffic=300.3 MB, A+B=16.0 ms -> 18.8 GB/s effective
+01:03:23.934 [INFO ] [t13252] fwd: gemv ms: h2d=3.48 launch=5.00 d2h=16.44 sync=0.15 (n=51124 groups=15440, 0.5 us/call)
+01:03:23.934 [INFO ] [t13252] fwd: hc fused calls=7680
+01:03:23.941 [INFO ] [t13252] cpu probe: 790 ns (exit)
+01:03:23.941 [INFO ] [t13252] fwd: mem: faults=13964827 (+31) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.40 GB cpu=359.4 ms
+01:03:23.941 [INFO ] [t13252] step 27: id=271  total=81  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+'
+01:03:23.941 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+01:03:23.997 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:23.997 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:23.997 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=309 fused=171 cpu=0 streamed=72 (146.1 MB)
+01:03:23.997 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:23.997 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=51765 pinned=0
+01:03:23.997 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=24.3 gdn_recur=3.7 head=1.4 (sum=53.4)
+01:03:23.997 [INFO ] [t13252] fwd: sub ms: weights=0.06 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:23.997 [INFO ] [t13252] fwd: sub ms: moe A=11.7 B=5.5 reduce=0.5 rest=6.6
+01:03:23.997 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.53 wait=4.25 shexp=0.20 | wall=64.3 gap=10.9
+01:03:23.997 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.8
+01:03:23.997 [INFO ] [t13252] fwd: moe cpu traffic=359.8 MB, A+B=17.2 ms -> 20.9 GB/s effective
+01:03:23.997 [INFO ] [t13252] fwd: gemv ms: h2d=3.47 launch=4.98 d2h=16.21 sync=0.15 (n=51765 groups=15633, 0.5 us/call)
+01:03:23.997 [INFO ] [t13252] fwd: hc fused calls=7776
+01:03:24.006 [INFO ] [t13252] cpu probe: 1038 ns (exit)
+01:03:24.006 [INFO ] [t13252] fwd: mem: faults=13964860 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.09 GB vramFree=0.47 GB cpu=250.0 ms
+01:03:24.006 [INFO ] [t13252] step 28: id=12675  total=82  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+Hi'
+01:03:24.006 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=81
+pool: slow wake 3.71 ms (nth=11 spin=0 region=3.73 ms)
+pool: slow wake 2.87 ms (nth=11 spin=0 region=2.88 ms)
+pool: slow wake 4.44 ms (nth=11 spin=0 region=4.50 ms)
+pool: slow wake 4.45 ms (nth=11 spin=0 region=4.55 ms)
+01:03:24.092 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:24.092 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:24.092 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=230 fused=250 cpu=0 streamed=64 (132.2 MB)
+01:03:24.092 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:24.092 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=52406 pinned=0
+01:03:24.092 [INFO ] [t13252] fwd: phase ms: dense=26.5 moe_routed=36.9 gdn_recur=8.2 head=1.4 (sum=73.1)
+01:03:24.092 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:24.092 [INFO ] [t13252] fwd: sub ms: moe A=19.4 B=13.9 reduce=0.5 rest=3.2
+01:03:24.092 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.45 wait=0.88 shexp=0.20 | wall=91.3 gap=18.3
+01:03:24.092 [INFO ] [t13252] fwd: sub ms: gdn ab=8.8 conv=0.3 epi=0.4 | qsa att=1.8
+01:03:24.092 [INFO ] [t13252] fwd: moe cpu traffic=517.4 MB, A+B=33.2 ms -> 15.6 GB/s effective
+01:03:24.092 [INFO ] [t13252] fwd: gemv ms: h2d=3.64 launch=5.41 d2h=18.05 sync=0.16 (n=52406 groups=15826, 0.5 us/call)
+01:03:24.092 [INFO ] [t13252] fwd: hc fused calls=7872
+01:03:24.097 [INFO ] [t13252] cpu probe: 788 ns (exit)
+01:03:24.097 [INFO ] [t13252] fwd: mem: faults=13964896 (+36) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.44 GB cpu=375.0 ms
+01:03:24.097 [INFO ] [t13252] step 29: id=0  total=83  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+Hi!'
+01:03:24.097 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=82
+01:03:24.155 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:24.155 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:24.155 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=238 fused=242 cpu=0 streamed=58 (120.2 MB)
+01:03:24.155 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:24.155 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=53047 pinned=0
+01:03:24.155 [INFO ] [t13252] fwd: phase ms: dense=24.2 moe_routed=26.7 gdn_recur=3.6 head=1.4 (sum=55.9)
+01:03:24.155 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:24.155 [INFO ] [t13252] fwd: sub ms: moe A=15.3 B=6.9 reduce=0.5 rest=4.0
+01:03:24.155 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.51 wait=1.77 shexp=0.19 | wall=67.1 gap=11.2
+01:03:24.155 [INFO ] [t13252] fwd: sub ms: gdn ab=1.9 conv=0.3 epi=0.4 | qsa att=1.8
+01:03:24.155 [INFO ] [t13252] fwd: moe cpu traffic=495.7 MB, A+B=22.1 ms -> 22.4 GB/s effective
+01:03:24.155 [INFO ] [t13252] fwd: gemv ms: h2d=3.43 launch=5.19 d2h=16.16 sync=0.15 (n=53047 groups=16019, 0.5 us/call)
+01:03:24.155 [INFO ] [t13252] fwd: hc fused calls=7968
+01:03:24.165 [INFO ] [t13252] cpu probe: 792 ns (exit)
+01:03:24.165 [INFO ] [t13252] fwd: mem: faults=13964929 (+33) ws=57038 MB (+0) peak=57038 MB availPhys=2.10 GB vramFree=0.47 GB cpu=62.5 ms
+01:03:24.165 [INFO ] [t13252] step 30: id=2500  total=84  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+Hi! How'
+01:03:24.165 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=83
+01:03:24.234 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:24.234 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:24.234 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=202 fused=278 cpu=0 streamed=51 (104.5 MB)
+01:03:24.234 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:24.234 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=53688 pinned=0
+01:03:24.234 [INFO ] [t13252] fwd: phase ms: dense=24.2 moe_routed=28.9 gdn_recur=3.6 head=1.4 (sum=58.0)
+01:03:24.234 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:24.234 [INFO ] [t13252] fwd: sub ms: moe A=17.6 B=7.6 reduce=0.5 rest=3.3
+01:03:24.234 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.43 wait=1.13 shexp=0.19 | wall=69.0 gap=11.0
+01:03:24.234 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=1.8
+01:03:24.234 [INFO ] [t13252] fwd: moe cpu traffic=572.1 MB, A+B=25.2 ms -> 22.7 GB/s effective
+01:03:24.234 [INFO ] [t13252] fwd: gemv ms: h2d=3.47 launch=5.13 d2h=16.15 sync=0.15 (n=53688 groups=16212, 0.5 us/call)
+01:03:24.234 [INFO ] [t13252] fwd: hc fused calls=8064
+01:03:24.234 [INFO ] [t13252] cpu probe: 751 ns (exit)
+01:03:24.234 [INFO ] [t13252] fwd: mem: faults=13964963 (+34) ws=57039 MB (+0) peak=57039 MB availPhys=2.10 GB vramFree=0.47 GB cpu=687.5 ms
+01:03:24.234 [INFO ] [t13252] step 31: id=628  total=85  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+Hi! How can'
+01:03:24.234 [INFO ] [t13252] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=84
+01:03:24.297 [INFO ] [t13252] fwd: logits computed for last position (248320 vocab)
+01:03:24.297 [INFO ] [t13252] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=4.11 GB
+01:03:24.297 [INFO ] [t13252] fwd: MoE down: uploads=0 gpu=197 fused=283 cpu=0 streamed=49 (101.6 MB)
+01:03:24.297 [INFO ] [t13252] fwd: pcie tier: f=0.630 (tuned) cpu_bw=15.0 GB/s pcie_bw=25.6 GB/s
+01:03:24.297 [INFO ] [t13252] fwd: graph: builds=0 replays=0 direct=54329 pinned=0
+01:03:24.297 [INFO ] [t13252] fwd: phase ms: dense=24.1 moe_routed=29.7 gdn_recur=3.6 head=1.4 (sum=58.7)
+01:03:24.297 [INFO ] [t13252] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+01:03:24.297 [INFO ] [t13252] fwd: sub ms: moe A=18.0 B=7.8 reduce=0.5 rest=3.3
+01:03:24.297 [INFO ] [t13252] fwd: sub ms: moe plan=0.25 submit=1.41 wait=1.13 shexp=0.19 | wall=69.8 gap=11.1
+01:03:24.297 [INFO ] [t13252] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.4 | qsa att=2.0
+01:03:24.297 [INFO ] [t13252] fwd: moe cpu traffic=579.5 MB, A+B=25.8 ms -> 22.4 GB/s effective
+01:03:24.297 [INFO ] [t13252] fwd: gemv ms: h2d=3.49 launch=5.07 d2h=16.14 sync=0.16 (n=54329 groups=16405, 0.5 us/call)
+01:03:24.297 [INFO ] [t13252] fwd: hc fused calls=8160
+01:03:24.305 [INFO ] [t13252] cpu probe: 1040 ns (exit)
+01:03:24.305 [INFO ] [t13252] fwd: mem: faults=13964996 (+33) ws=57039 MB (+0) peak=57039 MB availPhys=2.10 GB vramFree=0.38 GB cpu=234.4 ms
+01:03:24.305 [INFO ] [t13252] === final generated text ===
+01:03:24.305 [INFO ] [t13252] <|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure no hidden chain? final concise.
+</think>
+
+Hi! How can

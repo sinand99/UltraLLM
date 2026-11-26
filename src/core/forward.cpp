@@ -858,6 +858,19 @@ namespace fnx {
     static std::vector<RingClass> g_ring_cls;
     static bool g_ring_ok = false;
     static std::atomic<int64_t> g_moe_stream_count{ 0 };
+
+    // ---- P3d: Adaptive admission ----
+    // Accumulates decode routing frequencies. Every 64 steps, decays by 0.97 and
+    // swaps the coldest resident experts for the hottest non-resident ones that
+    // are present in the hot arena. Eviction frees slab slots to the free-list;
+    // admission allocates from it and copies synchronously at the step boundary.
+    static std::vector<double> g_adapt_cnt;
+    static int g_adapt_step = 0;
+    static bool adapt_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_ADAPT"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
     static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
 
     // ---- P3c: PCIe split-fraction autotune ----
@@ -1070,6 +1083,13 @@ namespace fnx {
         LOGI("moe cache: %d experts resident (gate+up+down), %.2f GB of %.2f GB (%zu candidates)",
             ok, (double)used / 1e9, (double)budget / 1e9, c.size());
         if (!g_moe_on) { cuda::moe_down_shutdown(); return; }
+
+        // P3d: arm adaptive admission
+        if (adapt_wanted()) {
+            g_adapt_cnt.assign((size_t)m.hp.n_layers * m.hp.n_expert, 0.0);
+            g_adapt_step = 0;
+            LOGI("moe cache: adaptive admission armed (interval=64, decay=0.97)");
+        }
 
         // end-to-end self-check vs the validated CPU fused path on 3 spike inputs
         const Cand& x = c[0];
@@ -2133,6 +2153,12 @@ namespace fnx {
                         g_moe_route[(size_t)L * NX + e] += (uint32_t)bucket[e].size();
                 }
 
+                // P3d: accumulate decode routing counts for adaptive admission
+                if (use_cache && T == 1 && !g_adapt_cnt.empty()) {
+                    for (int32_t e : active)
+                        g_adapt_cnt[(size_t)L * NX + e] += 1.0;
+                }
+
                 const auto _moe_t0 = std::chrono::steady_clock::now();
                 Act acc; acc.alloc(T, E);                 // accumulator: MUST be zeroed
                 static Act part; part.alloc_nz(T* NU, E); // fully overwritten (phase B / GPU)
@@ -2563,6 +2589,78 @@ namespace fnx {
                 parallel_for(nt, head_body);
             }
         }
+        // ---- P3d: adaptive admission tick ----
+        if (use_cache && T == 1 && !g_adapt_cnt.empty() && g_moe_on) {
+            g_adapt_step++;
+            if (g_adapt_step % 64 == 0) {
+                // decay
+                for (auto& c : g_adapt_cnt) c *= 0.97;
+
+                struct Cand { double cnt; uint32_t L; int32_t e; };
+                std::vector<Cand> in_cache, out_cache;
+                for (uint32_t L = 0; L < hp.n_layers; ++L) {
+                    for (int32_t e = 0; e < (int32_t)hp.n_expert; ++e) {
+                        double c = g_adapt_cnt[(size_t)L * hp.n_expert + e];
+                        bool is_in = g_moe_res.count(moe_key(L, e)) > 0;
+                        if (is_in) in_cache.push_back({ c, L, e });
+                        else if (m.hot_find(L, e)) out_cache.push_back({ c, L, e });
+                    }
+                }
+                std::sort(in_cache.begin(), in_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt < b.cnt; });
+                std::sort(out_cache.begin(), out_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt > b.cnt; });
+
+                int swaps = 0;
+                for (size_t i = 0; i < in_cache.size() && i < out_cache.size() && swaps < 64; ++i) {
+                    const auto& cold = in_cache[i];
+                    const auto& hot = out_cache[i];
+                    if (hot.cnt < cold.cnt + 0.5) break; // admit only if significantly hotter
+                    if (hot.cnt < 1.0) break;            // admit only if routed at least once
+
+                    // Evict cold
+                    auto it = g_moe_res.find(moe_key(cold.L, cold.e));
+                    if (it != g_moe_res.end()) {
+                        const ModelSpec::Tensor* tg = m.find(L_name(cold.L, "ffn_gate_exps.weight").c_str());
+                        const ModelSpec::Tensor* tu = m.find(L_name(cold.L, "ffn_up_exps.weight").c_str());
+                        const ModelSpec::Tensor* td = m.find(L_name(cold.L, "ffn_down_exps.weight").c_str());
+                        if (tg && tu && td) {
+                            cuda::moe_down_free(it->second.g, (int64_t)hp.n_ff_exp * tg->row_bytes);
+                            cuda::moe_down_free(it->second.u, (int64_t)hp.n_ff_exp * tu->row_bytes);
+                            cuda::moe_down_free(it->second.d, (int64_t)hp.n_embd * td->row_bytes);
+                        }
+                        g_moe_res.erase(it);
+                    }
+
+                    // Admit hot
+                    const ModelSpec::HotEntry* he = m.hot_find(hot.L, hot.e);
+                    if (he) {
+                        int64_t bg = he->gb;
+                        int64_t bu = he->ub;
+                        int64_t bd = he->db;
+                        int sg = cuda::moe_down_alloc(bg);
+                        int su = cuda::moe_down_alloc(bu);
+                        int sd = cuda::moe_down_alloc(bd);
+                        if (sg >= 0 && su >= 0 && sd >= 0) {
+                            bool ok = cuda::moe_down_upload(sg, m.hot_base() + he->off, bg);
+                            ok = ok && cuda::moe_down_upload(su, m.hot_base() + he->off + bg, bu);
+                            ok = ok && cuda::moe_down_upload(sd, m.hot_base() + he->off + bg + bu, bd);
+                            if (ok) {
+                                g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
+                                swaps++;
+                            }
+                            else {
+                                cuda::moe_down_free(sg, bg);
+                                cuda::moe_down_free(su, bu);
+                                cuda::moe_down_free(sd, bd);
+                            }
+                        }
+                    }
+                }
+                if (swaps > 0) {
+                    LOGI("moe adapt: %d swaps, cache size %zu", swaps, g_moe_res.size());
+                }
+            }
+        }
+
         out.finished = true;
         LOGI("fwd: logits computed for last position (%u vocab)", hp.n_vocab);
 
