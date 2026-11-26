@@ -12,6 +12,12 @@ function Top0([string]$p){
   foreach($e in $arr[0].top_logprobs){ if($e.bytes){ $h[($e.bytes -join ',')]=[double]$e.logprob } }
   return @{map=$h;prompt=[int]$j.usage.prompt_tokens;n=$arr[0].top_logprobs.Count}
 }
+$ha=(Get-FileHash -LiteralPath $A -Algorithm SHA256).Hash
+$hb=(Get-FileHash -LiteralPath $B -Algorithm SHA256).Hash
+if($ha -eq $hb){Write-Host "INVALID: A and B are the same file content"; exit 3}
+$ja=Get-Content -Raw -LiteralPath $A|ConvertFrom-Json
+$jb=Get-Content -Raw -LiteralPath $B|ConvertFrom-Json
+if($ja.id -eq $jb.id){Write-Host ("INVALID: same response id {0}" -f $ja.id); exit 3}
 $x=Top0 $A; $y=Top0 $B
 Write-Host ([string]::Format($inv,"A prompt={0} n={1}   B prompt={2} n={3}",$x.prompt,$x.n,$y.prompt,$y.n))
 if($x.prompt -ne $y.prompt){Write-Host "INVALID: different prompt lengths"; exit 2}

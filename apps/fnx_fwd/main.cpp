@@ -117,6 +117,8 @@ static void clear_ref_env() {
     set_env("FNX_REF_GDN_QSC", "0");
     set_env("FNX_REF_QSA_SC", "0");
     set_env("FNX_REF_QSA_KNORM", "0");
+    set_env("FNX_REF_GDN_DEC", "0");
+    set_env("FNX_REF_QSA_HMAP", "0");
 }
 
 struct Verdict {
@@ -237,6 +239,8 @@ static std::vector<Variant> sweep2_variants() {
         mk("qsa scale 1/sqrt(64)",      "FNX_REF_QSA_SC",      "1"),
         mk("qsa scale none",            "FNX_REF_QSA_SC",      "2"),
         mk("qsa K raw (no norm)",       "FNX_REF_QSA_KNORM",   "1"),
+        mk("gdn decay in update only",  "FNX_REF_GDN_DEC",     "1"),
+        mk("qsa head map strided",      "FNX_REF_QSA_HMAP",    "1"),
         mk("R2 CONTROL neox rope",      "FNX_REF_ROPE",        "0")
     };
 }

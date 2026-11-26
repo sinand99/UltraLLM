@@ -176,7 +176,9 @@ namespace fnx {
         int ple_add = 0;   // 0 gated+cout         1 cout only   2 gated only
         int gdn_qsc = 0;   // 0 1/sqrt(Sk)         1 none
         int qsa_sc = 0;   // 0 1/sqrt(Dh)         1 1/sqrt(nr)  2 none
-        int qsa_knorm = 0;   // 0 rms_norm_w(Kf,nk)  1 raw copy
+        int qsa_knorm = 0; // 0 rms_norm_w(Kf,nk) 1 raw copy
+        int gdn_dec = 0;   // 0 decay before prediction 1 decay in update only
+        int qsa_hmap = 0;  // 0 tiled h/grp 1 strided h%Hkv
     };
     static RefSel g_ref;
 
@@ -203,6 +205,8 @@ namespace fnx {
         g_ref.gdn_qsc = ref_env("FNX_REF_GDN_QSC", 0);
         g_ref.qsa_sc = ref_env("FNX_REF_QSA_SC", 0);
         g_ref.qsa_knorm = ref_env("FNX_REF_QSA_KNORM", 0);
+        g_ref.gdn_dec = ref_env("FNX_REF_GDN_DEC", 0);
+        g_ref.qsa_hmap = ref_env("FNX_REF_QSA_HMAP", 0);
     }
 
     // ================================================================== switches
@@ -1625,7 +1629,7 @@ namespace fnx {
                                     const float bet = be.at(t)[h];
                                     for (int64_t j = 0; j < Sk; ++j) {
                                         float* r = Sh + (size_t)j * Sk;
-                                        kv[j] = (float)dot(r, k, Sk) * dec;
+                                        kv[j] = (float)dot(r, k, Sk) * ((g_ref.on && g_ref.gdn_dec == 1) ? 1.0f : dec);
                                         d[j] = (v[h * Sk + j] - kv[j]) * bet;
                                     }
                                     for (int64_t j = 0; j < Sk; ++j) {
@@ -1779,7 +1783,7 @@ namespace fnx {
                 std::vector<float> sc((size_t)n_kv_total);
                 for (int64_t h = 0; h < Hq; ++h) {
                     SubNs _att(P_QSA_ATT);
-                    const int64_t hk = h / grp;
+                    const int64_t hk = (g_ref.on && g_ref.qsa_hmap == 1) ? (h % Hkv) : (h / grp);
                     for (int64_t t = 0; t < T; ++t) {
                         for (int64_t s = 0; s < n_kv_total; ++s) {
                             if (s > pos_start + t) sc[s] = -1e9f;

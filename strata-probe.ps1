@@ -87,7 +87,7 @@ if (-not $best) {
 Write-Host "`n=== matched variant: $($best.name) — capturing 16 tokens ==="
 $best.body.max_tokens = 16
 $r = TryPost "$base/v1/chat/completions" $best.body
-$r | ConvertTo-Json -Depth 12 | Set-Content 'strata_matched.json' -Encoding UTF8
+$r | ConvertTo-Json -Depth 12 | Set-Content 'strata_matched2.json' -Encoding UTF8
 
 $seq = $null
 if ($r.choices[0].logprobs.reasoning_content) { $seq = $r.choices[0].logprobs.reasoning_content }
