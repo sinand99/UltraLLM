@@ -1722,28 +1722,50 @@ namespace fnx {
                                     // order, so the state trajectory is bit-identical to the scalar
                                     // loop; only the o[j] summation tree changes (plan allows this:
                                     // "order change -> re-baseline").
+                                    // P2c AVX2: Vectorized state update + fp64 accumulation.
+                                    // Processes 8 floats per iteration. The summation order changes
+                                    // from sequential to SIMD-tree (plan allows this: "order change -> re-baseline").
                                     for (int64_t j = 0; j < Sk; ++j) {
                                         float* r = Sh + (size_t)j * Sk;
                                         const float dj = d[j];
-                                        double a0 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0;
-                                        int64_t i = 0;
-                                        for (; i + 4 <= Sk; i += 4) {
-                                            const float nv0 = dec * r[i + 0] + k[i + 0] * dj;
-                                            const float nv1 = dec * r[i + 1] + k[i + 1] * dj;
-                                            const float nv2 = dec * r[i + 2] + k[i + 2] * dj;
-                                            const float nv3 = dec * r[i + 3] + k[i + 3] * dj;
-                                            r[i + 0] = nv0; r[i + 1] = nv1; r[i + 2] = nv2; r[i + 3] = nv3;
-                                            a0 += (double)nv0 * q[i + 0];
-                                            a1 += (double)nv1 * q[i + 1];
-                                            a2 += (double)nv2 * q[i + 2];
-                                            a3 += (double)nv3 * q[i + 3];
+
+                                        __m256 v_dec = _mm256_set1_ps(dec);
+                                        __m256 v_dj = _mm256_set1_ps(dj);
+                                        __m256d acc0 = _mm256_setzero_pd();
+                                        __m256d acc1 = _mm256_setzero_pd();
+
+                                        for (int64_t i = 0; i < Sk; i += 8) {
+                                            __m256 vr = _mm256_loadu_ps(r + i);
+                                            __m256 vk = _mm256_loadu_ps(k + i);
+                                            __m256 vq = _mm256_loadu_ps(q + i);
+
+                                            // nv = dec * r + k * dj  (fp32 FMA)
+                                            __m256 vnv = _mm256_fmadd_ps(v_dec, vr, _mm256_mul_ps(vk, v_dj));
+                                            _mm256_storeu_ps(r + i, vnv);
+
+                                            // fp64 accumulation: split 8 floats into two 4-float halves
+                                            __m128 vnv_lo = _mm256_castps256_ps128(vnv);
+                                            __m128 vnv_hi = _mm256_extractf128_ps(vnv, 1);
+                                            __m128 vq_lo = _mm256_castps256_ps128(vq);
+                                            __m128 vq_hi = _mm256_extractf128_ps(vq, 1);
+
+                                            __m256d pnv0 = _mm256_cvtps_pd(vnv_lo);
+                                            __m256d pnv1 = _mm256_cvtps_pd(vnv_hi);
+                                            __m256d pq0 = _mm256_cvtps_pd(vq_lo);
+                                            __m256d pq1 = _mm256_cvtps_pd(vq_hi);
+
+                                            acc0 = _mm256_fmadd_pd(pnv0, pq0, acc0);
+                                            acc1 = _mm256_fmadd_pd(pnv1, pq1, acc1);
                                         }
-                                        for (; i < Sk; ++i) {
-                                            const float nv = dec * r[i] + k[i] * dj;
-                                            r[i] = nv;
-                                            a0 += (double)nv * q[i];
-                                        }
-                                        o.at(t)[(size_t)h * Sk + j] = (float)((a0 + a1) + (a2 + a3));
+
+                                        // horizontal sum of the two fp64 accumulators
+                                        __m256d sum01 = _mm256_add_pd(acc0, acc1);
+                                        __m128d sum_lo = _mm256_castpd256_pd128(sum01);
+                                        __m128d sum_hi = _mm256_extractf128_pd(sum01, 1);
+                                        __m128d sum128 = _mm_add_pd(sum_lo, sum_hi);
+                                        sum128 = _mm_hadd_pd(sum128, sum128);
+
+                                        o.at(t)[(size_t)h * Sk + j] = (float)_mm_cvtsd_f64(sum128);
                                     }
                                 }
                             }
