@@ -25,6 +25,7 @@
 #include <unordered_set>
 #include <cuda_runtime.h>
 #include "../cuda/hc_fused.cuh"
+#include "../cuda/host_pin.cuh"   // P3c: cuda::h2d_bandwidth PCIe probe
 #include <immintrin.h>
 #include <chrono>
 #include <cstdlib>
@@ -857,6 +858,33 @@ namespace fnx {
     static std::vector<RingClass> g_ring_cls;
     static bool g_ring_ok = false;
     static std::atomic<int64_t> g_moe_stream_count{ 0 };
+    static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
+
+    // ---- P3c: PCIe split-fraction autotune ----
+    // k = f * (misses) experts stream over PCIe; the rest run on CPU. CPU expert
+    // dots are arithmetic-bound and DMA is an independent resource, so the optimal
+    // split equalises the two legs:
+    //     t_cpu = (1-f)*bytes/cpu_bw ; t_pcie = f*bytes/pcie_bw
+    //     =>  f = pcie_bw / (cpu_bw + pcie_bw)
+    // pcie_bw is probed once from the pinned hot arena at cache-build; cpu_bw is
+    // measured over the first 2 decode steps; f is then fixed. FNX_PCIE_F=<v>
+    // forces a constant f (A/B) and skips autotuning.
+    static double g_pcie_f = 0.523;  // active split fraction (seed)
+    static double g_pcie_bw_gbs = 0.0;    // probed H2D bandwidth
+    static double g_cpu_bw_gbs = 0.0;    // measured CPU expert bandwidth
+    static bool   g_f_tuned = false;
+    static int    g_f_warmup_left = 0;      // decode steps still accumulating
+    static double g_tune_cpu_bytes = 0.0;
+    static double g_tune_cpu_ns = 0.0;
+
+    static double pcie_f_override() {
+        static double v = -2.0;
+        if (v < -1.5) {
+            const char* e = getenv("FNX_PCIE_F");
+            v = (e && *e) ? atof(e) : -1.0;   // -1.0 = autotune
+        }
+        return v;
+    }
 
     static bool pcie_tier_wanted() {
         static int v = -1;
@@ -1099,6 +1127,24 @@ namespace fnx {
                         g_moe_route[(size_t)L * m.hp.n_expert + e];
                 }
             const_cast<ModelSpec&>(m).build_hot_arena(miss);
+        }
+
+        // P3c: probe H2D bandwidth from the pinned hot arena (the ring's DMA
+        // source) and arm the CPU-rate warmup, unless FNX_PCIE_F forces f.
+        if (pcie_tier_wanted() && m.hot_base()) {
+            const double forced = pcie_f_override();
+            if (forced >= 0.0) {
+                g_pcie_f = std::max(0.0, std::min(1.0, forced));
+                g_f_tuned = true;
+                g_f_warmup_left = 0;
+                LOGI("pcie tier: f=%.3f forced by FNX_PCIE_F (autotune skipped)", g_pcie_f);
+            }
+            else {
+                const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
+                g_pcie_bw_gbs = cuda::h2d_bandwidth(m.hot_base(), PROBE, 32);
+                g_f_warmup_left = 2;   // measure cpu_bw over next 2 decode steps
+                LOGI("pcie tier: probed H2D %.2f GB/s (2 MB x32) from hot arena", g_pcie_bw_gbs);
+            }
         }
 
         // P3b gate: fault-injection self-test (FNX_MOE_GATE_TEST=1). Does not
@@ -1406,6 +1452,7 @@ namespace fnx {
         g_moe_cpu_count.store(0);
         g_moe_cpu_bytes.store(0);
         g_moe_stream_count.store(0);
+        g_moe_stream_bytes.store(0);
         g_native_upload_count.store(0);
         g_native_ok_count.store(0);
         g_fp32_by_type.clear();
@@ -2154,7 +2201,9 @@ namespace fnx {
                     }
                     const int mc = (int)active_cpu.size();
                     const int sc = (int)hot.size();
-                    int k = (int)((double)mc * 0.523 + 0.5);
+                    // P3c: autotuned (or forced) split. During warmup g_f_tuned is
+                    // false and g_pcie_f stays at the 0.523 seed.
+                    int k = (int)((double)mc * g_pcie_f + 0.5);
                     if (k > sc) k = sc;
 
                     // ONE copy per expert: the class slot's g|u|d are contiguous
@@ -2176,6 +2225,7 @@ namespace fnx {
                         if (!cuda::moe_down_upload_async(s.g, m.hot_base() + he->off, (int64_t)total))
                             continue;
                         ++pc->used;
+                        g_moe_stream_bytes.fetch_add((int64_t)total);
                         for (auto& tw : bucket[hot[i]]) {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
@@ -2411,10 +2461,16 @@ namespace fnx {
                 (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
                 (long long)g_gpu_fail_count.load(), (double)g_gpu_bytes / 1e9);
 
-            LOGI("fwd: MoE down: uploads=%lld gpu=%lld fused=%lld cpu=%lld streamed=%lld",
+            LOGI("fwd: MoE down: uploads=%lld gpu=%lld fused=%lld cpu=%lld streamed=%lld (%.1f MB)",
                 (long long)g_moe_upload_count.load(), (long long)g_moe_gpu_count.load(),
                 (long long)g_moe_fused_count.load(), (long long)g_moe_cpu_count.load(),
-                (long long)g_moe_stream_count.load());
+                (long long)g_moe_stream_count.load(),
+                (double)g_moe_stream_bytes.load() / 1e6);
+            if (g_moe_stream_count.load() > 0 || g_f_tuned) {
+                LOGI("fwd: pcie tier: f=%.3f (%s) cpu_bw=%.1f GB/s pcie_bw=%.1f GB/s",
+                    g_pcie_f, g_f_tuned ? "tuned" : "warmup",
+                    g_cpu_bw_gbs, g_pcie_bw_gbs);
+            }
 
             LOGI("fwd: graph: builds=%lld replays=%lld direct=%lld pinned=%lld",
                 (long long)cuda::native_graph_builds(),
@@ -2508,8 +2564,23 @@ namespace fnx {
             }
         }
         out.finished = true;
-
         LOGI("fwd: logits computed for last position (%u vocab)", hp.n_vocab);
+
+        // P3c: accumulate CPU-rate samples during warmup, then fix f.
+        if (g_f_warmup_left > 0 && use_cache && T == 1) {
+            g_tune_cpu_bytes += (double)g_moe_cpu_bytes.load();
+            g_tune_cpu_ns += (double)(g_ns_sub[P_MOE_A].load() + g_ns_sub[P_MOE_B].load());
+            --g_f_warmup_left;
+            if (g_f_warmup_left == 0 && g_pcie_bw_gbs > 1.0 && g_tune_cpu_ns > 0.0) {
+                g_cpu_bw_gbs = g_tune_cpu_bytes / g_tune_cpu_ns;   // bytes/ns == GB/s
+                const double f = g_pcie_bw_gbs / (g_cpu_bw_gbs + g_pcie_bw_gbs);
+                g_pcie_f = std::max(0.10, std::min(0.90, f));
+                g_f_tuned = true;
+                LOGI("pcie tier: autotune cpu=%.1f GB/s pcie=%.1f GB/s -> f=%.3f",
+                    g_cpu_bw_gbs, g_pcie_bw_gbs, g_pcie_f);
+            }
+        }
+
         log_diag();
         for (const auto& kv : g_fp32_by_type)
             LOGI("fwd: fp32-path type=%s count=%d bytes=%.2f GB",
