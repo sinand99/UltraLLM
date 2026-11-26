@@ -1086,7 +1086,9 @@ namespace fnx {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
         size_t budget = fb - reserve;
-        const size_t cap = (size_t)2200 * 1024 * 1024;
+        // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
+        // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
+        const size_t cap = (size_t)2800 * 1024 * 1024;
         if (budget > cap) budget = cap;
         if (!cuda::moe_down_init(budget)) { LOGI("moe cache: slab alloc failed"); return; }
 
