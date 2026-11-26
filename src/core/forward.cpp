@@ -675,6 +675,15 @@ namespace fnx {
         }
     }
 
+    static bool hc_q8_wanted() {
+        static int v = -1;
+        // DEFAULT OFF 2026-11-27: The native_hc_fused kernel lacks a Q8_0 (kind=5) 
+        // code path. Forcing Q8_0 causes it to misinterpret the bytes, collapsing 
+        // the model into garbage during prefill. Re-enable only after fused kernel update.
+        if (v < 0) { const char* e = getenv("FNX_HC_Q8"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v != 0;
+    }
+
     static bool is_hc_tensor(const std::string& name) {
         return name.find("hc_attn") != std::string::npos ||
             name.find("hc_ffn") != std::string::npos ||
@@ -704,7 +713,7 @@ namespace fnx {
         // P3e: Force HC tensors to Q8_0
         bool hc_forced_q8 = false;
         std::vector<uint8_t> hc_q8_buf;
-        if (kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
+        if (hc_q8_wanted() && kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
             quantize_bf16_to_q8_0(m.row(*t, 0, 0), hc_q8_buf, rows, cols);
             kind = 5; // Q8_0
             hc_forced_q8 = true;
@@ -787,7 +796,7 @@ namespace fnx {
                     // P3e: Force HC tensors to Q8_0
                     bool hc_forced_q8 = false;
                     std::vector<uint8_t> hc_q8_buf;
-                    if (kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
+                    if (hc_q8_wanted() && kind == 1 && is_hc_tensor(name) && (cols % 32 == 0)) {
                         quantize_bf16_to_q8_0(m.row(*t, 0, 0), hc_q8_buf, rows, cols);
                         kind = 5;
                         hc_forced_q8 = true;
