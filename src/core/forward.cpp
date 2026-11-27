@@ -1384,9 +1384,12 @@ namespace fnx {
         if (!native_resolve(m, pfx + "_down.weight", a)) return false;
         if (!native_resolve(m, pfx + "_inject.weight", b)) return false;
         if (!native_resolve(m, pfx + "_up.weight", c)) return false;
-        // P3e gap fix: The fused CUDA kernel lacks a Q8_0 (kind=5) code path.
-        // Fall back to the unfused q8_0_gemv path to prevent silent memory corruption.
-        if (a.kind == 5 || b.kind == 5 || c.kind == 5) return false;
+        // P3e: Q8_0 (kind=5) IS supported by the fused path. launch_kind has
+        // case 5 -> gemv_q8_0_kernel, and nat_kind_cols_ok accepts kind 5 when
+        // cols % 32 == 0 (W=10240 and lr=320 both qualify). The earlier guard
+        // that forced an unfused fallback was based on a false assumption and
+        // has been removed. Data is quantized to Q8_0 in native_resolve BEFORE
+        // this call, so the kernel reads correctly-formatted bytes.
         ScopedNs _t(g_ns_dense);   // same bucket as gemv_gpu / gemv_gpu_group
         return cuda::native_hc_fused(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
             xn, lo, inj, gate, lr, W, hc, inv_hc);
