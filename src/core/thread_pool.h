@@ -62,11 +62,7 @@ namespace fnx {
                 const int kspin = spin_count();
                 int spins = 0;
                 while (remaining_.load(std::memory_order_acquire) != 0) {
-                    if (++spins < kspin) {
-                        if (spins < 100) _mm_pause();
-                        else std::this_thread::yield();
-                        continue;
-                    }
+                    if (++spins < kspin) { _mm_pause(); continue; }
                     std::unique_lock<std::mutex> lk(m_);
                     cv_done_.wait(lk, [&] {
                         return remaining_.load(std::memory_order_acquire) == 0;
@@ -249,8 +245,13 @@ namespace fnx {
                     int spins = 0;
                     while (g == seen && !stop_.load(std::memory_order_relaxed)) {
                         if (++spins < kspin) {
-                            if (spins < 100) _mm_pause();
-                            else std::this_thread::yield(); // Yield to OS if spinning long to save HT sibling
+                            // Pure PAUSE only. yield() = SwitchToThread() = a kernel
+                            // transition; 1900 of them per worker per region x 96
+                            // regions x 11 workers = ~2M syscalls/token. Measured
+                            // 2026-11-28: cpu/step 200->900 ms, MoE 27->34 ms,
+                            // decode 14.5->12.0 t/s. 2000 pauses ~15 us covers the
+                            // phaseA->phaseB gap; longer gaps park on the condvar.
+                            _mm_pause();
                             g = gen_.load(std::memory_order_acquire);
                         }
                         else {

@@ -751,6 +751,19 @@ namespace fnx {
             name.find("hc_ffn") != std::string::npos ||
             name.find("output_hc") != std::string::npos;
     }
+    // 290 requant lines per run drowned the log. Print the first 3, count the
+    // rest, report the total once in the VRAM census. FNX_VERBOSE=1 restores all.
+    static int    g_requant_n = 0;
+    static double g_requant_mb = 0.0;
+    static void log_requant(const std::string& name, double mb) {
+        ++g_requant_n; g_requant_mb += mb;
+        static int verbose = -1;
+        if (verbose < 0) { const char* e = getenv("FNX_VERBOSE"); verbose = (e && e[0] == '1') ? 1 : 0; }
+        if (verbose || g_requant_n <= 3)
+            LOGI("native: requant %s BF16->Q8_0 (%.2f MB)", name.c_str(), mb);
+        if (!verbose && g_requant_n == 3)
+            LOGI("native: requant ... (rest suppressed; total in vram census)");
+    }
 
 
     // Resolve a tensor to a resident native slot, admitting on first use.
@@ -785,7 +798,7 @@ namespace fnx {
         out = NativeEntry{ slot, kind, rows, cols };
         g_native_cache.emplace(name, out);
         g_native_upload_count.fetch_add(1);
-        if (hc_forced_q8) LOGI("native: forced HC tensor %s to Q8_0 (%.2f MB)", name.c_str(), (double)bytes / 1e6);
+        if (hc_forced_q8) log_requant(name, (double)bytes / 1e6);
         return true;
     }
 
@@ -857,7 +870,7 @@ namespace fnx {
                             ++g_native_next_slot;
                             g_native_cache.emplace(name, NativeEntry{ slot, kind, rows, cols });
                             g_native_upload_count.fetch_add(1);
-                            if (hc_forced_q8) LOGI("native: forced HC tensor %s to Q8_0 (%.2f MB)", name.c_str(), (double)bytes / 1e6);
+                            if (hc_forced_q8) log_requant(name, (double)bytes / 1e6);
                             if (native_gemv(kind, slot, x, y, rows, cols)) {
                                 g_native_ok_count.fetch_add(1);
                                 return;
@@ -2685,6 +2698,8 @@ namespace fnx {
                             (double)bf16[i].first / 1e6, bf16[i].second.c_str());
                     }
                     // Q8_0 is 34 bytes per 32 weights vs BF16's 64 -> 0.53125x.
+                    LOGI("native: requant total %d tensors, %.2f MB uploaded as Q8_0",
+                        g_requant_n, g_requant_mb);
                     LOGI("vram bf16: total=%.2f MB across %zu tensors -> Q8_0 would free %.2f MB (~%d more experts)",
                         (double)by_kind[1] / 1e6, bf16.size(),
                         (double)by_kind[1] * (1.0 - 0.53125) / 1e6,
