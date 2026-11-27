@@ -2609,6 +2609,56 @@ namespace fnx {
                 (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
                 (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
                 (long long)g_gpu_fail_count.load(), (double)g_gpu_bytes / 1e9);
+            // ---- VRAM census: bytes per native kind + the largest BF16 residents.
+            // Derived from the cache's own (kind,rows,cols), so it needs no hook at
+            // the admission sites. Diagnostic only; printed once. Names the exact
+            // BF16 -> Q8_0 candidates instead of guessing them from autotune shapes.
+            {
+                static bool census_done = false;
+                if (!census_done) {
+                    census_done = true;
+                    static const char* KN[7] = { "Q6_K", "BF16", "Q4_K", "IQ4_XS", "Q5_K", "Q8_0", "IQ4_NL" };
+                    size_t by_kind[7] = { 0, 0, 0, 0, 0, 0, 0 };
+                    int    cnt_kind[7] = { 0, 0, 0, 0, 0, 0, 0 };
+                    std::vector<std::pair<size_t, std::string>> bf16;
+                    for (const auto& kv : g_native_cache) {
+                        const NativeEntry& e = kv.second;
+                        if (e.kind < 0 || e.kind > 6) continue;
+                        int64_t rb = 0;
+                        switch (e.kind) {
+                        case 0: rb = cuda::q6k_row_bytes(e.cols);   break;
+                        case 1: rb = cuda::bf16_row_bytes(e.cols);  break;
+                        case 2: rb = cuda::q4k_row_bytes(e.cols);   break;
+                        case 3: rb = cuda::iq4xs_row_bytes(e.cols); break;
+                        case 4: rb = cuda::q5k_row_bytes(e.cols);   break;
+                        case 5: rb = cuda::q8_0_row_bytes(e.cols);  break;
+                        case 6: rb = cuda::iq4nl_row_bytes(e.cols); break;
+                        }
+                        const size_t bytes = (size_t)e.rows * (size_t)rb;
+                        by_kind[e.kind] += bytes;
+                        cnt_kind[e.kind]++;
+                        if (e.kind == 1) bf16.push_back(std::make_pair(bytes, kv.first));
+                    }
+                    for (int k = 0; k < 7; ++k) {
+                        if (cnt_kind[k] == 0) continue;
+                        LOGI("vram census: kind=%-7s tensors=%4d bytes=%8.2f MB",
+                            KN[k], cnt_kind[k], (double)by_kind[k] / 1e6);
+                    }
+                    std::sort(bf16.begin(), bf16.end(),
+                        [](const std::pair<size_t, std::string>& a,
+                            const std::pair<size_t, std::string>& b) { return a.first > b.first; });
+                    const size_t nshow = bf16.size() < 12 ? bf16.size() : 12;
+                    for (size_t i = 0; i < nshow; ++i) {
+                        LOGI("vram bf16: %8.2f MB  %s",
+                            (double)bf16[i].first / 1e6, bf16[i].second.c_str());
+                    }
+                    // Q8_0 is 34 bytes per 32 weights vs BF16's 64 -> 0.53125x.
+                    LOGI("vram bf16: total=%.2f MB across %zu tensors -> Q8_0 would free %.2f MB (~%d more experts)",
+                        (double)by_kind[1] / 1e6, bf16.size(),
+                        (double)by_kind[1] * (1.0 - 0.53125) / 1e6,
+                        (int)((double)by_kind[1] * (1.0 - 0.53125) / 2.05e6));
+                }
+            }
 
             LOGI("fwd: MoE down: uploads=%lld gpu=%lld fused=%lld cpu=%lld streamed=%lld (%.1f MB)",
                 (long long)g_moe_upload_count.load(), (long long)g_moe_gpu_count.load(),
