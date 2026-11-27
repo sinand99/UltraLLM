@@ -173,8 +173,17 @@ namespace fnx {
                     const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
                     const uint8_t hb = h ? h1 : h0;
                     const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
-                    const int q = (nib | (((hb >> (2 * g)) & 3) << 4)) - 32;
-                    const float w = (d * (float)sc[8 * h + is + 2 * g]) * (float)q;
+                    // P4b: exponent trick, same as gemv_q6k_R_kernel. I2F is
+                    // quarter-rate on sm_86; this is LOP3+FADD at full rate.
+                    //   q6 in [0,63]  : bitcast(0x4B000000|q6) - 8388640 == q6-32
+                    //   s8 in [-32,31]: bitcast(0x4B400000+s8) - 12582912 == s8
+                    // Both exact (ulp==1 across [2^23,2^24)), and r_verify_exact
+                    // already proved R=1(I2F) == R>1(trick) bit-for-bit here.
+                    const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                    const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
+                    const int s8 = (int)sc[8 * h + is + 2 * g];
+                    const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
+                    const float w = (d * sf) * qf;
                     acc += w * xb[k * 32 + lane];
                 }
             }
@@ -830,7 +839,7 @@ namespace fnx {
         // traffic is excluded; for the big matrices it is a small fraction. This
         // card's peak is ~608 GB/s, so the plan's "big shapes >=400 GB/s" gate is
         // read directly off this column.
-        static const char* R_TABLE_VERSION = "p4a-v1";
+        static const char* R_TABLE_VERSION = "p4b-v1";
 
         typedef std::tuple<int, int64_t, int64_t> RKey;
         static std::map<RKey, int> g_r_table;
