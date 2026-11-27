@@ -1090,7 +1090,17 @@ namespace fnx {
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         const size_t cap = (size_t)2800 * 1024 * 1024;
         if (budget > cap) budget = cap;
-        if (!cuda::moe_down_init(budget)) { LOGI("moe cache: slab alloc failed"); return; }
+        {
+            MEMORYSTATUSEX m0{}; m0.dwLength = sizeof m0;
+            ULONGLONG a0 = 0; if (GlobalMemoryStatusEx(&m0)) a0 = m0.ullAvailPhys;
+            const bool ok_init = cuda::moe_down_init(budget);
+            MEMORYSTATUSEX m1{}; m1.dwLength = sizeof m1;
+            ULONGLONG a1 = 0; if (GlobalMemoryStatusEx(&m1)) a1 = m1.ullAvailPhys;
+            LOGI("moe slab: host availPhys %.2f -> %.2f GB (delta %.2f GB) for %.2f GB of VRAM",
+                (double)a0 / 1e9, (double)a1 / 1e9,
+                ((double)a0 - (double)a1) / 1e9, (double)budget / 1e9);
+            if (!ok_init) { LOGI("moe cache: slab alloc failed"); return; }
+        }
 
         // Ring first, so the resident cache fills what remains. One class per
         // distinct (gate,up,down) byte triple; 4 slots each. ~1.9 experts stream

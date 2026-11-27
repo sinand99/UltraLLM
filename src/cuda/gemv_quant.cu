@@ -1437,8 +1437,15 @@ namespace fnx {
             if (!nat_init() || budget < MOE_SEG_SIZE) return false;
 
             g_moe_cache_valid = true;
+            // Round UP to whole segments. Flooring stranded up to SEG_SIZE-1 of
+            // the request: a 2800 MiB budget allocated 10 x 256 MiB = 2684.4 MB,
+            // leaving 251.7 MB unbacked. The fill then stopped with 2.05 MB real
+            // space left -- one expert needs ~2.18 MB -- so 5202 candidates were
+            // skipped and ~132 experts were lost. Overshoot is < SEG_SIZE and is
+            // covered by moe_cache_build's 1 GiB VRAM reserve.
+            const size_t nseg = (budget + MOE_SEG_SIZE - 1) / MOE_SEG_SIZE;
             size_t allocated = 0;
-            while (allocated + MOE_SEG_SIZE <= budget) {
+            for (size_t i = 0; i < nseg; ++i) {
                 MoeSeg seg;
                 if (!moe_seg_malloc(&seg.ptr, MOE_SEG_SIZE)) {
                     // Refill failure: reject service if we have nothing, else cap.
@@ -1449,6 +1456,9 @@ namespace fnx {
                 g_moe_segs.push_back(seg);
                 allocated += MOE_SEG_SIZE;
             }
+            fprintf(stderr, "moe slab: %zu segs x %zu MiB = %.2f MB (requested %.2f MB)\n",
+                g_moe_segs.size(), (size_t)(MOE_SEG_SIZE >> 20),
+                (double)allocated / 1e6, (double)budget / 1e6);
             if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
 
             if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
