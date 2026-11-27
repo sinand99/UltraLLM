@@ -643,19 +643,13 @@ namespace fnx {
         const float* x, float* y, std::string& err);
 
     static int resolve_kind(const ModelSpec::Tensor* t, const std::string& name) {
+        (void)name;
         const int64_t cols = t->ne[0];
         const int64_t rb = (int64_t)t->row_bytes;
-
-        static int hc_q8 = -1;
-        if (hc_q8 < 0) {
-            const char* e = getenv("FNX_HC_Q8");
-            hc_q8 = (e && e[0] == '0') ? 0 : 1;
-        }
-        bool is_hc = (name.find("hc_") != std::string::npos || name.find("output_hc") != std::string::npos);
-        if (hc_q8 && is_hc && (t->type == 30 || t->type == 14 || t->type == 8)) {
-            return 5; // Force Q8_0 for HC tensors
-        }
-
+        // Return the ACTUAL on-disk format. Do NOT force Q8_0 here: the HC Q8_0
+        // conversion happens in native_resolve / gemv_gpu AFTER the data is
+        // quantized. Forcing kind=5 here would skip the quantization (which only
+        // runs when kind==1) and upload raw BF16 bytes labeled as Q8_0 -> garbage.
         if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) return 0;
         if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) return 1;
         if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) return 2;
