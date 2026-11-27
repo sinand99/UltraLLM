@@ -1156,6 +1156,10 @@ namespace fnx {
             });
 
         int ok = 0; size_t used = 0;
+        // P3f: a capacity miss on ONE expert must not abort the whole fill.
+        // Experts come in 7 size classes; a large one that no longer fits used to
+        // break out and leave every smaller candidate behind it unadmitted.
+        int skip_cap = 0, skip_err = 0;
         for (const auto& x : c) {
             const ModelSpec::Tensor* tg = m.find(L_name(x.L, "ffn_gate_exps.weight").c_str());
             const ModelSpec::Tensor* tu = m.find(L_name(x.L, "ffn_up_exps.weight").c_str());
@@ -1179,20 +1183,27 @@ namespace fnx {
             if (!pg || !pu || !pd) continue;
 
             const int sg = cuda::moe_down_alloc((int64_t)bg);
-            if (sg < 0) break;
+            if (sg < 0) { ++skip_cap; continue; }
             const int su = cuda::moe_down_alloc((int64_t)bu);
-            if (su < 0) break;
+            if (su < 0) { cuda::moe_down_free(sg, (int64_t)bg); ++skip_cap; continue; }
             const int sd = cuda::moe_down_alloc((int64_t)bd);
-            if (sd < 0) break;
-            if (!cuda::moe_down_upload(sg, pg, (int64_t)bg)) break;
-            if (!cuda::moe_down_upload(su, pu, (int64_t)bu)) break;
-            if (!cuda::moe_down_upload(sd, pd, (int64_t)bd)) break;
+            if (sd < 0) {
+                cuda::moe_down_free(sg, (int64_t)bg);
+                cuda::moe_down_free(su, (int64_t)bu);
+                ++skip_cap; continue;
+            }
+            // Upload failure is an ERROR, not a capacity miss: stop, as before.
+            if (!cuda::moe_down_upload(sg, pg, (int64_t)bg)) { ++skip_err; break; }
+            if (!cuda::moe_down_upload(su, pu, (int64_t)bu)) { ++skip_err; break; }
+            if (!cuda::moe_down_upload(sd, pd, (int64_t)bd)) { ++skip_err; break; }
             g_moe_res[moe_key(x.L, x.e)] = MoeRes{ sg, su, sd };
             used += bg + bu + bd; ++ok;
         }
         g_moe_on = ok > 0;
         LOGI("moe cache: %d experts resident (gate+up+down), %.2f GB of %.2f GB (%zu candidates)",
             ok, (double)used / 1e9, (double)budget / 1e9, c.size());
+        LOGI("moe cache fill: skipped %d on capacity, %d on upload error, %.2f MB slab left",
+            skip_cap, skip_err, (double)(budget > used ? budget - used : 0) / 1e6);
         if (!g_moe_on) { cuda::moe_down_shutdown(); return; }
 
         // P3d: arm adaptive admission
