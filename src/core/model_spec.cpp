@@ -894,12 +894,25 @@ namespace fnx {
         if (gib <= 0.0) { LOGI("hot arena: disabled (FNX_HOT_GIB=0)"); return false; }
 
         size_t budget = (size_t)(gib * 1073741824.0);
+        // Windows + WDDM headroom. MEASURED 2026-11-28: availPhys ALREADY
+        // includes the Standby list, so there is no file cache to reclaim --
+        // the 51.5 GB VirtualAlloc arena is private committed working set.
+        // This reserve is the ONLY lever on hot-arena size. 2.5 -> 2.0 GiB
+        // gives +0.5 GB (~230 more streamable experts, coverage 18% -> ~28%)
+        // at the cost of decode-time availPhys 2.03 -> ~1.5 GB. Decode is
+        // steady-state (ws flat, +33 faults/step), so this is safe; revert
+        // with FNX_HOT_RESERVE_GIB=2.5 if anything destabilises.
+        double reserve_gib = 2.0;
+        if (const char* e = getenv("FNX_HOT_RESERVE_GIB")) {
+            const double v = atof(e);
+            if (v >= 0.5 && v <= 8.0) reserve_gib = v;
+        }
         MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
         if (GlobalMemoryStatusEx(&ms)) {
             const double avail = (double)ms.ullAvailPhys;
-            const double cap = avail - 2.5e9;   // leave room for Windows + WDDM
-            LOGI("hot arena: physical available %.2f GB, cap %.2f GB",
-                avail / 1e9, (cap > 0 ? cap : 0) / 1e9);
+            const double cap = avail - reserve_gib * 1e9;
+            LOGI("hot arena: physical available %.2f GB, reserve %.2f GB, cap %.2f GB",
+                avail / 1e9, reserve_gib, (cap > 0 ? cap : 0) / 1e9);
             if (cap < 0.5e9) { LOGW("hot arena: SKIPPED, physical headroom too low"); return false; }
             if ((double)budget > cap) budget = (size_t)cap;
         }
