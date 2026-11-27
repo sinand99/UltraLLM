@@ -10,6 +10,8 @@
 #include <chrono>
 #include <map>
 #include <tuple>
+#include <string>
+#include <algorithm>
 
 namespace fnx {
     namespace cuda {
@@ -810,6 +812,158 @@ namespace fnx {
             return cudaMalloc(&g_tuneY, 2 * NAT_PREALLOC * 4) == cudaSuccess;
         }
 
+        // ================= P4a: R table, measured once and persisted =================
+        // The plan requires the R decision to be DETERMINISTIC ACROSS RUNS.
+        // Strata's Ada table flipped 10-14 of 20 entries between runs of the same
+        // card because it re-measured every launch with a wall-clock trial. Here:
+        //   * interleaved rounds with rotated candidate order (cancels clock drift)
+        //   * MEDIAN of 5 rounds, not best-of (best-of rewards a lucky round)
+        //   * >=3% over R=1 to switch (unchanged rule)
+        //   * bit-exact verification of every R>1, measured OR loaded
+        //   * winner written to disk keyed by device identity + table version
+        //
+        // FNX_GEMV_R=1|2|4        forces R, bypasses the table (bit-exactness A/B)
+        // FNX_GEMV_R_RETUNE=1     ignores the loaded table and re-measures
+        // FNX_GEMV_R_TABLE=<path> overrides the table file location
+        //
+        // GB/s printed is WEIGHT bytes only (rows * row_bytes) per launch. x and y
+        // traffic is excluded; for the big matrices it is a small fraction. This
+        // card's peak is ~608 GB/s, so the plan's "big shapes >=400 GB/s" gate is
+        // read directly off this column.
+        static const char* R_TABLE_VERSION = "p4a-v1";
+
+        typedef std::tuple<int, int64_t, int64_t> RKey;
+        static std::map<RKey, int> g_r_table;
+        static bool g_r_table_loaded = false;
+        static bool g_r_table_writable = false;
+
+        static std::string r_table_path() {
+            const char* e = getenv("FNX_GEMV_R_TABLE");
+            return (e && *e) ? std::string(e) : std::string("fnx_gemv_r_table.txt");
+        }
+
+        // Device identity. Clocks are deliberately EXCLUDED: PBO2 + Curve
+        // Optimizer move them continuously and would invalidate the table on
+        // every boot. Name + compute capability + SM count identifies the card.
+        static std::string r_device_sig() {
+            static std::string sig;
+            if (!sig.empty()) return sig;
+            cudaDeviceProp p{};
+            int dev = 0;
+            cudaGetDevice(&dev);
+            if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+                char buf[512];
+                snprintf(buf, sizeof buf, "%s|sm_%d%d|SM%d",
+                    p.name, p.major, p.minor, p.multiProcessorCount);
+                sig = buf;
+            }
+            else {
+                cudaGetLastError();
+                sig = "unknown";
+            }
+            return sig;
+        }
+
+        static void r_table_load() {
+            if (g_r_table_loaded) return;
+            g_r_table_loaded = true;
+            const char* rt = getenv("FNX_GEMV_R_RETUNE");
+            const bool retune = (rt && rt[0] == '1');
+            const std::string path = r_table_path();
+            const std::string want = std::string(R_TABLE_VERSION) + "|" + r_device_sig();
+            if (!retune) {
+                FILE* f = fopen(path.c_str(), "r");
+                if (f) {
+                    char line[512];
+                    if (fgets(line, sizeof line, f)) {
+                        std::string hdr(line);
+                        while (!hdr.empty() && (hdr.back() == '\n' || hdr.back() == '\r'))
+                            hdr.pop_back();
+                        if (hdr == want) {
+                            int k = 0, R = 0; long long r = 0, c = 0;
+                            while (fscanf(f, "%d %lld %lld %d", &k, &r, &c, &R) == 4) {
+                                if (R == 1 || R == 2 || R == 4)
+                                    g_r_table[RKey(k, (int64_t)r, (int64_t)c)] = R;
+                            }
+                            g_r_table_writable = true;
+                            fprintf(stderr, "gemv R table: loaded %zu entries from %s\n",
+                                g_r_table.size(), path.c_str());
+                        }
+                    }
+                    fclose(f);
+                }
+            }
+            if (!g_r_table_writable) {
+                FILE* f = fopen(path.c_str(), "w");
+                if (f) {
+                    fprintf(f, "%s\n", want.c_str());
+                    fclose(f);
+                    g_r_table_writable = true;
+                    fprintf(stderr, "gemv R table: new %s (%s)\n", path.c_str(), want.c_str());
+                }
+                else {
+                    fprintf(stderr, "gemv R table: cannot write %s -> in-process only\n",
+                        path.c_str());
+                }
+            }
+        }
+
+        static void r_table_store(int kind, int64_t rows, int64_t cols, int R) {
+            g_r_table[RKey(kind, rows, cols)] = R;
+            if (!g_r_table_writable) return;
+            FILE* f = fopen(r_table_path().c_str(), "a");
+            if (!f) return;
+            fprintf(f, "%d %lld %lld %d\n", kind, (long long)rows, (long long)cols, R);
+            fclose(f);
+        }
+
+        // g_natX is cudaMalloc'd and NEVER initialised. On the first autotune it
+        // can hold NaN bit patterns; NaN != NaN then fabricated a mismatch
+        // ("NOT bit-exact at row 0 (nan vs nan) -> R=1"). Seed a deterministic
+        // finite x before timing or verifying so the comparison is meaningful.
+        // Safe: every caller resolves R BEFORE uploading the real x.
+        static void r_seed_x(int64_t cols) {
+            std::vector<float> h((size_t)cols);
+            for (int64_t i = 0; i < cols; ++i)
+                h[(size_t)i] = (float)((i % 97) - 48) * 0.01f;
+            cudaMemcpyAsync(g_natX, h.data(), (size_t)cols * 4,
+                cudaMemcpyHostToDevice, g_natS);
+            cudaStreamSynchronize(g_natS);
+        }
+
+        // Bit-exactness of R>1 against R=1 on THIS card, THIS shape. The claim
+        // "same order, therefore bit-exact" is a claim; this is a measurement.
+        // Compares BIT PATTERNS, not floats: NaN-safe, and catches +0/-0 which
+        // operator!= would silently accept.
+        static bool r_verify_exact(int kind, int64_t rows, int64_t cols,
+            const void* dM, int R) {
+            if (R <= 1) return true;
+            if (!tune_buf() || rows > (int64_t)NAT_PREALLOC) return false;
+            float* yA = g_tuneY;
+            float* yB = g_tuneY + NAT_PREALLOC;
+            launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, 1, g_natS);
+            launch_kind_r(kind, dM, g_natX, yB, (int)rows, (int)cols, R, g_natS);
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            std::vector<float> ha((size_t)rows), hb((size_t)rows);
+            if (cudaMemcpy(ha.data(), yA, (size_t)rows * 4, cudaMemcpyDeviceToHost) != cudaSuccess ||
+                cudaMemcpy(hb.data(), yB, (size_t)rows * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            for (int64_t i = 0; i < rows; ++i) {
+                uint32_t ba = 0, bb = 0;
+                std::memcpy(&ba, &ha[(size_t)i], 4);
+                std::memcpy(&bb, &hb[(size_t)i], 4);
+                if (ba != bb) {
+                    fprintf(stderr, "gemv autotune: kind=%d rows=%lld cols=%lld R=%d "
+                        "NOT bit-exact at row %lld (%.9g vs %.9g / %08x vs %08x) -> R=1\n",
+                        kind, (long long)rows, (long long)cols, R,
+                        (long long)i, ha[(size_t)i], hb[(size_t)i], ba, bb);
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // Pick R per (kind, rows, cols) by measuring, once. TinyInfer's autotune
         // found R=2 for down and R=1 for most others -- not guessable. Strata's
         // Ada table flipped 10-14 of 20 entries between runs of the same card,
@@ -825,69 +979,106 @@ namespace fnx {
             }
             if (forced == 1 || forced == 2 || forced == 4) return forced;
 
-            typedef std::tuple<int, int64_t, int64_t> K;
-            static std::map<K, int> pick;
-            const K k(kind, rows, cols);
+            // In-process memo. Also holds capacity fallbacks, which must NOT be
+            // persisted (they depend on NAT_PREALLOC, not on the card).
+            static std::map<RKey, int> pick;
+            const RKey k(kind, rows, cols);
             auto it = pick.find(k);
             if (it != pick.end()) return it->second;
 
             if (!tune_buf() || rows > (int64_t)NAT_PREALLOC) { pick[k] = 1; return 1; }
-            float* yA = g_tuneY;
-            float* yB = g_tuneY + NAT_PREALLOC;
 
-            int best = 1; float bestms = 1e30f; float ms1 = 0.0f;
+            r_seed_x(cols);
+            r_table_load();
+
+            // ---- persisted hit: re-verify, never trust blindly ----
+            auto tit = g_r_table.find(k);
+            if (tit != g_r_table.end()) {
+                int R = tit->second;
+                if (R > 1 && !r_verify_exact(kind, rows, cols, dM, R)) {
+                    R = 1;
+                    r_table_store(kind, rows, cols, 1);
+                }
+                pick[k] = R;
+                fprintf(stderr, "gemv R table: kind=%d rows=%lld cols=%lld -> R=%d (cached)\n",
+                    kind, (long long)rows, (long long)cols, R);
+                return R;
+            }
+
+            // ---- measure: interleaved rounds, rotated order, median ----
+            float* yA = g_tuneY;
             cudaEvent_t e0 = nullptr, e1 = nullptr;
             if (cudaEventCreate(&e0) != cudaSuccess) { pick[k] = 1; return 1; }
-            if (cudaEventCreate(&e1) != cudaSuccess) { cudaEventDestroy(e0); pick[k] = 1; return 1; }
-            const int cand[3] = { 1, 2, 4 };
-            for (int ci = 0; ci < 3; ++ci) {
-                const int R = cand[ci];
-                launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, R, g_natS);
-                cudaEventRecord(e0, g_natS);
-                for (int rep = 0; rep < 5; ++rep)
-                    launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, R, g_natS);
-                cudaEventRecord(e1, g_natS);
-                if (cudaEventSynchronize(e1) != cudaSuccess) { cudaGetLastError(); break; }
-                float ms = 0.0f;
-                cudaEventElapsedTime(&ms, e0, e1);
-                if (ci == 0) ms1 = ms;
-                if (ms > 0.0f && ms < bestms) { bestms = ms; best = R; }
+            if (cudaEventCreate(&e1) != cudaSuccess) {
+                cudaEventDestroy(e0); pick[k] = 1; return 1;
             }
-            cudaEventDestroy(e0); cudaEventDestroy(e1);
-            // >=3% over R=1 to switch. Below that the choice is noise and the
-            // table flips run-to-run (Strata saw 10-14 of 20 entries flip).
-            if (best != 1 && ms1 > 0.0f && bestms > 0.97f * ms1) best = 1;
 
-            // Verify the winner against R=1 on THIS card, THIS shape. The claim
-            // "same order, therefore bit-exact" is a claim; this is a measurement.
-            // Any difference forces R=1 and says so loudly.
-            if (best != 1) {
-                launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, 1, g_natS);
-                launch_kind_r(kind, dM, g_natX, yB, (int)rows, (int)cols, best, g_natS);
-                bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
-                if (!ok) { cudaGetLastError(); best = 1; }
-                else {
-                    std::vector<float> ha((size_t)rows), hb((size_t)rows);
-                    ok = (cudaMemcpy(ha.data(), yA, (size_t)rows * 4, cudaMemcpyDeviceToHost) == cudaSuccess)
-                        && (cudaMemcpy(hb.data(), yB, (size_t)rows * 4, cudaMemcpyDeviceToHost) == cudaSuccess);
-                    if (!ok) { cudaGetLastError(); best = 1; }
-                    else {
-                        for (int64_t i = 0; i < rows; ++i) {
-                            if (ha[i] != hb[i]) {
-                                fprintf(stderr, "gemv autotune: kind=%d rows=%lld cols=%lld R=%d "
-                                    "NOT bit-exact at row %lld (%.9g vs %.9g) -> R=1\n",
-                                    kind, (long long)rows, (long long)cols, best,
-                                    (long long)i, ha[i], hb[i]);
-                                best = 1;
-                                break;
-                            }
-                        }
+            const int cand[3] = { 1, 2, 4 };
+            const int NROUND = 5;
+            const int REPS = 3;
+            float samp[3][5];
+            for (int ci = 0; ci < 3; ++ci)
+                for (int r = 0; r < NROUND; ++r) samp[ci][r] = 0.0f;
+
+            // Warm-up every candidate once (first touch of the weight pages).
+            for (int ci = 0; ci < 3; ++ci)
+                launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, cand[ci], g_natS);
+            bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            if (!ok) cudaGetLastError();
+
+            for (int round = 0; round < NROUND && ok; ++round) {
+                for (int j = 0; j < 3; ++j) {
+                    const int ci = (j + round) % 3;   // rotate: no R sits at a fixed ramp point
+                    const int R = cand[ci];
+                    cudaEventRecord(e0, g_natS);
+                    for (int rep = 0; rep < REPS; ++rep)
+                        launch_kind_r(kind, dM, g_natX, yA, (int)rows, (int)cols, R, g_natS);
+                    cudaEventRecord(e1, g_natS);
+                    if (cudaEventSynchronize(e1) != cudaSuccess) {
+                        cudaGetLastError(); ok = false; break;
                     }
+                    float ms = 0.0f;
+                    cudaEventElapsedTime(&ms, e0, e1);
+                    samp[ci][round] = ms;
                 }
             }
+            cudaEventDestroy(e0); cudaEventDestroy(e1);
+
+            int best = 1;
+            float med[3] = { 0.0f, 0.0f, 0.0f };
+            if (ok) {
+                for (int ci = 0; ci < 3; ++ci) {
+                    float v[5];
+                    for (int r = 0; r < NROUND; ++r) v[r] = samp[ci][r];
+                    std::sort(v, v + NROUND);
+                    med[ci] = v[NROUND / 2];
+                }
+                float bestms = med[0];
+                for (int ci = 1; ci < 3; ++ci)
+                    if (med[ci] > 0.0f && med[ci] < bestms) { bestms = med[ci]; best = cand[ci]; }
+                // >=3% over R=1 to switch. Below that the choice is noise and the
+                // table flips run-to-run (Strata saw 10-14 of 20 entries flip).
+                if (best != 1 && med[0] > 0.0f && bestms > 0.97f * med[0]) best = 1;
+            }
+
+            if (best != 1 && !r_verify_exact(kind, rows, cols, dM, best)) best = 1;
+
+            const int64_t rb = (kind == 0) ? q6k_row_bytes(cols) : bf16_row_bytes(cols);
+            const double bytes = (rb > 0) ? (double)rows * (double)rb : 0.0;
+            const int bidx = (best == 1) ? 0 : ((best == 2) ? 1 : 2);
+            const double gbs1 = (med[0] > 0.0f)
+                ? bytes * REPS / ((double)med[0] * 1e6) : 0.0;
+            const double gbsB = (med[bidx] > 0.0f)
+                ? bytes * REPS / ((double)med[bidx] * 1e6) : 0.0;
+            fprintf(stderr,
+                "gemv autotune: kind=%d rows=%lld cols=%lld R=%d | "
+                "med ms/%d R1=%.4f R2=%.4f R4=%.4f | %.1f -> %.1f GB/s%s\n",
+                kind, (long long)rows, (long long)cols, best, REPS,
+                med[0], med[1], med[2], gbs1, gbsB,
+                ok ? "" : "  (TIMING FAILED -> R=1, not persisted)");
+
+            if (ok) r_table_store(kind, rows, cols, best);
             pick[k] = best;
-            fprintf(stderr, "gemv autotune: kind=%d rows=%lld cols=%lld -> R=%d (%.3f ms/5)\n",
-                kind, (long long)rows, (long long)cols, best, bestms);
             return best;
         }
 
