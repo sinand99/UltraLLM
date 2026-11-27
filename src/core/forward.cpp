@@ -642,6 +642,30 @@ namespace fnx {
     static void gemv_gpu(const ModelSpec& m, const std::string& name,
         const float* x, float* y, std::string& err);
 
+    static int resolve_kind(const ModelSpec::Tensor* t, const std::string& name) {
+        const int64_t cols = t->ne[0];
+        const int64_t rb = (int64_t)t->row_bytes;
+
+        static int hc_q8 = -1;
+        if (hc_q8 < 0) {
+            const char* e = getenv("FNX_HC_Q8");
+            hc_q8 = (e && e[0] == '0') ? 0 : 1;
+        }
+        bool is_hc = (name.find("hc_") != std::string::npos || name.find("output_hc") != std::string::npos);
+        if (hc_q8 && is_hc && (t->type == 30 || t->type == 14 || t->type == 8)) {
+            return 5; // Force Q8_0 for HC tensors
+        }
+
+        if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) return 0;
+        if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) return 1;
+        if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) return 2;
+        if (t->type == 23 && cuda::iq4xs_row_bytes(cols) == rb) return 3;
+        if (t->type == 13 && cuda::q5k_row_bytes(cols) == rb) return 4;
+        if (t->type == 8 && cuda::q8_0_row_bytes(cols) == rb) return 5;
+        if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == rb) return 6;
+        return -1;
+    }
+
     // ================================================================== P3e: HC Q8_0 requantization
     // ggml's block_q8_0 uses an FP16 scale (2 bytes) + 32 int8 quants = 34 bytes.
     struct block_q8_0_ggml { uint16_t d; int8_t qs[32]; };
@@ -732,15 +756,8 @@ namespace fnx {
         const ModelSpec::Tensor* t = m.find(name);
         if (!t || t->n_dims > 2) return false;
         if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS || !cuda::native_available()) return false;
-        const int64_t rows = t->ne[1], cols = t->ne[0], rb = (int64_t)t->row_bytes;
-        int kind = -1;
-        if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) kind = 0;
-        else if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) kind = 1;
-        else if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) kind = 2;
-        else if (t->type == 23 && cuda::iq4xs_row_bytes(cols) == rb) kind = 3;
-        else if (t->type == 13 && cuda::q5k_row_bytes(cols) == rb) kind = 4;
-        else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == rb) kind = 5;
-        else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == rb) kind = 6;
+        const int64_t rows = t->ne[1], cols = t->ne[0];
+        int kind = resolve_kind(t, name);
         if (kind < 0) return false;
 
         // P3e: Force HC tensors to Q8_0
@@ -752,7 +769,7 @@ namespace fnx {
             hc_forced_q8 = true;
         }
 
-        const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)rb;
+        const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)t->row_bytes;
         if (g_gpu_bytes + bytes > GPU_BUDGET_BYTES) return false;
         const uint8_t* raw = hc_forced_q8 ? hc_q8_buf.data() : m.row(*t, 0, 0);
         if (!raw) return false;
@@ -815,16 +832,7 @@ namespace fnx {
             if (t && t->n_dims <= 2 && g_native_next_slot < cuda::NATIVE_MAX_SLOTS
                 && cuda::native_available()) {
                 const int64_t rows = t->ne[1], cols = t->ne[0];
-                const int64_t rb = (int64_t)t->row_bytes;
-                int kind = -1;
-                // stride check guards against a wrong type enum
-                if (t->type == 14 && cuda::q6k_row_bytes(cols) == rb) kind = 0;
-                else if (t->type == 30 && cuda::bf16_row_bytes(cols) == rb) kind = 1;
-                else if (t->type == 12 && cuda::q4k_row_bytes(cols) == rb) kind = 2;
-                else if (t->type == 23 && cuda::iq4xs_row_bytes(cols) == rb) kind = 3;
-                else if (t->type == 13 && cuda::q5k_row_bytes(cols) == (int64_t)t->row_bytes) kind = 4;
-                else if (t->type == 8 && cuda::q8_0_row_bytes(cols) == (int64_t)t->row_bytes) kind = 5;
-                else if (t->type == 20 && cuda::iq4nl_row_bytes(cols) == (int64_t)t->row_bytes) kind = 6;
+                int kind = resolve_kind(t, name);
                 if (kind >= 0) {
                     // P3e: Force HC tensors to Q8_0
                     bool hc_forced_q8 = false;
@@ -835,7 +843,7 @@ namespace fnx {
                         hc_forced_q8 = true;
                     }
 
-                    const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)rb;
+                    const size_t bytes = hc_forced_q8 ? hc_q8_buf.size() : (size_t)rows * (size_t)t->row_bytes;
                     if (g_gpu_bytes + bytes <= GPU_BUDGET_BYTES) {
                         const uint8_t* raw = hc_forced_q8 ? hc_q8_buf.data() : m.row(*t, 0, 0);
                         const int slot = g_native_next_slot;
