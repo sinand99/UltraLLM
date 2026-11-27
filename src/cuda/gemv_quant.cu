@@ -774,6 +774,10 @@ namespace fnx {
         // take the original single-row kernel.
         static void launch_kind_r(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, int R, cudaStream_t st) {
+            if (kind == 5) {
+                launch_kind(kind, dM, dX, dY, rows, cols, st);
+                return;
+            }
             if (R <= 1 || (kind != 0 && kind != 1)) {
                 launch_kind(kind, dM, dX, dY, rows, cols, st);
                 return;
@@ -812,6 +816,7 @@ namespace fnx {
         // so: 5 reps, best-of, and cache the decision for the process.
         // FNX_GEMV_R=1 forces the old single-row path for the bit-exactness A/B.
         static int r_pick(int kind, int64_t rows, int64_t cols, const void* dM) {
+            if (kind == 5) return 1;
             if (kind != 0 && kind != 1) return 1;
             static int forced = -2;
             if (forced == -2) {

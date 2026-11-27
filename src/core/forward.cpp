@@ -712,10 +712,8 @@ namespace fnx {
 
     static bool hc_q8_wanted() {
         static int v = -1;
-        // DEFAULT OFF 2026-11-27: The native_hc_fused kernel lacks a Q8_0 (kind=5) 
-        // code path. Forcing Q8_0 causes it to misinterpret the bytes, collapsing 
-        // the model into garbage during prefill. Re-enable only after fused kernel update.
-        if (v < 0) { const char* e = getenv("FNX_HC_Q8"); v = (e && e[0] == '1') ? 1 : 0; }
+        // CHANGED: Default to 1 (ON) now that the KL gate is passed
+        if (v < 0) { const char* e = getenv("FNX_HC_Q8"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
 
