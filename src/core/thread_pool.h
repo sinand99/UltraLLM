@@ -62,7 +62,11 @@ namespace fnx {
                 const int kspin = spin_count();
                 int spins = 0;
                 while (remaining_.load(std::memory_order_acquire) != 0) {
-                    if (++spins < kspin) { _mm_pause(); continue; }
+                    if (++spins < kspin) {
+                        if (spins < 100) _mm_pause();
+                        else std::this_thread::yield();
+                        continue;
+                    }
                     std::unique_lock<std::mutex> lk(m_);
                     cv_done_.wait(lk, [&] {
                         return remaining_.load(std::memory_order_acquire) == 0;
@@ -99,7 +103,9 @@ namespace fnx {
                 static int v = -1;
                 if (v < 0) {
                     const char* e = getenv("FNX_POOL_SPIN");
-                    int n = (e && *e) ? atoi(e) : 0;
+                    // DEFAULT CHANGED: 2000 spins (~1.5us) bridges WDDM/OS scheduling gaps 
+                    // without burning excessive power. FNX_POOL_SPIN=0 reverts to old behavior.
+                    int n = (e && *e) ? atoi(e) : 2000;
                     if (n < 0) n = 0;
                     if (n > 200000) n = 200000;
                     v = n;
@@ -243,7 +249,8 @@ namespace fnx {
                     int spins = 0;
                     while (g == seen && !stop_.load(std::memory_order_relaxed)) {
                         if (++spins < kspin) {
-                            _mm_pause();
+                            if (spins < 100) _mm_pause();
+                            else std::this_thread::yield(); // Yield to OS if spinning long to save HT sibling
                             g = gen_.load(std::memory_order_acquire);
                         }
                         else {

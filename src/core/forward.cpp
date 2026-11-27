@@ -42,6 +42,17 @@
 
 namespace fnx {
 
+    static int g_log_throttle_step = 0;
+    static inline bool log_this_step() {
+        static int verbose = -1;
+        if (verbose < 0) {
+            const char* e = getenv("FNX_VERBOSE");
+            verbose = (e && e[0] == '1') ? 1 : 0;
+        }
+        // Print every 10th step, or always if FNX_VERBOSE=1
+        return verbose || (g_log_throttle_step++ % 10 == 0);
+    }
+
     // ---------------- per-pass memory / fault diagnostic ----------------
     // The 100-180 ms decode outliers show CPU expert bandwidth collapsing
     // (24 -> 7 GB/s) while gemv d2h jumps. Two possible causes: Windows is
@@ -2706,36 +2717,40 @@ namespace fnx {
             LOGI("fwd: phase ms: dense=%.1f moe_routed=%.1f gdn_recur=%.1f head=%.1f (sum=%.1f)",
                 dms, mms, gms, hms, dms + mms + gms + hms);
 
-            auto sm = [](int i) { return (double)g_ns_sub[i].load() / 1e6; };
-            LOGI("fwd: sub ms: weights=%.2f hc_norm=%.1f hc_comb=%.1f hc_inj=%.1f",
-                sm(P_WEIGHTS), sm(P_HC_NORM), sm(P_HC_COMB), sm(P_HC_INJ));
+            // Throttle the deep sub-ms breakdowns
+            if (log_this_step()) {
+                auto sm = [](int i) { return (double)g_ns_sub[i].load() / 1e6; };
+                LOGI("fwd: sub ms: weights=%.2f hc_norm=%.1f hc_comb=%.1f hc_inj=%.1f",
+                    sm(P_WEIGHTS), sm(P_HC_NORM), sm(P_HC_COMB), sm(P_HC_INJ));
 
-            const double ma = sm(P_MOE_A), mb = sm(P_MOE_B), mr = sm(P_MOE_REDUCE);
-            LOGI("fwd: sub ms: moe A=%.1f B=%.1f reduce=%.1f rest=%.1f",
-                ma, mb, mr, mms - ma - mb - mr);
-            const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
-            LOGI("fwd: sub ms: moe plan=%.2f submit=%.2f wait=%.2f shexp=%.2f | wall=%.1f gap=%.1f",
-                sm(P_MOE_PLAN), sm(P_MOE_SUBMIT), sm(P_MOE_WAIT), sm(P_SHEXP),
-                wall, wall - (dms + mms + gms + hms));
+                const double ma = sm(P_MOE_A), mb = sm(P_MOE_B), mr = sm(P_MOE_REDUCE);
+                LOGI("fwd: sub ms: moe A=%.1f B=%.1f reduce=%.1f rest=%.1f",
+                    ma, mb, mr, mms - ma - mb - mr);
+                const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
+                LOGI("fwd: sub ms: moe plan=%.2f submit=%.2f wait=%.2f shexp=%.2f | wall=%.1f gap=%.1f",
+                    sm(P_MOE_PLAN), sm(P_MOE_SUBMIT), sm(P_MOE_WAIT), sm(P_SHEXP),
+                    wall, wall - (dms + mms + gms + hms));
 
-            LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
-                sm(P_GDN_AB), sm(P_GDN_CONV), sm(P_GDN_EPI), sm(P_QSA_ATT));
-            const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
-            LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
-                traf, ma + mb, traf / std::max(0.001, ma + mb));
+                LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
+                    sm(P_GDN_AB), sm(P_GDN_CONV), sm(P_GDN_EPI), sm(P_QSA_ATT));
+                const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
+                LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
+                    traf, ma + mb, traf / std::max(0.001, ma + mb));
 
-            int64_t nh = 0, nl = 0, nd = 0, nsy = 0;
-            cuda::native_stage_take(nh, nl, nd, nsy);
-            LOGI("fwd: gemv ms: h2d=%.2f launch=%.2f d2h=%.2f sync=%.2f (n=%lld groups=%lld, %.1f us/call)",
-                (double)nh / 1e6, (double)nl / 1e6, (double)nd / 1e6, (double)nsy / 1e6,
-                (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls(),
-                (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
+                int64_t nh = 0, nl = 0, nd = 0, nsy = 0;
+                cuda::native_stage_take(nh, nl, nd, nsy);
+                LOGI("fwd: gemv ms: h2d=%.2f launch=%.2f d2h=%.2f sync=%.2f (n=%lld groups=%lld, %.1f us/call)",
+                    (double)nh / 1e6, (double)nl / 1e6, (double)nd / 1e6, (double)nsy / 1e6,
+                    (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls(),
+                    (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
 
-            LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+                LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+            }
+
             LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());
             mem_log_pass();
-            };
+        };
 
         if (NL != (int64_t)hp.n_layers) {
             LOGI("fwd: stopped after %lld layers (partial run, no logits)", (long long)NL);
