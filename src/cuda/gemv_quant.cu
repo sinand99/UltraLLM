@@ -1725,10 +1725,10 @@ namespace fnx {
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             const auto t4 = std::chrono::steady_clock::now();
 
-            off = 0;
+            // offs[i] is the same cumulative row offset the old `off` accumulator
+            // produced (sum of rows[0..i-1]), computed once before the launches.
             for (int i = 0; i < n; ++i) {
-                memcpy(ys[i], land + off, (size_t)rows[i] * 4);
-                off += rows[i];
+                memcpy(ys[i], land + offs[i], (size_t)rows[i] * 4);
             }
 
             typedef std::chrono::nanoseconds ns_t;
