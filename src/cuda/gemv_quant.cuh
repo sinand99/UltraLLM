@@ -52,6 +52,11 @@ namespace fnx {
         int64_t native_pinned_calls();   // of those, how many used pinned staging
         int64_t native_group_calls();    // how many BATCHED submissions were made
 
+        // P4c: merged same-kind group launches. multi_calls = merged launches
+        // issued; multi_saved = individual launches avoided (n-1 each).
+        int64_t native_multi_calls();
+        int64_t native_multi_saved();
+
         // Per-forward stage breakdown, in nanoseconds. Reading RESETS the counters.
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync);
 

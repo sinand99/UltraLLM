@@ -2761,6 +2761,8 @@ namespace fnx {
                     (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+                LOGI("fwd: gemv multi: merged=%lld launches_saved=%lld",
+                    (long long)cuda::native_multi_calls(), (long long)cuda::native_multi_saved());
             }
 
             LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());

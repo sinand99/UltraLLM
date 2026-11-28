@@ -1093,6 +1093,232 @@ namespace fnx {
 
         // The 3-node sequence captured into a graph. Host addresses are the FIXED
         // pinned staging buffers, so the graph stays valid across calls.
+                // ================= P4c: merged same-kind group kernel =================
+        // N matrices sharing ONE x, ONE cols, ONE kind -> ONE launch instead of N.
+        // blockIdx.x walks a prefix of per-matrix block counts, so the grid has
+        // EXACTLY sum(ceil(rows[i]/8)) blocks -- the same count, and the same
+        // per-block x staging, as N separate launches. A rectangular (maxrows, n)
+        // grid would pad and waste staging; this does not.
+        //
+        // Row-dot arithmetic is copied verbatim from gemv_q6k_kernel (with the
+        // P4b exponent trick), gemv_bf16_kernel and gemv_q8_0_kernel. No existing
+        // kernel is touched. Params pass BY VALUE (152 bytes) so there is no
+        // extra H2D and no extra API call per launch.
+        //
+        // DEFAULT OFF: FNX_GEMV_MULTI=1 enables. Even then, each distinct
+        // (kind, cols, rows...) shape is verified bit-for-bit against the
+        // separate path on first use; any difference falls back permanently.
+        struct GemvMultiParams {
+            const void* M[8];
+            int rows[8];
+            int yoff[8];
+            int nblk[8];
+            int n;
+            int cols;
+        };
+
+        template<int KIND>
+        __global__ void gemv_multi_kernel(GemvMultiParams p,
+            const float* __restrict__ x,
+            float* __restrict__ y) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            // Stage + sync BEFORE any bounds return, exactly as the originals do.
+            for (int i = tid; i < p.cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            // Uniform across the block: all threads resolve the same (mi, b).
+            int b = (int)blockIdx.x;
+            int mi = 0;
+            while (mi < p.n && b >= p.nblk[mi]) { b -= p.nblk[mi]; ++mi; }
+            if (mi >= p.n) return;
+
+            const int row = b * blockDim.y + threadIdx.y;
+            if (row >= p.rows[mi]) return;
+            const int lane = threadIdx.x;
+            const int cols = p.cols;
+            float* yout = y + p.yoff[mi];
+
+            if (KIND == 5) {
+                const block_q8_0* M = (const block_q8_0*)p.M[mi];
+                const int nb = cols / QK8_0;
+                const block_q8_0* rp = M + (size_t)row * nb;
+                float acc = 0.0f;
+                for (int bb = 0; bb < nb; ++bb) {
+                    const block_q8_0* bk = rp + bb;
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    const int eidx = bb * QK8_0 + lane;
+                    acc += (d * (float)bk->qs[lane]) * s_x[eidx];
+                }
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    acc += __shfl_down_sync(0xffffffffu, acc, off);
+                if (lane == 0) yout[row] = acc;
+            }
+            else if (KIND == 1) {
+                const uint16_t* M = (const uint16_t*)p.M[mi];
+                const uint16_t* rp = M + (size_t)row * cols;
+                float acc = 0.0f;
+                for (int c = lane; c < cols; c += 32) {
+                    const uint32_t u = ((uint32_t)rp[c]) << 16;
+                    float w; memcpy(&w, &u, 4);
+                    acc += w * s_x[c];
+                }
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    acc += __shfl_down_sync(0xffffffffu, acc, off);
+                if (lane == 0) yout[row] = acc;
+            }
+            else {
+                const block_q6_K* M = (const block_q6_K*)p.M[mi];
+                const int nb = cols / QK_K;
+                const block_q6_K* rp = M + (size_t)row * nb;
+                const int is = lane >> 4;
+                float acc = 0.0f;
+                for (int bb = 0; bb < nb; ++bb) {
+                    const block_q6_K* b6 = rp + bb;
+                    const float d = __half2float(__ushort_as_half(b6->d));
+                    const uint8_t* ql = b6->ql;
+                    const uint8_t* qh = b6->qh;
+                    const int8_t* sc = b6->scales;
+                    const uint8_t a0 = ql[lane], a1 = ql[lane + 32];
+                    const uint8_t a2 = ql[lane + 64], a3 = ql[lane + 96];
+                    const uint8_t h0 = qh[lane], h1 = qh[lane + 32];
+                    const float* xb = s_x + bb * QK_K;
+#pragma unroll
+                    for (int k = 0; k < 8; ++k) {
+                        const int h = k >> 2, g = k & 3;
+                        const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
+                        const uint8_t hb = h ? h1 : h0;
+                        const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                        const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                        const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
+                        const int s8 = (int)sc[8 * h + is + 2 * g];
+                        const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
+                        const float w = (d * sf) * qf;
+                        acc += w * xb[k * 32 + lane];
+                    }
+                }
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    acc += __shfl_down_sync(0xffffffffu, acc, off);
+                if (lane == 0) yout[row] = acc;
+            }
+        }
+
+        static int64_t g_multi_calls = 0, g_multi_saved = 0;
+        int64_t native_multi_calls() { return g_multi_calls; }
+        int64_t native_multi_saved() { return g_multi_saved; }
+
+        static bool multi_wanted() {
+            static int v = -1;
+            if (v < 0) {
+                const char* e = getenv("FNX_GEMV_MULTI");
+                v = (e && e[0] == '1') ? 1 : 0;
+            }
+            return v != 0;
+        }
+
+        // Only kinds 0 (Q6_K), 1 (BF16), 5 (Q8_0) have merged specializations.
+        // Mixed-kind groups (QSA q/k/v, router+shexp) keep the separate path.
+        static bool multi_eligible(int n, const int* kinds,
+            const int64_t* rows, const int64_t* cols) {
+            if (!multi_wanted()) return false;
+            if (n < 2 || n > 8) return false;
+            const int k = kinds[0];
+            if (k != 0 && k != 1 && k != 5) return false;
+            for (int i = 0; i < n; ++i) {
+                if (kinds[i] != k) return false;
+                if (cols[i] != cols[0]) return false;
+                if (rows[i] <= 0 || rows[i] > 0x7fffffff) return false;
+                if (cols[i] <= 0 || cols[i] > 0x7fffffff) return false;
+                if (!nat_kind_cols_ok(k, cols[i])) return false;
+            }
+            return true;
+        }
+
+        static void launch_multi(int kind, int n, const void* const* Ms,
+            const int64_t* rows, const int64_t* yoffs, int cols,
+            const float* dX, float* dY, cudaStream_t st) {
+            GemvMultiParams p{};
+            p.n = n; p.cols = cols;
+            const int wpb = 8;
+            int total_blocks = 0;
+            for (int i = 0; i < n; ++i) {
+                p.M[i] = Ms[i];
+                p.rows[i] = (int)rows[i];
+                p.yoff[i] = (int)yoffs[i];
+                p.nblk[i] = (int)((rows[i] + wpb - 1) / wpb);
+                total_blocks += p.nblk[i];
+            }
+            dim3 blk(32, wpb), grd((unsigned)total_blocks);
+            const size_t smem = (size_t)cols * 4;
+            if (kind == 0)
+                gemv_multi_kernel<0> << <grd, blk, smem, st >> > (p, dX, dY);
+            else if (kind == 1)
+                gemv_multi_kernel<1> << <grd, blk, smem, st >> > (p, dX, dY);
+            else
+                gemv_multi_kernel<5> << <grd, blk, smem, st >> > (p, dX, dY);
+        }
+
+        // Compare merged vs separate BIT-FOR-BIT on the real x already in dX.
+        // Writes only into g_tuneY, never into a live output buffer.
+        static bool multi_verify(int kind, int n, const void* const* Ms,
+            const int64_t* rows, const int64_t* yoffs, int cols,
+            const float* dX, const int* Rs, cudaStream_t st) {
+            if (!tune_buf()) return false;
+            int64_t tot = 0;
+            for (int i = 0; i < n; ++i) tot += rows[i];
+            if (tot <= 0 || tot > (int64_t)NAT_PREALLOC) return false;
+            float* yA = g_tuneY;
+            float* yB = g_tuneY + NAT_PREALLOC;
+            for (int i = 0; i < n; ++i)
+                launch_kind_r(kind, Ms[i], dX, yA + yoffs[i],
+                    (int)rows[i], cols, Rs[i], st);
+            launch_multi(kind, n, Ms, rows, yoffs, cols, dX, yB, st);
+            if (cudaStreamSynchronize(st) != cudaSuccess) { cudaGetLastError(); return false; }
+            std::vector<float> ha((size_t)tot), hb((size_t)tot);
+            if (cudaMemcpy(ha.data(), yA, (size_t)tot * 4, cudaMemcpyDeviceToHost) != cudaSuccess ||
+                cudaMemcpy(hb.data(), yB, (size_t)tot * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            for (int64_t i = 0; i < tot; ++i) {
+                uint32_t ba = 0, bb = 0;
+                std::memcpy(&ba, &ha[(size_t)i], 4);
+                std::memcpy(&bb, &hb[(size_t)i], 4);
+                if (ba != bb) {
+                    fprintf(stderr, "gemv multi: kind=%d n=%d cols=%d NOT bit-exact at row %lld "
+                        "(%08x vs %08x) -> separate\n",
+                        kind, n, cols, (long long)i, ba, bb);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Per-shape decision, measured once. Key covers kind, cols and every row
+        // count, so a different group composition is re-verified independently.
+        static bool multi_decide(int kind, int n, const void* const* Ms,
+            const int64_t* rows, const int64_t* yoffs, int cols,
+            const float* dX, const int* Rs, cudaStream_t st) {
+            char kb[160];
+            int off = snprintf(kb, sizeof kb, "%d|%d|%d", kind, cols, n);
+            for (int i = 0; i < n && off < (int)sizeof kb - 16; ++i)
+                off += snprintf(kb + off, sizeof kb - (size_t)off, "|%lld", (long long)rows[i]);
+            const std::string key(kb);
+            static std::map<std::string, int> dec;
+            auto it = dec.find(key);
+            if (it != dec.end()) return it->second != 0;
+            const bool ok = multi_verify(kind, n, Ms, rows, yoffs, cols, dX, Rs, st);
+            dec[key] = ok ? 1 : 0;
+            fprintf(stderr, "gemv multi: kind=%d n=%d cols=%d -> %s\n",
+                kind, n, cols, ok ? "MERGED" : "separate");
+            return ok;
+        }
+
+        // The 3-node sequence captured into a graph. Host addresses are the FIXED
+        // pinned staging buffers, so the graph stays valid across calls.
         static void enqueue_pinned(int slot, int64_t rows, int64_t cols, int kind) {
             NatSlot& s = g_nat[slot];
             cudaMemcpyAsync(g_natX, g_pinX, (size_t)cols * 4, cudaMemcpyHostToDevice, g_natS);
@@ -1351,8 +1577,32 @@ namespace fnx {
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
 
-            launch_kind_r(kg, g_nat[sg].dM, g_natX, g_natY, (int)lr, (int)W, Rg, g_natS);
-            launch_kind_r(ki, g_nat[si].dM, g_natX, g_natY + lr, (int)hc, (int)W, Ri, g_natS);
+            // P4c: down + inject share x and cols. With HC Q8_0 both are kind 5,
+            // so they merge into ONE launch. This is 96 of the ~133 mergeable
+            // launches per decode step -- the bulk of the P4c win.
+            {
+                const int    mk[2] = { kg, ki };
+                const int64_t mr[2] = { lr, hc };
+                const int64_t mc[2] = { W, W };
+                const int64_t mo[2] = { 0, lr };
+                const int     mR[2] = { Rg, Ri };
+                const void* mM[2] = { g_nat[sg].dM, g_nat[si].dM };
+                bool use_multi = false;
+                if (multi_eligible(2, mk, mr, mc)) {
+                    use_multi = multi_decide(kg, 2, mM, mr, mo, (int)W,
+                        g_natX, mR, g_natS);
+                }
+                if (use_multi) {
+                    launch_multi(kg, 2, mM, mr, mo, (int)W,
+                        g_natX, g_natY, g_natS);
+                    ++g_multi_calls;
+                    g_multi_saved += 1;
+                }
+                else {
+                    launch_kind_r(kg, g_nat[sg].dM, g_natX, g_natY, (int)lr, (int)W, Rg, g_natS);
+                    launch_kind_r(ki, g_nat[si].dM, g_natX, g_natY + lr, (int)hc, (int)W, Ri, g_natS);
+                }
+            }
             hc_silu_scale_kernel << <(int)((lr + 255) / 256), 256, 0, g_natS >> > (g_natY, (int)lr, inv_hc);
             launch_kind_r(ku, g_nat[su].dM, g_natY, g_natY + UP_OFF, (int)W, (int)lr, Ru, g_natS);
             const cudaError_t le = cudaGetLastError();
@@ -1430,11 +1680,34 @@ namespace fnx {
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
 
-            int64_t off = 0;
-            for (int i = 0; i < n; ++i) {
-                launch_kind_r(kinds[i], g_nat[slots[i]].dM, g_natX, g_natY + off,
-                    (int)rows[i], (int)cols[i], Rs[i], g_natS);
-                off += rows[i];
+            // P4c: one merged launch when every member shares kind and cols.
+            // Covers GDN qkv+gate (both Q6_K, cols 2560) and PLE key+value
+            // (both BF16). Mixed-kind groups keep the separate path.
+            int64_t offs[8];
+            const void* Ms[8];
+            {
+                int64_t a = 0;
+                for (int i = 0; i < n; ++i) {
+                    offs[i] = a; a += rows[i];
+                    Ms[i] = g_nat[slots[i]].dM;
+                }
+            }
+            bool use_multi = false;
+            if (multi_eligible(n, kinds, rows, cols)) {
+                use_multi = multi_decide(kinds[0], n, Ms, rows, offs, (int)xc,
+                    g_natX, Rs.data(), g_natS);
+            }
+            if (use_multi) {
+                launch_multi(kinds[0], n, Ms, rows, offs, (int)xc,
+                    g_natX, g_natY, g_natS);
+                ++g_multi_calls;
+                g_multi_saved += (n - 1);
+            }
+            else {
+                for (int i = 0; i < n; ++i) {
+                    launch_kind_r(kinds[i], Ms[i], g_natX, g_natY + offs[i],
+                        (int)rows[i], (int)cols[i], Rs[i], g_natS);
+                }
             }
             const cudaError_t le = cudaGetLastError();
             if (le != cudaSuccess) {
