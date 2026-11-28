@@ -1020,8 +1020,11 @@ namespace fnx {
     static double g_cpu_bw_gbs = 0.0;    // measured CPU expert bandwidth
     static bool   g_f_tuned = false;
     static int    g_f_warmup_left = 0;      // decode steps still accumulating
-    static double g_tune_cpu_bytes = 0.0;
-    static double g_tune_cpu_ns = 0.0;
+    // Per-step CPU rates for a MEDIAN. Aggregate bytes/ns is dominated by the
+    // slowest step: one 15 ms pool wake inside a 2-step window measured
+    // cpu=10.9 GB/s instead of ~20 and pinned f=0.701 for the whole session
+    // (02:31 and 04:23 runs). Six samples + median reject up to two outliers.
+    static std::vector<double> g_tune_rates;
 
     static double pcie_f_override() {
         static double v = -2.0;
@@ -1318,7 +1321,7 @@ namespace fnx {
             else {
                 const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
                 g_pcie_bw_gbs = cuda::h2d_bandwidth(m.hot_base(), PROBE, 32);
-                g_f_warmup_left = 2;   // measure cpu_bw over next 2 decode steps
+                g_f_warmup_left = 6;   // median of 6 per-step rates; rejects wake outliers
                 LOGI("pcie tier: probed H2D %.2f GB/s (2 MB x32) from hot arena", g_pcie_bw_gbs);
             }
         }
@@ -2896,16 +2899,20 @@ namespace fnx {
 
         // P3c: accumulate CPU-rate samples during warmup, then fix f.
         if (g_f_warmup_left > 0 && use_cache && T == 1) {
-            g_tune_cpu_bytes += (double)g_moe_cpu_bytes.load();
-            g_tune_cpu_ns += (double)(g_ns_sub[P_MOE_A].load() + g_ns_sub[P_MOE_B].load());
+            const double by = (double)g_moe_cpu_bytes.load();
+            const double ns = (double)(g_ns_sub[P_MOE_A].load() + g_ns_sub[P_MOE_B].load());
+            if (by > 0.0 && ns > 0.0) g_tune_rates.push_back(by / ns);   // bytes/ns == GB/s
             --g_f_warmup_left;
-            if (g_f_warmup_left == 0 && g_pcie_bw_gbs > 1.0 && g_tune_cpu_ns > 0.0) {
-                g_cpu_bw_gbs = g_tune_cpu_bytes / g_tune_cpu_ns;   // bytes/ns == GB/s
+            if (g_f_warmup_left == 0 && g_pcie_bw_gbs > 1.0 && !g_tune_rates.empty()) {
+                std::vector<double> v = g_tune_rates;
+                std::sort(v.begin(), v.end());
+                g_cpu_bw_gbs = v[v.size() / 2];
                 const double f = g_pcie_bw_gbs / (g_cpu_bw_gbs + g_pcie_bw_gbs);
                 g_pcie_f = std::max(0.10, std::min(0.90, f));
                 g_f_tuned = true;
-                LOGI("pcie tier: autotune cpu=%.1f GB/s pcie=%.1f GB/s -> f=%.3f",
-                    g_cpu_bw_gbs, g_pcie_bw_gbs, g_pcie_f);
+                LOGI("pcie tier: autotune cpu=%.1f GB/s (median of %zu) pcie=%.1f GB/s -> f=%.3f",
+                    g_cpu_bw_gbs, v.size(), g_pcie_bw_gbs, g_pcie_f);
+                g_tune_rates.clear();
             }
         }
 
