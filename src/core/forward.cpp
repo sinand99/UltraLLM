@@ -1602,6 +1602,15 @@ namespace fnx {
         }
     }
 
+    // P4d: overlap the GDN qkv/gate GPU group with the CPU alpha/beta fp64 dots.
+    // Both read cur.at(t); outputs are disjoint (qkv/z vs al/be). Decode only (T==1):
+    // one group in flight, and prefill's T group calls keep the blocking path.
+    // FNX_GDN_OVERLAP=0 restores the strictly sequential order for A/B.
+    static bool gdn_overlap_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_GDN_OVERLAP"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
     // ================================================================== forward
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
@@ -1841,11 +1850,30 @@ namespace fnx {
                 const Mat* Wb = small_mat(m, L_name(L, "ssm_beta.weight"), err);
                 if (!Wa || !Wb) return false;
 
-                for (int64_t t = 0; t < T; ++t) {
-                    {
-                        const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
-                        float* gy[2] = { qkv.at(t), z.at(t) };
-                        gemv_gpu_group(m, gn, 2, cur.at(t), gy, err);
+                // P4d: submit the qkv/gate group async, then run the CPU alpha/beta dots
+                // inside its GPU execution window. Falls back to the blocking path if the
+                // submit is refused for any reason.
+                bool gdn_async = false;
+                if (T == 1 && gdn_overlap_wanted()) {
+                    NativeEntry e0, e1;
+                    if (native_resolve(m, L_name(L, "attn_qkv.weight"), e0) &&
+                        native_resolve(m, L_name(L, "attn_gate.weight"), e1)) {
+                        const int sl[2] = { e0.slot, e1.slot };
+                        const int kd[2] = { e0.kind, e1.kind };
+                        const int64_t rr[2] = { e0.rows, e1.rows };
+                        const int64_t cc[2] = { e0.cols, e1.cols };
+                        float* yy[2] = { qkv.at(0), z.at(0) };
+                        ScopedNs _t(g_ns_dense);
+                        gdn_async = cuda::native_gemv_group_submit(2, sl, kd, rr, cc, cur.at(0), yy);
+                    }
+                }
+                if (!gdn_async) {
+                    for (int64_t t = 0; t < T; ++t) {
+                        {
+                            const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
+                            float* gy[2] = { qkv.at(t), z.at(t) };
+                            gemv_gpu_group(m, gn, 2, cur.at(t), gy, err);
+                        }
                     }
                 }
                 // 2 x [2560 x 48] fp64 dots per token were SERIAL: 8.85M MACs per
@@ -1864,6 +1892,19 @@ namespace fnx {
                             }
                         }
                         });
+                }
+                // P4d: collect the async qkv/gate group. On failure, recompute synchronously
+                // so qkv/z are always valid before the conv reads them.
+                if (gdn_async) {
+                    bool ok;
+                    { ScopedNs _t(g_ns_dense); ok = cuda::native_gemv_group_finish(); }
+                    if (!ok) {
+                        for (int64_t t = 0; t < T; ++t) {
+                            const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
+                            float* gy[2] = { qkv.at(t), z.at(t) };
+                            gemv_gpu_group(m, gn, 2, cur.at(t), gy, err);
+                        }
+                    }
                 }
                 for (int64_t t = 0; t < T; ++t)
                     for (int64_t h = 0; h < Hv; ++h) {

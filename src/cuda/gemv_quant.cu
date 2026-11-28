@@ -20,6 +20,19 @@ namespace fnx {
 #define QK_K   256
 #define QK8_0  32
 
+        // ---- P4d async-group state ------------------------------------------
+        // Declared HERE, not next to the definitions: nat_run,
+        // native_gemv_submit and native_gemv_group all appear earlier in this
+        // file than native_gemv_group_submit/finish, and each drains g_agPend.
+        // The .cuh forward-declares the FUNCTIONS (fixes call ordering) but
+        // cannot make a file-static variable visible above its definition.
+        static float* g_agX = nullptr;      // pinned host input staging
+        static float* g_agY = nullptr;      // pinned host landing
+        static float* g_agDst[8];
+        static int64_t g_agRows[8], g_agOffs[8];
+        static int     g_agN = 0;
+        static bool    g_agPend = false;
+
         // ---- ggml block layouts (field ORDER matters; all sizes verified) ----
         struct block_iq4_nl { uint16_t d; uint8_t qs[16]; };
         static_assert(sizeof(block_iq4_nl) == 18, "IQ4_NL block must be 18 bytes");
@@ -1387,6 +1400,7 @@ namespace fnx {
 
         bool native_gemv_submit(int slot, int kind, const float* x, float* y,
             int64_t rows, int64_t cols) {
+            if (g_agPend && !native_gemv_group_finish()) return false;  // P4d: drain async group
             if (g_asPend) return false;
             if (!nat_valid(slot, rows, cols) || !x || !y) return false;
             NatSlot& s = g_nat[slot];
@@ -1464,6 +1478,7 @@ namespace fnx {
         // memcpys and turns that poll into an explicit cudaStreamSynchronize
         // (kernel-mode wait on WDDM). FNX_PINNED_XY=1 re-runs the A/B.
         static bool nat_run(int slot, const float* x, float* y, int64_t rows, int64_t cols, int kind) {
+            if (g_agPend && !native_gemv_group_finish()) return false;  // P4d: drain async group
             if (g_asPend && !native_gemv_finish()) return false;   // drain: g_natX/g_natY about to be reused
             if (!nat_valid(slot, rows, cols) || !x || !y) return false;
             NatSlot& s = g_nat[slot];
@@ -1738,6 +1753,125 @@ namespace fnx {
             g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
             g_direct_calls += n;
             ++g_group_calls;
+            return true;
+        }
+
+        // State (g_agX/g_agY/g_agDst/g_agRows/g_agOffs/g_agN/g_agPend) is
+        // declared at the top of this namespace, above nat_run and
+        // native_gemv_submit, which drain it.
+        static bool ag_ensure() {
+            if (!g_agX && cudaHostAlloc(&g_agX, NAT_PREALLOC * 4, cudaHostAllocDefault) != cudaSuccess) {
+                g_agX = nullptr; return false;
+            }
+            if (!g_agY && cudaHostAlloc(&g_agY, NAT_PREALLOC * 4, cudaHostAllocDefault) != cudaSuccess) {
+                g_agY = nullptr; return false;
+            }
+            return true;
+        }
+
+        bool native_gemv_group_submit(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* x, float* const* ys) {
+            if (g_agPend) return false;                          // one group in flight
+            if (g_asPend && !native_gemv_finish()) return false;  // drain single GEMV
+            if (n <= 0 || n > 8 || !slots || !kinds || !rows || !cols || !x || !ys) return false;
+            if (!g_natS) return false;
+
+            const int64_t xc = cols[0];
+            int64_t tot = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], cols[i])) return false;
+                if (cols[i] != xc) return false;
+                if (!g_nat[slots[i]].dM || !ys[i]) return false;
+                tot += rows[i];
+            }
+            if (tot > (int64_t)NAT_PREALLOC || xc > (int64_t)NAT_PREALLOC) return false;
+            if (!nat_xy(tot, xc) || !ag_ensure()) return false;
+
+            // Resolve R and the merged decision BEFORE queueing the D2H: both may
+            // launch kernels and sync (first call per shape only).
+            std::vector<int> Rs((size_t)n, 1);
+            for (int i = 0; i < n; ++i)
+                Rs[i] = r_pick(kinds[i], rows[i], cols[i], g_nat[slots[i]].dM);
+
+            int64_t offs[8];
+            const void* Ms[8];
+            {
+                int64_t a = 0;
+                for (int i = 0; i < n; ++i) {
+                    offs[i] = a; a += rows[i];
+                    Ms[i] = g_nat[slots[i]].dM;
+                }
+            }
+
+            const auto t0 = std::chrono::steady_clock::now();
+            memcpy(g_agX, x, (size_t)xc * 4);
+            if (cudaMemcpyAsync(g_natX, g_agX, (size_t)xc * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+
+            // multi_decide reads g_natX (now holding the real x) and writes only
+            // g_tuneY, so g_natX survives the verification intact.
+            bool use_multi = false;
+            if (multi_eligible(n, kinds, rows, cols))
+                use_multi = multi_decide(kinds[0], n, Ms, rows, offs, (int)xc,
+                    g_natX, Rs.data(), g_natS);
+
+            const auto tL0 = std::chrono::steady_clock::now();
+            if (use_multi) {
+                launch_multi(kinds[0], n, Ms, rows, offs, (int)xc, g_natX, g_natY, g_natS);
+                ++g_multi_calls;
+                g_multi_saved += (n - 1);
+            }
+            else {
+                for (int i = 0; i < n; ++i)
+                    launch_kind_r(kinds[i], Ms[i], g_natX, g_natY + offs[i],
+                        (int)rows[i], (int)cols[i], Rs[i], g_natS);
+            }
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto tL1 = std::chrono::steady_clock::now();
+
+            if (cudaMemcpyAsync(g_agY, g_natY, (size_t)tot * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+
+            for (int i = 0; i < n; ++i) {
+                g_agDst[i] = ys[i]; g_agRows[i] = rows[i]; g_agOffs[i] = offs[i];
+            }
+            g_agN = n; g_agPend = true;
+
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(tL1 - tL0).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t2 - tL1).count();
+            g_direct_calls += n;
+            ++g_group_calls;
+            return true;
+        }
+
+        bool native_gemv_group_finish() {
+            if (!g_agPend) return true;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            const auto t1 = std::chrono::steady_clock::now();
+            if (ok) {
+                for (int i = 0; i < g_agN; ++i)
+                    memcpy(g_agDst[i], g_agY + g_agOffs[i], (size_t)g_agRows[i] * 4);
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            // copy-out billed to d2h so the stage totals stay comparable with the
+            // sync path (where the pageable D2H carried the kernel wait).
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_agPend = false; g_agN = 0;
+            if (!ok) { cudaGetLastError(); return false; }
             return true;
         }
 

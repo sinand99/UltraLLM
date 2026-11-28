@@ -67,6 +67,14 @@ namespace fnx {
             const int64_t* rows, const int64_t* cols,
             const float* x, float* const* ys);
 
+        // P4d: submit-only group. H2D + launches + D2H queued on g_natS through
+        // PINNED staging, no sync. ys[] must stay valid until finish(). One group
+        // in flight. Declared here so definition order in the .cu does not matter.
+        bool native_gemv_group_submit(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* x, float* const* ys);
+        bool native_gemv_group_finish();
+
         void native_shutdown();
 
         // ---------------- resident MoE down-projection cache -----------------------
