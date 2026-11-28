@@ -894,15 +894,11 @@ namespace fnx {
         if (gib <= 0.0) { LOGI("hot arena: disabled (FNX_HOT_GIB=0)"); return false; }
 
         size_t budget = (size_t)(gib * 1073741824.0);
-        // Windows + WDDM headroom. MEASURED 2026-11-28: availPhys ALREADY
-        // includes the Standby list, so there is no file cache to reclaim --
-        // the 51.5 GB VirtualAlloc arena is private committed working set.
-        // This reserve is the ONLY lever on hot-arena size. 2.5 -> 2.0 GiB
-        // gives +0.5 GB (~230 more streamable experts, coverage 18% -> ~28%)
-        // at the cost of decode-time availPhys 2.03 -> ~1.5 GB. Decode is
-        // steady-state (ws flat, +33 faults/step), so this is safe; revert
-        // with FNX_HOT_RESERVE_GIB=2.5 if anything destabilises.
-        double reserve_gib = 2.0;
+        // 2.5, not 2.0: ~0.5 GB is consumed between arena build and decode steady
+        // state (build avail 7.25 -> pin 3.76 -> decode 3.00, measured). With the
+        // elastic ceiling, reserve 2.0 would land decode at ~1.5 GB -- the trim
+        // zone where ws fell 4.3 GB and faults rose 30-60x. 2.5 lands at ~2.0 GB.
+        double reserve_gib = 2.5;
         if (const char* e = getenv("FNX_HOT_RESERVE_GIB")) {
             const double v = atof(e);
             if (v >= 0.5 && v <= 8.0) reserve_gib = v;
@@ -914,7 +910,14 @@ namespace fnx {
             LOGI("hot arena: physical available %.2f GB, reserve %.2f GB, cap %.2f GB",
                 avail / 1e9, reserve_gib, (cap > 0 ? cap : 0) / 1e9);
             if (cap < 0.5e9) { LOGW("hot arena: SKIPPED, physical headroom too low"); return false; }
-            if ((double)budget > cap) budget = (size_t)cap;
+            // ELASTIC: with FNX_HOT_GIB unset, use the WHOLE cap (avail - reserve)
+            // instead of a fixed 3.5 GiB ceiling. Measured 2026-11-28: avail 7.25,
+            // cap 5.25, but the arena stopped at 3.76 GiB -- 1.49 GB of usable
+            // headroom left idle. Downward elasticity already existed (tune1 took
+            // 0.54 GB when cap was 0.57); only the upward ceiling was fixed.
+            // Setting FNX_HOT_GIB explicitly restores it as a hard ceiling for A/B.
+            if (!getenv("FNX_HOT_GIB")) budget = (size_t)cap;
+            else if ((double)budget > cap) budget = (size_t)cap;
         }
         budget &= ~(size_t)(64ull * 1024 * 1024 - 1);   // 64 MiB multiple
         if (budget < 64ull * 1024 * 1024) { LOGW("hot arena: budget too small"); return false; }
