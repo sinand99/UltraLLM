@@ -910,13 +910,19 @@ namespace fnx {
             LOGI("hot arena: physical available %.2f GB, reserve %.2f GB, cap %.2f GB",
                 avail / 1e9, reserve_gib, (cap > 0 ? cap : 0) / 1e9);
             if (cap < 0.5e9) { LOGW("hot arena: SKIPPED, physical headroom too low"); return false; }
-            // ELASTIC: with FNX_HOT_GIB unset, use the WHOLE cap (avail - reserve)
-            // instead of a fixed 3.5 GiB ceiling. Measured 2026-11-28: avail 7.25,
-            // cap 5.25, but the arena stopped at 3.76 GiB -- 1.49 GB of usable
-            // headroom left idle. Downward elasticity already existed (tune1 took
-            // 0.54 GB when cap was 0.57); only the upward ceiling was fixed.
-            // Setting FNX_HOT_GIB explicitly restores it as a hard ceiling for A/B.
-            if (!getenv("FNX_HOT_GIB")) budget = (size_t)cap;
+            // FNX_HOT_GIB is a CEILING, clamped down by cap. Downward elasticity
+            // was always present (0.54 GB taken when cap was 0.57); it never
+            // failed for want of 3.5 GiB.
+            //
+            // Upward elasticity MEASURED AND REJECTED 2026-11-28 (p4d_D/E):
+            // filling the whole cap gave 4.43 GB / 2170 experts / 65.3% coverage
+            // but dropped decode availPhys 2.86 -> 2.00 GB and cost ~3.5 ms
+            // (65.5 -> 69.0 ms wall at fixed overlap). The CPU expert leg slowed
+            // from 19.3 to 17.2 GB/s while doing FEWER bytes. ws stayed flat, so
+            // this is headroom pressure, not the working-set trim storm.
+            // FNX_HOT_ELASTIC=1 opts in on a machine with more free RAM.
+            const bool elastic = getenv("FNX_HOT_ELASTIC") != nullptr;
+            if (elastic) budget = (size_t)cap;
             else if ((double)budget > cap) budget = (size_t)cap;
         }
         budget &= ~(size_t)(64ull * 1024 * 1024 - 1);   // 64 MiB multiple
