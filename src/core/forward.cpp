@@ -2723,6 +2723,12 @@ namespace fnx {
                 (long long)cuda::native_graph_launches(),
                 (long long)cuda::native_direct_calls(),
                 (long long)cuda::native_pinned_calls());
+            // P4c: one line, OUTSIDE the verbose throttle. Anchoring it on the
+            // hc-fused line put it inside the throttled block, so verifying the
+            // counter required FNX_VERBOSE=1 -- which costs ~3.4 ms/step of gap
+            // and cancelled the entire dense gain. Never gate a gate-metric.
+            LOGI("fwd: gemv multi: merged=%lld launches_saved=%lld",
+                (long long)cuda::native_multi_calls(), (long long)cuda::native_multi_saved());
 
             const double dms = (double)g_ns_dense.load() / 1e6;
             const double mms = (double)g_ns_moe.load() / 1e6;
@@ -2761,8 +2767,6 @@ namespace fnx {
                     (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
-                LOGI("fwd: gemv multi: merged=%lld launches_saved=%lld",
-                    (long long)cuda::native_multi_calls(), (long long)cuda::native_multi_saved());
             }
 
             LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());
