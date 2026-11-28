@@ -1228,7 +1228,12 @@ namespace fnx {
             static int v = -1;
             if (v < 0) {
                 const char* e = getenv("FNX_GEMV_MULTI");
-                v = (e && e[0] == '1') ? 1 : 0;
+                // DEFAULT ON 2026-11-28. Eight sessions (Sweep A x4, Sweep B x4):
+                // 4 MERGED classes, zero bit-exact failures, 32/32 ids every run.
+                // dense 26.7 -> 24.4 ms, 115 launches saved/step. The per-shape
+                // runtime verify + permanent fallback stays armed regardless.
+                // FNX_GEMV_MULTI=0 restores the separate-launch path.
+                v = (e && e[0] == '0') ? 0 : 1;
             }
             return v != 0;
         }

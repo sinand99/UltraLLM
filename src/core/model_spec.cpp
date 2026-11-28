@@ -886,7 +886,19 @@ namespace fnx {
         if (NL == 0 || NX <= 0) return false;
         if (miss_route.size() != (size_t)NL * (size_t)NX) return false;
 
-        double gib = 3.5;
+        // 2.5 GiB = 2.68 GB. MEASURED 2026-11-28 Sweep B (f pinned at 0.30,
+        // apps closed, redirected): 2.0 / 2.5 / 3.0 / 3.5 GiB gave medians of
+        // ~63-64 ms/step with NO ordering by size. The 12 ms spread in the
+        // means was entirely pool-wake outliers, and those were ANTI-correlated
+        // with free RAM (2.0 GiB had the most free RAM and the most stalls),
+        // so they are not attributable to arena size.
+        //
+        // At f=0.30 the split asks for 30% of misses and 2.5 GiB already
+        // covers 47.5% of non-resident routes, so the extra coverage of a
+        // larger arena is never used -- f caps it first. 2.5 frees 1.07 GB
+        // versus 3.5 at no measured cost, and makes the size deterministic
+        // down to availPhys 5.18 GB instead of 6.26 GB.
+        double gib = 2.5;
         if (const char* e = getenv("FNX_HOT_GIB")) {
             const double v = atof(e);
             if (v >= 0.0 && v <= 16.0) gib = v;

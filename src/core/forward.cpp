@@ -1311,7 +1311,17 @@ namespace fnx {
         // P3c: probe H2D bandwidth from the pinned hot arena (the ring's DMA
         // source) and arm the CPU-rate warmup, unless FNX_PCIE_F forces f.
         if (pcie_tier_wanted() && m.hot_base()) {
-            const double forced = pcie_f_override();
+            // MEASURED 2026-11-28, Sweep A (fixed arena 3.5 GiB, 32 decode steps each):
+            //   f=0.00 -> 75.2 ms   f=0.30 -> 63.9   f=0.45 -> 64.0   f=0.55 -> 69.9
+            // The equalise-the-legs formula f = pcie/(cpu+pcie) predicts 0.55-0.63 and
+            // is structurally wrong here: it ignores `wait` (GPU compute for streamed
+            // experts + DMA on the critical path), which grows ~100 us per streamed
+            // expert. Sweep B then showed arena size 2.0-3.5 GiB is neutral at f=0.30,
+            // because 40% coverage already exceeds the 30% the split asks for.
+            // Ship the measured constant. FNX_PCIE_F still overrides;
+            // FNX_PCIE_AUTOTUNE=1 restores probe+median for a different machine.
+            double forced = pcie_f_override();
+            if (forced < 0.0 && !getenv("FNX_PCIE_AUTOTUNE")) forced = 0.30;
             if (forced >= 0.0) {
                 g_pcie_f = std::max(0.0, std::min(1.0, forced));
                 g_f_tuned = true;

@@ -1,0 +1,708 @@
+21:08:52.025 [INFO ] [t4340] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+21:08:52.025 [INFO ] [t4340] spec: shard 0 data_off=11024384 (align 32)
+21:08:52.025 [INFO ] [t4340] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+21:08:52.025 [INFO ] [t4340] spec: shard 1 data_off=192 (align 32)
+21:08:52.025 [INFO ] [t4340] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+21:08:52.025 [INFO ] [t4340] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+21:08:52.025 [INFO ] [t4340] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=62.75 GB faults=48062
+21:09:06.436 [INFO ] [t4340] spec: pinned 144 expert tensors (50.29 GB) in 14.4 s (3.49 GB/s, 4 readers)
+21:09:06.452 [INFO ] [t4340] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=12.19 GB
+21:09:06.452 [INFO ] [t4340] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 12.19 -> 12.19 GB, page faults +0
+21:09:06.452 [INFO ] [t4340] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+21:09:06.572 [INFO ] [t4340] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+21:09:06.657 [INFO ] [t4340] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+21:09:06.657 [INFO ] [t4340]   GDN state: 36 x 786432 floats (113.2 MB)
+21:09:06.657 [INFO ] [t4340]   GDN conv:  36 x 30720 floats (4.4 MB)
+21:09:06.657 [INFO ] [t4340]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+21:09:06.657 [INFO ] [t4340]   PLE conv:  92160 floats (0.4 MB)
+21:09:06.657 [INFO ] [t4340] prompt: 53 tokens
+21:09:06.657 [INFO ] [t4340] === prefill (53 tokens) ===
+21:09:06.779 [INFO ] [t4340] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+21:09:06.779 [INFO ] [t4340] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+21:09:06.779 [INFO ] [t4340] cpu probe: 936 ns (entry)
+21:09:06.801 [INFO ] [t4340] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+21:09:06.801 [INFO ] [t4340] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+21:09:06.817 [INFO ] [t4340] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+21:09:06.817 [INFO ] [t4340] native: requant ... (rest suppressed; total in vram census)
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: loaded 10 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached)
+pool: slow wake 239.51 ms (nth=11 spin=2000 region=239.81 ms)
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached)
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached)
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached)
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached)
+pool: slow wake 540.94 ms (nth=11 spin=2000 region=568.86 ms)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached)
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached)
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+pool: slow wake 110.41 ms (nth=11 spin=2000 region=138.02 ms)
+pool: slow wake 3.24 ms (nth=11 spin=2000 region=13.69 ms)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached)
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+pool: slow wake 2.35 ms (nth=11 spin=2000 region=2.58 ms)
+moe slab: 11 segs x 256 MiB = 2952.79 MB (requested 2936.01 MB)
+21:09:15.541 [INFO ] [t4340] moe slab: host availPhys 8.20 -> 8.20 GB (delta 0.00 GB) for 2.94 GB of VRAM
+21:09:15.541 [INFO ] [t4340] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+21:09:15.906 [INFO ] [t4340] moe cache: 1434 experts resident (gate+up+down), 2.89 GB of 2.94 GB (6650 candidates)
+21:09:15.906 [INFO ] [t4340] moe cache fill: skipped 5064 on capacity, 0 on upload error, 41.73 MB slab left
+21:09:15.906 [INFO ] [t4340] moe cache: adaptive admission armed (interval=64, decay=0.97)
+21:09:15.906 [INFO ] [t4340] moe cache: self-check worst_abs=1.273e-11 OK
+21:09:15.906 [INFO ] [t4340] hot arena: physical available 8.20 GB, reserve 2.50 GB, cap 5.70 GB
+21:09:16.838 [INFO ] [t4340] hot arena: 1844 experts, 3.76 GB used of 3.76 GB, 1 chunks, 0.93 s
+21:09:16.838 [INFO ] [t4340] hot arena: registered 3.76 GB of 3.76 GB used, pageable tail 0.0 MB
+21:09:16.838 [INFO ] [t4340] hot arena: route coverage 59.0% of non-resident routes (6091/10325)
+21:09:17.018 [INFO ] [t4340] pcie tier: probed H2D 22.10 GB/s (2 MB x32) from hot arena
+gemv R table: kind=0 rows=248320 cols=2560 -> R=2 (cached)
+21:09:18.830 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:18.830 [INFO ] [t4340] fwd: GPU native: uploads=641 ok=18553 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:18.830 [INFO ] [t4340] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=BF16    tensors=  50 bytes=  191.37 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+21:09:18.830 [INFO ] [t4340] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+21:09:18.830 [INFO ] [t4340] vram bf16:    52.43 MB  blk.1.ple_key.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:    13.11 MB  blk.1.ple_value.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.1.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.0.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.5.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.3.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.39.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.2.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.21.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.29.ffn_gate_inp.weight
+21:09:18.830 [INFO ] [t4340] vram bf16:     2.62 MB  blk.4.ffn_gate_inp.weight
+21:09:18.845 [INFO ] [t4340] vram bf16:     2.62 MB  blk.38.ffn_gate_inp.weight
+21:09:18.845 [INFO ] [t4340] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+21:09:18.845 [INFO ] [t4340] vram bf16: total=191.37 MB across 50 tensors -> Q8_0 would free 89.70 MB (~43 more experts)
+21:09:18.845 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=0 fused=25440 cpu=0 streamed=0 (0.0 MB)
+21:09:18.845 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=33817 pinned=0
+21:09:18.845 [INFO ] [t4340] fwd: gemv multi: merged=5830 launches_saved=6095
+21:09:18.845 [INFO ] [t4340] fwd: phase ms: dense=1750.8 moe_routed=2644.2 gdn_recur=81.7 head=1796.8 (sum=6273.5)
+21:09:18.845 [INFO ] [t4340] fwd: sub ms: weights=24.11 hc_norm=43.8 hc_comb=30.4 hc_inj=9.4
+21:09:18.845 [INFO ] [t4340] fwd: sub ms: moe A=2080.6 B=491.7 reduce=64.4 rest=7.6
+21:09:18.845 [INFO ] [t4340] fwd: sub ms: moe plan=2.58 submit=0.00 wait=0.00 shexp=244.01 | wall=12065.2 gap=5791.7
+21:09:18.845 [INFO ] [t4340] fwd: sub ms: gdn ab=260.1 conv=9.5 epi=26.2 | qsa att=44.6
+21:09:18.845 [INFO ] [t4340] fwd: moe cpu traffic=13616.8 MB, A+B=2572.3 ms -> 5.3 GB/s effective
+21:09:18.845 [INFO ] [t4340] fwd: gemv ms: h2d=176.26 launch=297.55 d2h=881.88 sync=9.81 (n=33817 groups=10229, 40.4 us/call)
+21:09:18.845 [INFO ] [t4340] fwd: hc fused calls=5088
+21:09:18.845 [INFO ] [t4340] cpu probe: 751 ns (exit)
+21:09:18.845 [INFO ] [t4340] fwd: mem: faults=14605139 (+2126507) ws=58950 MB (+7957) peak=58950 MB availPhys=3.94 GB vramFree=0.62 GB cpu=31953.1 ms
+21:09:18.845 [INFO ] [t4340] prefill done, n_ctx=53
+21:09:18.845 [INFO ] [t4340] === generating up to 32 tokens ===
+21:09:18.845 [INFO ] [t4340] step 0: id=1596  total=54  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We'
+21:09:18.845 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+pool: slow wake 2.25 ms (nth=11 spin=2000 region=2.42 ms)
+21:09:18.924 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:18.924 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:18.924 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=358 fused=122 cpu=0 streamed=54 (108.9 MB)
+21:09:18.924 [INFO ] [t4340] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=22.1 GB/s
+21:09:18.924 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=34458 pinned=0
+21:09:18.924 [INFO ] [t4340] fwd: gemv multi: merged=5940 launches_saved=6210
+21:09:18.924 [INFO ] [t4340] fwd: phase ms: dense=26.2 moe_routed=38.9 gdn_recur=6.3 head=1.4 (sum=72.8)
+21:09:18.924 [INFO ] [t4340] cpu probe: 785 ns (exit)
+21:09:18.924 [INFO ] [t4340] fwd: mem: faults=14606207 (+1068) ws=58952 MB (+2) peak=58952 MB availPhys=3.94 GB vramFree=0.62 GB cpu=406.2 ms
+21:09:18.924 [INFO ] [t4340] step 1: id=1144  total=55  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need'
+21:09:18.924 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+21:09:18.987 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:18.987 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:18.987 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=352 fused=128 cpu=0 streamed=70 (141.4 MB)
+21:09:18.987 [INFO ] [t4340] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=22.1 GB/s
+21:09:18.987 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=35099 pinned=0
+21:09:18.987 [INFO ] [t4340] fwd: gemv multi: merged=6050 launches_saved=6325
+21:09:18.987 [INFO ] [t4340] fwd: phase ms: dense=23.7 moe_routed=25.0 gdn_recur=4.2 head=1.4 (sum=54.4)
+21:09:18.987 [INFO ] [t4340] cpu probe: 763 ns (exit)
+21:09:18.987 [INFO ] [t4340] fwd: mem: faults=14606240 (+33) ws=58952 MB (+0) peak=58952 MB availPhys=3.94 GB vramFree=0.62 GB cpu=203.1 ms
+21:09:18.987 [INFO ] [t4340] step 2: id=310  total=56  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to'
+21:09:18.987 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+21:09:19.050 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.050 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.050 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=353 fused=127 cpu=0 streamed=78 (157.1 MB)
+21:09:19.050 [INFO ] [t4340] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=22.1 GB/s
+21:09:19.050 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=35740 pinned=0
+21:09:19.050 [INFO ] [t4340] fwd: gemv multi: merged=6160 launches_saved=6440
+21:09:19.050 [INFO ] [t4340] fwd: phase ms: dense=24.1 moe_routed=24.8 gdn_recur=5.3 head=1.4 (sum=55.6)
+21:09:19.050 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:19.050 [INFO ] [t4340] fwd: mem: faults=14606272 (+32) ws=58952 MB (+0) peak=58952 MB availPhys=3.95 GB vramFree=0.62 GB cpu=312.5 ms
+21:09:19.050 [INFO ] [t4340] step 3: id=5707  total=57  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond'
+21:09:19.050 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+21:09:19.113 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.113 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.113 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=337 fused=143 cpu=0 streamed=92 (187.8 MB)
+21:09:19.113 [INFO ] [t4340] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=22.1 GB/s
+21:09:19.113 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=36381 pinned=0
+21:09:19.113 [INFO ] [t4340] fwd: gemv multi: merged=6270 launches_saved=6555
+21:09:19.113 [INFO ] [t4340] fwd: phase ms: dense=23.5 moe_routed=26.3 gdn_recur=3.9 head=1.4 (sum=55.0)
+21:09:19.113 [INFO ] [t4340] cpu probe: 798 ns (exit)
+21:09:19.113 [INFO ] [t4340] fwd: mem: faults=14606306 (+34) ws=58952 MB (+0) peak=58952 MB availPhys=3.95 GB vramFree=0.62 GB cpu=390.6 ms
+21:09:19.113 [INFO ] [t4340] step 4: id=310  total=58  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to'
+21:09:19.113 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+21:09:19.184 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.184 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.184 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=288 fused=192 cpu=0 streamed=109 (219.6 MB)
+21:09:19.184 [INFO ] [t4340] fwd: pcie tier: f=0.523 (warmup) cpu_bw=0.0 GB/s pcie_bw=22.1 GB/s
+21:09:19.184 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=37022 pinned=0
+21:09:19.184 [INFO ] [t4340] fwd: gemv multi: merged=6380 launches_saved=6670
+21:09:19.184 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=27.6 gdn_recur=3.7 head=1.4 (sum=55.3)
+21:09:19.184 [INFO ] [t4340] cpu probe: 798 ns (exit)
+21:09:19.184 [INFO ] [t4340] fwd: mem: faults=14606339 (+33) ws=58952 MB (+0) peak=58952 MB availPhys=3.94 GB vramFree=0.62 GB cpu=390.6 ms
+21:09:19.184 [INFO ] [t4340] step 5: id=1156  total=59  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user'
+21:09:19.184 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+21:09:19.239 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.239 [INFO ] [t4340] pcie tier: autotune cpu=18.2 GB/s (median of 6) pcie=22.1 GB/s -> f=0.549
+21:09:19.239 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.239 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=228 fused=252 cpu=0 streamed=63 (125.8 MB)
+21:09:19.239 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.239 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=37663 pinned=0
+21:09:19.239 [INFO ] [t4340] fwd: gemv multi: merged=6490 launches_saved=6785
+21:09:19.239 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=28.5 gdn_recur=3.6 head=1.4 (sum=56.2)
+21:09:19.239 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:19.239 [INFO ] [t4340] fwd: mem: faults=14606374 (+35) ws=58952 MB (+0) peak=58952 MB availPhys=3.94 GB vramFree=0.62 GB cpu=546.9 ms
+21:09:19.239 [INFO ] [t4340] step 6: id=25  total=60  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user:'
+21:09:19.239 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+21:09:19.303 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.303 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.303 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=325 fused=155 cpu=0 streamed=71 (143.7 MB)
+21:09:19.303 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.303 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=38304 pinned=0
+21:09:19.303 [INFO ] [t4340] fwd: gemv multi: merged=6600 launches_saved=6900
+21:09:19.303 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=25.0 gdn_recur=3.7 head=1.4 (sum=52.7)
+21:09:19.303 [INFO ] [t4340] cpu probe: 795 ns (exit)
+21:09:19.303 [INFO ] [t4340] fwd: mem: faults=14606407 (+33) ws=58952 MB (+0) peak=58952 MB availPhys=3.94 GB vramFree=0.62 GB cpu=62.5 ms
+21:09:19.303 [INFO ] [t4340] step 7: id=328  total=61  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "'
+21:09:19.303 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+21:09:19.366 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.366 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.366 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=236 fused=244 cpu=0 streamed=65 (132.8 MB)
+21:09:19.366 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.366 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=38945 pinned=0
+21:09:19.366 [INFO ] [t4340] fwd: gemv multi: merged=6710 launches_saved=7015
+21:09:19.366 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=28.5 gdn_recur=3.6 head=1.4 (sum=56.2)
+21:09:19.366 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:19.366 [INFO ] [t4340] fwd: mem: faults=14606442 (+35) ws=58953 MB (+0) peak=58953 MB availPhys=3.94 GB vramFree=0.62 GB cpu=375.0 ms
+21:09:19.366 [INFO ] [t4340] step 8: id=5834  total=62  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi'
+21:09:19.366 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+21:09:19.437 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.437 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.437 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=248 fused=232 cpu=0 streamed=81 (162.8 MB)
+21:09:19.437 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.437 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=39586 pinned=0
+21:09:19.437 [INFO ] [t4340] fwd: gemv multi: merged=6820 launches_saved=7130
+21:09:19.437 [INFO ] [t4340] fwd: phase ms: dense=22.5 moe_routed=29.5 gdn_recur=3.7 head=1.4 (sum=57.1)
+21:09:19.437 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:19.437 [INFO ] [t4340] fwd: mem: faults=14606474 (+32) ws=58953 MB (+0) peak=58953 MB availPhys=3.94 GB vramFree=0.62 GB cpu=78.1 ms
+21:09:19.438 [INFO ] [t4340] step 9: id=3158  total=63  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi".'
+21:09:19.438 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+21:09:19.492 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.492 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.492 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=268 fused=212 cpu=0 streamed=85 (170.3 MB)
+21:09:19.492 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.492 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=40227 pinned=0
+21:09:19.492 [INFO ] [t4340] fwd: gemv multi: merged=6930 launches_saved=7245
+21:09:19.492 [INFO ] [t4340] fwd: phase ms: dense=23.1 moe_routed=28.9 gdn_recur=4.4 head=1.4 (sum=57.8)
+21:09:19.492 [INFO ] [t4340] fwd: sub ms: weights=0.08 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+21:09:19.492 [INFO ] [t4340] fwd: sub ms: moe A=15.8 B=6.6 reduce=0.6 rest=5.9
+21:09:19.492 [INFO ] [t4340] fwd: sub ms: moe plan=0.24 submit=1.50 wait=3.47 shexp=0.28 | wall=65.7 gap=7.9
+21:09:19.492 [INFO ] [t4340] fwd: sub ms: gdn ab=1.6 conv=0.3 epi=0.5 | qsa att=1.4
+21:09:19.492 [INFO ] [t4340] fwd: moe cpu traffic=436.0 MB, A+B=22.4 ms -> 19.5 GB/s effective
+21:09:19.492 [INFO ] [t4340] fwd: gemv ms: h2d=36.80 launch=48.11 d2h=119.74 sync=36.43 (n=40227 groups=12159, 6.0 us/call)
+21:09:19.492 [INFO ] [t4340] fwd: hc fused calls=6048
+21:09:19.492 [INFO ] [t4340] cpu probe: 792 ns (exit)
+21:09:19.492 [INFO ] [t4340] fwd: mem: faults=14607182 (+708) ws=58955 MB (+3) peak=58955 MB availPhys=3.94 GB vramFree=0.62 GB cpu=265.6 ms
+21:09:19.492 [INFO ] [t4340] step 10: id=14235  total=64  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need'
+21:09:19.492 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=63
+21:09:19.555 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.555 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.555 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=310 fused=170 cpu=0 streamed=80 (161.9 MB)
+21:09:19.555 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.555 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=40868 pinned=0
+21:09:19.555 [INFO ] [t4340] fwd: gemv multi: merged=7040 launches_saved=7360
+21:09:19.555 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=25.7 gdn_recur=3.7 head=1.4 (sum=53.4)
+21:09:19.555 [INFO ] [t4340] cpu probe: 792 ns (exit)
+21:09:19.555 [INFO ] [t4340] fwd: mem: faults=14607216 (+34) ws=58955 MB (+0) peak=58955 MB availPhys=3.94 GB vramFree=0.62 GB cpu=546.9 ms
+21:09:19.555 [INFO ] [t4340] step 11: id=1534  total=65  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final'
+21:09:19.555 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=64
+21:09:19.619 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.619 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.619 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=304 fused=176 cpu=0 streamed=94 (188.5 MB)
+21:09:19.619 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.619 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=41509 pinned=0
+21:09:19.619 [INFO ] [t4340] fwd: gemv multi: merged=7150 launches_saved=7475
+21:09:19.619 [INFO ] [t4340] fwd: phase ms: dense=22.4 moe_routed=28.1 gdn_recur=4.6 head=1.4 (sum=56.5)
+21:09:19.619 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:19.619 [INFO ] [t4340] fwd: mem: faults=14607473 (+257) ws=58956 MB (+1) peak=58956 MB availPhys=3.94 GB vramFree=0.62 GB cpu=265.6 ms
+21:09:19.619 [INFO ] [t4340] step 12: id=4087  total=66  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer'
+21:09:19.619 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=65
+21:09:19.698 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.698 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.698 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=307 fused=173 cpu=0 streamed=89 (178.8 MB)
+21:09:19.698 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.698 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=42150 pinned=0
+21:09:19.698 [INFO ] [t4340] fwd: gemv multi: merged=7260 launches_saved=7590
+21:09:19.698 [INFO ] [t4340] fwd: phase ms: dense=23.1 moe_routed=32.1 gdn_recur=4.9 head=1.7 (sum=61.8)
+21:09:19.698 [INFO ] [t4340] cpu probe: 754 ns (exit)
+21:09:19.698 [INFO ] [t4340] fwd: mem: faults=14607489 (+16) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.52 GB cpu=109.4 ms
+21:09:19.698 [INFO ] [t4340] step 13: id=13  total=67  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer.'
+21:09:19.698 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=66
+pool: slow wake 2.65 ms (nth=11 spin=2000 region=2.69 ms)
+21:09:19.761 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.761 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.761 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=305 fused=175 cpu=0 streamed=85 (170.9 MB)
+21:09:19.761 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.761 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=42791 pinned=0
+21:09:19.761 [INFO ] [t4340] fwd: gemv multi: merged=7370 launches_saved=7705
+21:09:19.761 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=29.6 gdn_recur=8.1 head=1.4 (sum=61.8)
+21:09:19.761 [INFO ] [t4340] cpu probe: 792 ns (exit)
+21:09:19.761 [INFO ] [t4340] fwd: mem: faults=14607489 (+0) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=203.1 ms
+21:09:19.761 [INFO ] [t4340] step 14: id=8722  total=68  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple'
+21:09:19.761 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=67
+21:09:19.824 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.824 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.824 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=286 fused=194 cpu=0 streamed=111 (224.4 MB)
+21:09:19.824 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.824 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=43432 pinned=0
+21:09:19.824 [INFO ] [t4340] fwd: gemv multi: merged=7480 launches_saved=7820
+21:09:19.824 [INFO ] [t4340] fwd: phase ms: dense=22.5 moe_routed=29.9 gdn_recur=4.3 head=1.4 (sum=58.0)
+21:09:19.824 [INFO ] [t4340] cpu probe: 750 ns (exit)
+21:09:19.824 [INFO ] [t4340] fwd: mem: faults=14607526 (+37) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.54 GB cpu=265.6 ms
+21:09:19.824 [INFO ] [t4340] step 15: id=40719  total=69  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting'
+21:09:19.824 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=68
+pool: slow wake 3.65 ms (nth=11 spin=2000 region=3.88 ms)
+pool: slow wake 2.75 ms (nth=11 spin=2000 region=2.76 ms)
+pool: slow wake 4.53 ms (nth=11 spin=2000 region=4.57 ms)
+pool: slow wake 3.51 ms (nth=11 spin=2000 region=3.58 ms)
+pool: slow wake 2.05 ms (nth=11 spin=2000 region=2.06 ms)
+pool: slow wake 3.50 ms (nth=11 spin=2000 region=3.54 ms)
+pool: slow wake 2.86 ms (nth=11 spin=2000 region=2.96 ms)
+pool: slow wake 3.76 ms (nth=11 spin=2000 region=3.77 ms)
+pool: slow wake 2.24 ms (nth=11 spin=2000 region=2.39 ms)
+21:09:19.952 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:19.952 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:19.952 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=240 fused=240 cpu=0 streamed=75 (149.2 MB)
+21:09:19.952 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:19.952 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=44073 pinned=0
+21:09:19.952 [INFO ] [t4340] fwd: gemv multi: merged=7590 launches_saved=7935
+21:09:19.952 [INFO ] [t4340] fwd: phase ms: dense=22.9 moe_routed=59.5 gdn_recur=18.9 head=1.4 (sum=102.7)
+21:09:19.952 [INFO ] [t4340] cpu probe: 778 ns (exit)
+21:09:19.952 [INFO ] [t4340] fwd: mem: faults=14607562 (+36) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=375.0 ms
+21:09:19.952 [INFO ] [t4340] step 16: id=13  total=70  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting.'
+21:09:19.952 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=69
+pool: slow wake 3.57 ms (nth=11 spin=2000 region=3.58 ms)
+pool: slow wake 2.55 ms (nth=11 spin=2000 region=2.59 ms)
+pool: slow wake 2.97 ms (nth=11 spin=2000 region=3.01 ms)
+pool: slow wake 3.31 ms (nth=11 spin=2000 region=3.33 ms)
+pool: slow wake 2.24 ms (nth=11 spin=2000 region=2.38 ms)
+21:09:20.062 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.062 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.062 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=283 fused=197 cpu=0 streamed=94 (189.6 MB)
+21:09:20.062 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.062 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=44714 pinned=0
+21:09:20.062 [INFO ] [t4340] fwd: gemv multi: merged=7700 launches_saved=8050
+21:09:20.062 [INFO ] [t4340] fwd: phase ms: dense=22.2 moe_routed=48.9 gdn_recur=14.5 head=1.4 (sum=87.0)
+21:09:20.062 [INFO ] [t4340] cpu probe: 810 ns (exit)
+21:09:20.062 [INFO ] [t4340] fwd: mem: faults=14607594 (+32) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=406.2 ms
+21:09:20.062 [INFO ] [t4340] step 17: id=28320  total=71  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure'
+21:09:20.062 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=70
+21:09:20.126 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.126 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.126 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=315 fused=165 cpu=0 streamed=90 (182.5 MB)
+21:09:20.126 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.126 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=45355 pinned=0
+21:09:20.126 [INFO ] [t4340] fwd: gemv multi: merged=7810 launches_saved=8165
+21:09:20.126 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=25.6 gdn_recur=4.1 head=1.4 (sum=53.7)
+21:09:20.126 [INFO ] [t4340] cpu probe: 790 ns (exit)
+21:09:20.126 [INFO ] [t4340] fwd: mem: faults=14607626 (+32) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=156.2 ms
+21:09:20.126 [INFO ] [t4340] step 18: id=1788  total=72  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same'
+21:09:20.126 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+21:09:20.189 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.189 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.189 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=259 fused=221 cpu=0 streamed=83 (170.2 MB)
+21:09:20.189 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.189 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=45996 pinned=0
+21:09:20.189 [INFO ] [t4340] fwd: gemv multi: merged=7920 launches_saved=8280
+21:09:20.189 [INFO ] [t4340] fwd: phase ms: dense=22.8 moe_routed=28.3 gdn_recur=3.7 head=1.4 (sum=56.1)
+21:09:20.189 [INFO ] [t4340] cpu probe: 792 ns (exit)
+21:09:20.189 [INFO ] [t4340] fwd: mem: faults=14607662 (+36) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.54 GB cpu=546.9 ms
+21:09:20.189 [INFO ] [t4340] step 19: id=3992  total=73  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language'
+21:09:20.189 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+21:09:20.252 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.252 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.252 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=225 fused=255 cpu=0 streamed=69 (139.9 MB)
+21:09:20.252 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.252 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=46637 pinned=0
+21:09:20.252 [INFO ] [t4340] fwd: gemv multi: merged=8030 launches_saved=8395
+21:09:20.252 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=28.6 gdn_recur=3.8 head=1.4 (sum=56.4)
+21:09:20.252 [INFO ] [t4340] fwd: sub ms: weights=0.08 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+21:09:20.252 [INFO ] [t4340] fwd: sub ms: moe A=17.4 B=7.0 reduce=0.6 rest=3.5
+21:09:20.252 [INFO ] [t4340] fwd: sub ms: moe plan=0.25 submit=1.48 wait=1.21 shexp=0.25 | wall=64.1 gap=7.8
+21:09:20.252 [INFO ] [t4340] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=1.6
+21:09:20.252 [INFO ] [t4340] fwd: moe cpu traffic=523.1 MB, A+B=24.4 ms -> 21.4 GB/s effective
+21:09:20.252 [INFO ] [t4340] fwd: gemv ms: h2d=36.90 launch=47.62 d2h=118.22 sync=32.27 (n=46637 groups=14089, 5.0 us/call)
+21:09:20.252 [INFO ] [t4340] fwd: hc fused calls=7008
+21:09:20.252 [INFO ] [t4340] cpu probe: 795 ns (exit)
+21:09:20.252 [INFO ] [t4340] fwd: mem: faults=14607694 (+32) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=406.2 ms
+21:09:20.252 [INFO ] [t4340] step 20: id=30  total=74  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language?'
+21:09:20.252 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+21:09:20.316 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.316 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.316 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=208 fused=272 cpu=0 streamed=75 (150.8 MB)
+21:09:20.316 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.316 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=47278 pinned=0
+21:09:20.316 [INFO ] [t4340] fwd: gemv multi: merged=8140 launches_saved=8510
+21:09:20.316 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=30.8 gdn_recur=4.6 head=1.4 (sum=59.4)
+21:09:20.316 [INFO ] [t4340] cpu probe: 795 ns (exit)
+21:09:20.316 [INFO ] [t4340] fwd: mem: faults=14607729 (+35) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=375.0 ms
+21:09:20.316 [INFO ] [t4340] step 21: id=2570  total=75  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User'
+21:09:20.332 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+21:09:20.395 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.395 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.395 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=164 fused=316 cpu=0 streamed=40 (77.6 MB)
+21:09:20.395 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.395 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=47919 pinned=0
+21:09:20.395 [INFO ] [t4340] fwd: gemv multi: merged=8250 launches_saved=8625
+21:09:20.395 [INFO ] [t4340] fwd: phase ms: dense=22.5 moe_routed=30.6 gdn_recur=3.5 head=1.4 (sum=58.0)
+21:09:20.395 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:20.395 [INFO ] [t4340] fwd: mem: faults=14607763 (+34) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=218.8 ms
+21:09:20.395 [INFO ] [t4340] step 22: id=6163  total=76  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English'
+21:09:20.395 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=75
+21:09:20.459 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.459 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.459 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=157 fused=323 cpu=0 streamed=50 (100.8 MB)
+21:09:20.459 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.459 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=48560 pinned=0
+21:09:20.459 [INFO ] [t4340] fwd: gemv multi: merged=8360 launches_saved=8740
+21:09:20.459 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=31.6 gdn_recur=3.6 head=1.4 (sum=59.2)
+21:09:20.459 [INFO ] [t4340] cpu probe: 795 ns (exit)
+21:09:20.459 [INFO ] [t4340] fwd: mem: faults=14607795 (+32) ws=58957 MB (+0) peak=58957 MB availPhys=3.94 GB vramFree=0.62 GB cpu=546.9 ms
+21:09:20.459 [INFO ] [t4340] step 23: id=13  total=77  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English.'
+21:09:20.459 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=76
+21:09:20.522 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.522 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.522 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=227 fused=253 cpu=0 streamed=84 (168.2 MB)
+21:09:20.522 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.522 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=49201 pinned=0
+21:09:20.522 [INFO ] [t4340] fwd: gemv multi: merged=8470 launches_saved=8855
+21:09:20.522 [INFO ] [t4340] fwd: phase ms: dense=22.8 moe_routed=30.3 gdn_recur=3.7 head=1.4 (sum=58.1)
+21:09:20.522 [INFO ] [t4340] cpu probe: 796 ns (exit)
+21:09:20.522 [INFO ] [t4340] fwd: mem: faults=14607826 (+31) ws=58957 MB (+0) peak=58957 MB availPhys=3.93 GB vramFree=0.62 GB cpu=171.9 ms
+21:09:20.522 [INFO ] [t4340] step 24: id=12650  total=78  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final'
+21:09:20.522 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+pool: slow wake 2.65 ms (nth=11 spin=2000 region=2.71 ms)
+21:09:20.601 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.601 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.601 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=279 fused=201 cpu=0 streamed=90 (181.5 MB)
+21:09:20.601 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.601 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=49842 pinned=0
+21:09:20.601 [INFO ] [t4340] fwd: gemv multi: merged=8580 launches_saved=8970
+21:09:20.601 [INFO ] [t4340] fwd: phase ms: dense=24.2 moe_routed=32.5 gdn_recur=4.6 head=1.4 (sum=62.7)
+21:09:20.601 [INFO ] [t4340] cpu probe: 800 ns (exit)
+21:09:20.601 [INFO ] [t4340] fwd: mem: faults=14607859 (+33) ws=58957 MB (+0) peak=58957 MB availPhys=3.93 GB vramFree=0.52 GB cpu=421.9 ms
+21:09:20.601 [INFO ] [t4340] step 25: id=61446  total=79  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise'
+21:09:20.601 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+pool: slow wake 2.97 ms (nth=11 spin=2000 region=3.01 ms)
+pool: slow wake 2.35 ms (nth=11 spin=2000 region=2.55 ms)
+pool: slow wake 4.00 ms (nth=11 spin=2000 region=4.10 ms)
+pool: slow wake 3.01 ms (nth=11 spin=2000 region=3.09 ms)
+21:09:20.680 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.680 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.680 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=289 fused=191 cpu=0 streamed=97 (196.7 MB)
+21:09:20.680 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.680 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=50483 pinned=0
+21:09:20.680 [INFO ] [t4340] fwd: gemv multi: merged=8690 launches_saved=9085
+21:09:20.680 [INFO ] [t4340] fwd: phase ms: dense=23.2 moe_routed=38.5 gdn_recur=8.1 head=1.4 (sum=71.1)
+21:09:20.680 [INFO ] [t4340] cpu probe: 790 ns (exit)
+21:09:20.680 [INFO ] [t4340] fwd: mem: faults=14607893 (+34) ws=58957 MB (+0) peak=58957 MB availPhys=3.93 GB vramFree=0.50 GB cpu=296.9 ms
+21:09:20.680 [INFO ] [t4340] step 26: id=13  total=80  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.'
+21:09:20.680 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+pool: slow wake 2.96 ms (nth=11 spin=2000 region=3.00 ms)
+21:09:20.759 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.759 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.759 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=302 fused=178 cpu=0 streamed=87 (176.8 MB)
+21:09:20.759 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.759 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=51124 pinned=0
+21:09:20.759 [INFO ] [t4340] fwd: gemv multi: merged=8800 launches_saved=9200
+21:09:20.759 [INFO ] [t4340] fwd: phase ms: dense=23.2 moe_routed=34.3 gdn_recur=5.3 head=1.4 (sum=64.1)
+21:09:20.759 [INFO ] [t4340] cpu probe: 793 ns (exit)
+21:09:20.759 [INFO ] [t4340] fwd: mem: faults=14607925 (+32) ws=58957 MB (+0) peak=58957 MB availPhys=3.93 GB vramFree=0.62 GB cpu=359.4 ms
+21:09:20.759 [INFO ] [t4340] step 27: id=198  total=81  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+'
+21:09:20.759 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+pool: slow wake 2.65 ms (nth=11 spin=2000 region=2.66 ms)
+21:09:20.822 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.822 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.822 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=363 fused=117 cpu=0 streamed=69 (142.5 MB)
+21:09:20.822 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.822 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=51765 pinned=0
+21:09:20.822 [INFO ] [t4340] fwd: gemv multi: merged=8910 launches_saved=9315
+21:09:20.822 [INFO ] [t4340] fwd: phase ms: dense=22.5 moe_routed=24.9 gdn_recur=3.8 head=1.4 (sum=52.7)
+21:09:20.822 [INFO ] [t4340] cpu probe: 755 ns (exit)
+21:09:20.822 [INFO ] [t4340] fwd: mem: faults=14607958 (+33) ws=58958 MB (+0) peak=58958 MB availPhys=3.93 GB vramFree=0.53 GB cpu=78.1 ms
+21:09:20.822 [INFO ] [t4340] step 28: id=248069  total=82  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>'
+21:09:20.822 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=81
+pool: slow wake 2.04 ms (nth=11 spin=2000 region=2.19 ms)
+21:09:20.886 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.886 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.886 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=376 fused=104 cpu=0 streamed=63 (129.1 MB)
+21:09:20.886 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.886 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=52406 pinned=0
+21:09:20.886 [INFO ] [t4340] fwd: gemv multi: merged=9020 launches_saved=9430
+21:09:20.886 [INFO ] [t4340] fwd: phase ms: dense=22.6 moe_routed=24.9 gdn_recur=4.3 head=1.4 (sum=53.1)
+21:09:20.886 [INFO ] [t4340] cpu probe: 795 ns (exit)
+21:09:20.886 [INFO ] [t4340] fwd: mem: faults=14607989 (+31) ws=58958 MB (+0) peak=58958 MB availPhys=3.93 GB vramFree=0.62 GB cpu=62.5 ms
+21:09:20.886 [INFO ] [t4340] step 29: id=271  total=83  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+'
+21:09:20.886 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=82
+21:09:20.949 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:20.949 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:20.949 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=360 fused=120 cpu=0 streamed=74 (151.1 MB)
+21:09:20.949 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:20.949 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=53047 pinned=0
+21:09:20.949 [INFO ] [t4340] fwd: gemv multi: merged=9130 launches_saved=9545
+21:09:20.949 [INFO ] [t4340] fwd: phase ms: dense=23.1 moe_routed=23.7 gdn_recur=4.0 head=1.4 (sum=52.2)
+21:09:20.949 [INFO ] [t4340] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+21:09:20.949 [INFO ] [t4340] fwd: sub ms: moe A=9.1 B=4.1 reduce=0.6 rest=9.9
+21:09:20.949 [INFO ] [t4340] fwd: sub ms: moe plan=0.24 submit=1.46 wait=7.66 shexp=0.25 | wall=60.1 gap=8.0
+21:09:20.949 [INFO ] [t4340] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=1.8
+21:09:20.949 [INFO ] [t4340] fwd: moe cpu traffic=255.9 MB, A+B=13.2 ms -> 19.4 GB/s effective
+21:09:20.949 [INFO ] [t4340] fwd: gemv ms: h2d=36.12 launch=46.71 d2h=119.64 sync=35.11 (n=53047 groups=16019, 4.5 us/call)
+21:09:20.949 [INFO ] [t4340] fwd: hc fused calls=7968
+21:09:20.949 [INFO ] [t4340] cpu probe: 794 ns (exit)
+21:09:20.949 [INFO ] [t4340] fwd: mem: faults=14608022 (+33) ws=58958 MB (+0) peak=58958 MB availPhys=3.93 GB vramFree=0.62 GB cpu=328.1 ms
+21:09:20.949 [INFO ] [t4340] step 30: id=12675  total=84  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi'
+21:09:20.949 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=83
+21:09:21.012 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:21.012 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:21.012 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=294 fused=186 cpu=0 streamed=93 (189.5 MB)
+21:09:21.012 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:21.012 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=53688 pinned=0
+21:09:21.012 [INFO ] [t4340] fwd: gemv multi: merged=9240 launches_saved=9660
+21:09:21.012 [INFO ] [t4340] fwd: phase ms: dense=23.4 moe_routed=28.8 gdn_recur=4.2 head=1.4 (sum=57.8)
+21:09:21.012 [INFO ] [t4340] cpu probe: 792 ns (exit)
+21:09:21.012 [INFO ] [t4340] fwd: mem: faults=14608056 (+34) ws=58958 MB (+0) peak=58958 MB availPhys=3.93 GB vramFree=0.55 GB cpu=546.9 ms
+21:09:21.012 [INFO ] [t4340] step 31: id=0  total=85  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi!'
+21:09:21.012 [INFO ] [t4340] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=84
+21:09:21.075 [INFO ] [t4340] fwd: logits computed for last position (248320 vocab)
+21:09:21.075 [INFO ] [t4340] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+21:09:21.075 [INFO ] [t4340] fwd: MoE down: uploads=0 gpu=305 fused=175 cpu=0 streamed=103 (208.9 MB)
+21:09:21.075 [INFO ] [t4340] fwd: pcie tier: f=0.549 (tuned) cpu_bw=18.2 GB/s pcie_bw=22.1 GB/s
+21:09:21.075 [INFO ] [t4340] fwd: graph: builds=0 replays=0 direct=54329 pinned=0
+21:09:21.075 [INFO ] [t4340] fwd: gemv multi: merged=9350 launches_saved=9775
+21:09:21.075 [INFO ] [t4340] fwd: phase ms: dense=22.7 moe_routed=28.6 gdn_recur=4.4 head=1.4 (sum=57.0)
+21:09:21.075 [INFO ] [t4340] cpu probe: 790 ns (exit)
+21:09:21.075 [INFO ] [t4340] fwd: mem: faults=14608089 (+33) ws=58958 MB (+0) peak=58958 MB availPhys=3.93 GB vramFree=0.62 GB cpu=406.2 ms
+21:09:21.075 [INFO ] [t4340] === final generated text ===
+21:09:21.075 [INFO ] [t4340] <|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi!
