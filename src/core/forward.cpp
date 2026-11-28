@@ -1865,6 +1865,7 @@ namespace fnx {
                         float* yy[2] = { qkv.at(0), z.at(0) };
                         ScopedNs _t(g_ns_dense);
                         gdn_async = cuda::native_gemv_group_submit(2, sl, kd, rr, cc, cur.at(0), yy);
+                        if (gdn_async) g_native_ok_count.fetch_add(2);   // submit bypasses gemv_gpu_group's counter
                     }
                 }
                 if (!gdn_async) {
