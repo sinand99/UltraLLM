@@ -364,6 +364,28 @@ namespace fnx {
         else
             hp.ple_n_heads = 0;
 
+        // P6a: QSA k-pool geometry. Transcribed from the reference loader, which
+         // throws on a mixed ratio, a ratio of 1, or one that does not divide the
+         // budget. Verified against this GGUF: ratios are 4 at L=3,7,...,47 and
+         // 0 elsewhere, top_k=2048 -> 512 pools -> 2048 cells + <=3 tail.
+        hp.idx_kpool = 0;
+        for (int32_t r : hp.compress_ratios) {
+            if (r <= 0) continue;
+            if (hp.idx_kpool != 0 && (uint32_t)r != hp.idx_kpool) {
+                err = "QSA layers must share one compress ratio"; close(); return false;
+            }
+            hp.idx_kpool = (uint32_t)r;
+        }
+        if (hp.idx_kpool == 1 ||
+            (hp.idx_kpool > 0 && hp.idx_top_k % hp.idx_kpool != 0)) {
+            err = "QSA needs a compress ratio above 1 that divides indexer.top_k";
+            close(); return false;
+        }
+        if (hp.idx_kpool > 0) {
+            LOGI("spec: QSA kpool=%u top_k=%u cells -> %u pools, dense-exact to %u tokens",
+                hp.idx_kpool, hp.idx_top_k, hp.idx_top_pool(),
+                hp.idx_top_pool() * hp.idx_kpool + hp.idx_kpool - 1);
+        }
         LOGI("spec: %zu tensors indexed across %zu shards, %.2f GiB weights",
             tensors.size(), shards.size(),
             (double)total_weight_bytes() / (1024.0 * 1024.0 * 1024.0));

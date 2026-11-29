@@ -75,6 +75,12 @@ namespace fnx {
             uint32_t idx_heads = 0;
             uint32_t idx_head_dim = 0;
             uint32_t idx_top_k = 0;
+            // P6a: uniform compress ratio across QSA layers, 0 = no pooling.
+            // indexer_top_k counts CELLS, so the pool budget is top_k/kpool.
+            // See llama_model_qwen4exp::load_arch_hparams: one ratio for the
+            // whole model, > 1, and it must divide top_k.
+            uint32_t idx_kpool = 0;
+            uint32_t idx_top_pool() const { return idx_kpool ? idx_top_k / idx_kpool : 0; }
             // hyper-connections
             uint32_t hc_count = 0;
             uint32_t hc_low_rank = 0;
