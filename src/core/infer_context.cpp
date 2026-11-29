@@ -46,6 +46,30 @@ bool InferContext::allocate(const ModelSpec& m, int64_t max_ctx) {
         qsa_v[i].assign((size_t)(max_ctx * kv_dim), 0.0f);
     }
     
+    // P6a: QSA indexer k-pool storage. Block b covers cells [b*kpool,
+    // b*kpool+kpool), so its RoPE position (the FIRST member) is b*kpool.
+    // Append-only means cell index == position, so no position array is
+    // needed -- confirmed against kpool_layout_update(), which groups
+    // "consecutive cells in sequence order, whatever their positions".
+    const int64_t kpool = hp.idx_kpool;      // 4; 0 = no indexer
+    const int64_t idim = hp.idx_head_dim;   // 128
+    int64_t n_pool_cap = 0;
+    idx_n_pool = 0;
+    idx_open = 0;
+    if (kpool > 0 && idim > 0 && qsa_count > 0) {
+        n_pool_cap = max_ctx / kpool + 1;    // +1 slack row
+        idx_pooled.resize(qsa_count);
+        idx_raw.resize(qsa_count);
+        for (int i = 0; i < qsa_count; ++i) {
+            idx_pooled[i].assign((size_t)(n_pool_cap * idim), 0.0f);
+            idx_raw[i].assign((size_t)(kpool * idim), 0.0f);
+        }
+    }
+    else {
+        idx_pooled.clear();
+        idx_raw.clear();
+    }
+
     // Allocate PLE conv history
     ple_conv.assign((size_t)((ple_kern - 1) * ple_ngram * hc_dim), 0.0f);
     
@@ -58,13 +82,29 @@ bool InferContext::allocate(const ModelSpec& m, int64_t max_ctx) {
     LOGI("  QSA KV:    %d x 2 x %lld floats (%.1f MB)",
          qsa_count, (long long)(max_ctx * kv_dim), qsa_count * 2 * max_ctx * kv_dim * 4.0 / 1e6);
     LOGI("  PLE conv:  %lld floats (%.1f MB)",
-         (long long)ple_conv.size(), ple_conv.size() * 4.0 / 1e6);
+        (long long)ple_conv.size(), ple_conv.size() * 4.0 / 1e6);
+    if (n_pool_cap > 0) {
+        const double mb = (double)qsa_count * (double)(n_pool_cap + kpool)
+            * (double)idim * 4.0 / 1e6;
+        LOGI("  QSA index: %d x (%lld pools + %lld open) x %lld floats (%.1f MB), kpool=%lld",
+            qsa_count, (long long)n_pool_cap, (long long)kpool,
+            (long long)idim, mb, (long long)kpool);
+    }
     
     return true;
 }
 
 void InferContext::reset() {
     n_ctx = 0;
+    // tok_hist MUST be cleared with n_ctx. PLE hashes ABSOLUTE positions
+    // into it (forward.cpp: ptok = ctx->tok_hist, ple_rows(..., pos_start)),
+    // so a stale history makes the next run read the previous sequence's
+    // tokens as predecessors while n_ctx claims 0.
+    tok_hist.clear();
+    idx_n_pool = 0;
+    idx_open = 0;
+    for (auto& v : idx_pooled) std::fill(v.begin(), v.end(), 0.0f);
+    for (auto& v : idx_raw)    std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : gdn_state) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : gdn_conv) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : qsa_k) std::fill(v.begin(), v.end(), 0.0f);

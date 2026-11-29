@@ -26,6 +26,20 @@ struct InferContext {
     
     // PLE conv history: [(kern-1)*ngram * hc_dim] = [6 * 10240] floats
     std::vector<float> ple_conv;
+
+    // P6a: QSA indexer k-pool state, one entry per QSA layer.
+    // idx_pooled[i]: [n_pool_cap * idx_head_dim] -- one row per COMPLETE
+    //   block of idx_kpool cells, in sequence order. F32 storage holding
+    //   F16-rounded keys when the reference's rounding is emulated.
+    // idx_raw[i]: [idx_kpool * idx_head_dim] -- the OPEN block's raw keys,
+    //   slot = idx_open. Must persist across calls: decode adds one cell
+    //   per call, so a block completes every kpool-th step.
+    std::vector<std::vector<float>> idx_pooled;
+    std::vector<std::vector<float>> idx_raw;
+    // Shared by all QSA layers: they see the same cells, so the grouping
+    // is identical and only the key VALUES differ per layer.
+    int64_t idx_n_pool = 0;   // complete blocks so far
+    int64_t idx_open = 0;   // cells in the open block, 0..idx_kpool-1
     
     // Layer index mapping
     std::vector<int> gdn_layer_idx;  // physical layer -> GDN cache index
