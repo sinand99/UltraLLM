@@ -1114,6 +1114,13 @@ namespace fnx {
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         const size_t cap = (size_t)2800 * 1024 * 1024;
         if (budget > cap) budget = cap;
+        // We could not tell whether the cap or the VRAM reserve was binding: the
+        // log printed only the resulting budget. Print both, plus what the head
+        // upload will consume afterwards, so the resident-cache ceiling is a
+        // measured number instead of an inference from "requested 2936.01 MB".
+        LOGI("moe cache: VRAM free %.2f GB, reserve %.2f GB, cap %.2f GB -> budget %.2f GB (%s binds)",
+            (double)fb / 1e9, (double)reserve / 1e9, (double)cap / 1e9,
+            (double)budget / 1e9, (budget == cap) ? "cap" : "VRAM reserve");
         {
             MEMORYSTATUSEX m0{}; m0.dwLength = sizeof m0;
             ULONGLONG a0 = 0; if (GlobalMemoryStatusEx(&m0)) a0 = m0.ullAvailPhys;
