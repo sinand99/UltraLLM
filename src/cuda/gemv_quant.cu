@@ -2487,6 +2487,22 @@ namespace fnx {
         // Fused gate + up + SwiGLU. One warp per row, two accumulators, lane = element
         // within a 32-value group (l = lane/8 sub-group, j = lane%8 element).
         // Writes h directly, so no g/u round-trip and one launch instead of three.
+        //
+        // STAGE=1 copies the i-quant grid into shared alongside s_x. The table is
+        // only 2 KB (IQ3_S) so it was already L1-resident: the cost being removed
+        // is ADDRESS DIVERGENCE, not memory latency. 32 lanes hit ~25 distinct
+        // 32 B sectors in L1 (4/cycle -> ~6.3 cycles) vs ~3.5-way bank conflict
+        // in shared (~3.5 cycles). ~1.8x on 16 of ~280 instructions per block
+        // body => ~12% of this kernel, most of which is hidden under the CPU
+        // expert phase. BIT-EXACT: same table values, same arithmetic order.
+        //
+        // Per-kind table (CORRECTED 2026-11-29): IQ3_S and IQ2_S take signs from
+        // WEIGHT bytes, not d_ksigns. Only IQ3_XXS reads d_ksigns.
+        //   kind 0 IQ3_XXS : 256 x u32 = 1024 B + 128 B ksigns
+        //   kind 1 IQ2_S   : 1024 x u64 = 8192 B  (18 KB total -> 5 blocks/SM,
+        //                    BELOW the 6-block thread limit; unused by IQ3_S)
+        //   kind 2 IQ3_S   : 512 x u32 = 2048 B  (12 KB total, no occupancy loss)
+        template<int STAGE>
         __global__ void moe_gu_swiglu_kernel(const size_t* __restrict__ offg,
             const size_t* __restrict__ offu,
             const float* __restrict__ x,
@@ -2497,6 +2513,28 @@ namespace fnx {
             const int tid = threadIdx.y * blockDim.x + threadIdx.x;
             const int nth = blockDim.x * blockDim.y;
             for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+
+            // Grid region follows s_x, rounded to 8 for the uint64 IQ2_S table.
+            // The dynamic shared base is >=16-byte aligned by CUDA guarantee.
+            char* smbase = (char*)s_x;
+            const size_t goff = ((size_t)cols * 4 + 7) & ~(size_t)7;
+            uint32_t* s_g32 = (uint32_t*)(smbase + goff);
+            uint64_t* s_g64 = (uint64_t*)(smbase + goff);
+            uint8_t* s_ksg = (uint8_t*)(smbase + goff + 256 * 4);
+            if (STAGE) {
+                if (kind == 0) {
+                    for (int i = tid; i < 256; i += nth) s_g32[i] = d_iq3xxs_grid[i];
+                    for (int i = tid; i < 128; i += nth) s_ksg[i] = d_ksigns[i];
+                }
+                else if (kind == 1) {
+                    for (int i = tid; i < 1024; i += nth) s_g64[i] = d_iq2s_grid[i];
+                }
+                else {
+                    for (int i = tid; i < 512; i += nth) s_g32[i] = d_iq3s_grid[i];
+                }
+            }
+            // ONE barrier covers s_x AND the grid. Must precede any bounds
+            // return, exactly as the original did for s_x alone.
             __syncthreads();
 
             const int row = blockIdx.x * blockDim.y + threadIdx.y;
@@ -2528,12 +2566,14 @@ namespace fnx {
                         const float dbg = dg * (0.5f + (float)(ag32 >> 28)) * 0.5f;
                         const float dbu = du * (0.5f + (float)(au32 >> 28)) * 0.5f;
                         const int gi = 8 * ib + 2 * l + (j >> 2);
-                        const uint32_t wg = d_iq3xxs_grid[qg[gi]];
-                        const uint32_t wu = d_iq3xxs_grid[qu[gi]];
+                        const uint32_t wg = STAGE ? s_g32[qg[gi]] : d_iq3xxs_grid[qg[gi]];
+                        const uint32_t wu = STAGE ? s_g32[qu[gi]] : d_iq3xxs_grid[qu[gi]];
                         int vg = (int)((wg >> (8 * (j & 3))) & 0xFFu);
                         int vu = (int)((wu >> (8 * (j & 3))) & 0xFFu);
-                        const uint8_t sgb = d_ksigns[(ag32 >> (7 * l)) & 127];
-                        const uint8_t sub = d_ksigns[(au32 >> (7 * l)) & 127];
+                        const int kg = (ag32 >> (7 * l)) & 127;
+                        const int ku = (au32 >> (7 * l)) & 127;
+                        const uint8_t sgb = STAGE ? s_ksg[kg] : d_ksigns[kg];
+                        const uint8_t sub = STAGE ? s_ksg[ku] : d_ksigns[ku];
                         if (sgb & (1u << j)) vg = -vg;
                         if (sub & (1u << j)) vu = -vu;
                         const float xv = xb[ib * 32 + lane];
@@ -2552,8 +2592,10 @@ namespace fnx {
                         const float dbu = du * (0.5f + (float)nu) * 0.25f;
                         const uint32_t hig = ((uint32_t)hg[ib] << (8 - 2 * l)) & 0x300u;
                         const uint32_t hiu = ((uint32_t)hu[ib] << (8 - 2 * l)) & 0x300u;
-                        const uint64_t gg = d_iq2s_grid[(uint32_t)qg[4 * ib + l] | hig];
-                        const uint64_t gu = d_iq2s_grid[(uint32_t)qu[4 * ib + l] | hiu];
+                        const uint32_t ig = (uint32_t)qg[4 * ib + l] | hig;
+                        const uint32_t iu = (uint32_t)qu[4 * ib + l] | hiu;
+                        const uint64_t gg = STAGE ? s_g64[ig] : d_iq2s_grid[ig];
+                        const uint64_t gu = STAGE ? s_g64[iu] : d_iq2s_grid[iu];
                         int vg = (int)((gg >> (8 * j)) & 0xFFull);
                         int vu = (int)((gu >> (8 * j)) & 0xFFull);
                         const uint8_t sgb = qg[32 + 4 * ib + l];
@@ -2587,7 +2629,8 @@ namespace fnx {
                             : ((uint32_t)qg[qb + 2 * l + 1] | h2g);
                         const uint32_t qiu = (j < 4) ? ((uint32_t)qu[qb + 2 * l] | h1u)
                             : ((uint32_t)qu[qb + 2 * l + 1] | h2u);
-                        const uint32_t wg = d_iq3s_grid[qig], wu = d_iq3s_grid[qiu];
+                        const uint32_t wg = STAGE ? s_g32[qig] : d_iq3s_grid[qig];
+                        const uint32_t wu = STAGE ? s_g32[qiu] : d_iq3s_grid[qiu];
                         int vg = (int)((wg >> (8 * (j & 3))) & 0xFFu);
                         int vu = (int)((wu >> (8 * (j & 3))) & 0xFFu);
                         const uint8_t sgb = sg[8 * pr + 4 * hf + l];
@@ -2648,8 +2691,27 @@ namespace fnx {
             const int wpb = 8;
             dim3 blk(32, wpb);
             dim3 ggu((unsigned)((FE + wpb - 1) / wpb), (unsigned)n);
-            moe_gu_swiglu_kernel << <ggu, blk, (size_t)E * 4, g_natS >> > (
-                doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+            // FNX_MOE_GRID_SMEM=0 restores the global-table path for A/B. Default ON:
+            // bit-exact (same values, same order), and kind 2 adds only 2 KB so shared
+            // stays at 12 KB/block -- above the 6-block thread limit, no occupancy loss.
+            static int grid_smem = -1;
+            if (grid_smem < 0) {
+                const char* e = getenv("FNX_MOE_GRID_SMEM");
+                grid_smem = (e && e[0] == '0') ? 0 : 1;
+            }
+            size_t gsmem = (size_t)E * 4;
+            if (grid_smem) {
+                gsmem = (gsmem + 7) & ~(size_t)7;
+                if (gu_kind == 0)      gsmem += 256 * 4 + 128;   // IQ3_XXS + ksigns
+                else if (gu_kind == 1) gsmem += 1024 * 8;        // IQ2_S
+                else                   gsmem += 512 * 4;         // IQ3_S
+            }
+            if (grid_smem)
+                moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, g_natS >> > (
+                    doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+            else
+                moe_gu_swiglu_kernel<0> << <ggu, blk, (size_t)E * 4, g_natS >> > (
+                    doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
