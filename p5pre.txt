@@ -1,0 +1,490 @@
+03:50:56.873 [INFO ] [t6580] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+03:50:56.873 [INFO ] [t6580] spec: shard 0 data_off=11024384 (align 32)
+03:50:56.873 [INFO ] [t6580] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+03:50:56.873 [INFO ] [t6580] spec: shard 1 data_off=192 (align 32)
+03:50:56.873 [INFO ] [t6580] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+03:50:56.873 [INFO ] [t6580] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+03:50:56.873 [INFO ] [t6580] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=59.49 GB faults=48059
+03:51:11.849 [INFO ] [t6580] spec: pinned 144 expert tensors (50.29 GB) in 15.0 s (3.36 GB/s, 4 readers)
+03:51:11.865 [INFO ] [t6580] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=9.18 GB
+03:51:11.865 [INFO ] [t6580] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 9.18 -> 9.18 GB, page faults +2
+03:51:11.865 [INFO ] [t6580] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+03:51:11.959 [INFO ] [t6580] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+03:51:12.006 [INFO ] [t6580] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+03:51:12.006 [INFO ] [t6580]   GDN state: 36 x 786432 floats (113.2 MB)
+03:51:12.006 [INFO ] [t6580]   GDN conv:  36 x 30720 floats (4.4 MB)
+03:51:12.006 [INFO ] [t6580]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+03:51:12.006 [INFO ] [t6580]   PLE conv:  92160 floats (0.4 MB)
+03:51:12.006 [INFO ] [t6580] prompt: 53 tokens
+03:51:12.006 [INFO ] [t6580] === prefill (53 tokens) ===
+03:51:12.179 [INFO ] [t6580] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+03:51:12.179 [INFO ] [t6580] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+03:51:12.179 [INFO ] [t6580] cpu probe: 735 ns (entry)
+03:51:12.336 [INFO ] [t6580] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+03:51:12.336 [INFO ] [t6580] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+03:51:12.351 [INFO ] [t6580] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+03:51:12.351 [INFO ] [t6580] native: requant ... (rest suppressed; total in vram census)
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: loaded 10 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached)
+pool: slow wake 2604.53 ms (nth=11 spin=2000 region=2605.10 ms)
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached)
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached)
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached)
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached)
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached)
+pool: slow wake 118.05 ms (nth=11 spin=2000 region=139.92 ms)
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+pool: slow wake 16.18 ms (nth=11 spin=2000 region=40.78 ms)
+pool: slow wake 13.51 ms (nth=11 spin=2000 region=15.23 ms)
+pool: slow wake 44.12 ms (nth=11 spin=2000 region=44.35 ms)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached)
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+pool: slow wake 32.88 ms (nth=11 spin=2000 region=33.12 ms)
+pool: slow wake 2.27 ms (nth=11 spin=2000 region=27.03 ms)
+moe slab: 11 segs x 256 MiB = 2952.79 MB (requested 2936.01 MB)
+03:51:23.817 [INFO ] [t6580] moe slab: host availPhys 5.49 -> 5.47 GB (delta 0.02 GB) for 2.94 GB of VRAM
+03:51:23.817 [INFO ] [t6580] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+03:51:24.240 [INFO ] [t6580] moe cache: 1434 experts resident (gate+up+down), 2.89 GB of 2.94 GB (6650 candidates)
+03:51:24.240 [INFO ] [t6580] moe cache fill: skipped 5064 on capacity, 0 on upload error, 41.73 MB slab left
+03:51:24.240 [INFO ] [t6580] moe cache: adaptive admission armed (interval=64, decay=0.97)
+03:51:24.250 [INFO ] [t6580] moe cache: self-check worst_abs=1.273e-11 OK
+03:51:24.250 [INFO ] [t6580] hot arena: physical available 5.47 GB, reserve 2.50 GB, cap 2.97 GB
+03:51:25.614 [INFO ] [t6580] hot arena: 1297 experts, 2.68 GB used of 2.68 GB, 1 chunks, 1.37 s
+03:51:25.614 [INFO ] [t6580] hot arena: registered 2.68 GB of 2.68 GB used, pageable tail 0.0 MB
+03:51:25.614 [INFO ] [t6580] hot arena: route coverage 47.5% of non-resident routes (4901/10325)
+03:51:25.614 [INFO ] [t6580] pcie tier: f=0.300 (FNX_PCIE_F), autotune skipped
+gemv R table: kind=0 rows=248320 cols=2560 -> R=2 (cached)
+03:51:27.192 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.192 [INFO ] [t6580] fwd: step dense=2100.7 moe=1844.3 gdn=80.4 head=1445.3 sum=5470.7 wall=15010.8 gap=9540.1 | ok=18553 gpu=0 str=0
+03:51:27.192 [INFO ] [t6580] fwd: GPU native: uploads=641 ok=18553 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+03:51:27.192 [INFO ] [t6580] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=BF16    tensors=  50 bytes=  191.37 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+03:51:27.192 [INFO ] [t6580] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+03:51:27.192 [INFO ] [t6580] vram bf16:    52.43 MB  blk.1.ple_key.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:    13.11 MB  blk.1.ple_value.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.1.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.0.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.5.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.3.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.39.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.2.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.21.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.29.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.4.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] vram bf16:     2.62 MB  blk.38.ffn_gate_inp.weight
+03:51:27.192 [INFO ] [t6580] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+03:51:27.192 [INFO ] [t6580] vram bf16: total=191.37 MB across 50 tensors -> Q8_0 would free 89.70 MB (~43 more experts)
+03:51:27.192 [INFO ] [t6580] fwd: MoE down: uploads=0 gpu=0 fused=25440 cpu=0 streamed=0 (0.0 MB)
+03:51:27.192 [INFO ] [t6580] fwd: pcie tier: f=0.300 (tuned) cpu_bw=0.0 GB/s pcie_bw=0.0 GB/s
+03:51:27.192 [INFO ] [t6580] fwd: graph: builds=0 replays=0 direct=33817 pinned=0
+03:51:27.192 [INFO ] [t6580] fwd: gemv multi: merged=5830 launches_saved=6095
+03:51:27.192 [INFO ] [t6580] fwd: sub ms: weights=55.90 hc_norm=38.4 hc_comb=26.5 hc_inj=7.1
+03:51:27.192 [INFO ] [t6580] fwd: sub ms: moe A=1363.5 B=424.2 reduce=49.7 rest=7.0
+03:51:27.192 [INFO ] [t6580] fwd: sub ms: moe plan=2.31 submit=0.00 wait=0.02 shexp=245.61 | wall=15010.8 gap=9540.1
+03:51:27.192 [INFO ] [t6580] fwd: sub ms: gdn ab=2694.2 conv=6.7 epi=22.2 | qsa att=37.8
+03:51:27.192 [INFO ] [t6580] fwd: moe cpu traffic=13616.8 MB, A+B=1787.6 ms -> 7.6 GB/s effective
+03:51:27.192 [INFO ] [t6580] fwd: gemv ms/step: h2d=146.59 launch=265.70 d2h=900.21 sync=6.80 (over 1 passes, n=33817 groups=10229)
+03:51:27.192 [INFO ] [t6580] fwd: hc fused calls=5088
+03:51:27.192 [INFO ] [t6580] cpu probe: 746 ns (exit)
+03:51:27.192 [INFO ] [t6580] fwd: mem: faults=14342455 (+1863805) ws=57910 MB (+6917) peak=57910 MB availPhys=2.32 GB vramFree=0.59 GB cpu=26437.5 ms
+03:51:27.192 [INFO ] [t6580] prefill done, n_ctx=53
+03:51:27.192 [INFO ] [t6580] === generating up to 32 tokens ===
+03:51:27.192 [INFO ] [t6580] step 0: id=1596  total=54  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We'
+03:51:27.192 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+03:51:27.254 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.254 [INFO ] [t6580] fwd: step dense=25.2 moe=21.6 gdn=4.0 head=1.4 sum=52.2 wall=62.6 gap=10.4 | ok=353 gpu=338 str=34
+03:51:27.254 [INFO ] [t6580] step 1: id=1144  total=55  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need'
+03:51:27.254 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+03:51:27.317 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.317 [INFO ] [t6580] fwd: step dense=23.0 moe=22.6 gdn=3.8 head=1.4 sum=50.9 wall=60.6 gap=9.8 | ok=353 gpu=327 str=45
+03:51:27.317 [INFO ] [t6580] step 2: id=310  total=56  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to'
+03:51:27.317 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+03:51:27.364 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.364 [INFO ] [t6580] fwd: step dense=22.8 moe=22.2 gdn=3.8 head=1.4 sum=50.2 wall=59.9 gap=9.7 | ok=353 gpu=326 str=51
+03:51:27.364 [INFO ] [t6580] step 3: id=5707  total=57  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond'
+03:51:27.364 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+pool: slow wake 2.11 ms (nth=11 spin=2000 region=2.26 ms)
+03:51:27.443 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.443 [INFO ] [t6580] fwd: step dense=23.4 moe=26.6 gdn=4.2 head=1.4 sum=55.5 wall=66.0 gap=10.5 | ok=353 gpu=305 str=60
+03:51:27.444 [INFO ] [t6580] step 4: id=310  total=58  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to'
+03:51:27.444 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+03:51:27.506 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.506 [INFO ] [t6580] fwd: step dense=22.6 moe=27.0 gdn=3.6 head=1.4 sum=54.6 wall=64.3 gap=9.7 | ok=353 gpu=254 str=75
+03:51:27.506 [INFO ] [t6580] step 5: id=1156  total=59  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user'
+03:51:27.506 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+03:51:27.569 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.569 [INFO ] [t6580] fwd: step dense=22.5 moe=29.0 gdn=3.6 head=1.4 sum=56.5 wall=66.2 gap=9.8 | ok=353 gpu=216 str=51
+03:51:27.569 [INFO ] [t6580] step 6: id=25  total=60  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user:'
+03:51:27.569 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+03:51:27.632 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.632 [INFO ] [t6580] fwd: step dense=22.6 moe=23.8 gdn=3.7 head=1.4 sum=51.5 wall=61.4 gap=9.9 | ok=353 gpu=300 str=46
+03:51:27.632 [INFO ] [t6580] step 7: id=328  total=61  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "'
+03:51:27.632 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+pool: slow wake 17.20 ms (nth=11 spin=2000 region=17.57 ms)
+03:51:27.719 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.719 [INFO ] [t6580] fwd: step dense=23.8 moe=48.9 gdn=4.0 head=1.4 sum=78.1 wall=88.9 gap=10.8 | ok=353 gpu=220 str=49
+03:51:27.719 [INFO ] [t6580] step 8: id=5834  total=62  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi'
+03:51:27.719 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+pool: slow wake 2.02 ms (nth=11 spin=2000 region=2.21 ms)
+pool: slow wake 3.19 ms (nth=11 spin=2000 region=3.27 ms)
+03:51:27.805 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.805 [INFO ] [t6580] fwd: step dense=24.2 moe=40.9 gdn=3.8 head=1.4 sum=70.3 wall=81.4 gap=11.1 | ok=353 gpu=215 str=48
+03:51:27.805 [INFO ] [t6580] step 9: id=3158  total=63  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi".'
+03:51:27.805 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+03:51:27.872 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.872 [INFO ] [t6580] fwd: step dense=24.1 moe=33.4 gdn=3.9 head=1.4 sum=62.7 wall=73.7 gap=11.0 | ok=353 gpu=233 str=50
+03:51:27.872 [INFO ] [t6580] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+03:51:27.872 [INFO ] [t6580] fwd: MoE down: uploads=0 gpu=233 fused=247 cpu=0 streamed=50 (102.2 MB)
+03:51:27.872 [INFO ] [t6580] fwd: pcie tier: f=0.300 (tuned) cpu_bw=0.0 GB/s pcie_bw=0.0 GB/s
+03:51:27.872 [INFO ] [t6580] fwd: graph: builds=0 replays=0 direct=40227 pinned=0
+03:51:27.872 [INFO ] [t6580] fwd: gemv multi: merged=6930 launches_saved=7245
+03:51:27.872 [INFO ] [t6580] fwd: sub ms: weights=0.08 hc_norm=0.9 hc_comb=0.6 hc_inj=0.1
+03:51:27.872 [INFO ] [t6580] fwd: sub ms: moe A=21.3 B=8.0 reduce=0.6 rest=3.4
+03:51:27.872 [INFO ] [t6580] fwd: sub ms: moe plan=0.28 submit=1.56 wait=1.03 shexp=0.29 | wall=73.7 gap=11.0
+03:51:27.872 [INFO ] [t6580] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=1.5
+03:51:27.872 [INFO ] [t6580] fwd: moe cpu traffic=504.1 MB, A+B=29.3 ms -> 17.2 GB/s effective
+03:51:27.872 [INFO ] [t6580] fwd: gemv ms/step: h2d=3.67 launch=4.93 d2h=11.81 sync=3.76 (over 10 passes, n=40227 groups=12159)
+03:51:27.872 [INFO ] [t6580] fwd: hc fused calls=6048
+03:51:27.872 [INFO ] [t6580] cpu probe: 763 ns (exit)
+03:51:27.872 [INFO ] [t6580] fwd: mem: faults=14344747 (+2292) ws=57783 MB (-128) peak=57913 MB availPhys=2.36 GB vramFree=0.59 GB cpu=3312.5 ms
+03:51:27.872 [INFO ] [t6580] step 10: id=14235  total=64  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need'
+03:51:27.872 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=63
+03:51:27.947 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:27.947 [INFO ] [t6580] fwd: step dense=24.2 moe=27.7 gdn=3.9 head=1.4 sum=57.3 wall=68.4 gap=11.1 | ok=353 gpu=279 str=49
+03:51:27.947 [INFO ] [t6580] step 11: id=1534  total=65  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final'
+03:51:27.947 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=64
+03:51:28.009 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.089 [INFO ] [t6580] fwd: step dense=23.8 moe=29.6 gdn=3.9 head=1.4 sum=58.7 wall=150.5 gap=91.8 | ok=353 gpu=275 str=65
+03:51:28.089 [INFO ] [t6580] step 12: id=4087  total=66  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer'
+03:51:28.089 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=65
+03:51:28.168 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.168 [INFO ] [t6580] fwd: step dense=24.3 moe=29.6 gdn=4.0 head=1.4 sum=59.3 wall=70.2 gap=10.9 | ok=353 gpu=276 str=58
+03:51:28.168 [INFO ] [t6580] step 13: id=13  total=67  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer.'
+03:51:28.168 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=66
+03:51:28.231 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.231 [INFO ] [t6580] fwd: step dense=24.3 moe=28.3 gdn=3.9 head=1.4 sum=57.9 wall=66.5 gap=8.6 | ok=353 gpu=272 str=52
+03:51:28.231 [INFO ] [t6580] step 14: id=8722  total=68  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple'
+03:51:28.231 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=67
+03:51:28.309 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.309 [INFO ] [t6580] fwd: step dense=24.3 moe=32.9 gdn=3.8 head=1.4 sum=62.4 wall=74.0 gap=11.6 | ok=353 gpu=249 str=74
+03:51:28.309 [INFO ] [t6580] step 15: id=40719  total=69  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting'
+03:51:28.309 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=68
+03:51:28.372 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.372 [INFO ] [t6580] fwd: step dense=23.1 moe=30.3 gdn=3.7 head=1.4 sum=58.4 wall=69.0 gap=10.6 | ok=353 gpu=215 str=50
+03:51:28.372 [INFO ] [t6580] step 16: id=13  total=70  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting.'
+03:51:28.372 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=69
+pool: slow wake 3.06 ms (nth=11 spin=2000 region=3.08 ms)
+03:51:28.436 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.436 [INFO ] [t6580] fwd: step dense=22.6 moe=29.6 gdn=5.6 head=1.4 sum=59.2 wall=69.4 gap=10.2 | ok=353 gpu=246 str=57
+03:51:28.436 [INFO ] [t6580] step 17: id=28320  total=71  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure'
+03:51:28.436 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=70
+03:51:28.499 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.499 [INFO ] [t6580] fwd: step dense=22.5 moe=23.5 gdn=3.7 head=1.4 sum=51.2 wall=61.2 gap=10.1 | ok=353 gpu=287 str=62
+03:51:28.499 [INFO ] [t6580] step 18: id=1788  total=72  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same'
+03:51:28.499 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+03:51:28.578 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.578 [INFO ] [t6580] fwd: step dense=22.7 moe=29.2 gdn=3.6 head=1.4 sum=56.9 wall=67.9 gap=11.0 | ok=353 gpu=235 str=59
+03:51:28.578 [INFO ] [t6580] step 19: id=3992  total=73  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language'
+03:51:28.578 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+03:51:28.641 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.641 [INFO ] [t6580] fwd: step dense=22.7 moe=29.5 gdn=3.6 head=1.4 sum=57.1 wall=67.4 gap=10.3 | ok=353 gpu=209 str=53
+03:51:28.641 [INFO ] [t6580] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+03:51:28.641 [INFO ] [t6580] fwd: MoE down: uploads=0 gpu=209 fused=271 cpu=0 streamed=53 (108.8 MB)
+03:51:28.641 [INFO ] [t6580] fwd: pcie tier: f=0.300 (tuned) cpu_bw=0.0 GB/s pcie_bw=0.0 GB/s
+03:51:28.641 [INFO ] [t6580] fwd: graph: builds=0 replays=0 direct=46637 pinned=0
+03:51:28.641 [INFO ] [t6580] fwd: gemv multi: merged=8030 launches_saved=8395
+03:51:28.641 [INFO ] [t6580] fwd: sub ms: weights=0.08 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+03:51:28.641 [INFO ] [t6580] fwd: sub ms: moe A=18.1 B=8.0 reduce=0.5 rest=2.8
+03:51:28.641 [INFO ] [t6580] fwd: sub ms: moe plan=0.25 submit=1.45 wait=0.60 shexp=0.23 | wall=67.4 gap=10.3
+03:51:28.641 [INFO ] [t6580] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.4 | qsa att=1.6
+03:51:28.641 [INFO ] [t6580] fwd: moe cpu traffic=554.1 MB, A+B=26.1 ms -> 21.2 GB/s effective
+03:51:28.641 [INFO ] [t6580] fwd: gemv ms/step: h2d=3.86 launch=5.26 d2h=11.56 sync=3.55 (over 10 passes, n=46637 groups=14089)
+03:51:28.641 [INFO ] [t6580] fwd: hc fused calls=7008
+03:51:28.641 [INFO ] [t6580] cpu probe: 792 ns (exit)
+03:51:28.641 [INFO ] [t6580] fwd: mem: faults=14347060 (+2313) ws=57791 MB (+9) peak=57913 MB availPhys=2.36 GB vramFree=0.59 GB cpu=3656.2 ms
+03:51:28.641 [INFO ] [t6580] step 20: id=30  total=74  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language?'
+03:51:28.641 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+pool: slow wake 2.84 ms (nth=11 spin=2000 region=2.89 ms)
+03:51:28.719 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.719 [INFO ] [t6580] fwd: step dense=22.9 moe=34.4 gdn=3.6 head=1.4 sum=62.3 wall=72.3 gap=10.0 | ok=353 gpu=186 str=53
+03:51:28.719 [INFO ] [t6580] step 21: id=2570  total=75  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User'
+03:51:28.719 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+03:51:28.782 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.782 [INFO ] [t6580] fwd: step dense=22.6 moe=32.6 gdn=3.8 head=1.4 sum=60.4 wall=70.8 gap=10.5 | ok=353 gpu=156 str=32
+03:51:28.782 [INFO ] [t6580] step 22: id=6163  total=76  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English'
+03:51:28.782 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=75
+03:51:28.861 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.861 [INFO ] [t6580] fwd: step dense=22.7 moe=32.5 gdn=3.5 head=1.4 sum=60.1 wall=70.3 gap=10.2 | ok=353 gpu=146 str=39
+03:51:28.861 [INFO ] [t6580] step 23: id=13  total=77  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English.'
+03:51:28.861 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=76
+03:51:28.925 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.925 [INFO ] [t6580] fwd: step dense=22.7 moe=30.0 gdn=3.6 head=1.4 sum=57.6 wall=68.3 gap=10.6 | ok=353 gpu=197 str=54
+03:51:28.925 [INFO ] [t6580] step 24: id=12650  total=78  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final'
+03:51:28.925 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+03:51:28.988 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:28.988 [INFO ] [t6580] fwd: step dense=22.6 moe=27.2 gdn=3.6 head=1.4 sum=54.9 wall=66.1 gap=11.2 | ok=353 gpu=247 str=58
+03:51:28.988 [INFO ] [t6580] step 25: id=61446  total=79  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise'
+03:51:28.988 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+pool: slow wake 3.60 ms (nth=11 spin=2000 region=3.61 ms)
+03:51:29.068 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.068 [INFO ] [t6580] fwd: step dense=24.4 moe=29.9 gdn=3.9 head=1.7 sum=60.0 wall=74.5 gap=14.5 | ok=353 gpu=259 str=67
+03:51:29.068 [INFO ] [t6580] step 26: id=13  total=80  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.'
+03:51:29.068 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+03:51:29.130 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.130 [INFO ] [t6580] fwd: step dense=22.9 moe=26.5 gdn=3.7 head=1.4 sum=54.5 wall=65.0 gap=10.5 | ok=353 gpu=266 str=51
+03:51:29.130 [INFO ] [t6580] step 27: id=198  total=81  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+'
+03:51:29.130 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+03:51:29.196 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.196 [INFO ] [t6580] fwd: step dense=22.6 moe=22.0 gdn=3.8 head=1.4 sum=49.8 wall=60.0 gap=10.2 | ok=353 gpu=338 str=44
+03:51:29.197 [INFO ] [t6580] step 28: id=248069  total=82  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>'
+03:51:29.197 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=81
+03:51:29.255 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.255 [INFO ] [t6580] fwd: step dense=22.9 moe=23.9 gdn=3.9 head=1.4 sum=52.0 wall=62.4 gap=10.4 | ok=353 gpu=354 str=41
+03:51:29.255 [INFO ] [t6580] step 29: id=271  total=83  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+'
+03:51:29.255 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=82
+03:51:29.318 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.318 [INFO ] [t6580] fwd: step dense=22.4 moe=21.1 gdn=3.7 head=1.4 sum=48.6 wall=59.0 gap=10.4 | ok=353 gpu=331 str=45
+03:51:29.318 [INFO ] [t6580] fwd: GPU native: uploads=0 ok=353 | fp32: uploads=0 ok=0 fallback=0 | resident=3.51 GB
+03:51:29.318 [INFO ] [t6580] fwd: MoE down: uploads=0 gpu=331 fused=149 cpu=0 streamed=45 (92.8 MB)
+03:51:29.318 [INFO ] [t6580] fwd: pcie tier: f=0.300 (tuned) cpu_bw=0.0 GB/s pcie_bw=0.0 GB/s
+03:51:29.318 [INFO ] [t6580] fwd: graph: builds=0 replays=0 direct=53047 pinned=0
+03:51:29.318 [INFO ] [t6580] fwd: gemv multi: merged=9130 launches_saved=9545
+03:51:29.318 [INFO ] [t6580] fwd: sub ms: weights=0.07 hc_norm=0.8 hc_comb=0.5 hc_inj=0.1
+03:51:29.318 [INFO ] [t6580] fwd: sub ms: moe A=10.4 B=4.6 reduce=0.4 rest=5.6
+03:51:29.318 [INFO ] [t6580] fwd: sub ms: moe plan=0.25 submit=1.42 wait=3.53 shexp=0.22 | wall=59.0 gap=10.4
+03:51:29.318 [INFO ] [t6580] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=1.8
+03:51:29.318 [INFO ] [t6580] fwd: moe cpu traffic=314.2 MB, A+B=15.0 ms -> 21.0 GB/s effective
+03:51:29.318 [INFO ] [t6580] fwd: gemv ms/step: h2d=3.60 launch=4.70 d2h=11.89 sync=3.56 (over 10 passes, n=53047 groups=16019)
+03:51:29.318 [INFO ] [t6580] fwd: hc fused calls=7968
+03:51:29.318 [INFO ] [t6580] cpu probe: 792 ns (exit)
+03:51:29.318 [INFO ] [t6580] fwd: mem: faults=14348511 (+1451) ws=57797 MB (+5) peak=57913 MB availPhys=2.36 GB vramFree=0.59 GB cpu=2484.4 ms
+03:51:29.318 [INFO ] [t6580] step 30: id=12675  total=84  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi'
+03:51:29.318 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=83
+03:51:29.380 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.380 [INFO ] [t6580] fwd: step dense=22.5 moe=26.6 gdn=3.7 head=1.4 sum=54.1 wall=64.6 gap=10.5 | ok=353 gpu=256 str=55
+03:51:29.380 [INFO ] [t6580] step 31: id=0  total=85  text='<|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi!'
+03:51:29.380 [INFO ] [t6580] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=84
+03:51:29.443 [INFO ] [t6580] fwd: logits computed for last position (248320 vocab)
+03:51:29.443 [INFO ] [t6580] fwd: step dense=22.5 moe=25.0 gdn=3.7 head=1.4 sum=52.5 wall=63.4 gap=10.8 | ok=353 gpu=260 str=58
+03:51:29.443 [INFO ] [t6580] === final generated text ===
+03:51:29.443 [INFO ] [t6580] <|im_start|>system
+Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>
+<|im_start|>user
+hi<|im_end|>
+<|im_start|>assistant
+<think>
+We need to respond to user: "hi". Need final answer. Simple greeting. Ensure same language? User English. Final concise.
+</think>
+
+Hi!

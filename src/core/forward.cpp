@@ -2781,21 +2781,17 @@ namespace fnx {
                         LOGI("vram census: kind=%-7s tensors=%4d bytes=%8.2f MB",
                             KN[k], cnt_kind[k], (double)by_kind[k] / 1e6);
                     }
-                    std::sort(bf16.begin(), bf16.end(),
-                        [](const std::pair<size_t, std::string>& a,
-                            const std::pair<size_t, std::string>& b) { return a.first > b.first; });
-                    const size_t nshow = bf16.size() < 12 ? bf16.size() : 12;
-                    for (size_t i = 0; i < nshow; ++i) {
-                        LOGI("vram bf16: %8.2f MB  %s",
-                            (double)bf16[i].first / 1e6, bf16[i].second.c_str());
-                    }
+                    // BF16 candidate enumeration REMOVED 2026-11-29. The remaining 50 BF16
+                    // tensors (ple_key 52.43 MB, ple_value 13.11 MB, 48 routers x 2.62 MB)
+                    // were measured and deliberately NOT requantized: 89.70 MB / ~43 experts
+                    // is below the noise floor of the expert-cache sweep, and PLE/router are
+                    // on the numerics-sensitive path. HC BF16->Q8_0 (290 tensors, 679.61 MB)
+                    // is separate and still active -- see the requant total below.
                     // Q8_0 is 34 bytes per 32 weights vs BF16's 64 -> 0.53125x.
                     LOGI("native: requant total %d tensors, %.2f MB uploaded as Q8_0",
                         g_requant_n, g_requant_mb);
-                    LOGI("vram bf16: total=%.2f MB across %zu tensors -> Q8_0 would free %.2f MB (~%d more experts)",
-                        (double)by_kind[1] / 1e6, bf16.size(),
-                        (double)by_kind[1] * (1.0 - 0.53125) / 1e6,
-                        (int)((double)by_kind[1] * (1.0 - 0.53125) / 2.05e6));
+                    LOGI("vram bf16: total=%.2f MB across %zu tensors (kept BF16 by decision)",
+                        (double)by_kind[1] / 1e6, bf16.size());
                 }
             }
 
