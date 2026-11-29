@@ -56,6 +56,8 @@ namespace fnx {
         // issued; multi_saved = individual launches avoided (n-1 each).
         int64_t native_multi_calls();
         int64_t native_multi_saved();
+        int64_t native_hc_dev_calls();
+        int64_t native_hc_dev_graphs();
 
         // Per-forward stage breakdown, in nanoseconds. Reading RESETS the counters.
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync);
@@ -74,6 +76,18 @@ namespace fnx {
             const int64_t* rows, const int64_t* cols,
             const float* x, float* const* ys);
         bool native_gemv_group_finish();
+
+        // P5a: whole HC mix on device, ONE graph per prefix.
+        //   norm(x)*nw -> down/inject -> silu -> up -> gated-mean combine
+        // Only `out` (E floats) and `inj` (hc floats) return to the host; xn and
+        // gate stay resident. Key must be stable per (prefix) for graph reuse.
+        // NOT bit-exact: fp64 block-reduction order on the norm sum, and device
+        // expf != MSVC expf on the combine. Gate on greedy ids + RMS.
+        bool native_hc_mix(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host,
+            const float* x, float* out, float* inj,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, bool use_graph);
 
         void native_shutdown();
 

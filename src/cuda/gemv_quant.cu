@@ -2738,5 +2738,247 @@ namespace fnx {
             return gbs;
         }
 
-    } // namespace cuda
+        // ================= P5a: device HC mix, one graph per prefix =================
+        // Appended at END of file deliberately: every symbol it uses (launch_kind_r,
+        // launch_multi, multi_eligible, multi_decide, r_pick, hc_silu_scale_kernel,
+        // g_nat, g_natS, g_ns_*, NAT_PREALLOC) is defined above. No ordering hazard.
+        //
+        // Measured launch cost on this box: launch=4.69 ms/step over ~594 kernel
+        // launches = 7.9 us each. hc_norm is 8.2 us/call and hc_comb 5.2 us/call, so
+        // moving them to device as SEPARATE launches is a wash or a loss. The chain
+        // only pays captured into ONE graph, which is what this does.
+        __global__ void hc_norm_kernel(const float* __restrict__ x,
+            const float* __restrict__ nw,
+            float* __restrict__ xn,
+            int E, float eps) {
+            extern __shared__ double s_ss[];
+            const int h = blockIdx.x;
+            const float* xs = x + (size_t)h * E;
+            float* ys = xn + (size_t)h * E;
+            const float* g = nw + (size_t)h * E;
+            const int tid = threadIdx.x, nth = blockDim.x;
+            double ss = 0.0;
+            for (int i = tid; i < E; i += nth) {
+                const double v = (double)xs[i];
+                ss += v * v;
+            }
+            s_ss[tid] = ss;
+            __syncthreads();
+            for (int s = nth / 2; s > 0; s >>= 1) {
+                if (tid < s) s_ss[tid] += s_ss[tid + s];
+                __syncthreads();
+            }
+            const float sc = (float)(1.0 / sqrt(s_ss[0] / (double)E + (double)eps));
+            // two separate multiplies, same order as the host's rms_norm then *= w
+            for (int i = tid; i < E; i += nth) {
+                const float v = xs[i] * sc;
+                ys[i] = v * g[i];
+            }
+        }
+
+        __global__ void hc_comb_kernel(const float* __restrict__ xn,
+            const float* __restrict__ gate,
+            float* __restrict__ out,
+            int E, int hc, float inv_hc) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= E) return;
+            float a = 0.0f;
+            for (int h = 0; h < hc; ++h) {
+                const float gv = gate[(size_t)h * E + i];
+                const float s = 1.0f / (1.0f + expf(-gv));
+                a += xn[(size_t)h * E + i] * s;
+            }
+            out[i] = a * inv_hc;
+        }
+
+        struct HcDevG {
+            cudaGraphExec_t ex = nullptr;
+            const void* nw = nullptr;
+            const void* Mg = nullptr; const void* Mi = nullptr; const void* Mu = nullptr;
+            int Rg = 1, Ri = 1, Ru = 1;
+            bool multi = false;
+            // All THREE kinds are needed: kg/ki select the merged or separate
+            // down/inject launches, ku selects the up launch. Declaring only kg
+            // compiled the struct but broke hd_enqueue's launch_kind_r(G.ki/G.ku).
+            int kg = -1, ki = -1, ku = -1;
+            int64_t lr = 0, Wr = 0, E = 0, hc = 0;
+            float eps = 0.f, inv_hc = 0.f;
+        };
+        static std::map<std::string, HcDevG>  g_hcg;
+        static std::map<std::string, float*> g_hcnw;
+        static float* g_hdX = nullptr;   // device [0,Wr)=x  [Wr,2Wr)=xn
+        static float* g_hdY = nullptr;   // device [0,lr)=lo [lr,lr+hc)=inj [HD_UP,..)=gate
+        static float* g_hdO = nullptr;   // device [0,E)=out
+        static float* g_hdHx = nullptr;  // pinned in  (Wr)
+        static float* g_hdHy = nullptr;  // pinned out (E + 8)
+        static const int64_t HD_UP = 1024;
+        static const size_t  HD_WR = 16384;   // >= hc_width 10240
+        static const size_t  HD_E = 4096;    // >= n_embd 2560
+        static int64_t g_hd_calls = 0, g_hd_graphs = 0;
+
+        static bool hd_ensure() {
+            static bool tried = false, ok = false;
+            if (tried) return ok;
+            tried = true;
+            if (!g_natS) return false;
+            if (cudaMalloc(&g_hdX, 2 * HD_WR * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_hdY, (HD_UP + HD_WR) * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_hdO, HD_E * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaHostAlloc(&g_hdHx, HD_WR * 4, cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaHostAlloc(&g_hdHy, (HD_E + 8) * 4, cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); return false; }
+            ok = true;
+            return true;
+        }
+
+        static float* hd_norm_dev(const char* key, const float* host, int64_t n) {
+            auto it = g_hcnw.find(key);
+            if (it != g_hcnw.end()) return it->second;
+            float* d = nullptr;
+            if (cudaMalloc(&d, (size_t)n * 4) != cudaSuccess) { cudaGetLastError(); return nullptr; }
+            if (cudaMemcpyAsync(d, host, (size_t)n * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); cudaFree(d); return nullptr;
+            }
+            g_hcnw[key] = d;
+            return d;
+        }
+
+        // g_hdX+Wr is uninitialised before the first norm. multi_decide compares bit
+        // patterns, and NaN != NaN would fabricate a mismatch (the same trap r_seed_x
+        // fixed for the R autotune). Seed finite values before deciding.
+        static void hd_seed_xn(int64_t Wr) {
+            std::vector<float> h((size_t)Wr);
+            for (int64_t i = 0; i < Wr; ++i) h[(size_t)i] = (float)((i % 97) - 48) * 0.01f;
+            cudaMemcpyAsync(g_hdX + Wr, h.data(), (size_t)Wr * 4, cudaMemcpyHostToDevice, g_natS);
+            cudaStreamSynchronize(g_natS);
+        }
+
+        static void hd_enqueue(const HcDevG& G) {
+            const int E = (int)G.E, Wr = (int)G.Wr, hc = (int)G.hc, lr = (int)G.lr;
+            cudaMemcpyAsync(g_hdX, g_hdHx, (size_t)Wr * 4, cudaMemcpyHostToDevice, g_natS);
+            hc_norm_kernel << <hc, 256, 256 * sizeof(double), g_natS >> > (
+                g_hdX, (const float*)G.nw, g_hdX + Wr, E, G.eps);
+            if (G.multi) {
+                const void* Ms[2] = { G.Mg, G.Mi };
+                const int64_t mr[2] = { G.lr, G.hc };
+                const int64_t mo[2] = { 0, G.lr };
+                launch_multi(G.kg, 2, Ms, mr, mo, Wr, g_hdX + Wr, g_hdY, g_natS);
+            }
+            else {
+                launch_kind_r(G.kg, G.Mg, g_hdX + Wr, g_hdY, lr, Wr, G.Rg, g_natS);
+                launch_kind_r(G.ki, G.Mi, g_hdX + Wr, g_hdY + lr, hc, Wr, G.Ri, g_natS);
+            }
+            hc_silu_scale_kernel << <(int)((lr + 255) / 256), 256, 0, g_natS >> > (g_hdY, lr, G.inv_hc);
+            launch_kind_r(G.ku, G.Mu, g_hdY, g_hdY + HD_UP, Wr, lr, G.Ru, g_natS);
+            hc_comb_kernel << <(int)((E + 255) / 256), 256, 0, g_natS >> > (
+                g_hdX + Wr, g_hdY + HD_UP, g_hdO, E, hc, G.inv_hc);
+            cudaMemcpyAsync(g_hdHy, g_hdO, (size_t)E * 4, cudaMemcpyDeviceToHost, g_natS);
+            cudaMemcpyAsync(g_hdHy + E, g_hdY + lr, (size_t)hc * 4, cudaMemcpyDeviceToHost, g_natS);
+        }
+
+        bool native_hc_mix(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host,
+            const float* x, float* out, float* inj,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, bool use_graph) {
+            if (g_agPend && !native_gemv_group_finish()) return false;
+            if (g_asPend && !native_gemv_finish()) return false;
+            if (!key || !nw_host || !x || !out || !inj) return false;
+            if (lr <= 0 || Wr <= 0 || E <= 0 || hc <= 0 || hc > 8) return false;
+            if (Wr != hc * E) return false;
+            if (lr + hc > HD_UP) return false;
+            if ((size_t)Wr > HD_WR || (size_t)E > HD_E) return false;
+            if (!nat_valid(sg, lr, Wr) || !nat_valid(si, hc, Wr) || !nat_valid(su, Wr, lr)) return false;
+            if (kg < 0 || kg > 6 || ki < 0 || ki > 6 || ku < 0 || ku > 6) return false;
+            if (!nat_kind_cols_ok(kg, Wr) || !nat_kind_cols_ok(ki, Wr) || !nat_kind_cols_ok(ku, lr)) return false;
+            if (!g_nat[sg].dM || !g_nat[si].dM || !g_nat[su].dM) return false;
+            if (!hd_ensure()) return false;
+
+            float* nw = hd_norm_dev(key, nw_host, Wr);
+            if (!nw) return false;
+
+            const std::string k(key);
+            auto it = g_hcg.find(k);
+            if (it == g_hcg.end()) {
+                HcDevG G;
+                G.nw = nw;
+                G.Mg = g_nat[sg].dM; G.Mi = g_nat[si].dM; G.Mu = g_nat[su].dM;
+                G.kg = kg; G.ki = ki; G.ku = ku;
+                G.lr = lr; G.Wr = Wr; G.E = E; G.hc = hc;
+                G.eps = eps; G.inv_hc = inv_hc;
+                // Resolve R and the merged decision BEFORE capture: both may launch
+                // and sync. Same discipline as native_hc_fused / group_submit.
+                G.Rg = r_pick(kg, lr, Wr, G.Mg);
+                G.Ri = r_pick(ki, hc, Wr, G.Mi);
+                G.Ru = r_pick(ku, Wr, lr, G.Mu);
+                hd_seed_xn(Wr);
+                const int mk[2] = { kg, ki };
+                const int64_t mr[2] = { lr, hc };
+                const int64_t mc[2] = { Wr, Wr };
+                const int64_t mo[2] = { 0, lr };
+                const int mR[2] = { G.Rg, G.Ri };
+                const void* mM[2] = { G.Mg, G.Mi };
+                if (multi_eligible(2, mk, mr, mc))
+                    G.multi = multi_decide(kg, 2, mM, mr, mo, (int)Wr, g_hdX + Wr, mR, g_natS);
+                if (G.multi) { ++g_multi_calls; g_multi_saved += 1; }
+
+                if (use_graph) {
+                    if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                    cudaGraph_t gr = nullptr;
+                    if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                        cudaGetLastError(); return false;
+                    }
+                    hd_enqueue(G);
+                    if (cudaStreamEndCapture(g_natS, &gr) != cudaSuccess) {
+                        cudaGetLastError(); return false;
+                    }
+                    if (cudaGraphInstantiate(&G.ex, gr, 0) != cudaSuccess) {
+                        cudaGraphDestroy(gr); cudaGetLastError(); return false;
+                    }
+                    cudaGraphDestroy(gr);
+                    ++g_hd_graphs;
+                }
+                it = g_hcg.emplace(k, G).first;
+            }
+            const HcDevG& G = it->second;
+            // A captured graph bakes in the kind-specific kernel choice as well as
+            // the pointers and shapes. Compare kinds too, so a re-admitted slot can
+            // never replay a graph built for a different format.
+            if (G.nw != nw || G.Mg != g_nat[sg].dM || G.Mi != g_nat[si].dM ||
+                G.Mu != g_nat[su].dM || G.lr != lr || G.Wr != Wr ||
+                G.E != E || G.hc != hc ||
+                G.kg != kg || G.ki != ki || G.ku != ku) return false;
+
+            const auto t0 = std::chrono::steady_clock::now();
+            memcpy(g_hdHx, x, (size_t)Wr * 4);
+            const auto t1 = std::chrono::steady_clock::now();
+            if (G.ex) {
+                if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            }
+            else {
+                hd_enqueue(G);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto t3 = std::chrono::steady_clock::now();
+            memcpy(out, g_hdHy, (size_t)E * 4);
+            memcpy(inj, g_hdHy + E, (size_t)hc * 4);
+            const auto t4 = std::chrono::steady_clock::now();
+
+            typedef std::chrono::nanoseconds ns_t;
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t3 - t2).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            g_direct_calls += 3;
+            ++g_group_calls;
+            ++g_hd_calls;
+            return true;
+        }
+
+        int64_t native_hc_dev_calls() { return g_hd_calls; }
+        int64_t native_hc_dev_graphs() { return g_hd_graphs; }
+
+} // namespace cuda
 } // namespace fnx

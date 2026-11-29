@@ -1451,12 +1451,49 @@ namespace fnx {
             xn, lo, inj, gate, lr, W, hc, inv_hc);
     }
 
+    // P5a: whole HC mix on device behind ONE graph launch. Default OFF -- the
+    // sign is not established. Measured launch cost is 7.9 us (launch=4.69 ms over
+    // ~594 launches/step) while hc_norm is 8.2 us/call and hc_comb 5.2 us/call, so
+    // separate launches would be a wash; only the captured chain can win. It also
+    // keeps xn and gate on device, returning 10 KB instead of 42 KB per call.
+    // FNX_HC_DEV=1 enables. FNX_HC_DEV_GRAPH=0 runs the chain un-captured, which
+    // isolates the launch-cost question in the same build.
+    static bool hc_dev_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_HC_DEV"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v != 0;
+    }
+    static bool hc_dev_graph_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_HC_DEV_GRAPH"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
     static void hc_mix(const HcW& W, const std::string& pfx, const ModelSpec& m,
         const float* x, float* out, float* inject_out,
         int64_t E, int64_t hc, float eps,
         std::vector<float>& xn, std::vector<float>& lo, std::vector<float>& gate,
         std::string& err) {
         const float inv_hc = 1.0f / (float)hc;
+        // P5a: try the fully device-side chain first. On success `out` and
+        // `inject_out` are already final and we return before any host norm/comb.
+        // On any refusal we fall through to the unchanged host path.
+        if (hc_dev_wanted() && !g_ref.on && inject_out && W.have_inject) {
+            NativeEntry a, b, c;
+            if (native_resolve(m, pfx + "_down.weight", a) &&
+                native_resolve(m, pfx + "_inject.weight", b) &&
+                native_resolve(m, pfx + "_up.weight", c)) {
+                bool ok;
+                {
+                    ScopedNs _t(g_ns_dense);
+                    ok = cuda::native_hc_mix(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
+                        pfx.c_str(), W.norm->data(),
+                        x, out, inject_out,
+                        (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
+                        eps, inv_hc, hc_dev_graph_wanted());
+                }
+                if (ok) { g_native_ok_count.fetch_add(3); return; }
+            }
+        }
         {
             SubNs _t(P_HC_NORM);
             for (int64_t h = 0; h < hc; ++h) {

@@ -898,7 +898,14 @@ namespace fnx {
         // larger arena is never used -- f caps it first. 2.5 frees 1.07 GB
         // versus 3.5 at no measured cost, and makes the size deterministic
         // down to availPhys 5.18 GB instead of 6.26 GB.
-        double gib = 2.5;
+        // 2.0 GiB = 2.15 GB. Sweep B measured 2.0/2.5/3.0/3.5 GiB as
+        // performance-neutral at f=0.30 (medians all ~63-64 ms; the spread in
+        // the means was pool-wake outliers, anti-correlated with free RAM).
+        // 40.1% route coverage at 2.0 GiB still exceeds the 30% the split asks
+        // for, so the ceiling binds before coverage does. Choosing the smallest
+        // neutral size returns 0.53 GB vs 2.5 and 1.61 GB vs 3.5, and makes the
+        // arena size deterministic down to availPhys 4.15 GB.
+        double gib = 2.0;
         if (const char* e = getenv("FNX_HOT_GIB")) {
             const double v = atof(e);
             if (v >= 0.0 && v <= 16.0) gib = v;
