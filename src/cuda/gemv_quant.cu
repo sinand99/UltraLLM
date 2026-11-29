@@ -1973,6 +1973,74 @@ namespace fnx {
             if (lane == 0) y[(size_t)e * rows + row] = acc;
         }
 
+        // ================= P5c: down projection, ONE reduction per row =================
+        // moe_down_kernel does a FULL 5-step warp reduction inside every 32-value
+        // block: cols=640 -> nb=20 -> 100 serially-dependent shuffles per row.
+        // At ~10-20 cycles of dependent-shuffle latency that is 1000-2000 cycles
+        // per row of pure reduction. The gu kernel already does this correctly:
+        // accumulate per-lane across all blocks, reduce ONCE at the end.
+        //
+        // Not bit-exact vs moe_down_kernel, by construction:
+        //   old: sum_b d_b * (sum_lane v_b,lane)
+        //   new: sum_lane (sum_b d_b * v_b,lane)
+        // Equal in exact arithmetic; different fp32 rounding, and d now multiplies
+        // BEFORE the lane reduction. Same class of deviation the GPU MoE path
+        // already carries against the CPU fp64 reference (self-check tol 2e-5).
+        // Gate: 32/32 greedy ids + self-check + KL. NOT memcmp.
+        //
+        // The old kernel is left intact and reachable via FNX_MOE_DOWN_ONCE=0.
+        __global__ void moe_down_once_kernel(const size_t* __restrict__ boff,
+            const float* __restrict__ x,
+            float* __restrict__ y,
+            int rows, int cols, int kind) {
+            extern __shared__ float s_x[];
+            const int e = blockIdx.y;
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const float* xe = x + (size_t)e * cols;
+            for (int i = tid; i < cols; i += nth) s_x[i] = xe[i];
+            __syncthreads();
+
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const size_t rb = (kind == 0) ? (size_t)(cols / 32) * 18
+                : (size_t)(cols / 64) * 18;
+            const uint8_t* rp = (const uint8_t*)boff[e] + (size_t)row * rb;
+
+            float acc = 0.0f;
+            if (kind == 0) {                                  // IQ4_NL
+                const int nb = cols / 32;
+                const int  j = lane & 15;
+                const bool hi = (lane >= 16);
+                for (int b = 0; b < nb; ++b) {
+                    const uint8_t* p = rp + (size_t)b * 18;
+                    const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+                    const uint8_t q = p[2 + j];
+                    const int nib = hi ? (q >> 4) : (q & 0x0F);
+                    // (d * value) * x -- same weight-expression shape as the gu kernel
+                    acc += (d * (float)c_iq4nl_values[nib]) * s_x[b * 32 + lane];
+                }
+            }
+            else {                                            // 2-bit, 64/block
+                const int nb = cols / 64;
+                for (int b = 0; b < nb; ++b) {
+                    const uint8_t* p = rp + (size_t)b * 18;
+                    const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+#pragma unroll
+                    for (int k = 0; k < 2; ++k) {
+                        const int idx = k * 32 + lane;        // 0..63
+                        const int q = (p[2 + idx / 4] >> ((idx % 4) * 2)) & 3;
+                        acc += (d * (float)(q - 1)) * s_x[b * 64 + idx];
+                    }
+                }
+            }
+#pragma unroll
+            for (int off = 16; off > 0; off >>= 1)
+                acc += __shfl_down_sync(0xffffffffu, acc, off);
+            if (lane == 0) y[(size_t)e * rows + row] = acc;
+        }
+
         // P3b: Segmented cache. N disjoint 256 MiB cudaMallocs instead of one
         // giant slab. Allows fail-closed shrinking (freeing empty tail segments)
         // for prefill VRAM lending in P6c. g_moe_off now stores ABSOLUTE device
@@ -2715,8 +2783,19 @@ namespace fnx {
             if (cudaGetLastError() != cudaSuccess) return false;
 
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
-            moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
-                doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+            // FNX_MOE_DOWN_ONCE=0 restores the per-block-reduction kernel for A/B.
+            // Default ON: 100 -> 5 shuffles per row. NOT bit-exact (see kernel header).
+            static int down_once = -1;
+            if (down_once < 0) {
+                const char* e = getenv("FNX_MOE_DOWN_ONCE");
+                down_once = (e && e[0] == '0') ? 0 : 1;
+            }
+            if (down_once)
+                moe_down_once_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
+                    doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+            else
+                moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
+                    doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             const size_t ny = (size_t)n * (size_t)E;
