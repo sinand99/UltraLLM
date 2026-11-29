@@ -54,8 +54,6 @@ bool InferContext::allocate(const ModelSpec& m, int64_t max_ctx) {
     const int64_t kpool = hp.idx_kpool;      // 4; 0 = no indexer
     const int64_t idim = hp.idx_head_dim;   // 128
     int64_t n_pool_cap = 0;
-    idx_n_pool = 0;
-    idx_open = 0;
     if (kpool > 0 && idim > 0 && qsa_count > 0) {
         n_pool_cap = max_ctx / kpool + 1;    // +1 slack row
         idx_pooled.resize(qsa_count);
@@ -101,8 +99,7 @@ void InferContext::reset() {
     // so a stale history makes the next run read the previous sequence's
     // tokens as predecessors while n_ctx claims 0.
     tok_hist.clear();
-    idx_n_pool = 0;
-    idx_open = 0;
+
     for (auto& v : idx_pooled) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : idx_raw)    std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : gdn_state) std::fill(v.begin(), v.end(), 0.0f);

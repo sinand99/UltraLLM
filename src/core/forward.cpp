@@ -6,6 +6,7 @@
 #include "../cuda/moe_stream.cuh"
 #include "../cuda/gpu_mat.cuh"
 #include "../cuda/gemv_quant.cuh"
+#include "qsa_pool.h"
 
 // Set to 0 if src/cpu/vec_dot_avx2.cpp is not in the project yet.
 #ifndef FNX_USE_FUSED_VDOT
@@ -1641,6 +1642,22 @@ namespace fnx {
     }
 
     // ================================================================== PLE
+    // P6a: QSA indexer. Required for correctness above 2051 cells -- below that,
+    // top-k keeps every visible pool and dense attention IS the model, so the
+    // mask is not even built and the score loop is unchanged.
+    // FNX_QSA_IDX=0 disables (parity/A-B). FNX_IDX_F16=0 skips the two cache
+    // roundings; default ON because llama_context_default_params sets
+    // type_k=GGML_TYPE_F16 and the indexer cache forwards it unchanged.
+    static bool qsa_idx_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_QSA_IDX"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
+    static bool idx_f16_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_IDX_F16"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
     static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
         int64_t start, int64_t count, std::vector<int32_t>& rows) {
         const auto& hp = m.hp;
@@ -2194,6 +2211,28 @@ namespace fnx {
                 if (!pnq || !pnk) return false;
                 const std::vector<float>& nq = *pnq;  const std::vector<float>& nk = *pnk;
 
+                // ---- P6a indexer geometry ----
+                const int64_t ID = hp.idx_head_dim;        // 128
+                const int64_t IH = hp.idx_heads;           // 4
+                const int64_t KP = hp.idx_kpool;           // 4
+                const int qi = use_cache ? ctx->qsa_layer_idx[L] : -1;
+                const bool idx_on = use_cache && qsa_idx_wanted()
+                    && KP > 0 && ID > 0 && IH > 0 && qi >= 0;
+                const std::vector<float>* inq = nullptr;
+                const std::vector<float>* ink = nullptr;
+                static Act IQr, IKr;                       // raw projections
+                static std::vector<float> iqz, psum, pnorm;
+                if (idx_on) {
+                    inq = cached_vec(m, L_name(L, "indexer.q_norm.weight"), err);
+                    ink = cached_vec(m, L_name(L, "indexer.k_norm.weight"), err);
+                    if (!inq || !ink) return false;
+                    IQr.alloc_nz(T, IH * ID);
+                    IKr.alloc_nz(T, ID);
+                    iqz.resize((size_t)(IH * ID));
+                    psum.resize((size_t)ID);
+                    pnorm.resize((size_t)ID);
+                }
+
                 static Act Qf, Kf, Vf, q, k, v, g, ao;
                 Qf.alloc_nz(T, 2 * Hq * Dh); Kf.alloc_nz(T, Hkv* Dh); Vf.alloc_nz(T, Hkv* Dh);
                 q.alloc_nz(T, Hq* Dh); k.alloc_nz(T, Hkv* Dh); v.alloc_nz(T, Hkv* Dh);
@@ -2246,6 +2285,56 @@ namespace fnx {
                 for (int64_t t = 0; t < T; ++t) {
                     for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
                     for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                }
+
+                // ---- P6a: indexer projections, eager pooling, query ----
+                // Transcribed from build_qsa_sel. Both projections are BF16 with
+                // cols=E, so the existing P4c merge path applies to this pair.
+                //
+                // Reference order (CONFIRMED, do not reorder):
+                //   k_raw = k_proj(cur)                       F32, no norm/rope
+                //   store                                     F16 round #1
+                //   ((k0+k1)+k2)+k3, then *0.25f              sequential adds
+                //   RMSNorm(k_norm) -> rope(pos = b*KP)       FIRST member
+                //   store pooled                              F16 round #2
+                //   q = q_proj -> RMSNorm(q_norm) -> rope(pos_start+t), NO rounding
+                if (idx_on) {
+                    const bool f16 = idx_f16_wanted();
+                    const float inv_kp = 1.0f / (float)KP;
+                    float* pooled = ctx->idx_pooled[(size_t)qi].data();
+                    float* ring = ctx->idx_raw[(size_t)qi].data();
+                    for (int64_t t = 0; t < T; ++t) {
+                        const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
+                                                    L_name(L, "indexer.k_proj.weight") };
+                        float* iy[2] = { IQr.at(t), IKr.at(t) };
+                        gemv_gpu_group(m, in, 2, cur.at(t), iy, err);
+
+                        const int64_t c = pos_start + t;   // append-only: cell == position
+                        const int64_t b = c / KP, j = c % KP;
+                        float* slot = ring + (size_t)(j * ID);
+                        for (int64_t i = 0; i < ID; ++i)
+                            slot[i] = f16 ? f16_round(IKr.at(t)[i]) : IKr.at(t)[i];
+
+                        if (j == KP - 1) {                 // block complete
+                            for (int64_t i = 0; i < ID; ++i) {
+                                float a = ring[i];
+                                for (int64_t u = 1; u < KP; ++u)
+                                    a += ring[(size_t)(u * ID) + i];
+                                psum[(size_t)i] = a * inv_kp;
+                            }
+                            rms_norm_w(psum.data(), pnorm.data(), ID, eps, ink->data());
+                            rope(pnorm.data(), b * KP);
+                            float* dst = pooled + (size_t)(b * ID);
+                            for (int64_t i = 0; i < ID; ++i)
+                                dst[i] = f16 ? f16_round(pnorm[(size_t)i]) : pnorm[(size_t)i];
+                        }
+
+                        for (int64_t h = 0; h < IH; ++h)
+                            rms_norm_w(IQr.at(t) + h * ID, iqz.data() + h * ID,
+                                ID, eps, inq->data());
+                        for (int64_t h = 0; h < IH; ++h)
+                            rope(iqz.data() + h * ID, pos_start + t);
+                    }
                 }
 
                 // Round to F16 and back BEFORE both the cache write and the
@@ -2312,6 +2401,56 @@ namespace fnx {
                     }
                 }
 
+                // ---- P6a: selection mask, built ONLY past the dense ceiling ----
+                // n_vis <= top_pool  =>  every visible pool survives top-k, so the
+                // kept set is exactly [0,rank] and the causal bound already does
+                // it. imask stays null and the score loop below is unchanged.
+                static std::vector<uint8_t> imask;
+                static std::vector<uint32_t> ipick;
+                static qsa::ScoreScratch iscr;
+                const uint8_t* mk = nullptr;
+                if (idx_on) {
+                    const qsa::Grouping igrp{ (uint32_t)KP, hp.idx_top_k };
+                    bool need = false;
+                    for (int64_t t = 0; t < T && !need; ++t)
+                        if (!igrp.dense_exact(pos_start + t)) need = true;
+                    if (need) {
+                        const size_t need_n = (size_t)(T * n_kv_total);
+                        if (imask.size() < need_n) imask.resize(need_n);
+                        const uint32_t np = igrp.top_pool();
+                        if (ipick.size() < np) ipick.resize(np);
+                        const float* pooled = ctx->idx_pooled[(size_t)qi].data();
+                        const bool f16 = idx_f16_wanted();
+                        for (int64_t t = 0; t < T; ++t) {
+                            const int64_t rank = pos_start + t;
+                            // recompute this token's query (D2 left the last one)
+                            for (int64_t h = 0; h < IH; ++h)
+                                rms_norm_w(IQr.at(t) + h * ID, iqz.data() + h * ID,
+                                    ID, eps, inq->data());
+                            for (int64_t h = 0; h < IH; ++h)
+                                rope(iqz.data() + h * ID, rank);
+                            (void)f16;   // q is never rounded
+                            uint8_t* row = imask.data() + (size_t)(t * n_kv_total);
+                            if (igrp.dense_exact(rank)) {
+                                std::memset(row, 1, (size_t)(rank + 1));
+                                if (rank + 1 < n_kv_total)
+                                    std::memset(row + rank + 1, 0,
+                                        (size_t)(n_kv_total - rank - 1));
+                            }
+                            else {
+                                qsa::score_pick(iqz.data(), pooled,
+                                    igrp.n_visible(rank), (uint32_t)IH,
+                                    (uint32_t)ID, np, ipick.data(), iscr);
+                                qsa::fill_mask(igrp, rank, ipick.data(), np, row);
+                                if (rank + 1 < n_kv_total)
+                                    std::memset(row + rank + 1, 0,
+                                        (size_t)(n_kv_total - rank - 1));
+                            }
+                        }
+                        mk = imask.data();
+                    }
+                }
+
                 float kqsc = 1.0f / sqrtf((float)Dh);
                 if (g_ref.on && g_ref.qsa_sc == 1)      kqsc = 1.0f / sqrtf((float)nr);
                 else if (g_ref.on && g_ref.qsa_sc == 2) kqsc = 1.0f;
@@ -2322,6 +2461,7 @@ namespace fnx {
                     for (int64_t t = 0; t < T; ++t) {
                         for (int64_t s = 0; s < n_kv_total; ++s) {
                             if (s > pos_start + t) sc[s] = -1e9f;
+                            else if (mk && !mk[(size_t)(t * n_kv_total) + s]) sc[s] = -1e9f;
                             else {
                                 const float* ks;
                                 if (use_cache && s < ctx->n_ctx) {

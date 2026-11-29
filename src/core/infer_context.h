@@ -36,10 +36,9 @@ struct InferContext {
     //   per call, so a block completes every kpool-th step.
     std::vector<std::vector<float>> idx_pooled;
     std::vector<std::vector<float>> idx_raw;
-    // Shared by all QSA layers: they see the same cells, so the grouping
-    // is identical and only the key VALUES differ per layer.
-    int64_t idx_n_pool = 0;   // complete blocks so far
-    int64_t idx_open = 0;   // cells in the open block, 0..idx_kpool-1
+    // No cursor: block = cell/kpool, slot = cell%kpool, n_vis = (cell+1)/kpool.
+    // All derived from the absolute cell index, so the 12 QSA layers agree by
+    // construction and a shared mutable counter would advance 12x per token.
     
     // Layer index mapping
     std::vector<int> gdn_layer_idx;  // physical layer -> GDN cache index
