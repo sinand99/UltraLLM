@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace fnx {
 namespace qsa {
@@ -51,6 +52,43 @@ void fill_mask(const Grouping& g, int64_t rank,
 // with no pool/tail overlap -- and that no future cell is ever kept.
 bool selftest(uint32_t kpool, uint32_t top_cells, int64_t n_cells,
               std::string& why);
+
+// Grow-only scratch for score_pick. resize() on an already-large vector
+// does not reallocate, so this is allocation-free after warmup.
+struct ScoreScratch {
+    std::vector<float>    s;    // [n_vis] head-summed scores
+    std::vector<uint32_t> idx;  // [n_vis] candidate pool indices
+};
+
+// Score one query against the n_vis VISIBLE pooled keys and write the top
+// np pool indices to pick[] (unordered, as ggml_top_k returns them).
+//
+// Transcribed from lightning-indexer.cu (4-head paths, which ARE supported
+// despite the stale comment in qwen4exp.cpp) and build_qsa_sel:
+//   score = sum_h max(dot(q_h, k_pool), 0) * (1/sqrt(dim))
+//   * ReLU on the FULL head dot, then scale, then sum over heads ASCENDING
+//   * q is [n_head, dim], already RMSNorm'd and RoPE'd, NEVER f16-rounded
+//   * pooled keys are f16-rounded twice by the reference cache (raw store,
+//     pooled store); that rounding is the caller's job, not this function's
+//
+// NOT bit-exact vs the CUDA kernels: this uses a sequential fp32 dot, the
+// vec kernel uses lane-partitioned FMA + warp_reduce_sum, the tile kernel
+// uses sequential half2 FMA. Difference ~1e-7 relative on the score, which
+// reorders selection only for pools within that of the cut. Gate on ids.
+//
+// Tie-break: lowest pool index wins, matching top_k_radix_gather's
+// "the ties fill the last rank slots in column order, the lowest columns win".
+//
+// Caller must pass n_vis = g.n_visible(rank) and np = g.top_pool(), and may
+// skip this entirely when g.dense_exact(rank) -- every visible pool is kept.
+// When dense_exact is false, n_vis > np, so all np entries of pick are written.
+void score_pick(const float* q, const float* pooled,
+    int64_t n_vis, uint32_t n_head, uint32_t dim,
+    uint32_t np, uint32_t* pick, ScoreScratch& sc);
+
+// Hand-computable check of ReLU placement, the 1/sqrt(dim) scale, and the
+// tie-break. No model weights, no CUDA.
+bool score_selftest(std::string& why);
 
 } // namespace qsa
 } // namespace fnx

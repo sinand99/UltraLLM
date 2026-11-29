@@ -2,6 +2,8 @@
 #include <cstring>
 #include <vector>
 #include <cstdio>
+#include <algorithm>
+#include <cmath>
 
 namespace fnx {
 namespace qsa {
@@ -74,6 +76,72 @@ bool selftest(uint32_t kpool, uint32_t top_cells, int64_t n_cells,
              "kpool=%u top=%u cells: OK over %lld ranks, dense-exact through rank %lld",
              kpool, top_cells, (long long)n_cells, (long long)last_exact);
     why = buf;
+    return true;
+}
+
+void score_pick(const float* q, const float* pooled,
+    int64_t n_vis, uint32_t n_head, uint32_t dim,
+    uint32_t np, uint32_t* pick, ScoreScratch& sc) {
+    if (n_vis <= 0 || np == 0) return;
+    sc.s.resize((size_t)n_vis);
+    sc.idx.resize((size_t)n_vis);
+    const float scale = 1.0f / std::sqrt((float)dim);
+    for (int64_t p = 0; p < n_vis; ++p) {
+        const float* k = pooled + (size_t)p * dim;
+        float acc = 0.0f;
+        for (uint32_t h = 0; h < n_head; ++h) {
+            const float* qh = q + (size_t)h * dim;
+            float d = 0.0f;
+            for (uint32_t i = 0; i < dim; ++i) d += qh[i] * k[i];
+            const float r = d > 0.0f ? d : 0.0f;   // ReLU on the full head dot
+            acc += r * scale;                      // then scale, then sum
+        }
+        sc.s[(size_t)p] = acc;
+        sc.idx[(size_t)p] = (uint32_t)p;
+    }
+    const size_t n = (size_t)std::min<int64_t>(n_vis, (int64_t)np);
+    // Total order (score desc, index asc) -> no comparator ties, so the
+    // result is deterministic regardless of partial_sort's instability.
+    std::partial_sort(sc.idx.begin(), sc.idx.begin() + n,
+        sc.idx.begin() + (size_t)n_vis,
+        [&](uint32_t a, uint32_t b) {
+            const float sa = sc.s[(size_t)a], sb = sc.s[(size_t)b];
+            if (sa != sb) return sa > sb;
+            return a < b;
+        });
+    for (size_t i = 0; i < n; ++i) pick[i] = sc.idx[i];
+}
+
+bool score_selftest(std::string& why) {
+    // dim=2, 2 heads. q_h0=(1,0), q_h1=(0,1). scale = 1/sqrt(2).
+    const float q[4] = { 1, 0, 0, 1 };
+    const float kp[8] = { 1, 1,    // p0: h0=1, h1=1   -> 2/sqrt2
+                          -1,-1,   // p1: both negative -> 0   (ReLU)
+                          1,-1,    // p2: h0=1, h1=0   -> 1/sqrt2
+                         -1, 1 };  // p3: h0=0, h1=1   -> 1/sqrt2 (tie with p2)
+    ScoreScratch sc;
+    uint32_t pick[4] = { 9, 9, 9, 9 };
+    score_pick(q, kp, 4, 2, 2, 2, pick, sc);
+    const float r2 = 1.0f / std::sqrt(2.0f);
+    if (std::fabs(sc.s[0] - 2.0f * r2) > 1e-6f ||
+        std::fabs(sc.s[1] - 0.0f) > 1e-6f ||
+        std::fabs(sc.s[2] - r2) > 1e-6f ||
+        std::fabs(sc.s[3] - r2) > 1e-6f) {
+        why = "score values wrong (ReLU placement or scale)";
+        return false;
+    }
+    if (pick[0] != 0 || pick[1] != 2) {
+        why = "top-2 wrong: expected {0,2}, p2 must win the tie over p3 by index";
+        return false;
+    }
+    // All-negative keys -> every score 0 -> selection falls back to index order.
+    const float kn[8] = { -1,-1, -2,-2, -3,-3, -4,-4 };
+    score_pick(q, kn, 4, 2, 2, 2, pick, sc);
+    if (pick[0] != 0 || pick[1] != 1) {
+        why = "all-zero scores must select the lowest indices";
+        return false;
+    }
+    why = "score_pick: ReLU, 1/sqrt(dim) scale, lowest-index tie-break all OK";
     return true;
 }
 
