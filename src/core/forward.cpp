@@ -1105,14 +1105,27 @@ namespace fnx {
 
         size_t fb = 0, tb = 0;
         if (!cuda::native_mem_info(fb, tb)) return;
-        const size_t reserve = (size_t)1024 * 1024 * 1024;
+        // 768 MiB, matching the reserve Strata uses on this card. MEASURED
+        // 2026-11-29: fb 4.09 GB, reserve 1 GiB, cap 2800 MiB -> cap binds with
+        // only 80 MB of slack, so lowering the reserve ALONE changes nothing.
+        // The cap must rise with it (Edit 3). budget = min(fb - reserve, cap)
+        // guarantees fb - allocated >= 768 MiB; the 521 MB head uploads after
+        // this and leaves >= 247 MiB. Expect decode vramFree ~0.35 GB vs 0.58.
+        const size_t reserve = (size_t)768 * 1024 * 1024;
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
         size_t budget = fb - reserve;
         // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
-        const size_t cap = (size_t)2800 * 1024 * 1024;
+        // 3072 MiB = exactly 12 x 256 MiB segments, so allocation == budget with
+        // no rounding overshoot (2800 rounded up to 11 segs = 2816 MiB).
+        // +268.44 MB of slab over the previous 2952.79 MB -> ~134 more experts.
+        // The old "41.73 MB slab left" was an accounting artifact: it subtracted
+        // only the experts from the REQUESTED budget, ignoring the 56.9 MB ring
+        // and the segment rounding. Real free space was 1.61 MB -- the slab was
+        // full, not fragmented, so there is nothing to squeeze there.
+        const size_t cap = (size_t)3072 * 1024 * 1024;
         if (budget > cap) budget = cap;
         // We could not tell whether the cap or the VRAM reserve was binding: the
         // log printed only the resulting budget. Print both, plus what the head
@@ -1243,8 +1256,12 @@ namespace fnx {
         g_moe_on = ok > 0;
         LOGI("moe cache: %d experts resident (gate+up+down), %.2f GB of %.2f GB (%zu candidates)",
             ok, (double)used / 1e9, (double)budget / 1e9, c.size());
-        LOGI("moe cache fill: skipped %d on capacity, %d on upload error, %.2f MB slab left",
-            skip_cap, skip_err, (double)(budget > used ? budget - used : 0) / 1e6);
+        // Was "budget - used ... slab left", which overstated free space by the
+        // ring (56.9 MB) plus segment rounding. Measured: 2952.79 allocated
+        // - 2894.28 experts - 56.9 ring = 1.61 MB truly free. Report only what is
+        // locally known and say what is excluded, rather than implying headroom.
+        LOGI("moe cache fill: skipped %d on capacity, %d on upload error | experts %.2f MB of %.2f MB budget (ring + 256 MiB segment rounding excluded)",
+            skip_cap, skip_err, (double)used / 1e6, (double)budget / 1e6);
         if (!g_moe_on) { cuda::moe_down_shutdown(); return; }
 
         // P3d: arm adaptive admission
@@ -1467,7 +1484,13 @@ namespace fnx {
     // isolates the launch-cost question in the same build.
     static bool hc_dev_wanted() {
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_HC_DEV"); v = (e && e[0] == '1') ? 1 : 0; }
+        // DEFAULT ON 2026-11-29. Three-arm A/B, one session: off 83.3 ms mean,
+        // graph 65.8, direct 112.4 raw / 65.3 with three external stalls removed.
+        // Graph and direct tie on wall (launch -2.9 ms, sync +3.1 ms -- conserved),
+        // but graph is the right shape for P10a's whole-step capture. The win is
+        // eliminating 97 host-side interludes/token that let the pool park, not the
+        // 1.5 ms of moved arithmetic. FNX_HC_DEV=0 restores the host path.
+        if (v < 0) { const char* e = getenv("FNX_HC_DEV"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
     static bool hc_dev_graph_wanted() {
