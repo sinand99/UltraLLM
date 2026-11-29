@@ -1221,6 +1221,11 @@ namespace fnx {
         }
 
         static int64_t g_multi_calls = 0, g_multi_saved = 0;
+        // The counted total (14/pass with P5a ON) does not match the layer
+        // enumeration (GDN 36 + PLE 1 + QSA 5 = 42). This isolates the async-group
+        // site so the residual is measured instead of guessed.
+        static int64_t g_multi_asub = 0;
+        int64_t native_multi_asub() { return g_multi_asub; }
         int64_t native_multi_calls() { return g_multi_calls; }
         int64_t native_multi_saved() { return g_multi_saved; }
 
@@ -1831,6 +1836,7 @@ namespace fnx {
                 launch_multi(kinds[0], n, Ms, rows, offs, (int)xc, g_natX, g_natY, g_natS);
                 ++g_multi_calls;
                 g_multi_saved += (n - 1);
+                ++g_multi_asub;
             }
             else {
                 for (int i = 0; i < n; ++i)
@@ -2788,7 +2794,14 @@ namespace fnx {
             static int down_once = -1;
             if (down_once < 0) {
                 const char* e = getenv("FNX_MOE_DOWN_ONCE");
-                down_once = (e && e[0] == '0') ? 0 : 1;
+                // DEFAULT OFF 2026-11-29. Measured NEUTRAL (mean +0.57, median -0.65 --
+                // opposite signs; walls 2-9 sum 491.2 vs 491.1 ms, identical). It is NOT
+                // bit-exact, and the gate is incomplete: the 3-spike self-check uses a
+                // one-hot input, so only one lane in one block contributes and the
+                // reduction reorder is barely exercised. 32 greedy ids on a greeting
+                // prompt cannot detect near-tie divergence. Reverted because it buys
+                // nothing measured. FNX_MOE_DOWN_ONCE=1 re-enables for gating.
+                down_once = (e && e[0] == '1') ? 1 : 0;
             }
             if (down_once)
                 moe_down_once_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (

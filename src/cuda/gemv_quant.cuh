@@ -58,6 +58,7 @@ namespace fnx {
         int64_t native_multi_saved();
         int64_t native_hc_dev_calls();
         int64_t native_hc_dev_graphs();
+        int64_t native_multi_asub();
 
         // Per-forward stage breakdown, in nanoseconds. Reading RESETS the counters.
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync);

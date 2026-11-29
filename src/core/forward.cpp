@@ -1753,6 +1753,7 @@ namespace fnx {
         // ---- embeddings ----
         Act emb; emb.alloc(T, E);
         {
+            SubNs _em(P_EMBED);   // CPU dequant only; no GEMV in this scope
             const ModelSpec::Tensor* te = m.find("token_embd.weight");
             if (!te) { err = "token_embd.weight missing"; return false; }
             for (int64_t t = 0; t < T; ++t) {
@@ -1854,6 +1855,7 @@ namespace fnx {
                 const std::vector<float>* pwcT = cached_convT(m, L_name(L, "ple_conv1d.weight"),
                     W, kern, err);
                 if (!pwcT) return false;
+                SubNs _ple(P_PLE);   // conv taps + W-wide scalar silu, no GEMV
                 for (int64_t t = 0; t < T; ++t) {
                     const float* srcs[16];
                     for (int64_t k = 0; k < kern && k < 16; ++k) {
@@ -2902,6 +2904,14 @@ namespace fnx {
 
                 LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
                     sm(P_GDN_AB), sm(P_GDN_CONV), sm(P_GDN_EPI), sm(P_QSA_ATT));
+                // P_ROUTER was declared and wrapped but never printed, so the
+                // router's cost was never measured -- the one P5a item blocked
+                // purely on a missing number. EMBED/PLE were dead entries.
+                // All three are CPU-only scopes, so they do NOT overlap dense.
+                LOGI("fwd: sub ms: router=%.2f embed=%.2f ple=%.2f | NX=%lld NU=%lld FS=%lld",
+                    sm(P_ROUTER), sm(P_EMBED), sm(P_PLE),
+                    (long long)hp.n_expert, (long long)hp.n_expert_used,
+                    (long long)hp.n_ff_shexp);
                 const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
                 LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
                     traf, ma + mb, traf / std::max(0.001, ma + mb));
@@ -2922,6 +2932,12 @@ namespace fnx {
                 stage_passes = 0;
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+                // Expected graphs = 96, NOT 97: output_hc passes
+                // inject_out=nullptr, so it never enters native_hc_mix.
+                // Cross-check: ok=641 = 353 + 96*3.
+                LOGI("fwd: hc dev calls=%lld graphs=%lld (expect 96 prefixes) asub=%lld",
+                    (long long)cuda::native_hc_dev_calls(),
+                    (long long)cuda::native_hc_dev_graphs(), (long long)cuda::native_multi_asub());
                 // Both were per-step and neither is free: cpu_probe_ns() runs
                 // 200 x 4096-element fp64 dots plus two 16 KB allocations
                 // (~0.2 ms), mem_log_pass() does 3 Win32 calls + cudaMemGetInfo.
