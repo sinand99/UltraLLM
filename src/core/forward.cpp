@@ -144,6 +144,14 @@ namespace fnx {
         P_MOE_SUBMIT,    // moe_gu_batch_submit (host submission only)
         P_MOE_WAIT,      // moe_gu_batch_finish + async shexp collect (stream waits)
         P_SHEXP,         // post-reduce shared-expert block (gate/silu/GEMV now elsewhere)
+        // P5-pre: the gap was called "~2.4 ms unattributed". It is not: the
+        // per-step diagnostics run INSIDE the measured wall (6 LOGI + a 200-rep
+        // cpu probe + cudaMemGetInfo, ~2.5 ms by the verbose A/B's 0.36 ms/line).
+        // These three name the remaining host work so P5a can be sized against
+        // real model work rather than against our own instrumentation.
+        P_ROUTER,        // softmax(NX) + partial_sort top-NU, per layer
+        P_EMBED,         // token_embd dequant + res broadcast
+        P_PLE,           // the one PLE layer
         P_COUNT
     };
     static std::atomic<int64_t> g_ns_sub[P_COUNT] = {};
@@ -1326,7 +1334,8 @@ namespace fnx {
                 g_pcie_f = std::max(0.0, std::min(1.0, forced));
                 g_f_tuned = true;
                 g_f_warmup_left = 0;
-                LOGI("pcie tier: f=%.3f forced by FNX_PCIE_F (autotune skipped)", g_pcie_f);
+                LOGI("pcie tier: f=%.3f (%s), autotune skipped", g_pcie_f,
+                    getenv("FNX_PCIE_F") ? "FNX_PCIE_F" : "code default");
             }
             else {
                 const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
@@ -2324,7 +2333,9 @@ namespace fnx {
                     L_name(L, "ffn_up_shexp.weight") };
                     float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
                     gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
-                    softmax(pr.data(), NX);
+                    {
+                        SubNs _rt(P_ROUTER);
+                        softmax(pr.data(), NX);
                     std::vector<int32_t> idx((size_t)NX);
                     std::iota(idx.begin(), idx.end(), 0);
                     std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
@@ -2336,6 +2347,7 @@ namespace fnx {
                         sel[(size_t)(t * NU + j)] = idx[j];
                         sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
                     }
+                    }   // SubNs(P_ROUTER)
                 }
 
                 // ---- shared expert: h now, down GEMV async on g_natS ----
@@ -2705,6 +2717,12 @@ namespace fnx {
         if (use_cache) ctx->n_ctx += T;
 
         auto log_diag = [&]() {
+            // P5-pre: wall MUST be taken before the first LOGI. Six unconditional
+            // lines plus cpu_probe_ns() (200 x 4096-dot) plus mem_log_pass()
+            // (cudaMemGetInfo) all ran inside the old measurement point, billing
+            // ~2.5 ms of instrumentation to the model's gap.
+            const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
             LOGI("fwd: GPU native: uploads=%lld ok=%lld | fp32: uploads=%lld ok=%lld fallback=%lld | resident=%.2f GB",
                 (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
                 (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
@@ -2802,8 +2820,6 @@ namespace fnx {
                 const double ma = sm(P_MOE_A), mb = sm(P_MOE_B), mr = sm(P_MOE_REDUCE);
                 LOGI("fwd: sub ms: moe A=%.1f B=%.1f reduce=%.1f rest=%.1f",
                     ma, mb, mr, mms - ma - mb - mr);
-                const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
                 LOGI("fwd: sub ms: moe plan=%.2f submit=%.2f wait=%.2f shexp=%.2f | wall=%.1f gap=%.1f",
                     sm(P_MOE_PLAN), sm(P_MOE_SUBMIT), sm(P_MOE_WAIT), sm(P_SHEXP),
                     wall, wall - (dms + mms + gms + hms));
