@@ -258,6 +258,24 @@ static bool parse_ids(const char* s, std::vector<int32_t>& out) {
     return !out.empty();
 }
 
+// 3416 ids is ~20.5 KB of argv: over cmd.exe's 8191-char limit. Read from a
+// file instead. parse_ids already accepts comma/whitespace separators.
+static bool load_ids_file(const char* path, std::vector<int32_t>& out, std::string& err) {
+    FILE* f = nullptr;
+#if defined(_MSC_VER)
+    if (fopen_s(&f, path, "rb") != 0) f = nullptr;
+#else
+    f = fopen(path, "rb");
+#endif
+    if (!f) { err = std::string("cannot open ") + path; return false; }
+    std::string s; char buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) s.append(buf, n);
+    fclose(f);
+    out.clear();
+    if (!parse_ids(s.c_str(), out)) { err = std::string("no ids in ") + path; return false; }
+    return true;
+}
+
 // ---------------------------------------------------------------- vocab key
 // The GGUF vocab stores pieces in GPT-2 BYTE-ENCODED form, UTF-8 encoded —
 // not as raw bytes. Verified on this box:
@@ -434,6 +452,12 @@ static void usage() {
         "  --greedy N          N cacheless greedy steps, print ids\n"
         "  --gold-ids a,b,c    compare greedy ids against this list\n"
         "  --ids a,b,c         use this prompt instead of the frozen 53\n"
+        "  --ids-file PATH     same, from a file (required for long prompts)\n"
+        "  --gold-ids-file P   reference greedy ids from a file\n"
+        "  --cached            greedy WITH InferContext (shipped path: MoE cache,\n"
+        "                      PCIe tier, QSA indexer). Default is cacheless.\n"
+        "  --max-ctx N         context size for --cached (default 4096)\n"
+        "  --chunk N           prefill chunk for --cached (0 = one pass)\n"
         "  --gold-file PATH    reference top-20: 'logprob<TAB>byte,byte,...'\n"
         "  --tf-file PATH      teacher-force these tokens, one per line, same format\n");
 }
@@ -455,6 +479,10 @@ int main(int argc, char** argv) {
     int greedy = 0;
     std::vector<int32_t> gold_ids;
     std::string ids_arg, gold_file, tf_file;
+    std::string ids_file, gold_ids_file;
+    bool cached = false;
+    int64_t max_ctx = 4096;
+    int chunk = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--layers"))         cfg.n_layers = atoi(argv[++i]);
@@ -478,6 +506,11 @@ int main(int argc, char** argv) {
             }
         }
         else if (!strcmp(argv[i], "--ids"))            ids_arg = argv[++i];
+        else if (!strcmp(argv[i], "--ids-file"))       ids_file = argv[++i];
+        else if (!strcmp(argv[i], "--gold-ids-file"))  gold_ids_file = argv[++i];
+        else if (!strcmp(argv[i], "--cached"))         cached = true;
+        else if (!strcmp(argv[i], "--max-ctx"))        max_ctx = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--chunk"))          chunk = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--gold-file"))      gold_file = argv[++i];
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
@@ -520,6 +553,30 @@ int main(int argc, char** argv) {
             LOGE("--ids: cannot parse"); Log::inst().close(); return 1;
         }
         LOGI("prompt: external --ids, %zu tokens", tok.size());
+    }
+    if (!ids_file.empty()) {
+        std::string perr;
+        if (!load_ids_file(ids_file.c_str(), tok, perr)) {
+            LOGE("--ids-file: %s", perr.c_str()); Log::inst().close(); return 1;
+        }
+        LOGI("prompt: %zu ids from %s", tok.size(), ids_file.c_str());
+    }
+    if (!gold_ids_file.empty()) {
+        std::string gerr2;
+        if (!load_ids_file(gold_ids_file.c_str(), gold_ids, gerr2)) {
+            LOGE("--gold-ids-file: %s", gerr2.c_str()); Log::inst().close(); return 1;
+        }
+        LOGI("gold ids: %zu from %s", gold_ids.size(), gold_ids_file.c_str());
+    }
+    {
+        const ModelSpec::Tensor* te = m.find("token_embd.weight");
+        const int64_t nv = te ? (int64_t)te->ne[1] : 0;
+        for (size_t i = 0; i < tok.size(); ++i) {
+            if (tok[i] < 0 || (nv > 0 && (int64_t)tok[i] >= nv)) {
+                LOGE("prompt id[%zu]=%d out of range [0,%lld)", i, tok[i], (long long)nv);
+                Log::inst().close(); return 1;
+            }
+        }
     }
     if (!gold_file.empty()) {
         std::string gerr;
@@ -604,27 +661,84 @@ int main(int argc, char** argv) {
 
         std::vector<int32_t> seq = tok;
         std::vector<int32_t> gen;
-        printf("\n=== greedy continuation (%d steps, cacheless) ===\n", greedy);
-        LOGI("=== greedy continuation (%d steps, cacheless) ===", greedy);
+        printf("\n=== greedy continuation (%d steps, %s) ===\n",
+            greedy, cached ? "CACHED" : "cacheless");
+        LOGI("=== greedy continuation (%d steps, %s) ===",
+            greedy, cached ? "CACHED" : "cacheless");
 
-        for (int step = 0; step < greedy; ++step) {
+        if (cached) {
+            // The shipped path. ctx != nullptr enables moe_cache_build, the
+            // PCIe tier, the hot arena AND the QSA indexer -- all of which are
+            // gated on use_cache and therefore INVISIBLE to the cacheless loop.
+            // P6a's selection gate can only be measured here.
+            if ((int64_t)tok.size() + greedy > max_ctx) {
+                LOGE("cached: prompt %zu + %d steps > max_ctx %lld; raise --max-ctx",
+                    tok.size(), greedy, (long long)max_ctx);
+                Log::inst().close(); return 1;
+            }
+            InferContext ictx;
+            if (!ictx.allocate(m, max_ctx)) {
+                LOGE("cached: InferContext allocate failed");
+                Log::inst().close(); return 1;
+            }
+            LOGI("cached: prefill %zu tokens, chunk=%d, max_ctx=%lld",
+                tok.size(), chunk, (long long)max_ctx);
             FwdOutput fo;
-            if (!forward_run(m, seq, cfg, fo, err)) {
-                LOGE("greedy step %d failed: %s", step, err.c_str());
-                break;
+            bool pre_ok = true;
+            if (chunk > 0 && (int)tok.size() > chunk) {
+                for (size_t off = 0; off < tok.size(); off += (size_t)chunk) {
+                    const size_t n = std::min((size_t)chunk, tok.size() - off);
+                    std::vector<int32_t> part(tok.begin() + off, tok.begin() + off + n);
+                    fo.logits.clear();
+                    if (!forward_run(m, part, cfg, fo, err, &ictx)) {
+                        LOGE("cached prefill at %zu: %s", off, err.c_str());
+                        pre_ok = false; break;
+                    }
+                }
             }
-            if (!fo.finished || fo.logits.empty()) {
-                LOGE("greedy step %d: no logits", step);
-                break;
+            else {
+                pre_ok = forward_run(m, tok, cfg, fo, err, &ictx);
+                if (!pre_ok) LOGE("cached prefill: %s", err.c_str());
             }
-            int32_t best = 0;
-            float   bv = fo.logits[0];
-            for (size_t i = 1; i < fo.logits.size(); ++i)
-                if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
-            gen.push_back(best);
-            seq.push_back(best);
-            printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
-            LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
+            if (!pre_ok) { Log::inst().close(); return 1; }
+
+            for (int step = 0; step < greedy; ++step) {
+                if (!fo.finished || fo.logits.empty()) {
+                    LOGE("cached step %d: no logits", step); break;
+                }
+                int32_t best = 0; float bv = fo.logits[0];
+                for (size_t i = 1; i < fo.logits.size(); ++i)
+                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                gen.push_back(best);
+                printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
+                LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
+                std::vector<int32_t> one = { best };
+                fo.logits.clear();
+                if (!forward_run(m, one, cfg, fo, err, &ictx)) {
+                    LOGE("cached decode step %d: %s", step, err.c_str()); break;
+                }
+            }
+        }
+        else {
+            for (int step = 0; step < greedy; ++step) {
+                FwdOutput fo;
+                if (!forward_run(m, seq, cfg, fo, err)) {
+                    LOGE("greedy step %d failed: %s", step, err.c_str());
+                    break;
+                }
+                if (!fo.finished || fo.logits.empty()) {
+                    LOGE("greedy step %d: no logits", step);
+                    break;
+                }
+                int32_t best = 0;
+                float   bv = fo.logits[0];
+                for (size_t i = 1; i < fo.logits.size(); ++i)
+                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                gen.push_back(best);
+                seq.push_back(best);
+                printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
+                LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
+            }
         }
         cfg.verbose = saved_verbose;
 

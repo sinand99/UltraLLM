@@ -1,0 +1,1 @@
+powershell -ExecutionPolicy Bypass -File llama-probe_long.ps1 -Server "G:\AI\Text\Apps\LLamaCPP\llama-server.exe" -Shard1 "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" -OutDir ".\probe_long" -Mode long -Greedy 32 -Ctx 4096
