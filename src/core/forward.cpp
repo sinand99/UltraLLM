@@ -42,17 +42,6 @@
 
 namespace fnx {
 
-    static int g_log_throttle_step = 0;
-    static inline bool log_this_step() {
-        static int verbose = -1;
-        if (verbose < 0) {
-            const char* e = getenv("FNX_VERBOSE");
-            verbose = (e && e[0] == '1') ? 1 : 0;
-        }
-        // Print every 10th step, or always if FNX_VERBOSE=1
-        return verbose || (g_log_throttle_step++ % 10 == 0);
-    }
-
     // ---------------- per-pass memory / fault diagnostic ----------------
     // The 100-180 ms decode outliers show CPU expert bandwidth collapsing
     // (24 -> 7 GB/s) while gemv d2h jumps. Two possible causes: Windows is
@@ -2723,6 +2712,36 @@ namespace fnx {
             // ~2.5 ms of instrumentation to the model's gap.
             const double wall = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - _fwd_t0).count() / 1e6;
+
+            // P5-pre: ONE compact line per step; everything else is sampled.
+            // The old layout ran 6 unconditional LOGI + a 200-rep cpu_probe_ns()
+            // + mem_log_pass()(cudaMemGetInfo) AFTER wall but BEFORE the next
+            // forward started, so ~1.5-2.5 ms of instrumentation was billed to
+            // the step-to-step delta (64.3 ms measured vs 62.8 ms reported wall).
+            // FNX_DIAG=N sets the sample interval; default 10, 1 = every step.
+            static int diag_i = 0, diag_n = -1;
+            static int stage_passes = 0;
+            if (diag_n < 0) {
+                const char* e = getenv("FNX_DIAG");
+                diag_n = (e && *e) ? atoi(e) : 10;
+                if (diag_n < 1) diag_n = 1;
+            }
+            const bool deep = (diag_i % diag_n) == 0;
+            ++diag_i;
+            ++stage_passes;
+
+            const double dms = (double)g_ns_dense.load() / 1e6;
+            const double mms = (double)g_ns_moe.load() / 1e6;
+            const double gms = (double)g_ns_gdn.load() / 1e6;
+            const double hms = (double)g_ns_head.load() / 1e6;
+            const double psum = dms + mms + gms + hms;
+            LOGI("fwd: step dense=%.1f moe=%.1f gdn=%.1f head=%.1f sum=%.1f wall=%.1f gap=%.1f | ok=%lld gpu=%lld str=%lld",
+                dms, mms, gms, hms, psum, wall, wall - psum,
+                (long long)g_native_ok_count.load(),
+                (long long)g_moe_gpu_count.load(),
+                (long long)g_moe_stream_count.load());
+            if (!deep) return;
+
             LOGI("fwd: GPU native: uploads=%lld ok=%lld | fp32: uploads=%lld ok=%lld fallback=%lld | resident=%.2f GB",
                 (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
                 (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
@@ -2803,16 +2822,10 @@ namespace fnx {
             LOGI("fwd: gemv multi: merged=%lld launches_saved=%lld",
                 (long long)cuda::native_multi_calls(), (long long)cuda::native_multi_saved());
 
-            const double dms = (double)g_ns_dense.load() / 1e6;
-            const double mms = (double)g_ns_moe.load() / 1e6;
-            const double gms = (double)g_ns_gdn.load() / 1e6;
-            const double hms = (double)g_ns_head.load() / 1e6;
-
-            LOGI("fwd: phase ms: dense=%.1f moe_routed=%.1f gdn_recur=%.1f head=%.1f (sum=%.1f)",
-                dms, mms, gms, hms, dms + mms + gms + hms);
-
-            // Throttle the deep sub-ms breakdowns
-            if (log_this_step()) {
+            // Deep diagnostics. Reached only on a sampled pass (early return
+            // above), so this is a plain scope, not a second predicate.
+            // dms/mms/gms/hms/psum are already computed at the top.
+            {
                 auto sm = [](int i) { return (double)g_ns_sub[i].load() / 1e6; };
                 LOGI("fwd: sub ms: weights=%.2f hc_norm=%.1f hc_comb=%.1f hc_inj=%.1f",
                     sm(P_WEIGHTS), sm(P_HC_NORM), sm(P_HC_COMB), sm(P_HC_INJ));
@@ -2830,18 +2843,30 @@ namespace fnx {
                 LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
                     traf, ma + mb, traf / std::max(0.001, ma + mb));
 
+                // native_stage_take RESETS the counters, so under sampling they
+                // accumulate over `stage_passes` forwards. Divide, so these are
+                // ALWAYS per-step. The old line silently became a 10-step sum
+                // the moment the throttle was added -- that is how 19.8 ms of
+                // d2h got read as 198 ms.
                 int64_t nh = 0, nl = 0, nd = 0, nsy = 0;
                 cuda::native_stage_take(nh, nl, nd, nsy);
-                LOGI("fwd: gemv ms: h2d=%.2f launch=%.2f d2h=%.2f sync=%.2f (n=%lld groups=%lld, %.1f us/call)",
-                    (double)nh / 1e6, (double)nl / 1e6, (double)nd / 1e6, (double)nsy / 1e6,
-                    (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls(),
-                    (double)(nh + nl + nd + nsy) / 1e3 / (double)std::max<int64_t>(1, cuda::native_direct_calls()));
+                const double sp = (double)(stage_passes > 0 ? stage_passes : 1);
+                LOGI("fwd: gemv ms/step: h2d=%.2f launch=%.2f d2h=%.2f sync=%.2f (over %d passes, n=%lld groups=%lld)",
+                    (double)nh / 1e6 / sp, (double)nl / 1e6 / sp,
+                    (double)nd / 1e6 / sp, (double)nsy / 1e6 / sp,
+                    stage_passes,
+                    (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls());
+                stage_passes = 0;
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());
+                // Both were per-step and neither is free: cpu_probe_ns() runs
+                // 200 x 4096-element fp64 dots plus two 16 KB allocations
+                // (~0.2 ms), mem_log_pass() does 3 Win32 calls + cudaMemGetInfo.
+                // Sampled now. The mem deltas become N-step deltas, which is
+                // still enough to see a working-set trim (4 GB over 5 steps).
+                LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());
+                mem_log_pass();
             }
-
-            LOGI("cpu probe: %.0f ns (exit)", cpu_probe_ns());
-            mem_log_pass();
         };
 
         if (NL != (int64_t)hp.n_layers) {
