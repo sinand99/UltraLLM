@@ -614,11 +614,52 @@ int main(int argc, char** argv) {
 
         std::vector<int32_t> seq = tok;
         int agree = 0; double se = 0.0, klsum = 0.0;
-        LOGI("=== teacher-forced, %zu positions ===", tf.size());
+        LOGI("=== teacher-forced, %zu positions (%s) ===",
+            tf.size(), cached ? "CACHED" : "cacheless");
+
+        // Cached: prefill the prompt once, then feed ONE gold token per
+        // position. Identical context per comparison, O(prompt+n) instead of
+        // O(n*prompt), and it exercises the shipped cache + indexer paths.
+        InferContext tf_ctx;
+        FwdOutput fo;
+        if (cached) {
+            if ((int64_t)tok.size() + (int64_t)tf.size() > max_ctx) {
+                LOGE("tf cached: prompt %zu + %zu > max_ctx %lld",
+                    tok.size(), tf.size(), (long long)max_ctx);
+                Log::inst().close(); return 1;
+            }
+            if (!tf_ctx.allocate(m, max_ctx)) {
+                LOGE("tf cached: InferContext allocate failed");
+                Log::inst().close(); return 1;
+            }
+            bool ok = true;
+            if (chunk > 0 && (int)tok.size() > chunk) {
+                for (size_t off = 0; off < tok.size(); off += (size_t)chunk) {
+                    const size_t n = std::min((size_t)chunk, tok.size() - off);
+                    std::vector<int32_t> part(tok.begin() + off, tok.begin() + off + n);
+                    fo.logits.clear();
+                    if (!forward_run(m, part, cfg, fo, err, &tf_ctx)) { ok = false; break; }
+                }
+            }
+            else {
+                ok = forward_run(m, tok, cfg, fo, err, &tf_ctx);
+            }
+            if (!ok) {
+                LOGE("tf cached prefill: %s", err.c_str());
+                Log::inst().close(); return 1;
+            }
+        }
+
         for (size_t p = 0; p < tf.size(); ++p) {
-            FwdOutput fo;
-            if (!forward_run(m, seq, cfg, fo, err) || !fo.finished || fo.logits.empty()) {
-                LOGE("tf position %zu failed: %s", p, err.c_str());
+            if (!cached) {
+                fo.logits.clear();
+                if (!forward_run(m, seq, cfg, fo, err)) {
+                    LOGE("tf position %zu failed: %s", p, err.c_str());
+                    break;
+                }
+            }
+            if (!fo.finished || fo.logits.empty()) {
+                LOGE("tf position %zu: no logits", p);
                 break;
             }
             std::vector<double> lp; log_softmax(fo.logits, lp);
@@ -635,6 +676,14 @@ int main(int argc, char** argv) {
                 p, tf[p].id, tf[p].name.c_str(), tf[p].lp,
                 best, name_of(best).c_str(), ours, d, hit ? "HIT" : "MISS");
             seq.push_back(tf[p].id);
+            if (cached) {
+                std::vector<int32_t> one = { tf[p].id };
+                fo.logits.clear();
+                if (!forward_run(m, one, cfg, fo, err, &tf_ctx)) {
+                    LOGE("tf cached step %zu: %s", p, err.c_str());
+                    break;
+                }
+            }
         }
         cfg.verbose = saved_verbose;
         const double n = (double)tf.size();
@@ -642,6 +691,7 @@ int main(int argc, char** argv) {
         LOGI("  top1 agreement = %d/%zu (%.1f%%)", agree, tf.size(), 100.0 * agree / n);
         LOGI("  chosen-lp RMS  = %.6f", std::sqrt(se / n));
         LOGI("  chosen-lp KL   = %.6f nats (partial: chosen token only)", klsum / n);
+        LOGI("  band: Strata-vs-llamacpp 0.022 | llamaCpp CPU-vs-GPU 0.058 | ours-vs-Strata@53 0.0142");
         Log::inst().close();
         return (agree >= (int)tf.size() - 1) ? 0 : 6;
     }

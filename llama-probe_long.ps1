@@ -38,7 +38,8 @@ param(
     [int]$TopK = 0,
     [ValidateSet('short','long')][string]$Mode = 'short',
     [int]   $LongReps           = 30,    # initial section count; auto-fit adjusts
-    [int]   $MinPromptTokens    = 2100   # must exceed the 2051-cell ceiling
+    [int]   $MinPromptTokens    = 2100,   # must exceed the 2051-cell ceiling
+	[int]   $PromptTarget       = 0      # 0 = midpoint auto-fit; >0 = aim for this many ids
 )
 
 $ErrorActionPreference = 'Stop'
@@ -156,7 +157,10 @@ try {
         if ($hi -le $MinPromptTokens) {
             throw "Ctx=$Ctx too small: need Ctx > MinPromptTokens($MinPromptTokens) + Greedy($Greedy) + 8"
         }
-        $target = [int](($MinPromptTokens + $hi) / 2)
+        $lo  = if ($PromptTarget -gt 0) { [Math]::Max(1, $PromptTarget - 64) } else { $MinPromptTokens }
+        $hiA = if ($PromptTarget -gt 0) { [Math]::Min($PromptTarget, $hi) } else { $hi }
+        if ($hiA -lt $lo) { throw "PromptTarget=$PromptTarget cannot be met within Ctx=$Ctx" }
+        $target = if ($PromptTarget -gt 0) { $PromptTarget - 32 } else { [int](($MinPromptTokens + $hi) / 2) }
         $reps   = $LongReps
         $rawChat = $null; $PromptIds = $null
         for ($attempt = 0; $attempt -lt 6; $attempt++) {
@@ -165,8 +169,8 @@ try {
             $got = @($tk.tokens | ForEach-Object { [int]$_ })
             $n = $got.Count
             Write-Host ("[fnx] long fit attempt {0}: reps={1} -> {2} ids (want {3}..{4})" -f `
-                        ($attempt+1), $reps, $n, $MinPromptTokens, $hi)
-            if ($n -ge $MinPromptTokens -and $n -le $hi) {
+                        ($attempt+1), $reps, $n, $lo, $hiA)
+            if ($n -ge $lo -and $n -le $hiA) {
                 $rawChat = $cand; $PromptIds = $got; break
             }
             $newReps = [int][Math]::Max(1, [Math]::Round($reps * $target / [Math]::Max(1,$n)))
@@ -369,7 +373,8 @@ fnx_fwd.exe <s1> <s2> --greedy 8 --gold-ids $($ours8 -join ',')
     }
     else {
         # ---- P6a gate: this is the FIRST capture that exercises selection ----
-        $nvis = [int][Math]::Floor($nPrompt / 4)
+                $maxRank = $nPrompt + $Greedy - 1
+        $nvis = [int][Math]::Floor(($maxRank + 1) / 4)
         Write-Host "`n=== P6a selection gate ===" -ForegroundColor Cyan
         Write-Host ("  prompt cells      : {0}" -f $nPrompt)
         Write-Host ("  complete pools    : {0}  (budget 512)" -f $nvis)
