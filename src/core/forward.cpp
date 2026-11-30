@@ -1650,6 +1650,9 @@ namespace fnx {
     // type_k=GGML_TYPE_F16 and the indexer cache forwards it unchanged.
     static bool qsa_idx_wanted() {
         static int v = -1;
+        // DEFAULT ON 2026-11-30. tf KL 0.0116 @3416 vs band 0.022-0.058.
+        // Sub-ceiling A/B: IDX=0 and IDX=1 give identical 32 ids, so the
+        // eager pool path is inert below 2051. FNX_QSA_IDX=0 restores dense.
         if (v < 0) { const char* e = getenv("FNX_QSA_IDX"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
@@ -2454,10 +2457,15 @@ namespace fnx {
                 float kqsc = 1.0f / sqrtf((float)Dh);
                 if (g_ref.on && g_ref.qsa_sc == 1)      kqsc = 1.0f / sqrtf((float)nr);
                 else if (g_ref.on && g_ref.qsa_sc == 2) kqsc = 1.0f;
-                std::vector<float> sc((size_t)n_kv_total);
-                for (int64_t h = 0; h < Hq; ++h) {
-                    SubNs _att(P_QSA_ATT);
-                    const int64_t hk = (g_ref.on && g_ref.qsa_hmap == 1) ? (h % Hkv) : (h / grp);
+                // heads are independent: disjoint ao rows, shared read-only
+                // q/k/v/mk, no GEMV inside. Per-head order unchanged -> bit-exact.
+                SubNs _att(P_QSA_ATT);
+                const int qnt = (int)std::min<int64_t>((int64_t)nt, Hq);
+                parallel_for(qnt, [&](int tid, int nth) {
+                    static thread_local std::vector<float> sc;   // grow-only, per worker
+                    if (sc.size() < (size_t)n_kv_total) sc.resize((size_t)n_kv_total);
+                    for (int64_t h = tid; h < Hq; h += nth) {
+                        const int64_t hk = (g_ref.on && g_ref.qsa_hmap == 1) ? (h % Hkv) : (h / grp);
                     for (int64_t t = 0; t < T; ++t) {
                         for (int64_t s = 0; s < n_kv_total; ++s) {
                             if (s > pos_start + t) sc[s] = -1e9f;
@@ -2477,6 +2485,10 @@ namespace fnx {
                         std::fill(o, o + Dh, 0.0f);
                         for (int64_t s = 0; s < n_kv_total; ++s) {
                             const float p = sc[s];
+                            // masked/future cells: expf(-1e9 - mx) == 0 exactly.
+                            // o starts +0.0f; +0.0 + (0.0*finite) == +0.0, so
+                            // skipping is bit-identical, not just value-equal.
+                            if (p == 0.0f) continue;
                             const float* vv;
                             if (use_cache && s < ctx->n_ctx) {
                                 const int qidx = ctx->qsa_layer_idx[L];
@@ -2486,7 +2498,8 @@ namespace fnx {
                             for (int64_t i = 0; i < Dh; ++i) o[i] += p * vv[i];
                         }
                     }
-                }
+                    }
+                    });
                 for (int64_t t = 0; t < T; ++t) {
                     if (g_ref.on && g_ref.qsa_gate == 1) {
                         for (int64_t i = 0; i < Hq * Dh; ++i) {
