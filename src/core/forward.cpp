@@ -3095,6 +3095,16 @@ namespace fnx {
                 LOGI("fwd: moe split: resident=%.1f%% streamed=%.1f%% cpu=%.1f%% of %lld rows | cpu_now=%.1f GB/s%s",
                     hit, str, tot ? 100.0 * (double)nc / (double)tot : 0.0,
                     (long long)tot, cpu_now, T == 1 ? "" : " (n/a, T>1)");
+                if (ng > 0) {
+                    // f_eff = streamed / misses. If this sits far below g_pcie_f,
+                    // the hot arena (not f) is the binding constraint and every
+                    // f sweep above ~0.15 was measuring pool-wake noise.
+                    const int64_t miss = ns + nc;
+                    const double f_eff = miss > 0 ? (double)ns / (double)miss : 0.0;
+                    LOGI("fwd: pcie f_eff=%.3f of %lld misses vs f=%.3f%s",
+                        f_eff, (long long)miss, g_pcie_f,
+                        (miss > 0 && f_eff + 0.02 < g_pcie_f) ? "  <-- coverage-bound" : "");
+                }
                 if (ns > 0 || g_f_tuned) {
                     LOGI("fwd: pcie tier: f=%.3f (%s) pcie_bw=%.1f GB/s",
                         g_pcie_f, g_f_tuned ? "tuned" : "warmup", g_pcie_bw_gbs);
@@ -3317,8 +3327,8 @@ namespace fnx {
                         }
                     }
                 }
-                LOGI("moe adapt: %d swaps / %d tries, %zu classes, %d unclassed, cache size %zu",
-                    swaps, tries, NC, unclassed, g_moe_res.size());
+                LOGI("moe adapt: %d swaps / %d tries, %zu classes, %d unclassed, cache size %zu (interval=%d)",
+                    swaps, tries, NC, unclassed, g_moe_res.size(), adapt_interval());
             }
         }
 
