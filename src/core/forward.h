@@ -18,6 +18,9 @@ namespace fnx {
         int  threads = 8;
         bool verbose = true;
         int  dump_layer = -1;
+        // Core-chunk wrapper sets this false for every chunk but the last.
+        // Default true so every existing caller is unchanged.
+        bool need_logits = true;
     };
 
     struct FwdOutput {

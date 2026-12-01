@@ -1742,7 +1742,9 @@ namespace fnx {
                         const int64_t n = std::min<int64_t>((int64_t)core_chunk, Tn - off);
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
-                        if (!forward_run(m, part, cfg, out, err, ctx)) return false;
+                        FwdConfig sub = cfg;
+                        sub.need_logits = (off + n == Tn);
+                        if (!forward_run(m, part, sub, out, err, ctx)) return false;
                     }
                     return true;   // out holds the LAST chunk's logits / finished flag
                 }
@@ -3191,7 +3193,18 @@ namespace fnx {
             return true;
         }
 
-        // ---- final head ----
+        // Non-final core chunk: the wrapper keeps only the LAST chunk's logits.
+        // n_ctx advance and moe_cache_build already ran above; skip output_hc and
+        // the head GEMV. Diagnostics still print so per-chunk timings stay visible.
+        if (!cfg.need_logits) {
+            out.logits.clear();
+            out.finished = true;
+            LOGI("fwd: head skipped (non-final chunk, %lld tokens)", (long long)T);
+            log_diag();
+            return true;
+        }
+
+        // - final head -
         HcW ho;
         if (!hc_load(m, "output_hc", ho, false, err)) return false;
         std::vector<float> head((size_t)E);
