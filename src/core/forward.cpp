@@ -1343,18 +1343,21 @@ namespace fnx {
             // Ship the measured constant. FNX_PCIE_F still overrides;
             // FNX_PCIE_AUTOTUNE=1 restores probe+median for a different machine.
             double forced = pcie_f_override();
-            if (forced < 0.0 && !getenv("FNX_PCIE_AUTOTUNE")) forced = 0.30;
+            // ALWAYS probe. Forcing f must not blind the gate metric:
+            // every log read pcie_bw=0.0 because the probe sat in the
+            // autotune-only branch. 64 MB of copies, ~3 ms, once.
+            const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
+            g_pcie_bw_gbs = cuda::h2d_bandwidth(m.hot_base(), PROBE, 32);
             if (forced >= 0.0) {
                 g_pcie_f = std::max(0.0, std::min(1.0, forced));
                 g_f_tuned = true;
                 g_f_warmup_left = 0;
-                LOGI("pcie tier: f=%.3f (%s), autotune skipped", g_pcie_f,
-                    getenv("FNX_PCIE_F") ? "FNX_PCIE_F" : "code default");
+                LOGI("pcie tier: f=%.3f (%s), autotune skipped, H2D %.2f GB/s",
+                    g_pcie_f, getenv("FNX_PCIE_F") ? "FNX_PCIE_F" : "code default",
+                    g_pcie_bw_gbs);
             }
             else {
-                const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
-                g_pcie_bw_gbs = cuda::h2d_bandwidth(m.hot_base(), PROBE, 32);
-                g_f_warmup_left = 6;   // median of 6 per-step rates; rejects wake outliers
+                g_f_warmup_left = 6;   // median of 6 per-step rates
                 LOGI("pcie tier: probed H2D %.2f GB/s (2 MB x32) from hot arena", g_pcie_bw_gbs);
             }
         }
@@ -2501,7 +2504,11 @@ namespace fnx {
                 static int par_min = -1;
                 if (par_min < 0) {
                     const char* e = getenv("FNX_QSA_PAR_MIN");
-                    par_min = (e && *e) ? atoi(e) : 0;
+                    // DEFAULT 512. Same-binary A/B @53 cacheless: qsa att
+                    // 325.0 -> 187.0 ms, wall 9682.9 -> 7619.2 ms, all 20
+                    // logprobs identical. 12 dispatches/token of ~10 ms wake
+                    // for 24 heads of 53-cell work is pure overhead.
+                    par_min = (e && *e) ? atoi(e) : 512;
                     if (par_min < 0) par_min = 0;
                 }
                 const int qnt = (n_kv_total < (int64_t)par_min) ? 1
@@ -3069,10 +3076,29 @@ namespace fnx {
                 (long long)g_moe_fused_count.load(), (long long)g_moe_cpu_count.load(),
                 (long long)g_moe_stream_count.load(),
                 (double)g_moe_stream_bytes.load() / 1e6);
-            if (g_moe_stream_count.load() > 0 || g_f_tuned) {
-                LOGI("fwd: pcie tier: f=%.3f (%s) cpu_bw=%.1f GB/s pcie_bw=%.1f GB/s",
-                    g_pcie_f, g_f_tuned ? "tuned" : "warmup",
-                    g_cpu_bw_gbs, g_pcie_bw_gbs);
+            {
+                // Split the GPU rows into resident hits and streamed
+                // misses. Previously only the SUM was visible, so the
+                // 43%-hit figure could not be checked against the plan.
+                const int64_t ng = g_moe_gpu_count.load();
+                const int64_t ns = g_moe_stream_count.load();
+                const int64_t nc = g_moe_fused_count.load() + g_moe_cpu_count.load();
+                const int64_t tot = ng + nc;
+                const double hit = tot ? 100.0 * (double)(ng - ns) / (double)tot : 0.0;
+                const double str = tot ? 100.0 * (double)ns / (double)tot : 0.0;
+                // T==1 only: at T>1 the byte counter counts distinct
+                // (layer,expert) once while the work is per expert-token
+                // row, so the ratio is not a bandwidth.
+                const double by = (double)g_moe_cpu_bytes.load();
+                const double ns_ab = (double)(g_ns_sub[P_MOE_A].load() + g_ns_sub[P_MOE_B].load());
+                const double cpu_now = (T == 1 && ns_ab > 0.0) ? by / ns_ab : 0.0;
+                LOGI("fwd: moe split: resident=%.1f%% streamed=%.1f%% cpu=%.1f%% of %lld rows | cpu_now=%.1f GB/s%s",
+                    hit, str, tot ? 100.0 * (double)nc / (double)tot : 0.0,
+                    (long long)tot, cpu_now, T == 1 ? "" : " (n/a, T>1)");
+                if (ns > 0 || g_f_tuned) {
+                    LOGI("fwd: pcie tier: f=%.3f (%s) pcie_bw=%.1f GB/s",
+                        g_pcie_f, g_f_tuned ? "tuned" : "warmup", g_pcie_bw_gbs);
+                }
             }
 
             LOGI("fwd: graph: builds=%lld replays=%lld direct=%lld pinned=%lld",
