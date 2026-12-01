@@ -892,6 +892,70 @@ namespace fnx {
         }
     }
 
+    // ---------------- P6b probe: head reload cost (measurement only) --------
+    // P6b is DEFERRED. Strata's prefill head alias only engages with MTP and we
+    // have no drafter; our large activation scratch is host-side (Act), so there
+    // is no device buffer to overlay. This measures the one number that decides
+    // whether head aliasing is viable on this card at all: the H2D rate for
+    // output.weight (521,472,000 B) from a PAGE-LOCKED source.
+    //
+    // Recipe copied from build_hot_arena(), VERIFIED on this box:
+    // VirtualAlloc(PAGE_READWRITE) -> memcpy -> ONE host_register range.
+    // map_file() maps shards PAGE_READONLY, so registering the mapping directly
+    // is untested here; a private writable copy sidesteps that question.
+    //
+    // Freed before returning: no permanent cost, no behaviour change.
+    static void probe_head_reload(const ModelSpec& m) {
+        if (!getenv("FNX_HEAD_RELOAD_PROBE")) return;
+        const ModelSpec::Tensor* t = m.find("output.weight");
+        if (!t || t->n_dims != 2) { LOGW("head probe: output.weight missing or !2D"); return; }
+        const uint8_t* src = m.row(*t, 0, 0);
+        const size_t bytes = (size_t)t->nbytes;
+        if (!src || bytes == 0) { LOGW("head probe: no source"); return; }
+
+        SYSTEM_INFO si; GetSystemInfo(&si);
+        const size_t pg = (size_t)si.dwPageSize;
+        const size_t rounded = ((bytes + pg - 1) / pg) * pg;
+
+        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
+        if (GlobalMemoryStatusEx(&ms)) {
+            const double avail = (double)ms.ullAvailPhys / 1e9;
+            if (avail < (double)rounded / 1e9 + 2.0) {
+                LOGW("head probe: SKIPPED, availPhys %.2f GB < %.2f + 2.0 reserve",
+                    avail, (double)rounded / 1e9);
+                return;
+            }
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        void* p = VirtualAlloc(nullptr, rounded, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!p) { LOGW("head probe: VirtualAlloc %.2f GB failed", (double)rounded / 1e9); return; }
+        memcpy(p, src, bytes);
+        const double copy_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        // 64 MiB temp device buffer, allocated and freed inside h2d_bandwidth.
+        // output.weight is not yet resident here, so free VRAM is ~0.82 GB;
+        // a 521 MB temp would be tight. The rate is size-insensitive on this
+        // box: hot arena 2 MB x32 = 25.58, main arena 64 MB x8 = 26.30 GB/s.
+        const size_t PROBE = 64ull * 1024 * 1024;
+        const bool locked = cuda::host_register(p, rounded);
+        const double lock_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count() - copy_s;
+        if (!locked) LOGW("head probe: host_register FAILED -> measuring PAGEABLE");
+
+        const double gp = cuda::h2d_bandwidth(p, PROBE, 8);
+        const double reload_ms = gp > 0.0 ? (double)bytes / (gp * 1e9) * 1e3 : 0.0;
+        LOGI("head probe: %.1f MB, copy %.2f s, lock %.2f s (%s), H2D %.2f GB/s",
+            (double)bytes / 1e6, copy_s, lock_s, locked ? "pinned" : "pageable", gp);
+        LOGI("head probe: DERIVED reload %.1f ms for %.1f MB (gate <40) -> %s",
+            reload_ms, (double)bytes / 1e6,
+            (locked && gp > 0.0 && reload_ms < 40.0) ? "VIABLE" : "NOT VIABLE");
+
+        if (locked) cuda::host_unregister(p);
+        VirtualFree(p, 0, MEM_RELEASE);
+    }
+
     // ---------------- hot-miss arena: ranked, page-locked ----------------
     // The main arena is tensor-ordered, so pinning a prefix of it covers only
     // the first few layers. This copies the highest-routed NON-resident experts
@@ -1081,6 +1145,7 @@ namespace fnx {
             total_routes ? 100.0 * (double)covered / (double)total_routes : 0.0,
             (unsigned long long)covered, (unsigned long long)total_routes);
         if (off == 0) { LOGW("hot arena: nothing locked, tier will not be usable"); }
+        probe_head_reload(*this);
         return kept > 0;
     }
 

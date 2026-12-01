@@ -1,0 +1,397 @@
+00:05:08.397 [INFO ] [t4896] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+00:05:08.413 [INFO ] [t4896] spec: shard 0 data_off=11024384 (align 32)
+00:05:08.413 [INFO ] [t4896] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+00:05:08.413 [INFO ] [t4896] spec: shard 1 data_off=192 (align 32)
+00:05:08.413 [INFO ] [t4896] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+00:05:08.413 [INFO ] [t4896] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+00:05:08.413 [INFO ] [t4896] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+00:05:08.413 [INFO ] [t4896] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=61.54 GB faults=48154
+00:05:22.856 [INFO ] [t4896] spec: pinned 144 expert tensors (50.29 GB) in 14.4 s (3.48 GB/s, 4 readers)
+00:05:22.856 [INFO ] [t4896] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=10.94 GB
+00:05:22.856 [INFO ] [t4896] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 10.94 -> 10.94 GB, page faults +1
+00:05:22.856 [INFO ] [t4896] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+00:05:22.935 [INFO ] [t4896] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+00:05:22.935 [INFO ] [t4896] greedy stop: 248044 '<|endoftext|>'
+00:05:22.935 [WARN ] [t4896] reference: COMPILED TABLE — provenance unknown, prompt may not match
+00:05:22.935 [INFO ] [t4896] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+00:05:22.935 [INFO ] [t4896] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+00:05:22.935 [INFO ] [t4896] === greedy continuation (48 steps, CACHED) ===
+00:05:22.998 [INFO ] [t4896] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+00:05:22.998 [INFO ] [t4896]   GDN state: 36 x 786432 floats (113.2 MB)
+00:05:22.998 [INFO ] [t4896]   GDN conv:  36 x 30720 floats (4.4 MB)
+00:05:22.998 [INFO ] [t4896]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+00:05:22.998 [INFO ] [t4896]   PLE conv:  92160 floats (0.4 MB)
+00:05:22.998 [INFO ] [t4896]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+00:05:22.998 [INFO ] [t4896] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+00:05:23.110 [INFO ] [t4896] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+00:05:23.110 [INFO ] [t4896] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+00:05:23.110 [INFO ] [t4896] cpu probe: 914 ns (entry)
+00:05:23.126 [INFO ] [t4896] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+00:05:23.126 [INFO ] [t4896] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+00:05:23.126 [INFO ] [t4896] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+00:05:23.126 [INFO ] [t4896] native: requant ... (rest suppressed; total in vram census)
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 338.7 GB/s
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 307.2 GB/s
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 540.7 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 457.1 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=6144 cols=2560 -> R=4 (cached) | 315.0 GB/s
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 83.8 GB/s
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 95.5 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 91.4 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+pool: slow wake 264.66 ms (nth=11 spin=2000 region=286.61 ms)
+pool: slow wake 182.02 ms (nth=11 spin=2000 region=189.43 ms)
+pool: slow wake 105.87 ms (nth=11 spin=2000 region=133.04 ms)
+pool: slow wake 3.45 ms (nth=11 spin=2000 region=15.67 ms)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 356.6 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+pool: slow wake 2.39 ms (nth=11 spin=2000 region=10.80 ms)
+00:05:30.781 [INFO ] [t4896] moe cache: VRAM free 4.04 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.22 GB (cap binds)
+moe slab: 12 segs x 256 MiB = 3221.23 MB (requested 3221.23 MB)
+00:05:30.782 [INFO ] [t4896] moe slab: host availPhys 6.94 -> 6.93 GB (delta 0.01 GB) for 3.22 GB of VRAM
+00:05:30.782 [INFO ] [t4896] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+00:05:31.197 [INFO ] [t4896] moe cache: 1560 experts resident (gate+up+down), 3.16 GB of 3.22 GB (6650 candidates)
+00:05:31.197 [INFO ] [t4896] moe cache fill: skipped 4938 on capacity, 0 on upload error | experts 3161.60 MB of 3221.23 MB budget (ring + 256 MiB segment rounding excluded)
+00:05:31.197 [INFO ] [t4896] moe cache: adaptive admission armed (interval=16, decay=0.97)
+00:05:31.199 [INFO ] [t4896] moe cache: self-check worst_abs=1.273e-11 OK
+00:05:31.199 [INFO ] [t4896] hot arena: physical available 6.93 GB, reserve 2.50 GB, cap 4.43 GB
+00:05:31.722 [INFO ] [t4896] hot arena: 1042 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.52 s
+00:05:31.722 [INFO ] [t4896] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+00:05:31.722 [INFO ] [t4896] hot arena: route coverage 40.1% of non-resident routes (3885/9695)
+00:05:31.818 [INFO ] [t4896] pcie tier: probed H2D 25.58 GB/s (2 MB x32) from hot arena
+gemv R table: kind=0 rows=248320 cols=2560 -> R=2 (cached) | 423.9 GB/s
+00:05:32.049 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.049 [INFO ] [t4896] fwd: step dense=1791.6 moe=2337.0 gdn=67.9 head=204.8 sum=4401.3 wall=8938.2 gap=4536.8 | ok=35089 gpu=0 str=0
+00:05:32.049 [INFO ] [t4896] fwd: GPU native: uploads=665 ok=35089 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:05:32.049 [INFO ] [t4896] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+00:05:32.049 [INFO ] [t4896] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+00:05:32.049 [INFO ] [t4896] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+00:05:32.049 [INFO ] [t4896] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+00:05:32.049 [INFO ] [t4896] fwd: MoE down: uploads=0 gpu=0 fused=25440 cpu=0 streamed=0 (0.0 MB)
+00:05:32.049 [INFO ] [t4896] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 25440 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:05:32.049 [INFO ] [t4896] fwd: graph: builds=0 replays=0 direct=35089 pinned=0
+00:05:32.049 [INFO ] [t4896] fwd: gemv multi: merged=1474 launches_saved=1739
+00:05:32.049 [INFO ] [t4896] fwd: sub ms: weights=19.13 hc_norm=0.0 hc_comb=0.0 hc_inj=8.0
+00:05:32.049 [INFO ] [t4896] fwd: sub ms: moe A=1643.1 B=636.2 reduce=49.9 rest=8.0
+00:05:32.049 [INFO ] [t4896] fwd: sub ms: moe plan=2.41 submit=0.00 wait=0.00 shexp=240.02 | wall=8938.2 gap=4536.8
+00:05:32.049 [INFO ] [t4896] fwd: sub ms: gdn ab=12.9 conv=6.3 epi=22.4 | qsa att=184.2
+00:05:32.049 [INFO ] [t4896] fwd: sub ms: router=8.75 embed=0.14 ple=4.66 | NX=512 NU=10 FS=640
+00:05:32.049 [INFO ] [t4896] fwd: moe cpu traffic=13616.8 MB, A+B=2279.2 ms -> 6.0 GB/s effective
+00:05:32.049 [INFO ] [t4896] fwd: gemv ms/step: h2d=103.61 launch=395.86 d2h=679.56 sync=265.99 (over 1 passes, n=35089 groups=10865)
+00:05:32.049 [INFO ] [t4896] fwd: hc fused calls=0
+00:05:32.049 [INFO ] [t4896] fwd: hc dev calls=5088 graphs=96 (expect 96 prefixes) asub=0
+00:05:32.049 [INFO ] [t4896] cpu probe: 751 ns (exit)
+00:05:32.049 [INFO ] [t4896] fwd: mem: faults=14224222 (+1743941) ws=57426 MB (+6426) peak=57426 MB availPhys=4.22 GB vramFree=0.17 GB cpu=24750.0 ms
+00:05:32.049 [INFO ] [t4896]   greedy step  0: id=  1596 'We'
+00:05:32.049 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+00:05:32.106 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.106 [INFO ] [t4896] fwd: step dense=26.6 moe=21.5 gdn=3.9 head=1.4 sum=53.3 wall=62.6 gap=9.3 | ok=665 gpu=351 str=38
+00:05:32.106 [INFO ] [t4896]   greedy step  1: id=  1144 'Ġneed'
+00:05:32.113 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+pool: slow wake 3.06 ms (nth=11 spin=2000 region=3.40 ms)
+00:05:32.169 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.169 [INFO ] [t4896] fwd: step dense=25.7 moe=25.6 gdn=3.8 head=1.4 sum=56.4 wall=64.3 gap=7.9 | ok=665 gpu=342 str=50
+00:05:32.177 [INFO ] [t4896]   greedy step  2: id=   310 'Ġto'
+00:05:32.177 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+00:05:32.232 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.232 [INFO ] [t4896] fwd: step dense=25.8 moe=22.5 gdn=3.8 head=1.4 sum=53.5 wall=61.3 gap=7.9 | ok=665 gpu=339 str=54
+00:05:32.232 [INFO ] [t4896]   greedy step  3: id=  5707 'Ġrespond'
+00:05:32.239 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+pool: slow wake 14.07 ms (nth=11 spin=2000 region=14.09 ms)
+pool: slow wake 3.13 ms (nth=11 spin=2000 region=3.29 ms)
+pool: slow wake 16.12 ms (nth=11 spin=2000 region=16.20 ms)
+00:05:32.326 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.326 [INFO ] [t4896] fwd: step dense=26.0 moe=43.6 gdn=4.3 head=1.4 sum=75.3 wall=98.8 gap=23.5 | ok=665 gpu=329 str=69
+00:05:32.338 [INFO ] [t4896]   greedy step  4: id=   310 'Ġto'
+00:05:32.338 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+00:05:32.405 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.405 [INFO ] [t4896] fwd: step dense=26.9 moe=30.4 gdn=3.9 head=1.4 sum=62.7 wall=72.0 gap=9.3 | ok=665 gpu=269 str=81
+00:05:32.410 [INFO ] [t4896]   greedy step  5: id=  1156 'Ġuser'
+00:05:32.410 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+00:05:32.468 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.468 [INFO ] [t4896] pcie tier: autotune cpu=19.5 GB/s (median of 6) pcie=25.6 GB/s -> f=0.568
+00:05:32.468 [INFO ] [t4896] fwd: step dense=26.0 moe=32.0 gdn=3.8 head=1.4 sum=63.1 wall=72.3 gap=9.3 | ok=665 gpu=216 str=41
+00:05:32.483 [INFO ] [t4896]   greedy step  6: id=    25 ':'
+00:05:32.483 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+00:05:32.547 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.547 [INFO ] [t4896] fwd: step dense=25.9 moe=25.7 gdn=3.8 head=1.4 sum=56.8 wall=65.3 gap=8.6 | ok=665 gpu=310 str=46
+00:05:32.547 [INFO ] [t4896]   greedy step  7: id=   328 'Ġ"'
+00:05:32.547 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+00:05:32.610 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.610 [INFO ] [t4896] fwd: step dense=26.2 moe=31.3 gdn=3.8 head=1.4 sum=62.6 wall=72.4 gap=9.8 | ok=665 gpu=220 str=42
+00:05:32.621 [INFO ] [t4896]   greedy step  8: id=  5834 'hi'
+00:05:32.621 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+00:05:32.689 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.689 [INFO ] [t4896] fwd: step dense=25.9 moe=30.9 gdn=3.8 head=1.4 sum=62.0 wall=71.2 gap=9.2 | ok=665 gpu=219 str=46
+00:05:32.689 [INFO ] [t4896]   greedy step  9: id=  3158 '".'
+00:05:32.692 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+00:05:32.752 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.752 [INFO ] [t4896] fwd: step dense=26.2 moe=30.2 gdn=3.9 head=1.4 sum=61.6 wall=71.4 gap=9.8 | ok=665 gpu=233 str=42
+00:05:32.752 [INFO ] [t4896] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:05:32.752 [INFO ] [t4896] fwd: MoE down: uploads=0 gpu=233 fused=247 cpu=0 streamed=42 (86.0 MB)
+00:05:32.752 [INFO ] [t4896] fwd: moe split: resident=39.8% streamed=8.8% cpu=51.5% of 480 rows | cpu_now=19.6 GB/s
+00:05:32.752 [INFO ] [t4896] fwd: pcie f_eff=0.145 of 289 misses vs f=0.568  <-- coverage-bound
+00:05:32.752 [INFO ] [t4896] fwd: pcie tier: f=0.568 (tuned) pcie_bw=25.6 GB/s
+00:05:32.752 [INFO ] [t4896] fwd: graph: builds=0 replays=0 direct=41739 pinned=0
+00:05:32.752 [INFO ] [t4896] fwd: gemv multi: merged=1734 launches_saved=2049
+00:05:32.752 [INFO ] [t4896] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:05:32.764 [INFO ] [t4896] fwd: sub ms: moe A=18.2 B=7.4 reduce=0.7 rest=3.9
+00:05:32.764 [INFO ] [t4896] fwd: sub ms: moe plan=0.28 submit=1.58 wait=1.50 shexp=0.36 | wall=71.4 gap=9.8
+00:05:32.764 [INFO ] [t4896] fwd: sub ms: gdn ab=1.4 conv=0.4 epi=0.6 | qsa att=5.3
+00:05:32.764 [INFO ] [t4896] fwd: sub ms: router=0.22 embed=0.01 ple=0.16 | NX=512 NU=10 FS=640
+00:05:32.764 [INFO ] [t4896] fwd: moe cpu traffic=502.8 MB, A+B=25.6 ms -> 19.6 GB/s effective
+00:05:32.764 [INFO ] [t4896] fwd: gemv ms/step: h2d=2.56 launch=7.51 d2h=7.84 sync=8.96 (over 10 passes, n=41739 groups=12915)
+00:05:32.764 [INFO ] [t4896] fwd: hc fused calls=0
+00:05:32.764 [INFO ] [t4896] fwd: hc dev calls=6048 graphs=96 (expect 96 prefixes) asub=80
+00:05:32.764 [INFO ] [t4896] cpu probe: 776 ns (exit)
+00:05:32.764 [INFO ] [t4896] fwd: mem: faults=14226263 (+2041) ws=57398 MB (-28) peak=57428 MB availPhys=4.30 GB vramFree=0.17 GB cpu=2406.2 ms
+00:05:32.764 [INFO ] [t4896]   greedy step 10: id= 14235 'ĠNeed'
+00:05:32.764 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=63
+00:05:32.832 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.834 [INFO ] [t4896] fwd: step dense=26.2 moe=27.6 gdn=4.0 head=1.4 sum=59.2 wall=69.2 gap=10.1 | ok=665 gpu=290 str=50
+00:05:32.834 [INFO ] [t4896]   greedy step 11: id=  1534 'Ġfinal'
+00:05:32.834 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=64
+00:05:32.895 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.895 [INFO ] [t4896] fwd: step dense=26.0 moe=25.5 gdn=3.8 head=1.4 sum=56.7 wall=65.3 gap=8.6 | ok=665 gpu=286 str=68
+00:05:32.895 [INFO ] [t4896]   greedy step 12: id=  4087 'Ġanswer'
+00:05:32.899 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=65
+00:05:32.958 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:32.958 [INFO ] [t4896] fwd: step dense=26.1 moe=24.3 gdn=3.7 head=1.4 sum=55.5 wall=63.8 gap=8.4 | ok=665 gpu=286 str=59
+00:05:32.958 [INFO ] [t4896]   greedy step 13: id=    13 '.'
+00:05:32.963 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=66
+00:05:33.020 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.020 [INFO ] [t4896] fwd: step dense=26.4 moe=26.4 gdn=3.8 head=1.4 sum=58.0 wall=66.4 gap=8.4 | ok=665 gpu=271 str=41
+00:05:33.020 [INFO ] [t4896]   greedy step 14: id=  8722 'ĠSimple'
+00:05:33.030 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=67
+00:05:33.083 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.083 [INFO ] [t4896] fwd: step dense=25.9 moe=26.9 gdn=3.7 head=1.4 sum=57.8 wall=66.4 gap=8.6 | ok=665 gpu=259 str=73
+00:05:33.083 [INFO ] [t4896]   greedy step 15: id= 40719 'Ġgreeting'
+00:05:33.096 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=68
+00:05:33.171 [INFO ] [t4896] moe adapt: 64 swaps / 64 tries, 7 classes, 0 unclassed, cache size 1560 (interval=16)
+00:05:33.173 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.173 [INFO ] [t4896] fwd: step dense=26.4 moe=28.1 gdn=3.7 head=1.4 sum=59.5 wall=76.4 gap=16.9 | ok=665 gpu=213 str=42
+00:05:33.173 [INFO ] [t4896]   greedy step 16: id=    13 '.'
+00:05:33.173 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=69
+pool: slow wake 3.16 ms (nth=11 spin=2000 region=3.21 ms)
+00:05:33.241 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.241 [INFO ] [t4896] fwd: step dense=25.9 moe=26.1 gdn=6.8 head=1.4 sum=60.1 wall=69.4 gap=9.3 | ok=665 gpu=252 str=30
+00:05:33.241 [INFO ] [t4896]   greedy step 17: id= 28320 'ĠEnsure'
+00:05:33.241 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=70
+pool: slow wake 3.74 ms (nth=11 spin=2000 region=3.79 ms)
+pool: slow wake 2.98 ms (nth=11 spin=2000 region=3.41 ms)
+pool: slow wake 13.63 ms (nth=11 spin=2000 region=13.71 ms)
+00:05:33.320 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.320 [INFO ] [t4896] fwd: step dense=26.0 moe=41.2 gdn=7.5 head=1.4 sum=76.1 wall=86.0 gap=9.9 | ok=665 gpu=304 str=46
+00:05:33.328 [INFO ] [t4896]   greedy step 18: id=  1788 'Ġsame'
+00:05:33.328 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+00:05:33.383 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.383 [INFO ] [t4896] fwd: step dense=26.0 moe=26.8 gdn=3.6 head=1.4 sum=57.9 wall=66.9 gap=9.1 | ok=665 gpu=238 str=45
+00:05:33.383 [INFO ] [t4896]   greedy step 19: id=  3992 'Ġlanguage'
+00:05:33.396 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+00:05:33.463 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.463 [INFO ] [t4896] fwd: step dense=25.8 moe=27.7 gdn=3.7 head=1.4 sum=58.6 wall=67.7 gap=9.1 | ok=665 gpu=206 str=33
+00:05:33.463 [INFO ] [t4896] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:05:33.463 [INFO ] [t4896] fwd: MoE down: uploads=0 gpu=206 fused=274 cpu=0 streamed=33 (67.5 MB)
+00:05:33.463 [INFO ] [t4896] fwd: moe split: resident=36.0% streamed=6.9% cpu=57.1% of 480 rows | cpu_now=22.7 GB/s
+00:05:33.463 [INFO ] [t4896] fwd: pcie f_eff=0.107 of 307 misses vs f=0.568  <-- coverage-bound
+00:05:33.463 [INFO ] [t4896] fwd: pcie tier: f=0.568 (tuned) pcie_bw=25.6 GB/s
+00:05:33.463 [INFO ] [t4896] fwd: graph: builds=0 replays=0 direct=48389 pinned=0
+00:05:33.463 [INFO ] [t4896] fwd: gemv multi: merged=1994 launches_saved=2359
+00:05:33.463 [INFO ] [t4896] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:05:33.463 [INFO ] [t4896] fwd: sub ms: moe A=17.2 B=7.5 reduce=0.5 rest=2.6
+00:05:33.463 [INFO ] [t4896] fwd: sub ms: moe plan=0.24 submit=1.42 wait=0.51 shexp=0.25 | wall=67.7 gap=9.1
+00:05:33.463 [INFO ] [t4896] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=5.2
+00:05:33.463 [INFO ] [t4896] fwd: sub ms: router=0.17 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+00:05:33.463 [INFO ] [t4896] fwd: moe cpu traffic=559.5 MB, A+B=24.6 ms -> 22.7 GB/s effective
+00:05:33.463 [INFO ] [t4896] fwd: gemv ms/step: h2d=2.25 launch=7.29 d2h=7.84 sync=9.56 (over 10 passes, n=48389 groups=14965)
+00:05:33.463 [INFO ] [t4896] fwd: hc fused calls=0
+00:05:33.463 [INFO ] [t4896] fwd: hc dev calls=7008 graphs=96 (expect 96 prefixes) asub=160
+00:05:33.463 [INFO ] [t4896] cpu probe: 755 ns (exit)
+00:05:33.463 [INFO ] [t4896] fwd: mem: faults=14227000 (+737) ws=57400 MB (+2) peak=57428 MB availPhys=4.31 GB vramFree=0.25 GB cpu=2828.1 ms
+00:05:33.463 [INFO ] [t4896]   greedy step 20: id=    30 '?'
+00:05:33.463 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+pool: slow wake 2.52 ms (nth=11 spin=2000 region=2.54 ms)
+00:05:33.525 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.525 [INFO ] [t4896] fwd: step dense=26.0 moe=29.4 gdn=4.0 head=1.4 sum=60.8 wall=72.2 gap=11.5 | ok=665 gpu=186 str=27
+00:05:33.525 [INFO ] [t4896]   greedy step 21: id=  2570 'ĠUser'
+00:05:33.536 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+00:05:33.603 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.603 [INFO ] [t4896] fwd: step dense=26.0 moe=29.4 gdn=3.5 head=1.4 sum=60.3 wall=69.6 gap=9.3 | ok=665 gpu=154 str=9
+00:05:33.603 [INFO ] [t4896]   greedy step 22: id=  6163 'ĠEnglish'
+00:05:33.606 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=75
+00:05:33.667 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.667 [INFO ] [t4896] fwd: step dense=25.9 moe=31.2 gdn=3.5 head=1.4 sum=62.0 wall=71.2 gap=9.2 | ok=665 gpu=143 str=19
+00:05:33.667 [INFO ] [t4896]   greedy step 23: id=    13 '.'
+00:05:33.677 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=76
+00:05:33.745 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.745 [INFO ] [t4896] fwd: step dense=26.0 moe=27.8 gdn=3.7 head=1.4 sum=58.8 wall=68.3 gap=9.5 | ok=665 gpu=197 str=25
+00:05:33.745 [INFO ] [t4896]   greedy step 24: id= 12650 'ĠFinal'
+00:05:33.745 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+00:05:33.808 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.808 [INFO ] [t4896] fwd: step dense=25.9 moe=24.9 gdn=3.7 head=1.4 sum=55.9 wall=65.1 gap=9.2 | ok=665 gpu=254 str=37
+00:05:33.808 [INFO ] [t4896]   greedy step 25: id= 61446 'Ġconcise'
+00:05:33.811 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+00:05:33.871 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.871 [INFO ] [t4896] fwd: step dense=26.2 moe=24.8 gdn=3.8 head=1.4 sum=56.1 wall=65.3 gap=9.2 | ok=665 gpu=271 str=49
+00:05:33.871 [INFO ] [t4896]   greedy step 26: id=    13 '.'
+00:05:33.876 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+00:05:33.934 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.934 [INFO ] [t4896] fwd: step dense=25.7 moe=23.7 gdn=3.7 head=1.4 sum=54.5 wall=64.4 gap=9.9 | ok=665 gpu=272 str=28
+00:05:33.934 [INFO ] [t4896]   greedy step 27: id=   198 'Ċ'
+00:05:33.941 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+00:05:33.997 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:33.997 [INFO ] [t4896] fwd: step dense=25.9 moe=20.4 gdn=3.8 head=1.4 sum=51.4 wall=60.5 gap=9.1 | ok=665 gpu=337 str=31
+00:05:33.997 [INFO ] [t4896]   greedy step 28: id=248069 '</think>'
+00:05:34.001 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=81
+00:05:34.061 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.061 [INFO ] [t4896] fwd: step dense=26.4 moe=21.2 gdn=4.0 head=1.4 sum=53.0 wall=64.0 gap=11.0 | ok=665 gpu=365 str=35
+00:05:34.061 [INFO ] [t4896]   greedy step 29: id=   271 'ĊĊ'
+00:05:34.066 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=82
+00:05:34.124 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.124 [INFO ] [t4896] fwd: step dense=25.8 moe=21.1 gdn=3.8 head=1.4 sum=52.1 wall=61.4 gap=9.3 | ok=665 gpu=343 str=35
+00:05:34.124 [INFO ] [t4896] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:05:34.124 [INFO ] [t4896] fwd: MoE down: uploads=0 gpu=343 fused=137 cpu=0 streamed=35 (70.8 MB)
+00:05:34.124 [INFO ] [t4896] fwd: moe split: resident=64.2% streamed=7.3% cpu=28.5% of 480 rows | cpu_now=21.4 GB/s
+00:05:34.124 [INFO ] [t4896] fwd: pcie f_eff=0.203 of 172 misses vs f=0.568  <-- coverage-bound
+00:05:34.124 [INFO ] [t4896] fwd: pcie tier: f=0.568 (tuned) pcie_bw=25.6 GB/s
+00:05:34.124 [INFO ] [t4896] fwd: graph: builds=0 replays=0 direct=55039 pinned=0
+00:05:34.124 [INFO ] [t4896] fwd: gemv multi: merged=2254 launches_saved=2669
+00:05:34.124 [INFO ] [t4896] fwd: sub ms: weights=0.08 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:05:34.124 [INFO ] [t4896] fwd: sub ms: moe A=9.1 B=4.3 reduce=0.5 rest=7.2
+00:05:34.124 [INFO ] [t4896] fwd: sub ms: moe plan=0.25 submit=1.43 wait=5.16 shexp=0.25 | wall=61.4 gap=9.3
+00:05:34.124 [INFO ] [t4896] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=5.5
+00:05:34.124 [INFO ] [t4896] fwd: sub ms: router=0.17 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+00:05:34.124 [INFO ] [t4896] fwd: moe cpu traffic=287.6 MB, A+B=13.4 ms -> 21.4 GB/s effective
+00:05:34.124 [INFO ] [t4896] fwd: gemv ms/step: h2d=2.15 launch=7.05 d2h=7.84 sync=9.83 (over 10 passes, n=55039 groups=17015)
+00:05:34.124 [INFO ] [t4896] fwd: hc fused calls=0
+00:05:34.124 [INFO ] [t4896] fwd: hc dev calls=7968 graphs=96 (expect 96 prefixes) asub=240
+00:05:34.127 [INFO ] [t4896] cpu probe: 755 ns (exit)
+00:05:34.127 [INFO ] [t4896] fwd: mem: faults=14227327 (+327) ws=57401 MB (+1) peak=57428 MB availPhys=4.31 GB vramFree=0.26 GB cpu=2343.8 ms
+00:05:34.127 [INFO ] [t4896]   greedy step 30: id= 12675 'Hi'
+00:05:34.127 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=83
+00:05:34.188 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.188 [INFO ] [t4896] fwd: step dense=25.8 moe=24.6 gdn=3.7 head=1.4 sum=55.4 wall=64.8 gap=9.4 | ok=665 gpu=269 str=42
+00:05:34.188 [INFO ] [t4896]   greedy step 31: id=     0 '!'
+00:05:34.192 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=84
+00:05:34.264 [INFO ] [t4896] moe adapt: 64 swaps / 64 tries, 7 classes, 0 unclassed, cache size 1560 (interval=16)
+00:05:34.266 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.266 [INFO ] [t4896] fwd: step dense=26.2 moe=24.2 gdn=3.8 head=1.4 sum=55.5 wall=73.2 gap=17.7 | ok=665 gpu=273 str=39
+00:05:34.266 [INFO ] [t4896]   greedy step 32: id=  2500 'ĠHow'
+00:05:34.266 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=85
+pool: slow wake 3.54 ms (nth=11 spin=2000 region=3.67 ms)
+pool: slow wake 3.34 ms (nth=11 spin=2000 region=3.64 ms)
+pool: slow wake 4.81 ms (nth=11 spin=2000 region=5.11 ms)
+pool: slow wake 12.56 ms (nth=11 spin=2000 region=12.58 ms)
+00:05:34.360 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.360 [INFO ] [t4896] fwd: step dense=26.8 moe=40.6 gdn=3.8 head=1.4 sum=72.6 wall=94.8 gap=22.2 | ok=665 gpu=231 str=24
+00:05:34.360 [INFO ] [t4896]   greedy step 33: id=   628 'Ġcan'
+00:05:34.360 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=86
+00:05:34.423 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.423 [INFO ] [t4896] fwd: step dense=25.9 moe=25.5 gdn=3.6 head=1.4 sum=56.5 wall=66.1 gap=9.6 | ok=665 gpu=234 str=32
+00:05:34.423 [INFO ] [t4896]   greedy step 34: id=   353 'ĠI'
+00:05:34.427 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=87
+00:05:34.486 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.486 [INFO ] [t4896] fwd: step dense=25.9 moe=23.8 gdn=3.8 head=1.4 sum=54.8 wall=64.5 gap=9.7 | ok=665 gpu=276 str=25
+00:05:34.486 [INFO ] [t4896]   greedy step 35: id=  1438 'Ġhelp'
+00:05:34.492 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=88
+pool: slow wake 3.05 ms (nth=11 spin=2000 region=3.06 ms)
+00:05:34.549 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.549 [INFO ] [t4896] fwd: step dense=25.8 moe=24.2 gdn=3.7 head=1.4 sum=55.0 wall=67.7 gap=12.6 | ok=665 gpu=262 str=43
+00:05:34.549 [INFO ] [t4896]   greedy step 36: id=   488 'Ġyou'
+00:05:34.560 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=89
+00:05:34.629 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.629 [INFO ] [t4896] fwd: step dense=26.3 moe=28.9 gdn=3.7 head=1.4 sum=60.2 wall=70.1 gap=9.9 | ok=665 gpu=195 str=32
+00:05:34.629 [INFO ] [t4896]   greedy step 37: id=  3242 'Ġtoday'
+00:05:34.629 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=90
+00:05:34.692 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.692 [INFO ] [t4896] fwd: step dense=25.8 moe=29.1 gdn=3.6 head=1.4 sum=59.9 wall=69.8 gap=9.9 | ok=665 gpu=177 str=17
+00:05:34.692 [INFO ] [t4896]   greedy step 38: id=    30 '?'
+00:05:34.700 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=91
+00:05:34.754 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.754 [INFO ] [t4896] fwd: step dense=25.8 moe=29.2 gdn=3.7 head=1.4 sum=60.1 wall=70.4 gap=10.3 | ok=665 gpu=216 str=19
+00:05:34.754 [INFO ] [t4896]   greedy step 39: id=248046 '<|im_end|>'
+00:05:34.754 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=92
+00:05:34.833 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.833 [INFO ] [t4896] fwd: step dense=26.0 moe=25.2 gdn=3.7 head=1.4 sum=56.2 wall=66.1 gap=9.9 | ok=665 gpu=260 str=28
+00:05:34.833 [INFO ] [t4896] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:05:34.833 [INFO ] [t4896] fwd: MoE down: uploads=0 gpu=260 fused=220 cpu=0 streamed=28 (57.1 MB)
+00:05:34.833 [INFO ] [t4896] fwd: moe split: resident=48.3% streamed=5.8% cpu=45.8% of 480 rows | cpu_now=22.1 GB/s
+00:05:34.833 [INFO ] [t4896] fwd: pcie f_eff=0.113 of 248 misses vs f=0.568  <-- coverage-bound
+00:05:34.833 [INFO ] [t4896] fwd: pcie tier: f=0.568 (tuned) pcie_bw=25.6 GB/s
+00:05:34.833 [INFO ] [t4896] fwd: graph: builds=0 replays=0 direct=61689 pinned=0
+00:05:34.833 [INFO ] [t4896] fwd: gemv multi: merged=2514 launches_saved=2979
+00:05:34.833 [INFO ] [t4896] fwd: sub ms: weights=0.08 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:05:34.833 [INFO ] [t4896] fwd: sub ms: moe A=14.1 B=6.4 reduce=0.5 rest=4.2
+00:05:34.833 [INFO ] [t4896] fwd: sub ms: moe plan=0.24 submit=1.41 wait=2.19 shexp=0.25 | wall=66.1 gap=9.9
+00:05:34.833 [INFO ] [t4896] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=6.2
+00:05:34.833 [INFO ] [t4896] fwd: sub ms: router=0.18 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+00:05:34.833 [INFO ] [t4896] fwd: moe cpu traffic=453.0 MB, A+B=20.5 ms -> 22.1 GB/s effective
+00:05:34.833 [INFO ] [t4896] fwd: gemv ms/step: h2d=2.18 launch=7.12 d2h=7.80 sync=9.81 (over 10 passes, n=61689 groups=19065)
+00:05:34.836 [INFO ] [t4896] fwd: hc fused calls=0
+00:05:34.836 [INFO ] [t4896] fwd: hc dev calls=8928 graphs=96 (expect 96 prefixes) asub=320
+00:05:34.836 [INFO ] [t4896] cpu probe: 755 ns (exit)
+00:05:34.836 [INFO ] [t4896] fwd: mem: faults=14227882 (+555) ws=57403 MB (+2) peak=57428 MB availPhys=4.31 GB vramFree=0.25 GB cpu=2781.2 ms
+00:05:34.836 [INFO ] [t4896]   greedy step 40: id=   198 'Ċ'
+00:05:34.836 [INFO ] [t4896] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=93
+00:05:34.897 [INFO ] [t4896] fwd: logits computed for last position (248320 vocab)
+00:05:34.897 [INFO ] [t4896] fwd: step dense=25.9 moe=28.8 gdn=3.6 head=1.4 sum=59.7 wall=69.7 gap=10.0 | ok=665 gpu=197 str=27
+00:05:34.897 [INFO ] [t4896]   greedy step 41: id=248044 '<|endoftext|>'
+00:05:34.897 [INFO ] [t4896] greedy: EoS id 248044 at step 41, stopping after 42 ids
+00:05:34.922 [INFO ] [t4896] greedy ids: 1596 1144 310 5707 310 1156 25 328 5834 3158 14235 1534 4087 13 8722 40719 13 28320 1788 3992 30 2570 6163 13 12650 61446 13 198 248069 271 12675 0 2500 628 353 1438 488 3242 30 248046 198 248044
+
+=== greedy continuation (48 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+  step  2: id=   310  'Ġto'
+  step  3: id=  5707  'Ġrespond'
+  step  4: id=   310  'Ġto'
+  step  5: id=  1156  'Ġuser'
+  step  6: id=    25  ':'
+  step  7: id=   328  'Ġ"'
+  step  8: id=  5834  'hi'
+  step  9: id=  3158  '".'
+  step 10: id= 14235  'ĠNeed'
+  step 11: id=  1534  'Ġfinal'
+  step 12: id=  4087  'Ġanswer'
+  step 13: id=    13  '.'
+  step 14: id=  8722  'ĠSimple'
+  step 15: id= 40719  'Ġgreeting'
+  step 16: id=    13  '.'
+  step 17: id= 28320  'ĠEnsure'
+  step 18: id=  1788  'Ġsame'
+  step 19: id=  3992  'Ġlanguage'
+  step 20: id=    30  '?'
+  step 21: id=  2570  'ĠUser'
+  step 22: id=  6163  'ĠEnglish'
+  step 23: id=    13  '.'
+  step 24: id= 12650  'ĠFinal'
+  step 25: id= 61446  'Ġconcise'
+  step 26: id=    13  '.'
+  step 27: id=   198  'Ċ'
+  step 28: id=248069  '</think>'
+  step 29: id=   271  'ĊĊ'
+  step 30: id= 12675  'Hi'
+  step 31: id=     0  '!'
+  step 32: id=  2500  'ĠHow'
+  step 33: id=   628  'Ġcan'
+  step 34: id=   353  'ĠI'
+  step 35: id=  1438  'Ġhelp'
+  step 36: id=   488  'Ġyou'
+  step 37: id=  3242  'Ġtoday'
+  step 38: id=    30  '?'
+  step 39: id=248046  '<|im_end|>'
+  step 40: id=   198  'Ċ'
+  step 41: id=248044  '<|endoftext|>'
+  EoS id 248044 at step 41 — stopping after 42 ids
+
+ours ids: 1596 1144 310 5707 310 1156 25 328 5834 3158 14235 1534 4087 13 8722 40719 13 28320 1788 3992 30 2570 6163 13 12650 61446 13 198 248069 271 12675 0 2500 628 353 1438 488 3242 30 248046 198 248044
