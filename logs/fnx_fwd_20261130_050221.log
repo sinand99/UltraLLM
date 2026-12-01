@@ -1,0 +1,778 @@
+05:02:21.225 [INFO ] [t9348] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+05:02:21.230 [INFO ] [t9348] spec: shard 0 data_off=11024384 (align 32)
+05:02:21.230 [INFO ] [t9348] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+05:02:21.230 [INFO ] [t9348] spec: shard 1 data_off=192 (align 32)
+05:02:21.230 [INFO ] [t9348] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+05:02:21.230 [INFO ] [t9348] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+05:02:21.230 [INFO ] [t9348] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+05:02:21.230 [INFO ] [t9348] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=62.77 GB faults=48023
+05:02:35.679 [INFO ] [t9348] spec: pinned 144 expert tensors (50.29 GB) in 14.4 s (3.48 GB/s, 4 readers)
+05:02:35.679 [INFO ] [t9348] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=12.23 GB
+05:02:35.679 [INFO ] [t9348] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 12.23 -> 12.23 GB, page faults +0
+05:02:35.679 [INFO ] [t9348] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+05:02:35.770 [INFO ] [t9348] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+05:02:35.774 [INFO ] [t9348] prompt: 3416 ids from .\probe_long\long_prompt_ids.txt
+05:02:35.774 [INFO ] [t9348] gold ids: 32 from .\probe_long\llamacpp_long_greedy.txt
+05:02:35.774 [WARN ] [t9348] reference: COMPILED TABLE — provenance unknown, prompt may not match
+05:02:35.774 [INFO ] [t9348] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+05:02:35.774 [INFO ] [t9348] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+05:02:35.774 [INFO ] [t9348] === greedy continuation (32 steps, CACHED) ===
+05:02:35.841 [INFO ] [t9348] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+05:02:35.841 [INFO ] [t9348]   GDN state: 36 x 786432 floats (113.2 MB)
+05:02:35.841 [INFO ] [t9348]   GDN conv:  36 x 30720 floats (4.4 MB)
+05:02:35.841 [INFO ] [t9348]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+05:02:35.841 [INFO ] [t9348]   PLE conv:  92160 floats (0.4 MB)
+05:02:35.841 [INFO ] [t9348]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+05:02:35.841 [INFO ] [t9348] cached: prefill 3416 tokens, chunk=512, max_ctx=4096
+05:02:35.948 [INFO ] [t9348] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+05:02:35.948 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+05:02:35.948 [INFO ] [t9348] cpu probe: 980 ns (entry)
+05:02:35.980 [INFO ] [t9348] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+05:02:35.980 [INFO ] [t9348] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+05:02:35.995 [INFO ] [t9348] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+05:02:35.995 [INFO ] [t9348] native: requant ... (rest suppressed; total in vram census)
+05:03:12.315 [INFO ] [t9348] moe cache: disabled by FNX_MOE_GPU=0
+05:03:12.536 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:03:12.536 [INFO ] [t9348] fwd: step dense=13961.3 moe=16009.0 gdn=635.1 head=185.6 sum=30791.0 wall=36585.1 gap=5794.1 | ok=338947 gpu=0 str=0
+05:03:12.536 [INFO ] [t9348] fwd: GPU native: uploads=665 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:03:12.536 [INFO ] [t9348] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+05:03:12.536 [INFO ] [t9348] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+05:03:12.536 [INFO ] [t9348] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+05:03:12.536 [INFO ] [t9348] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+05:03:12.536 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:03:12.536 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=338947 pinned=0
+05:03:12.536 [INFO ] [t9348] fwd: gemv multi: merged=13408 launches_saved=15968
+05:03:12.536 [INFO ] [t9348] fwd: sub ms: weights=55.45 hc_norm=0.0 hc_comb=0.0 hc_inj=101.2
+05:03:12.536 [INFO ] [t9348] fwd: sub ms: moe A=11785.2 B=3890.3 reduce=263.8 rest=69.7
+05:03:12.536 [INFO ] [t9348] fwd: sub ms: moe plan=13.56 submit=0.00 wait=0.00 shexp=1576.41 | wall=36585.1 gap=5794.1
+05:03:12.536 [INFO ] [t9348] fwd: sub ms: gdn ab=111.3 conv=77.2 epi=215.7 | qsa att=1575.5
+05:03:12.536 [INFO ] [t9348] fwd: sub ms: router=81.00 embed=0.70 ple=45.55 | NX=512 NU=10 FS=640
+05:03:12.536 [INFO ] [t9348] fwd: moe cpu traffic=32798.3 MB, A+B=15675.5 ms -> 2.1 GB/s effective
+05:03:12.536 [INFO ] [t9348] fwd: gemv ms/step: h2d=960.48 launch=3797.91 d2h=6256.03 sync=2412.04 (over 1 passes, n=338947 groups=104960)
+05:03:12.536 [INFO ] [t9348] fwd: hc fused calls=0
+05:03:12.536 [INFO ] [t9348] fwd: hc dev calls=49152 graphs=96 (expect 96 prefixes) asub=0
+05:03:12.536 [INFO ] [t9348] cpu probe: 751 ns (exit)
+05:03:12.536 [INFO ] [t9348] fwd: mem: faults=13868052 (+1387825) ws=55512 MB (+4512) peak=55512 MB availPhys=7.44 GB vramFree=3.51 GB cpu=200062.5 ms
+05:03:12.536 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+05:03:46.419 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:03:46.419 [INFO ] [t9348] fwd: step dense=13558.5 moe=15522.5 gdn=644.9 head=1.4 sum=29727.3 wall=33884.7 gap=4157.4 | ok=338947 gpu=0 str=0
+05:03:46.419 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:03:46.419 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:03:46.419 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=677894 pinned=0
+05:03:46.419 [INFO ] [t9348] fwd: gemv multi: merged=26720 launches_saved=31840
+05:03:46.419 [INFO ] [t9348] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=101.1
+05:03:46.419 [INFO ] [t9348] fwd: sub ms: moe A=11454.7 B=3766.3 reduce=264.1 rest=37.4
+05:03:46.419 [INFO ] [t9348] fwd: sub ms: moe plan=9.80 submit=0.00 wait=0.00 shexp=1452.00 | wall=33884.7 gap=4157.4
+05:03:46.419 [INFO ] [t9348] fwd: sub ms: gdn ab=88.6 conv=79.3 epi=219.3 | qsa att=3245.1
+05:03:46.419 [INFO ] [t9348] fwd: sub ms: router=81.93 embed=0.54 ple=45.37 | NX=512 NU=10 FS=640
+05:03:46.419 [INFO ] [t9348] fwd: moe cpu traffic=29058.6 MB, A+B=15221.0 ms -> 1.9 GB/s effective
+05:03:46.419 [INFO ] [t9348] fwd: gemv ms/step: h2d=972.51 launch=3780.68 d2h=6224.34 sync=2422.25 (over 1 passes, n=677894 groups=209920)
+05:03:46.419 [INFO ] [t9348] fwd: hc fused calls=0
+05:03:46.419 [INFO ] [t9348] fwd: hc dev calls=98304 graphs=96 (expect 96 prefixes) asub=0
+05:03:46.419 [INFO ] [t9348] cpu probe: 762 ns (exit)
+05:03:46.419 [INFO ] [t9348] fwd: mem: faults=13992967 (+124915) ws=55513 MB (+1) peak=55602 MB availPhys=7.43 GB vramFree=3.51 GB cpu=207812.5 ms
+05:03:46.419 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+05:04:22.141 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:04:22.141 [INFO ] [t9348] fwd: step dense=13604.4 moe=15559.4 gdn=631.2 head=1.4 sum=29796.4 wall=35715.8 gap=5919.5 | ok=338947 gpu=0 str=0
+05:04:22.141 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:04:22.141 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:04:22.141 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=1016841 pinned=0
+05:04:22.141 [INFO ] [t9348] fwd: gemv multi: merged=40032 launches_saved=47712
+05:04:22.141 [INFO ] [t9348] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=101.0
+05:04:22.141 [INFO ] [t9348] fwd: sub ms: moe A=11497.6 B=3761.0 reduce=264.1 rest=36.7
+05:04:22.141 [INFO ] [t9348] fwd: sub ms: moe plan=9.81 submit=0.00 wait=0.00 shexp=1472.38 | wall=35715.8 gap=5919.5
+05:04:22.141 [INFO ] [t9348] fwd: sub ms: gdn ab=107.6 conv=77.7 epi=217.7 | qsa att=4989.3
+05:04:22.141 [INFO ] [t9348] fwd: sub ms: router=82.07 embed=0.54 ple=45.34 | NX=512 NU=10 FS=640
+05:04:22.141 [INFO ] [t9348] fwd: moe cpu traffic=30508.9 MB, A+B=15258.6 ms -> 2.0 GB/s effective
+05:04:22.141 [INFO ] [t9348] fwd: gemv ms/step: h2d=983.61 launch=3799.60 d2h=6238.15 sync=2424.95 (over 1 passes, n=1016841 groups=314880)
+05:04:22.141 [INFO ] [t9348] fwd: hc fused calls=0
+05:04:22.141 [INFO ] [t9348] fwd: hc dev calls=147456 graphs=96 (expect 96 prefixes) asub=0
+05:04:22.141 [INFO ] [t9348] cpu probe: 763 ns (exit)
+05:04:22.141 [INFO ] [t9348] fwd: mem: faults=14117703 (+124736) ws=55513 MB (+1) peak=55602 MB availPhys=7.42 GB vramFree=3.51 GB cpu=221468.8 ms
+05:04:22.149 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+05:04:59.608 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:04:59.608 [INFO ] [t9348] fwd: step dense=13628.3 moe=15534.6 gdn=633.4 head=1.4 sum=29797.8 wall=37471.3 gap=7673.5 | ok=338947 gpu=0 str=0
+05:04:59.608 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:04:59.608 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:04:59.608 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=1355788 pinned=0
+05:04:59.608 [INFO ] [t9348] fwd: gemv multi: merged=53344 launches_saved=63584
+05:04:59.608 [INFO ] [t9348] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=100.5
+05:04:59.608 [INFO ] [t9348] fwd: sub ms: moe A=11446.5 B=3786.0 reduce=264.2 rest=37.9
+05:04:59.608 [INFO ] [t9348] fwd: sub ms: moe plan=10.05 submit=0.00 wait=0.00 shexp=1461.99 | wall=37471.3 gap=7673.5
+05:04:59.608 [INFO ] [t9348] fwd: sub ms: gdn ab=97.8 conv=78.5 epi=216.6 | qsa att=6756.7
+05:04:59.608 [INFO ] [t9348] fwd: sub ms: router=81.85 embed=0.53 ple=45.36 | NX=512 NU=10 FS=640
+05:04:59.608 [INFO ] [t9348] fwd: moe cpu traffic=30237.9 MB, A+B=15232.5 ms -> 2.0 GB/s effective
+05:04:59.608 [INFO ] [t9348] fwd: gemv ms/step: h2d=979.60 launch=3812.23 d2h=6256.31 sync=2422.55 (over 1 passes, n=1355788 groups=419840)
+05:04:59.608 [INFO ] [t9348] fwd: hc fused calls=0
+05:04:59.608 [INFO ] [t9348] fwd: hc dev calls=196608 graphs=96 (expect 96 prefixes) asub=0
+05:04:59.608 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:04:59.608 [INFO ] [t9348] fwd: mem: faults=14242369 (+124666) ws=55514 MB (+0) peak=55603 MB availPhys=7.45 GB vramFree=3.51 GB cpu=235937.5 ms
+05:04:59.608 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+05:05:39.043 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:05:39.043 [INFO ] [t9348] fwd: step dense=13593.1 moe=15525.4 gdn=631.1 head=1.4 sum=29751.0 wall=39426.3 gap=9675.3 | ok=338947 gpu=0 str=0
+05:05:39.043 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:05:39.043 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:05:39.043 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=1694735 pinned=0
+05:05:39.043 [INFO ] [t9348] fwd: gemv multi: merged=66656 launches_saved=79456
+05:05:39.043 [INFO ] [t9348] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=100.7
+05:05:39.043 [INFO ] [t9348] fwd: sub ms: moe A=11447.7 B=3776.2 reduce=263.5 rest=38.1
+05:05:39.043 [INFO ] [t9348] fwd: sub ms: moe plan=10.13 submit=0.00 wait=0.00 shexp=1454.76 | wall=39426.3 gap=9675.3
+05:05:39.043 [INFO ] [t9348] fwd: sub ms: gdn ab=91.5 conv=78.2 epi=218.8 | qsa att=7790.0
+05:05:39.043 [INFO ] [t9348] fwd: sub ms: router=82.14 embed=0.53 ple=45.42 | NX=512 NU=10 FS=640
+05:05:39.043 [INFO ] [t9348] fwd: moe cpu traffic=31339.8 MB, A+B=15223.8 ms -> 2.1 GB/s effective
+05:05:39.043 [INFO ] [t9348] fwd: gemv ms/step: h2d=977.87 launch=3780.72 d2h=6255.07 sync=2421.63 (over 1 passes, n=1694735 groups=524800)
+05:05:39.043 [INFO ] [t9348] fwd: hc fused calls=0
+05:05:39.043 [INFO ] [t9348] fwd: hc dev calls=245760 graphs=96 (expect 96 prefixes) asub=0
+05:05:39.043 [INFO ] [t9348] cpu probe: 763 ns (exit)
+05:05:39.043 [INFO ] [t9348] fwd: mem: faults=14367488 (+125119) ws=55515 MB (+2) peak=55603 MB availPhys=7.46 GB vramFree=3.51 GB cpu=245406.2 ms
+05:05:39.043 [INFO ] [t9348] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+05:06:18.936 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:18.936 [INFO ] [t9348] fwd: step dense=13620.7 moe=15531.3 gdn=635.3 head=1.4 sum=29788.7 wall=39891.2 gap=10102.5 | ok=338947 gpu=0 str=0
+05:06:18.936 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=338947 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:18.936 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+05:06:18.936 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2033682 pinned=0
+05:06:18.936 [INFO ] [t9348] fwd: gemv multi: merged=79968 launches_saved=95328
+05:06:18.936 [INFO ] [t9348] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=100.9
+05:06:18.936 [INFO ] [t9348] fwd: sub ms: moe A=11428.5 B=3801.1 reduce=263.1 rest=38.6
+05:06:18.936 [INFO ] [t9348] fwd: sub ms: moe plan=10.08 submit=0.00 wait=0.00 shexp=1484.95 | wall=39891.2 gap=10102.5
+05:06:18.936 [INFO ] [t9348] fwd: sub ms: gdn ab=90.7 conv=78.5 epi=217.1 | qsa att=7993.8
+05:06:18.936 [INFO ] [t9348] fwd: sub ms: router=82.12 embed=0.53 ple=45.38 | NX=512 NU=10 FS=640
+05:06:18.936 [INFO ] [t9348] fwd: moe cpu traffic=30699.1 MB, A+B=15229.6 ms -> 2.0 GB/s effective
+05:06:18.936 [INFO ] [t9348] fwd: gemv ms/step: h2d=990.37 launch=3791.32 d2h=6260.01 sync=2421.22 (over 1 passes, n=2033682 groups=629760)
+05:06:18.936 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:18.936 [INFO ] [t9348] fwd: hc dev calls=294912 graphs=96 (expect 96 prefixes) asub=0
+05:06:18.936 [INFO ] [t9348] cpu probe: 762 ns (exit)
+05:06:18.936 [INFO ] [t9348] fwd: mem: faults=14492585 (+125097) ws=55516 MB (+1) peak=55605 MB availPhys=7.46 GB vramFree=3.51 GB cpu=246546.9 ms
+05:06:18.936 [INFO ] [t9348] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+05:06:46.287 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.287 [INFO ] [t9348] fwd: step dense=9169.0 moe=10615.0 gdn=429.8 head=1.4 sum=20215.3 wall=27344.8 gap=7129.5 | ok=227731 gpu=0 str=0
+05:06:46.287 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=227731 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.287 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=165120 cpu=0 streamed=0 (0.0 MB)
+05:06:46.287 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2261413 pinned=0
+05:06:46.287 [INFO ] [t9348] fwd: gemv multi: merged=88912 launches_saved=105992
+05:06:46.287 [INFO ] [t9348] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=67.0
+05:06:46.287 [INFO ] [t9348] fwd: sub ms: moe A=7789.4 B=2603.1 reduce=189.5 rest=33.0
+05:06:46.287 [INFO ] [t9348] fwd: sub ms: moe plan=8.05 submit=0.00 wait=0.00 shexp=977.76 | wall=27344.8 gap=7129.5
+05:06:46.287 [INFO ] [t9348] fwd: sub ms: gdn ab=74.4 conv=58.8 epi=148.7 | qsa att=5580.2
+05:06:46.287 [INFO ] [t9348] fwd: sub ms: router=55.61 embed=0.39 ple=30.50 | NX=512 NU=10 FS=640
+05:06:46.287 [INFO ] [t9348] fwd: moe cpu traffic=31212.8 MB, A+B=10392.6 ms -> 3.0 GB/s effective
+05:06:46.287 [INFO ] [t9348] fwd: gemv ms/step: h2d=666.27 launch=2531.69 d2h=4210.92 sync=1654.55 (over 1 passes, n=2261413 groups=700280)
+05:06:46.287 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.287 [INFO ] [t9348] fwd: hc dev calls=327936 graphs=96 (expect 96 prefixes) asub=0
+05:06:46.287 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:46.287 [INFO ] [t9348] fwd: mem: faults=14572318 (+79733) ws=53912 MB (-1604) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=168328.1 ms
+05:06:46.287 [INFO ] [t9348]   greedy step  0: id=  1596 'We'
+05:06:46.287 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+05:06:46.394 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.394 [INFO ] [t9348] fwd: step dense=28.3 moe=37.7 gdn=3.6 head=1.4 sum=71.0 wall=101.4 gap=30.4 | ok=665 gpu=0 str=0
+05:06:46.394 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.394 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.394 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2262078 pinned=0
+05:06:46.394 [INFO ] [t9348] fwd: gemv multi: merged=88938 launches_saved=106023
+05:06:46.394 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.394 [INFO ] [t9348] fwd: sub ms: moe A=25.7 B=10.9 reduce=0.7 rest=0.4
+05:06:46.394 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.30 | wall=101.4 gap=30.4
+05:06:46.394 [INFO ] [t9348] fwd: sub ms: gdn ab=1.4 conv=0.4 epi=0.5 | qsa att=23.3
+05:06:46.397 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:46.397 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.6 ms -> 26.8 GB/s effective
+05:06:46.397 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.31 launch=7.44 d2h=8.44 sync=10.09 (over 1 passes, n=2262078 groups=700485)
+05:06:46.397 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.397 [INFO ] [t9348] fwd: hc dev calls=328032 graphs=96 (expect 96 prefixes) asub=8
+05:06:46.397 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:46.397 [INFO ] [t9348] fwd: mem: faults=14573746 (+1428) ws=53889 MB (-22) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=890.6 ms
+05:06:46.397 [INFO ] [t9348]   greedy step  1: id=  1144 'Ġneed'
+05:06:46.397 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+05:06:46.501 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.501 [INFO ] [t9348] fwd: step dense=27.8 moe=39.9 gdn=4.7 head=1.4 sum=73.7 wall=105.6 gap=31.9 | ok=665 gpu=0 str=0
+05:06:46.501 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.501 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.501 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2262743 pinned=0
+05:06:46.501 [INFO ] [t9348] fwd: gemv multi: merged=88964 launches_saved=106054
+05:06:46.501 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.501 [INFO ] [t9348] fwd: sub ms: moe A=27.4 B=11.4 reduce=0.7 rest=0.4
+05:06:46.501 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.30 | wall=105.6 gap=31.9
+05:06:46.501 [INFO ] [t9348] fwd: sub ms: gdn ab=2.5 conv=0.4 epi=0.5 | qsa att=23.9
+05:06:46.501 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:46.501 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=38.9 ms -> 25.3 GB/s effective
+05:06:46.501 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.34 launch=7.65 d2h=8.83 sync=9.73 (over 1 passes, n=2262743 groups=700690)
+05:06:46.501 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.501 [INFO ] [t9348] fwd: hc dev calls=328128 graphs=96 (expect 96 prefixes) asub=16
+05:06:46.501 [INFO ] [t9348] cpu probe: 776 ns (exit)
+05:06:46.501 [INFO ] [t9348] fwd: mem: faults=14575216 (+1470) ws=53895 MB (+6) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=687.5 ms
+05:06:46.501 [INFO ] [t9348]   greedy step  2: id=  4087 'Ġanswer'
+05:06:46.501 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3418
+05:06:46.603 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.603 [INFO ] [t9348] fwd: step dense=27.5 moe=38.0 gdn=3.4 head=1.4 sum=70.3 wall=100.8 gap=30.5 | ok=665 gpu=0 str=0
+05:06:46.603 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.603 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.603 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2263408 pinned=0
+05:06:46.603 [INFO ] [t9348] fwd: gemv multi: merged=88990 launches_saved=106085
+05:06:46.603 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.603 [INFO ] [t9348] fwd: sub ms: moe A=25.3 B=11.6 reduce=0.7 rest=0.4
+05:06:46.603 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.16 shexp=0.30 | wall=100.8 gap=30.5
+05:06:46.603 [INFO ] [t9348] fwd: sub ms: gdn ab=1.9 conv=0.4 epi=0.5 | qsa att=23.0
+05:06:46.603 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:46.603 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.9 ms -> 26.6 GB/s effective
+05:06:46.603 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.30 launch=7.51 d2h=8.22 sync=10.32 (over 1 passes, n=2263408 groups=700895)
+05:06:46.603 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.603 [INFO ] [t9348] fwd: hc dev calls=328224 graphs=96 (expect 96 prefixes) asub=24
+05:06:46.603 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:46.603 [INFO ] [t9348] fwd: mem: faults=14575247 (+31) ws=53895 MB (+0) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=359.4 ms
+05:06:46.603 [INFO ] [t9348]   greedy step  3: id=  1156 'Ġuser'
+05:06:46.603 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3419
+05:06:46.706 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.706 [INFO ] [t9348] fwd: step dense=27.7 moe=39.3 gdn=3.4 head=1.4 sum=71.9 wall=102.3 gap=30.4 | ok=665 gpu=0 str=0
+05:06:46.706 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.706 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.706 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2264073 pinned=0
+05:06:46.706 [INFO ] [t9348] fwd: gemv multi: merged=89016 launches_saved=106116
+05:06:46.706 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.706 [INFO ] [t9348] fwd: sub ms: moe A=27.2 B=11.1 reduce=0.7 rest=0.4
+05:06:46.706 [INFO ] [t9348] fwd: sub ms: moe plan=0.17 submit=0.00 wait=0.15 shexp=0.29 | wall=102.3 gap=30.4
+05:06:46.706 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.6
+05:06:46.706 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:46.706 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=38.3 ms -> 25.7 GB/s effective
+05:06:46.706 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.34 launch=7.63 d2h=8.34 sync=10.24 (over 1 passes, n=2264073 groups=701100)
+05:06:46.706 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.706 [INFO ] [t9348] fwd: hc dev calls=328320 graphs=96 (expect 96 prefixes) asub=32
+05:06:46.706 [INFO ] [t9348] cpu probe: 774 ns (exit)
+05:06:46.706 [INFO ] [t9348] fwd: mem: faults=14576339 (+1092) ws=53900 MB (+4) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=875.0 ms
+05:06:46.706 [INFO ] [t9348]   greedy step  4: id=   579 ''s'
+05:06:46.706 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3420
+05:06:46.811 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.811 [INFO ] [t9348] fwd: step dense=27.6 moe=40.9 gdn=3.6 head=1.4 sum=73.4 wall=104.1 gap=30.7 | ok=665 gpu=0 str=0
+05:06:46.811 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.811 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.811 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2264738 pinned=0
+05:06:46.811 [INFO ] [t9348] fwd: gemv multi: merged=89042 launches_saved=106147
+05:06:46.811 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.811 [INFO ] [t9348] fwd: sub ms: moe A=26.5 B=13.3 reduce=0.7 rest=0.4
+05:06:46.811 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.30 | wall=104.1 gap=30.7
+05:06:46.811 [INFO ] [t9348] fwd: sub ms: gdn ab=1.5 conv=0.4 epi=0.5 | qsa att=23.6
+05:06:46.811 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:46.811 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=39.8 ms -> 24.7 GB/s effective
+05:06:46.811 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.25 launch=7.67 d2h=8.32 sync=10.15 (over 1 passes, n=2264738 groups=701305)
+05:06:46.811 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.811 [INFO ] [t9348] fwd: hc dev calls=328416 graphs=96 (expect 96 prefixes) asub=40
+05:06:46.811 [INFO ] [t9348] cpu probe: 754 ns (exit)
+05:06:46.811 [INFO ] [t9348] fwd: mem: faults=14578814 (+2475) ws=53910 MB (+10) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=515.6 ms
+05:06:46.811 [INFO ] [t9348]   greedy step  5: id=  3296 'Ġquestion'
+05:06:46.811 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3421
+05:06:46.913 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:46.913 [INFO ] [t9348] fwd: step dense=27.9 moe=37.9 gdn=3.6 head=1.4 sum=70.7 wall=100.7 gap=30.0 | ok=665 gpu=0 str=0
+05:06:46.913 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:46.913 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:46.913 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2265403 pinned=0
+05:06:46.913 [INFO ] [t9348] fwd: gemv multi: merged=89068 launches_saved=106178
+05:06:46.913 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:46.913 [INFO ] [t9348] fwd: sub ms: moe A=25.7 B=11.2 reduce=0.7 rest=0.4
+05:06:46.913 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.29 | wall=100.7 gap=30.0
+05:06:46.913 [INFO ] [t9348] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=23.1
+05:06:46.913 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:46.913 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.8 ms -> 26.7 GB/s effective
+05:06:46.913 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.28 launch=7.50 d2h=8.73 sync=10.16 (over 1 passes, n=2265403 groups=701510)
+05:06:46.913 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:46.913 [INFO ] [t9348] fwd: hc dev calls=328512 graphs=96 (expect 96 prefixes) asub=48
+05:06:46.913 [INFO ] [t9348] cpu probe: 816 ns (exit)
+05:06:46.913 [INFO ] [t9348] fwd: mem: faults=14579903 (+1089) ws=53914 MB (+4) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=406.2 ms
+05:06:46.913 [INFO ] [t9348]   greedy step  6: id=    25 ':'
+05:06:46.913 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3422
+05:06:47.014 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.014 [INFO ] [t9348] fwd: step dense=27.7 moe=38.4 gdn=3.4 head=1.8 sum=71.3 wall=101.8 gap=30.5 | ok=665 gpu=0 str=0
+05:06:47.014 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.014 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.014 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2266068 pinned=0
+05:06:47.014 [INFO ] [t9348] fwd: gemv multi: merged=89094 launches_saved=106209
+05:06:47.014 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.014 [INFO ] [t9348] fwd: sub ms: moe A=25.8 B=11.5 reduce=0.7 rest=0.4
+05:06:47.014 [INFO ] [t9348] fwd: sub ms: moe plan=0.19 submit=0.00 wait=0.15 shexp=0.30 | wall=101.8 gap=30.5
+05:06:47.014 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.7
+05:06:47.014 [INFO ] [t9348] fwd: sub ms: router=0.22 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:47.014 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.3 ms -> 26.3 GB/s effective
+05:06:47.014 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.38 launch=7.54 d2h=8.87 sync=10.09 (over 1 passes, n=2266068 groups=701715)
+05:06:47.014 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.014 [INFO ] [t9348] fwd: hc dev calls=328608 graphs=96 (expect 96 prefixes) asub=56
+05:06:47.014 [INFO ] [t9348] cpu probe: 760 ns (exit)
+05:06:47.014 [INFO ] [t9348] fwd: mem: faults=14581773 (+1870) ws=53922 MB (+8) peak=55605 MB availPhys=7.83 GB vramFree=3.51 GB cpu=718.8 ms
+05:06:47.014 [INFO ] [t9348]   greedy step  7: id=   328 'Ġ"'
+05:06:47.014 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3423
+05:06:47.121 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.121 [INFO ] [t9348] fwd: step dense=28.6 moe=40.1 gdn=3.5 head=1.4 sum=73.6 wall=104.0 gap=30.3 | ok=665 gpu=0 str=0
+05:06:47.121 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.124 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.124 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2266733 pinned=0
+05:06:47.124 [INFO ] [t9348] fwd: gemv multi: merged=89120 launches_saved=106240
+05:06:47.124 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.124 [INFO ] [t9348] fwd: sub ms: moe A=26.9 B=12.1 reduce=0.7 rest=0.4
+05:06:47.124 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.30 | wall=104.0 gap=30.3
+05:06:47.124 [INFO ] [t9348] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=23.6
+05:06:47.124 [INFO ] [t9348] fwd: sub ms: router=0.20 embed=0.01 ple=0.15 | NX=512 NU=10 FS=640
+05:06:47.124 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=39.1 ms -> 25.1 GB/s effective
+05:06:47.124 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.32 launch=7.47 d2h=8.57 sync=11.12 (over 1 passes, n=2266733 groups=701920)
+05:06:47.124 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.124 [INFO ] [t9348] fwd: hc dev calls=328704 graphs=96 (expect 96 prefixes) asub=64
+05:06:47.124 [INFO ] [t9348] cpu probe: 771 ns (exit)
+05:06:47.124 [INFO ] [t9348] fwd: mem: faults=14586297 (+4524) ws=53940 MB (+18) peak=55605 MB availPhys=7.82 GB vramFree=3.51 GB cpu=937.5 ms
+05:06:47.124 [INFO ] [t9348]   greedy step  8: id=   623 'In'
+05:06:47.124 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3424
+05:06:47.250 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.250 [INFO ] [t9348] fwd: step dense=29.5 moe=57.5 gdn=6.6 head=1.4 sum=94.9 wall=126.9 gap=32.0 | ok=665 gpu=0 str=0
+05:06:47.250 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.250 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.250 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2267398 pinned=0
+05:06:47.250 [INFO ] [t9348] fwd: gemv multi: merged=89146 launches_saved=106271
+05:06:47.250 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.250 [INFO ] [t9348] fwd: sub ms: moe A=30.5 B=25.9 reduce=0.7 rest=0.4
+05:06:47.250 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.30 | wall=126.9 gap=32.0
+05:06:47.250 [INFO ] [t9348] fwd: sub ms: gdn ab=2.8 conv=0.4 epi=0.5 | qsa att=23.7
+05:06:47.250 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.250 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=56.4 ms -> 17.4 GB/s effective
+05:06:47.250 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.35 launch=7.47 d2h=9.73 sync=10.80 (over 1 passes, n=2267398 groups=702125)
+05:06:47.250 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.250 [INFO ] [t9348] fwd: hc dev calls=328800 graphs=96 (expect 96 prefixes) asub=72
+05:06:47.250 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:47.250 [INFO ] [t9348] fwd: mem: faults=14586980 (+683) ws=53943 MB (+3) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=671.9 ms
+05:06:47.250 [INFO ] [t9348]   greedy step  9: id=   799 'Ġone'
+05:06:47.250 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3425
+05:06:47.351 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.351 [INFO ] [t9348] fwd: step dense=27.9 moe=37.7 gdn=3.5 head=1.4 sum=70.6 wall=101.7 gap=31.2 | ok=665 gpu=0 str=0
+05:06:47.351 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.351 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.351 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2268063 pinned=0
+05:06:47.351 [INFO ] [t9348] fwd: gemv multi: merged=89172 launches_saved=106302
+05:06:47.351 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.351 [INFO ] [t9348] fwd: sub ms: moe A=25.6 B=11.0 reduce=0.7 rest=0.4
+05:06:47.351 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=101.7 gap=31.2
+05:06:47.351 [INFO ] [t9348] fwd: sub ms: gdn ab=2.6 conv=0.4 epi=0.5 | qsa att=23.1
+05:06:47.351 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.351 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.6 ms -> 26.8 GB/s effective
+05:06:47.351 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.25 launch=7.51 d2h=8.51 sync=10.51 (over 1 passes, n=2268063 groups=702330)
+05:06:47.351 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.351 [INFO ] [t9348] fwd: hc dev calls=328896 graphs=96 (expect 96 prefixes) asub=80
+05:06:47.351 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:47.351 [INFO ] [t9348] fwd: mem: faults=14587379 (+399) ws=53945 MB (+2) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=718.8 ms
+05:06:47.351 [INFO ] [t9348]   greedy step 10: id= 11316 'Ġsentence'
+05:06:47.351 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3426
+05:06:47.456 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.456 [INFO ] [t9348] fwd: step dense=27.4 moe=37.5 gdn=3.5 head=1.4 sum=69.7 wall=100.8 gap=31.0 | ok=665 gpu=0 str=0
+05:06:47.456 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.456 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.456 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2268728 pinned=0
+05:06:47.456 [INFO ] [t9348] fwd: gemv multi: merged=89198 launches_saved=106333
+05:06:47.456 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.456 [INFO ] [t9348] fwd: sub ms: moe A=25.5 B=11.0 reduce=0.7 rest=0.4
+05:06:47.456 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=100.8 gap=31.0
+05:06:47.456 [INFO ] [t9348] fwd: sub ms: gdn ab=2.1 conv=0.4 epi=0.5 | qsa att=23.5
+05:06:47.456 [INFO ] [t9348] fwd: sub ms: router=0.20 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.456 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.4 ms -> 27.0 GB/s effective
+05:06:47.456 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.25 launch=7.32 d2h=8.37 sync=10.30 (over 1 passes, n=2268728 groups=702535)
+05:06:47.456 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.456 [INFO ] [t9348] fwd: hc dev calls=328992 graphs=96 (expect 96 prefixes) asub=88
+05:06:47.456 [INFO ] [t9348] cpu probe: 754 ns (exit)
+05:06:47.456 [INFO ] [t9348] fwd: mem: faults=14587379 (+0) ws=53945 MB (+0) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=406.2 ms
+05:06:47.456 [INFO ] [t9348]   greedy step 11: id=    11 ','
+05:06:47.456 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3427
+05:06:47.558 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.558 [INFO ] [t9348] fwd: step dense=28.2 moe=39.2 gdn=3.6 head=1.4 sum=72.4 wall=103.4 gap=31.0 | ok=665 gpu=0 str=0
+05:06:47.558 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.558 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.558 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2269393 pinned=0
+05:06:47.558 [INFO ] [t9348] fwd: gemv multi: merged=89224 launches_saved=106364
+05:06:47.558 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.558 [INFO ] [t9348] fwd: sub ms: moe A=26.3 B=11.8 reduce=0.7 rest=0.4
+05:06:47.558 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.16 shexp=0.27 | wall=103.4 gap=31.0
+05:06:47.558 [INFO ] [t9348] fwd: sub ms: gdn ab=1.9 conv=0.3 epi=0.5 | qsa att=23.9
+05:06:47.558 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.558 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=38.1 ms -> 25.8 GB/s effective
+05:06:47.558 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.32 launch=7.47 d2h=8.88 sync=10.41 (over 1 passes, n=2269393 groups=702740)
+05:06:47.558 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.558 [INFO ] [t9348] fwd: hc dev calls=329088 graphs=96 (expect 96 prefixes) asub=96
+05:06:47.558 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:47.558 [INFO ] [t9348] fwd: mem: faults=14587814 (+435) ws=53947 MB (+2) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=781.2 ms
+05:06:47.558 [INFO ] [t9348]   greedy step 12: id=  1204 'Ġhow'
+05:06:47.558 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3428
+05:06:47.658 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.658 [INFO ] [t9348] fwd: step dense=28.5 moe=36.4 gdn=3.4 head=1.4 sum=69.7 wall=99.7 gap=30.0 | ok=665 gpu=0 str=0
+05:06:47.658 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.658 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.658 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2270058 pinned=0
+05:06:47.658 [INFO ] [t9348] fwd: gemv multi: merged=89250 launches_saved=106395
+05:06:47.658 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.658 [INFO ] [t9348] fwd: sub ms: moe A=24.7 B=10.6 reduce=0.7 rest=0.4
+05:06:47.658 [INFO ] [t9348] fwd: sub ms: moe plan=0.17 submit=0.00 wait=0.15 shexp=0.27 | wall=99.7 gap=30.0
+05:06:47.658 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.2
+05:06:47.658 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.661 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=35.4 ms -> 27.8 GB/s effective
+05:06:47.661 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.24 launch=7.28 d2h=8.76 sync=11.07 (over 1 passes, n=2270058 groups=702945)
+05:06:47.661 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.661 [INFO ] [t9348] fwd: hc dev calls=329184 graphs=96 (expect 96 prefixes) asub=104
+05:06:47.661 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:47.661 [INFO ] [t9348] fwd: mem: faults=14587814 (+0) ws=53947 MB (+0) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=718.8 ms
+05:06:47.661 [INFO ] [t9348]   greedy step 13: id=  1599 'Ġmany'
+05:06:47.661 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3429
+05:06:47.762 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.762 [INFO ] [t9348] fwd: step dense=28.3 moe=38.7 gdn=3.6 head=1.4 sum=72.1 wall=103.3 gap=31.2 | ok=665 gpu=0 str=0
+05:06:47.762 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.762 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.762 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2270723 pinned=0
+05:06:47.762 [INFO ] [t9348] fwd: gemv multi: merged=89276 launches_saved=106426
+05:06:47.762 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.762 [INFO ] [t9348] fwd: sub ms: moe A=26.2 B=11.4 reduce=0.7 rest=0.4
+05:06:47.762 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.16 shexp=0.27 | wall=103.3 gap=31.2
+05:06:47.762 [INFO ] [t9348] fwd: sub ms: gdn ab=1.8 conv=0.4 epi=0.5 | qsa att=24.4
+05:06:47.762 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.762 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.7 ms -> 26.1 GB/s effective
+05:06:47.762 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.40 launch=7.45 d2h=9.04 sync=10.30 (over 1 passes, n=2270723 groups=703150)
+05:06:47.762 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.762 [INFO ] [t9348] fwd: hc dev calls=329280 graphs=96 (expect 96 prefixes) asub=112
+05:06:47.762 [INFO ] [t9348] cpu probe: 754 ns (exit)
+05:06:47.762 [INFO ] [t9348] fwd: mem: faults=14588978 (+1164) ws=53951 MB (+5) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=640.6 ms
+05:06:47.762 [INFO ] [t9348]   greedy step 14: id=  5879 'Ġled'
+05:06:47.762 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3430
+05:06:47.867 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.867 [INFO ] [t9348] fwd: step dense=28.8 moe=38.8 gdn=3.8 head=1.4 sum=72.7 wall=102.8 gap=30.1 | ok=665 gpu=0 str=0
+05:06:47.867 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.867 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.867 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2271388 pinned=0
+05:06:47.867 [INFO ] [t9348] fwd: gemv multi: merged=89302 launches_saved=106457
+05:06:47.867 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.867 [INFO ] [t9348] fwd: sub ms: moe A=26.5 B=11.2 reduce=0.7 rest=0.4
+05:06:47.867 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.26 | wall=102.8 gap=30.1
+05:06:47.867 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=23.4
+05:06:47.867 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.867 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.7 ms -> 26.0 GB/s effective
+05:06:47.867 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.26 launch=7.43 d2h=9.04 sync=10.90 (over 1 passes, n=2271388 groups=703355)
+05:06:47.867 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.867 [INFO ] [t9348] fwd: hc dev calls=329376 graphs=96 (expect 96 prefixes) asub=120
+05:06:47.867 [INFO ] [t9348] cpu probe: 754 ns (exit)
+05:06:47.867 [INFO ] [t9348] fwd: mem: faults=14588978 (+0) ws=53951 MB (+0) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=1046.9 ms
+05:06:47.867 [INFO ] [t9348]   greedy step 15: id= 10322 'gers'
+05:06:47.867 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3431
+05:06:47.969 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:47.969 [INFO ] [t9348] fwd: step dense=28.4 moe=37.6 gdn=3.6 head=1.4 sum=71.0 wall=101.6 gap=30.5 | ok=665 gpu=0 str=0
+05:06:47.969 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:47.969 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:47.969 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2272053 pinned=0
+05:06:47.969 [INFO ] [t9348] fwd: gemv multi: merged=89328 launches_saved=106488
+05:06:47.969 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:47.969 [INFO ] [t9348] fwd: sub ms: moe A=25.7 B=10.8 reduce=0.7 rest=0.4
+05:06:47.969 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.26 | wall=101.6 gap=30.5
+05:06:47.969 [INFO ] [t9348] fwd: sub ms: gdn ab=1.9 conv=0.3 epi=0.5 | qsa att=23.3
+05:06:47.969 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:47.969 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.5 ms -> 26.9 GB/s effective
+05:06:47.969 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.34 launch=7.45 d2h=8.88 sync=10.64 (over 1 passes, n=2272053 groups=703560)
+05:06:47.969 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:47.969 [INFO ] [t9348] fwd: hc dev calls=329472 graphs=96 (expect 96 prefixes) asub=128
+05:06:47.969 [INFO ] [t9348] cpu probe: 793 ns (exit)
+05:06:47.969 [INFO ] [t9348] fwd: mem: faults=14588978 (+0) ws=53951 MB (+0) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=406.2 ms
+05:06:47.969 [INFO ] [t9348]   greedy step 16: id=  1503 'Ġdoes'
+05:06:47.969 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3432
+05:06:48.074 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.074 [INFO ] [t9348] fwd: step dense=28.3 moe=38.6 gdn=3.5 head=1.4 sum=71.8 wall=102.1 gap=30.3 | ok=665 gpu=0 str=0
+05:06:48.074 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.074 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.074 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2272718 pinned=0
+05:06:48.074 [INFO ] [t9348] fwd: gemv multi: merged=89354 launches_saved=106519
+05:06:48.074 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.074 [INFO ] [t9348] fwd: sub ms: moe A=26.5 B=11.0 reduce=0.7 rest=0.4
+05:06:48.074 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=102.1 gap=30.3
+05:06:48.074 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.6
+05:06:48.074 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.074 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.5 ms -> 26.2 GB/s effective
+05:06:48.074 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.36 launch=7.65 d2h=8.89 sync=10.25 (over 1 passes, n=2272718 groups=703765)
+05:06:48.074 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.074 [INFO ] [t9348] fwd: hc dev calls=329568 graphs=96 (expect 96 prefixes) asub=136
+05:06:48.074 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:48.074 [INFO ] [t9348] fwd: mem: faults=14589374 (+396) ws=53953 MB (+2) peak=55605 MB availPhys=7.81 GB vramFree=3.51 GB cpu=890.6 ms
+05:06:48.074 [INFO ] [t9348]   greedy step 17: id=   279 'Ġthe'
+05:06:48.074 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3433
+05:06:48.201 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.201 [INFO ] [t9348] fwd: step dense=29.6 moe=46.6 gdn=4.6 head=1.4 sum=82.3 wall=128.2 gap=45.9 | ok=665 gpu=0 str=0
+05:06:48.201 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.201 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.201 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2273383 pinned=0
+05:06:48.201 [INFO ] [t9348] fwd: gemv multi: merged=89380 launches_saved=106550
+05:06:48.201 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.201 [INFO ] [t9348] fwd: sub ms: moe A=29.2 B=16.3 reduce=0.7 rest=0.4
+05:06:48.201 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.26 | wall=128.2 gap=45.9
+05:06:48.201 [INFO ] [t9348] fwd: sub ms: gdn ab=16.7 conv=0.3 epi=0.5 | qsa att=24.1
+05:06:48.201 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.201 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=45.6 ms -> 21.6 GB/s effective
+05:06:48.201 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.39 launch=7.57 d2h=9.21 sync=11.29 (over 1 passes, n=2273383 groups=703970)
+05:06:48.201 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.201 [INFO ] [t9348] fwd: hc dev calls=329664 graphs=96 (expect 96 prefixes) asub=144
+05:06:48.201 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:48.201 [INFO ] [t9348] fwd: mem: faults=14589374 (+0) ws=53953 MB (+0) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=453.1 ms
+05:06:48.201 [INFO ] [t9348]   greedy step 18: id= 17593 'Ġarchive'
+05:06:48.201 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3434
+05:06:48.303 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.303 [INFO ] [t9348] fwd: step dense=27.6 moe=36.9 gdn=3.4 head=1.4 sum=69.3 wall=100.2 gap=30.9 | ok=665 gpu=0 str=0
+05:06:48.303 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.303 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.303 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2274048 pinned=0
+05:06:48.303 [INFO ] [t9348] fwd: gemv multi: merged=89406 launches_saved=106581
+05:06:48.303 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.303 [INFO ] [t9348] fwd: sub ms: moe A=25.0 B=10.8 reduce=0.7 rest=0.4
+05:06:48.303 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.26 | wall=100.2 gap=30.9
+05:06:48.303 [INFO ] [t9348] fwd: sub ms: gdn ab=2.1 conv=0.4 epi=0.5 | qsa att=23.4
+05:06:48.303 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:48.303 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=35.8 ms -> 27.4 GB/s effective
+05:06:48.303 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.23 launch=7.33 d2h=8.40 sync=10.49 (over 1 passes, n=2274048 groups=704175)
+05:06:48.303 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.303 [INFO ] [t9348] fwd: hc dev calls=329760 graphs=96 (expect 96 prefixes) asub=152
+05:06:48.303 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:48.303 [INFO ] [t9348] fwd: mem: faults=14589374 (+0) ws=53953 MB (+0) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=812.5 ms
+05:06:48.303 [INFO ] [t9348]   greedy step 19: id=  2426 'Ġkeep'
+05:06:48.303 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3435
+05:06:48.406 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.406 [INFO ] [t9348] fwd: step dense=27.6 moe=36.3 gdn=4.2 head=1.4 sum=69.5 wall=100.1 gap=30.7 | ok=665 gpu=0 str=0
+05:06:48.406 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.406 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.406 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2274713 pinned=0
+05:06:48.406 [INFO ] [t9348] fwd: gemv multi: merged=89432 launches_saved=106612
+05:06:48.406 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.406 [INFO ] [t9348] fwd: sub ms: moe A=24.6 B=10.6 reduce=0.7 rest=0.4
+05:06:48.406 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.14 shexp=0.27 | wall=100.1 gap=30.7
+05:06:48.406 [INFO ] [t9348] fwd: sub ms: gdn ab=2.1 conv=0.4 epi=0.5 | qsa att=23.2
+05:06:48.406 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+05:06:48.406 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=35.2 ms -> 27.9 GB/s effective
+05:06:48.406 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.30 launch=7.40 d2h=8.43 sync=10.29 (over 1 passes, n=2274713 groups=704380)
+05:06:48.406 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.406 [INFO ] [t9348] fwd: hc dev calls=329856 graphs=96 (expect 96 prefixes) asub=160
+05:06:48.406 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:48.406 [INFO ] [t9348] fwd: mem: faults=14589374 (+0) ws=53953 MB (+0) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=578.1 ms
+05:06:48.406 [INFO ] [t9348]   greedy step 20: id=  7285 '?"'
+05:06:48.406 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3436
+05:06:48.509 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.509 [INFO ] [t9348] fwd: step dense=28.5 moe=40.0 gdn=3.6 head=1.4 sum=73.5 wall=103.7 gap=30.3 | ok=665 gpu=0 str=0
+05:06:48.509 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.509 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.509 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2275378 pinned=0
+05:06:48.509 [INFO ] [t9348] fwd: gemv multi: merged=89458 launches_saved=106643
+05:06:48.509 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.509 [INFO ] [t9348] fwd: sub ms: moe A=26.9 B=12.1 reduce=0.7 rest=0.4
+05:06:48.509 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.14 shexp=0.26 | wall=103.7 gap=30.3
+05:06:48.509 [INFO ] [t9348] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=23.5
+05:06:48.509 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.509 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=39.0 ms -> 25.2 GB/s effective
+05:06:48.509 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.24 launch=7.42 d2h=9.19 sync=10.49 (over 1 passes, n=2275378 groups=704585)
+05:06:48.509 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.509 [INFO ] [t9348] fwd: hc dev calls=329952 graphs=96 (expect 96 prefixes) asub=168
+05:06:48.509 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:48.509 [INFO ] [t9348] fwd: mem: faults=14592478 (+3104) ws=53966 MB (+13) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=1062.5 ms
+05:06:48.509 [INFO ] [t9348]   greedy step 21: id=  2302 'ĠThey'
+05:06:48.509 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3437
+05:06:48.611 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.611 [INFO ] [t9348] fwd: step dense=27.8 moe=38.6 gdn=3.5 head=1.4 sum=71.3 wall=102.3 gap=31.0 | ok=665 gpu=0 str=0
+05:06:48.611 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.611 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.611 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2276043 pinned=0
+05:06:48.611 [INFO ] [t9348] fwd: gemv multi: merged=89484 launches_saved=106674
+05:06:48.611 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.611 [INFO ] [t9348] fwd: sub ms: moe A=25.9 B=11.6 reduce=0.7 rest=0.4
+05:06:48.611 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=102.3 gap=31.0
+05:06:48.611 [INFO ] [t9348] fwd: sub ms: gdn ab=1.8 conv=0.4 epi=0.5 | qsa att=23.8
+05:06:48.611 [INFO ] [t9348] fwd: sub ms: router=0.20 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.611 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.5 ms -> 26.2 GB/s effective
+05:06:48.611 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.24 launch=7.32 d2h=8.77 sync=10.31 (over 1 passes, n=2276043 groups=704790)
+05:06:48.611 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.611 [INFO ] [t9348] fwd: hc dev calls=330048 graphs=96 (expect 96 prefixes) asub=176
+05:06:48.611 [INFO ] [t9348] cpu probe: 793 ns (exit)
+05:06:48.611 [INFO ] [t9348] fwd: mem: faults=14593507 (+1029) ws=53970 MB (+4) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=671.9 ms
+05:06:48.611 [INFO ] [t9348]   greedy step 22: id=  3766 'Ġprovided'
+05:06:48.611 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3438
+05:06:48.716 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.716 [INFO ] [t9348] fwd: step dense=28.2 moe=39.3 gdn=3.6 head=1.4 sum=72.5 wall=102.6 gap=30.1 | ok=665 gpu=0 str=0
+05:06:48.716 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.716 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.716 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2276708 pinned=0
+05:06:48.716 [INFO ] [t9348] fwd: gemv multi: merged=89510 launches_saved=106705
+05:06:48.716 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.716 [INFO ] [t9348] fwd: sub ms: moe A=27.1 B=11.1 reduce=0.7 rest=0.4
+05:06:48.716 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=102.6 gap=30.1
+05:06:48.716 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.3
+05:06:48.716 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.716 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=38.2 ms -> 25.7 GB/s effective
+05:06:48.716 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.38 launch=7.72 d2h=8.50 sync=10.44 (over 1 passes, n=2276708 groups=704995)
+05:06:48.716 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.716 [INFO ] [t9348] fwd: hc dev calls=330144 graphs=96 (expect 96 prefixes) asub=184
+05:06:48.716 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:48.716 [INFO ] [t9348] fwd: mem: faults=14594773 (+1266) ws=53975 MB (+5) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=750.0 ms
+05:06:48.716 [INFO ] [t9348]   greedy step 23: id= 11173 'Ġrepeated'
+05:06:48.716 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3439
+05:06:48.821 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.821 [INFO ] [t9348] fwd: step dense=27.8 moe=39.6 gdn=3.7 head=1.4 sum=72.5 wall=104.0 gap=31.5 | ok=665 gpu=0 str=0
+05:06:48.821 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.821 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.821 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2277373 pinned=0
+05:06:48.821 [INFO ] [t9348] fwd: gemv multi: merged=89536 launches_saved=106736
+05:06:48.821 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.821 [INFO ] [t9348] fwd: sub ms: moe A=26.8 B=11.7 reduce=0.7 rest=0.4
+05:06:48.821 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=104.0 gap=31.5
+05:06:48.821 [INFO ] [t9348] fwd: sub ms: gdn ab=2.6 conv=0.4 epi=0.5 | qsa att=23.5
+05:06:48.821 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+05:06:48.821 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=38.5 ms -> 25.5 GB/s effective
+05:06:48.821 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.31 launch=7.54 d2h=8.37 sync=10.43 (over 1 passes, n=2277373 groups=705200)
+05:06:48.821 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.821 [INFO ] [t9348] fwd: hc dev calls=330240 graphs=96 (expect 96 prefixes) asub=192
+05:06:48.821 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:48.821 [INFO ] [t9348] fwd: mem: faults=14595335 (+562) ws=53977 MB (+2) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=593.8 ms
+05:06:48.821 [INFO ] [t9348]   greedy step 24: id= 18922 'Ġidentical'
+05:06:48.821 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3440
+05:06:48.926 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:48.926 [INFO ] [t9348] fwd: step dense=29.3 moe=38.8 gdn=3.4 head=1.4 sum=73.0 wall=103.1 gap=30.1 | ok=665 gpu=0 str=0
+05:06:48.926 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:48.926 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:48.926 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2278038 pinned=0
+05:06:48.926 [INFO ] [t9348] fwd: gemv multi: merged=89562 launches_saved=106767
+05:06:48.926 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:48.926 [INFO ] [t9348] fwd: sub ms: moe A=25.5 B=12.2 reduce=0.7 rest=0.4
+05:06:48.926 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=103.1 gap=30.1
+05:06:48.926 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=23.2
+05:06:48.926 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.02 ple=0.10 | NX=512 NU=10 FS=640
+05:06:48.926 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=37.7 ms -> 26.0 GB/s effective
+05:06:48.926 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.37 launch=7.53 d2h=9.08 sync=11.20 (over 1 passes, n=2278038 groups=705405)
+05:06:48.926 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:48.926 [INFO ] [t9348] fwd: hc dev calls=330336 graphs=96 (expect 96 prefixes) asub=200
+05:06:48.926 [INFO ] [t9348] cpu probe: 755 ns (exit)
+05:06:48.926 [INFO ] [t9348] fwd: mem: faults=14595368 (+33) ws=53977 MB (+0) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=437.5 ms
+05:06:48.926 [INFO ] [t9348]   greedy step 25: id= 13753 'Ġsections'
+05:06:48.926 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3441
+05:06:49.028 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.028 [INFO ] [t9348] fwd: step dense=28.2 moe=37.4 gdn=4.4 head=1.4 sum=71.4 wall=102.8 gap=31.4 | ok=665 gpu=0 str=0
+05:06:49.028 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.028 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.028 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2278703 pinned=0
+05:06:49.028 [INFO ] [t9348] fwd: gemv multi: merged=89588 launches_saved=106798
+05:06:49.028 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.028 [INFO ] [t9348] fwd: sub ms: moe A=25.5 B=10.8 reduce=0.7 rest=0.4
+05:06:49.028 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.14 shexp=0.27 | wall=102.8 gap=31.4
+05:06:49.028 [INFO ] [t9348] fwd: sub ms: gdn ab=2.1 conv=0.4 epi=0.5 | qsa att=24.0
+05:06:49.028 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+05:06:49.028 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.3 ms -> 27.1 GB/s effective
+05:06:49.028 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.27 launch=7.49 d2h=8.73 sync=10.54 (over 1 passes, n=2278703 groups=705610)
+05:06:49.028 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.028 [INFO ] [t9348] fwd: hc dev calls=330432 graphs=96 (expect 96 prefixes) asub=208
+05:06:49.028 [INFO ] [t9348] cpu probe: 759 ns (exit)
+05:06:49.028 [INFO ] [t9348] fwd: mem: faults=14595617 (+249) ws=53978 MB (+1) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=750.0 ms
+05:06:49.028 [INFO ] [t9348]   greedy step 26: id=    13 '.'
+05:06:49.028 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3442
+05:06:49.152 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.152 [INFO ] [t9348] fwd: step dense=28.4 moe=45.6 gdn=3.7 head=1.4 sum=79.1 wall=125.5 gap=46.4 | ok=665 gpu=0 str=0
+05:06:49.152 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.152 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.152 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2279368 pinned=0
+05:06:49.152 [INFO ] [t9348] fwd: gemv multi: merged=89614 launches_saved=106829
+05:06:49.152 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.152 [INFO ] [t9348] fwd: sub ms: moe A=30.6 B=13.9 reduce=0.7 rest=0.4
+05:06:49.152 [INFO ] [t9348] fwd: sub ms: moe plan=0.19 submit=0.00 wait=0.15 shexp=0.29 | wall=125.5 gap=46.4
+05:06:49.152 [INFO ] [t9348] fwd: sub ms: gdn ab=1.7 conv=0.3 epi=0.5 | qsa att=39.3
+05:06:49.152 [INFO ] [t9348] fwd: sub ms: router=0.22 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:49.152 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=44.5 ms -> 22.1 GB/s effective
+05:06:49.152 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.43 launch=7.72 d2h=9.00 sync=10.11 (over 1 passes, n=2279368 groups=705815)
+05:06:49.152 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.152 [INFO ] [t9348] fwd: hc dev calls=330528 graphs=96 (expect 96 prefixes) asub=216
+05:06:49.152 [INFO ] [t9348] cpu probe: 746 ns (exit)
+05:06:49.152 [INFO ] [t9348] fwd: mem: faults=14597475 (+1858) ws=53986 MB (+8) peak=55605 MB availPhys=7.80 GB vramFree=3.51 GB cpu=484.4 ms
+05:06:49.152 [INFO ] [t9348]   greedy step 27: id= 14235 'ĠNeed'
+05:06:49.152 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3443
+05:06:49.258 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.258 [INFO ] [t9348] fwd: step dense=28.0 moe=37.8 gdn=3.4 head=1.4 sum=70.6 wall=103.2 gap=32.6 | ok=665 gpu=0 str=0
+05:06:49.258 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.258 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.258 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2280033 pinned=0
+05:06:49.258 [INFO ] [t9348] fwd: gemv multi: merged=89640 launches_saved=106860
+05:06:49.258 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.258 [INFO ] [t9348] fwd: sub ms: moe A=25.8 B=10.9 reduce=0.7 rest=0.4
+05:06:49.258 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=103.2 gap=32.6
+05:06:49.258 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=23.4
+05:06:49.258 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+05:06:49.258 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.7 ms -> 26.8 GB/s effective
+05:06:49.258 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.35 launch=7.35 d2h=8.59 sync=10.54 (over 1 passes, n=2280033 groups=706020)
+05:06:49.258 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.258 [INFO ] [t9348] fwd: hc dev calls=330624 graphs=96 (expect 96 prefixes) asub=224
+05:06:49.258 [INFO ] [t9348] cpu probe: 806 ns (exit)
+05:06:49.258 [INFO ] [t9348] fwd: mem: faults=14597508 (+33) ws=53986 MB (+0) peak=55605 MB availPhys=7.79 GB vramFree=3.51 GB cpu=359.4 ms
+05:06:49.258 [INFO ] [t9348]   greedy step 28: id=  4087 'Ġanswer'
+05:06:49.258 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3444
+05:06:49.361 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.361 [INFO ] [t9348] fwd: step dense=28.6 moe=37.5 gdn=3.5 head=1.4 sum=71.0 wall=101.0 gap=30.0 | ok=665 gpu=0 str=0
+05:06:49.361 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.361 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.361 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2280698 pinned=0
+05:06:49.361 [INFO ] [t9348] fwd: gemv multi: merged=89666 launches_saved=106891
+05:06:49.361 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.361 [INFO ] [t9348] fwd: sub ms: moe A=25.3 B=11.1 reduce=0.7 rest=0.4
+05:06:49.361 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.27 | wall=101.0 gap=30.0
+05:06:49.361 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.5
+05:06:49.361 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.15 | NX=512 NU=10 FS=640
+05:06:49.361 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.4 ms -> 27.0 GB/s effective
+05:06:49.361 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.29 launch=7.47 d2h=8.89 sync=10.76 (over 1 passes, n=2280698 groups=706225)
+05:06:49.361 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.361 [INFO ] [t9348] fwd: hc dev calls=330720 graphs=96 (expect 96 prefixes) asub=232
+05:06:49.361 [INFO ] [t9348] cpu probe: 794 ns (exit)
+05:06:49.361 [INFO ] [t9348] fwd: mem: faults=14597541 (+33) ws=53986 MB (+0) peak=55605 MB availPhys=7.79 GB vramFree=3.51 GB cpu=515.6 ms
+05:06:49.361 [INFO ] [t9348]   greedy step 29: id=   799 'Ġone'
+05:06:49.361 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3445
+05:06:49.465 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.465 [INFO ] [t9348] fwd: step dense=28.3 moe=37.0 gdn=3.4 head=1.4 sum=70.2 wall=103.3 gap=33.1 | ok=665 gpu=0 str=0
+05:06:49.465 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.465 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.465 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2281363 pinned=0
+05:06:49.465 [INFO ] [t9348] fwd: gemv multi: merged=89692 launches_saved=106922
+05:06:49.465 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.465 [INFO ] [t9348] fwd: sub ms: moe A=25.2 B=10.7 reduce=0.7 rest=0.4
+05:06:49.465 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.16 shexp=0.27 | wall=103.3 gap=33.1
+05:06:49.465 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=24.1
+05:06:49.465 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+05:06:49.465 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=35.9 ms -> 27.4 GB/s effective
+05:06:49.465 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.34 launch=7.46 d2h=8.98 sync=10.38 (over 1 passes, n=2281363 groups=706430)
+05:06:49.465 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.465 [INFO ] [t9348] fwd: hc dev calls=330816 graphs=96 (expect 96 prefixes) asub=240
+05:06:49.465 [INFO ] [t9348] cpu probe: 826 ns (exit)
+05:06:49.465 [INFO ] [t9348] fwd: mem: faults=14597573 (+32) ws=53986 MB (+0) peak=55605 MB availPhys=7.79 GB vramFree=3.51 GB cpu=1031.2 ms
+05:06:49.465 [INFO ] [t9348]   greedy step 30: id= 11316 'Ġsentence'
+05:06:49.465 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3446
+05:06:49.569 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.569 [INFO ] [t9348] fwd: step dense=28.0 moe=37.7 gdn=3.6 head=1.4 sum=70.6 wall=102.6 gap=32.0 | ok=665 gpu=0 str=0
+05:06:49.569 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.569 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.569 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2282028 pinned=0
+05:06:49.569 [INFO ] [t9348] fwd: gemv multi: merged=89718 launches_saved=106953
+05:06:49.569 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.569 [INFO ] [t9348] fwd: sub ms: moe A=25.6 B=11.0 reduce=0.7 rest=0.4
+05:06:49.569 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.14 shexp=0.27 | wall=102.6 gap=32.0
+05:06:49.569 [INFO ] [t9348] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=23.9
+05:06:49.569 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+05:06:49.569 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=36.6 ms -> 26.8 GB/s effective
+05:06:49.569 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.26 launch=7.42 d2h=8.68 sync=10.47 (over 1 passes, n=2282028 groups=706635)
+05:06:49.569 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.569 [INFO ] [t9348] fwd: hc dev calls=330912 graphs=96 (expect 96 prefixes) asub=248
+05:06:49.569 [INFO ] [t9348] cpu probe: 771 ns (exit)
+05:06:49.569 [INFO ] [t9348] fwd: mem: faults=14598118 (+545) ws=53988 MB (+2) peak=55605 MB availPhys=7.79 GB vramFree=3.51 GB cpu=718.8 ms
+05:06:49.569 [INFO ] [t9348]   greedy step 31: id=    13 '.'
+05:06:49.569 [INFO ] [t9348] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3447
+05:06:49.672 [INFO ] [t9348] fwd: logits computed for last position (248320 vocab)
+05:06:49.672 [INFO ] [t9348] fwd: step dense=27.9 moe=36.2 gdn=3.5 head=1.4 sum=69.0 wall=101.9 gap=32.9 | ok=665 gpu=0 str=0
+05:06:49.672 [INFO ] [t9348] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+05:06:49.672 [INFO ] [t9348] fwd: MoE down: uploads=0 gpu=0 fused=480 cpu=0 streamed=0 (0.0 MB)
+05:06:49.672 [INFO ] [t9348] fwd: graph: builds=0 replays=0 direct=2282693 pinned=0
+05:06:49.672 [INFO ] [t9348] fwd: gemv multi: merged=89744 launches_saved=106984
+05:06:49.672 [INFO ] [t9348] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+05:06:49.672 [INFO ] [t9348] fwd: sub ms: moe A=24.3 B=10.8 reduce=0.7 rest=0.4
+05:06:49.672 [INFO ] [t9348] fwd: sub ms: moe plan=0.18 submit=0.00 wait=0.15 shexp=0.31 | wall=101.9 gap=32.9
+05:06:49.672 [INFO ] [t9348] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=23.4
+05:06:49.672 [INFO ] [t9348] fwd: sub ms: router=0.21 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+05:06:49.672 [INFO ] [t9348] fwd: moe cpu traffic=982.3 MB, A+B=35.1 ms -> 28.0 GB/s effective
+05:06:49.672 [INFO ] [t9348] fwd: gemv ms/step: h2d=2.24 launch=7.33 d2h=8.44 sync=10.72 (over 1 passes, n=2282693 groups=706840)
+05:06:49.672 [INFO ] [t9348] fwd: hc fused calls=0
+05:06:49.672 [INFO ] [t9348] fwd: hc dev calls=331008 graphs=96 (expect 96 prefixes) asub=256
+05:06:49.672 [INFO ] [t9348] cpu probe: 810 ns (exit)
+05:06:49.672 [INFO ] [t9348] fwd: mem: faults=14598150 (+32) ws=53988 MB (+0) peak=55605 MB availPhys=7.79 GB vramFree=3.51 GB cpu=593.8 ms
+05:06:49.684 [INFO ] [t9348] greedy ids: 1596 1144 4087 1156 579 3296 25 328 623 799 11316 11 1204 1599 5879 10322 1503 279 17593 2426 7285 2302 3766 11173 18922 13753 13 14235 4087 799 11316 13
+05:06:49.684 [ERROR] [t9348] greedy diverges at step 22: ours 3766, gold 11173

@@ -1710,7 +1710,41 @@ namespace fnx {
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
         InferContext* ctx) {
-        static bool stack_limit_set = false;
+        // ---- core prefill chunking ------------------------------------------
+        // One pass allocates res[T, hc*E] = T*10240*4 bytes: T=3416 is 140 MB,
+        // T=262144 would be 10.7 GB. Splitting here bounds every per-pass scratch
+        // to core_chunk rows, so a long prompt cannot OOM the activation arena.
+        //
+        // CACHED runs only. A cacheless call has no history: splitting it would
+        // restart GDN/PLE state and re-position every chunk at 0. Partial-layer
+        // and dump-layer runs stay single-pass (diagnostics must see one pass).
+        //
+        // FNX_CORE_CHUNK=0 disables. NOTE: with this ON, main.cpp's --chunk 0 is
+        // no longer a single-pass control; use FNX_CORE_CHUNK=0 for that arm.
+            {
+                static int core_chunk = -1;
+                if (core_chunk < 0) {
+                    const char* e = getenv("FNX_CORE_CHUNK");
+                    core_chunk = (e && *e) ? atoi(e) : 512;
+                    if (core_chunk < 0) core_chunk = 0;
+                }
+                const int64_t Tn = (int64_t)tokens.size();
+                const bool full = (cfg.n_layers < 0) ||
+                    ((int64_t)cfg.n_layers == (int64_t)m.hp.n_layers);
+                if (core_chunk > 0 && ctx != nullptr && full && cfg.dump_layer < 0 &&
+                    Tn >(int64_t)core_chunk) {
+                    LOGI("fwd: core chunk %lld tokens into %d-token passes (FNX_CORE_CHUNK)",
+                        (long long)Tn, core_chunk);
+                    for (int64_t off = 0; off < Tn; off += (int64_t)core_chunk) {
+                        const int64_t n = std::min<int64_t>((int64_t)core_chunk, Tn - off);
+                        const std::vector<int32_t> part(tokens.begin() + off,
+                            tokens.begin() + off + n);
+                        if (!forward_run(m, part, cfg, out, err, ctx)) return false;
+                    }
+                    return true;   // out holds the LAST chunk's logits / finished flag
+                }
+            }
+            static bool stack_limit_set = false;
         if (!stack_limit_set) {
             cudaDeviceSetLimit(cudaLimitStackSize, 0);
             stack_limit_set = true;
@@ -2460,8 +2494,19 @@ namespace fnx {
                 // heads are independent: disjoint ao rows, shared read-only
                 // q/k/v/mk, no GEMV inside. Per-head order unchanged -> bit-exact.
                 SubNs _att(P_QSA_ATT);
-                const int qnt = (int)std::min<int64_t>((int64_t)nt, Hq);
-                parallel_for(qnt, [&](int tid, int nth) {
+                // FNX_QSA_PAR_MIN: run heads serially below this many KV cells.
+                // DEFAULT 0 = always parallel, i.e. behaviour is unchanged until
+                // this is set. Named lambda so qnt==1 runs inline rather than
+                // depending on parallel_for(1,...) skipping a dispatch.
+                static int par_min = -1;
+                if (par_min < 0) {
+                    const char* e = getenv("FNX_QSA_PAR_MIN");
+                    par_min = (e && *e) ? atoi(e) : 0;
+                    if (par_min < 0) par_min = 0;
+                }
+                const int qnt = (n_kv_total < (int64_t)par_min) ? 1
+                    : (int)std::min<int64_t>((int64_t)nt, Hq);
+                auto qsa_body = [&](int tid, int nth) {
                     static thread_local std::vector<float> sc;   // grow-only, per worker
                     if (sc.size() < (size_t)n_kv_total) sc.resize((size_t)n_kv_total);
                     for (int64_t h = tid; h < Hq; h += nth) {
@@ -2499,7 +2544,9 @@ namespace fnx {
                         }
                     }
                     }
-                    });
+                    };
+                if (qnt == 1) { qsa_body(0, 1); }
+                else { parallel_for(qnt, qsa_body); }
                 for (int64_t t = 0; t < T; ++t) {
                     if (g_ref.on && g_ref.qsa_gate == 1) {
                         for (int64_t i = 0; i < Hq * Dh; ++i) {
