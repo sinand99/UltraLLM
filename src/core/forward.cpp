@@ -3240,12 +3240,32 @@ namespace fnx {
                 std::sort(in_cache.begin(), in_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt < b.cnt; });
                 std::sort(out_cache.begin(), out_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt > b.cnt; });
 
-                int swaps = 0;
-                for (size_t i = 0; i < in_cache.size() && i < out_cache.size() && swaps < 64; ++i) {
+                int swaps = 0, tries = 0, skip_class = 0;
+                // BUG FIX 2026-12-02. `swaps < 64` bounded successful ADMITS, not
+                // evictions. A failed admit still erased the resident entry, so
+                // one tick evicted 135 experts to admit 64 (1560 -> 1489 while
+                // logging "64 swaps"). Cause: moe_down_free/alloc key the
+                // free-list by EXACT aligned size, so a freed 2.05 MB slot cannot
+                // serve a 2.66 MB admit. Fix: bound ATTEMPTS, and only pair
+                // experts whose (gate,up,down) byte triple matches, so the freed
+                // slots fit the admission exactly.
+                for (size_t i = 0; i < in_cache.size() && i < out_cache.size() && tries < 64; ++i) {
                     const auto& cold = in_cache[i];
                     const auto& hot = out_cache[i];
                     if (hot.cnt < cold.cnt + 0.5) break; // admit only if significantly hotter
                     if (hot.cnt < 1.0) break;            // admit only if routed at least once
+                    const ModelSpec::HotEntry* hep = m.hot_find(hot.L, hot.e);
+                    if (!hep) continue;
+                    const ModelSpec::Tensor* cg = m.find(L_name(cold.L, "ffn_gate_exps.weight").c_str());
+                    const ModelSpec::Tensor* cu = m.find(L_name(cold.L, "ffn_up_exps.weight").c_str());
+                    const ModelSpec::Tensor* cd = m.find(L_name(cold.L, "ffn_down_exps.weight").c_str());
+                    if (!cg || !cu || !cd) continue;
+                    if ((int64_t)hep->gb != (int64_t)hp.n_ff_exp * cg->row_bytes ||
+                        (int64_t)hep->ub != (int64_t)hp.n_ff_exp * cu->row_bytes ||
+                        (int64_t)hep->db != (int64_t)hp.n_embd * cd->row_bytes) {
+                        ++skip_class; continue;   // freed slots would not fit
+                    }
+                    ++tries;
 
                     // Evict cold
                     auto it = g_moe_res.find(moe_key(cold.L, cold.e));
@@ -3286,9 +3306,8 @@ namespace fnx {
                         }
                     }
                 }
-                if (swaps > 0) {
-                    LOGI("moe adapt: %d swaps, cache size %zu", swaps, g_moe_res.size());
-                }
+                LOGI("moe adapt: %d swaps / %d tries, %d skipped on size class, cache size %zu",
+                    swaps, tries, skip_class, g_moe_res.size());
             }
         }
 
