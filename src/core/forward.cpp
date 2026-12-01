@@ -3224,90 +3224,101 @@ namespace fnx {
         if (use_cache && T == 1 && !g_adapt_cnt.empty() && g_moe_on) {
             g_adapt_step++;
             if (g_adapt_step % adapt_interval() == 0) {
-                // decay
                 for (auto& c : g_adapt_cnt) c *= 0.97;
-
                 struct Cand { double cnt; uint32_t L; int32_t e; };
                 std::vector<Cand> in_cache, out_cache;
                 for (uint32_t L = 0; L < hp.n_layers; ++L) {
                     for (int32_t e = 0; e < (int32_t)hp.n_expert; ++e) {
                         double c = g_adapt_cnt[(size_t)L * hp.n_expert + e];
-                        bool is_in = g_moe_res.count(moe_key(L, e)) > 0;
-                        if (is_in) in_cache.push_back({ c, L, e });
-                        else if (m.hot_find(L, e)) out_cache.push_back({ c, L, e });
+                        if (g_moe_res.count(moe_key(L, e)) > 0) in_cache.push_back({ c, L, e });
+                        else if (m.hot_find(L, e))                out_cache.push_back({ c, L, e });
                     }
                 }
                 std::sort(in_cache.begin(), in_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt < b.cnt; });
                 std::sort(out_cache.begin(), out_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt > b.cnt; });
 
-                int swaps = 0, tries = 0, skip_class = 0;
-                // BUG FIX 2026-12-02. `swaps < 64` bounded successful ADMITS, not
-                // evictions. A failed admit still erased the resident entry, so
-                // one tick evicted 135 experts to admit 64 (1560 -> 1489 while
-                // logging "64 swaps"). Cause: moe_down_free/alloc key the
-                // free-list by EXACT aligned size, so a freed 2.05 MB slot cannot
-                // serve a 2.66 MB admit. Fix: bound ATTEMPTS, and only pair
-                // experts whose (gate,up,down) byte triple matches, so the freed
-                // slots fit the admission exactly.
-                for (size_t i = 0; i < in_cache.size() && i < out_cache.size() && tries < 64; ++i) {
-                    const auto& cold = in_cache[i];
-                    const auto& hot = out_cache[i];
-                    if (hot.cnt < cold.cnt + 0.5) break; // admit only if significantly hotter
-                    if (hot.cnt < 1.0) break;            // admit only if routed at least once
-                    const ModelSpec::HotEntry* hep = m.hot_find(hot.L, hot.e);
-                    if (!hep) continue;
-                    const ModelSpec::Tensor* cg = m.find(L_name(cold.L, "ffn_gate_exps.weight").c_str());
-                    const ModelSpec::Tensor* cu = m.find(L_name(cold.L, "ffn_up_exps.weight").c_str());
-                    const ModelSpec::Tensor* cd = m.find(L_name(cold.L, "ffn_down_exps.weight").c_str());
-                    if (!cg || !cu || !cd) continue;
-                    if ((int64_t)hep->gb != (int64_t)hp.n_ff_exp * cg->row_bytes ||
-                        (int64_t)hep->ub != (int64_t)hp.n_ff_exp * cu->row_bytes ||
-                        (int64_t)hep->db != (int64_t)hp.n_embd * cd->row_bytes) {
-                        ++skip_class; continue;   // freed slots would not fit
-                    }
-                    ++tries;
+                // P3d-v2. v1 skipped mismatched pairs: leak fixed, but 86%/80% of
+                // pairs skipped -> 27 and 58 swaps, hit rate moved <2 pp. Bucket by
+                // size class so every pair fits the freed slots. Class = index into
+                // g_ring_cls (exact gate|up|down byte triple). Filtering preserves
+                // the global cnt order inside each class.
+                auto cls_of = [&](uint32_t L, int32_t e) -> int {
+                    const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                    const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                    const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                    if (!tg || !tu || !td) return -1;
+                    const int64_t gb = (int64_t)hp.n_ff_exp * tg->row_bytes;
+                    const int64_t ub = (int64_t)hp.n_ff_exp * tu->row_bytes;
+                    const int64_t db = (int64_t)hp.n_embd * td->row_bytes;
+                    for (size_t i = 0; i < g_ring_cls.size(); ++i)
+                        if (g_ring_cls[i].gb == gb && g_ring_cls[i].ub == ub && g_ring_cls[i].db == db)
+                            return (int)i;
+                    return -1;
+                    };
+                const size_t NC = g_ring_cls.size();
+                std::vector<std::vector<Cand>> cold_c(NC), hot_c(NC);
+                int unclassed = 0;
+                for (const auto& c : in_cache) { int k = cls_of(c.L, c.e); if (k >= 0) cold_c[k].push_back(c); else ++unclassed; }
+                for (const auto& c : out_cache) { int k = cls_of(c.L, c.e); if (k >= 0) hot_c[k].push_back(c);  else ++unclassed; }
 
-                    // Evict cold
-                    auto it = g_moe_res.find(moe_key(cold.L, cold.e));
-                    if (it != g_moe_res.end()) {
-                        const ModelSpec::Tensor* tg = m.find(L_name(cold.L, "ffn_gate_exps.weight").c_str());
-                        const ModelSpec::Tensor* tu = m.find(L_name(cold.L, "ffn_up_exps.weight").c_str());
-                        const ModelSpec::Tensor* td = m.find(L_name(cold.L, "ffn_down_exps.weight").c_str());
-                        if (tg && tu && td) {
-                            cuda::moe_down_free(it->second.g, (int64_t)hp.n_ff_exp * tg->row_bytes);
-                            cuda::moe_down_free(it->second.u, (int64_t)hp.n_ff_exp * tu->row_bytes);
-                            cuda::moe_down_free(it->second.d, (int64_t)hp.n_embd * td->row_bytes);
-                        }
+                int swaps = 0, tries = 0;
+                std::vector<size_t> j(NC, 0);
+                std::vector<bool>   done(NC, false);
+                // round-robin: one class cannot spend the whole 64-attempt budget
+                for (bool progress = true; progress && tries < 64; ) {
+                    progress = false;
+                    for (size_t k = 0; k < NC && tries < 64; ++k) {
+                        if (done[k]) continue;
+                        const size_t i = j[k];
+                        if (i >= cold_c[k].size() || i >= hot_c[k].size()) { done[k] = true; continue; }
+                        const Cand cold = cold_c[k][i];
+                        const Cand hot = hot_c[k][i];
+                        if (hot.cnt < cold.cnt + 0.5 || hot.cnt < 1.0) { done[k] = true; continue; }
+                        const ModelSpec::HotEntry* he = m.hot_find(hot.L, hot.e);
+                        if (!he) { done[k] = true; continue; }
+                        auto it = g_moe_res.find(moe_key(cold.L, cold.e));
+                        if (it == g_moe_res.end()) { done[k] = true; continue; }
+                        ++j[k]; ++tries; progress = true;
+
+                        const int64_t bg = (int64_t)he->gb, bu = (int64_t)he->ub, bd = (int64_t)he->db;
+                        // cold and hot share class k, so the freed triple is exactly
+                        // the triple the admission needs.
+                        cuda::moe_down_free(it->second.g, bg);
+                        cuda::moe_down_free(it->second.u, bu);
+                        cuda::moe_down_free(it->second.d, bd);
                         g_moe_res.erase(it);
-                    }
 
-                    // Admit hot
-                    const ModelSpec::HotEntry* he = m.hot_find(hot.L, hot.e);
-                    if (he) {
-                        int64_t bg = he->gb;
-                        int64_t bu = he->ub;
-                        int64_t bd = he->db;
-                        int sg = cuda::moe_down_alloc(bg);
-                        int su = cuda::moe_down_alloc(bu);
-                        int sd = cuda::moe_down_alloc(bd);
-                        if (sg >= 0 && su >= 0 && sd >= 0) {
-                            bool ok = cuda::moe_down_upload(sg, m.hot_base() + he->off, bg);
-                            ok = ok && cuda::moe_down_upload(su, m.hot_base() + he->off + bg, bu);
-                            ok = ok && cuda::moe_down_upload(sd, m.hot_base() + he->off + bg + bu, bd);
-                            if (ok) {
-                                g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
-                                swaps++;
-                            }
-                            else {
-                                cuda::moe_down_free(sg, bg);
-                                cuda::moe_down_free(su, bu);
-                                cuda::moe_down_free(sd, bd);
-                            }
+                        const int sg = cuda::moe_down_alloc(bg);
+                        const int su = cuda::moe_down_alloc(bu);
+                        const int sd = cuda::moe_down_alloc(bd);
+                        if (sg < 0 || su < 0 || sd < 0) {
+                            // invariant violation: sizes matched, so this cannot fail.
+                            // Fail-safe: return whatever we got, leave the entry erased
+                            // (cache one smaller, still valid), stop admitting.
+                            if (sg >= 0) cuda::moe_down_free(sg, bg);
+                            if (su >= 0) cuda::moe_down_free(su, bu);
+                            if (sd >= 0) cuda::moe_down_free(sd, bd);
+                            LOGW("moe adapt: class %zu alloc failed after matched free - admitting stopped", k);
+                            for (size_t q = 0; q < NC; ++q) done[q] = true;
+                            break;
+                        }
+                        bool ok = cuda::moe_down_upload(sg, m.hot_base() + he->off, bg);
+                        ok = ok && cuda::moe_down_upload(su, m.hot_base() + he->off + bg, bu);
+                        ok = ok && cuda::moe_down_upload(sd, m.hot_base() + he->off + bg + bu, bd);
+                        if (ok) {
+                            g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
+                            ++swaps;
+                        }
+                        else {
+                            cuda::moe_down_free(sg, bg);
+                            cuda::moe_down_free(su, bu);
+                            cuda::moe_down_free(sd, bd);
+                            LOGW("moe adapt: upload failed, cache size %zu", g_moe_res.size());
                         }
                     }
                 }
-                LOGI("moe adapt: %d swaps / %d tries, %d skipped on size class, cache size %zu",
-                    swaps, tries, skip_class, g_moe_res.size());
+                LOGI("moe adapt: %d swaps / %d tries, %zu classes, %d unclassed, cache size %zu",
+                    swaps, tries, NC, unclassed, g_moe_res.size());
             }
         }
 

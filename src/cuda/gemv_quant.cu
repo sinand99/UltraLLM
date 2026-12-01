@@ -238,7 +238,12 @@ namespace fnx {
                     q4k_scale_min(k, bk->scales, sc, m);
                     const uint8_t bb = (k < 2) ? b0 : (k < 4) ? b1 : (k < 6) ? b2 : b3;
                     const int nib = (k & 1) ? (bb >> 4) : (bb & 0x0F);
-                    const float w = (d * (float)sc) * (float)nib - (dm * (float)m);
+                    // P4b: I2F is quarter-rate on sm_86; these ranges are exact in the
+                    // 2^23 binade. Same values, same expression order -> bit-exact.
+                    const float scf = __int_as_float(0x4B400000 + sc) - 12582912.0f;
+                    const float mf = __int_as_float(0x4B400000 + m) - 12582912.0f;
+                    const float nf = __int_as_float(0x4B400000 + nib) - 12582912.0f;
+                    const float w = (d * scf) * nf - (dm * mf);
                     acc += w * xb[k * 32 + lane];
                 }
             }
@@ -322,8 +327,10 @@ namespace fnx {
                     q4k_scale_min(2 * g, bk->scales, sc0, m0);
                     q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
 
-                    const float d1 = d * (float)sc0, m1f = dm * (float)m0;
-                    const float d2 = d * (float)sc1, m2f = dm * (float)m1;
+                    const float d1 = d * (__int_as_float(0x4B400000 + sc0) - 12582912.0f);
+                    const float m1f = dm * (__int_as_float(0x4B400000 + m0) - 12582912.0f);
+                    const float d2 = d * (__int_as_float(0x4B400000 + sc1) - 12582912.0f);
+                    const float m2f = dm * (__int_as_float(0x4B400000 + m1) - 12582912.0f);
                     const int ql_base = 32 * g;
                     const int ebase = 64 * g;
 
@@ -333,7 +340,7 @@ namespace fnx {
                         const int lo4 = ql_byte & 0x0F;
                         const int hi_bit = (bk->qh[l] >> (2 * g)) & 1;
                         const int q5 = lo4 + hi_bit * 16;
-                        acc += (d1 * (float)q5 - m1f) * xb[ebase + l];
+                        acc += (d1 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m1f) * xb[ebase + l];
                     }
                     {
                         const int l = lane;
@@ -341,7 +348,7 @@ namespace fnx {
                         const int hi4 = ql_byte >> 4;
                         const int hi_bit = (bk->qh[l] >> (2 * g + 1)) & 1;
                         const int q5 = hi4 + hi_bit * 16;
-                        acc += (d2 * (float)q5 - m2f) * xb[ebase + 32 + l];
+                        acc += (d2 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m2f) * xb[ebase + 32 + l];
                     }
                 }
             }
@@ -1018,12 +1025,32 @@ namespace fnx {
             if (tit != g_r_table.end()) {
                 int R = tit->second;
                 if (R > 1 && !r_verify_exact(kind, rows, cols, dM, R)) {
-                    R = 1;
-                    r_table_store(kind, rows, cols, 1);
+                    R = 1; r_table_store(kind, rows, cols, 1);
                 }
                 pick[k] = R;
-                fprintf(stderr, "gemv R table: kind=%d rows=%lld cols=%lld -> R=%d (cached)\n",
-                    kind, (long long)rows, (long long)cols, R);
+                // P4a gate: the >=400 GB/s question cannot be answered from the table
+                // alone, and only the measure branch printed a rate, so a cached
+                // session printed nothing. Report-only: 3 reps behind events into
+                // g_tuneY (never g_natY), R is NOT re-chosen. r_pick runs before the
+                // real x is uploaded, so g_natX contents are irrelevant here.
+                float gbs = 0.0f;
+                cudaEvent_t a = nullptr, b = nullptr;
+                if (cudaEventCreate(&a) == cudaSuccess && cudaEventCreate(&b) == cudaSuccess) {
+                    launch_kind_r(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, R, g_natS);
+                    cudaEventRecord(a, g_natS);
+                    for (int rep = 0; rep < 3; ++rep)
+                        launch_kind_r(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, R, g_natS);
+                    cudaEventRecord(b, g_natS);
+                    if (cudaEventSynchronize(b) == cudaSuccess) {
+                        float ms = 0.0f; cudaEventElapsedTime(&ms, a, b);
+                        const int64_t rb = (kind == 0) ? q6k_row_bytes(cols) : bf16_row_bytes(cols);
+                        if (ms > 0.0f && rb > 0) gbs = (float)((double)rows * rb * 3 / ((double)ms * 1e6));
+                    }
+                    else cudaGetLastError();
+                    cudaEventDestroy(a); cudaEventDestroy(b);
+                }
+                fprintf(stderr, "gemv R table: kind=%d rows=%lld cols=%lld -> R=%d (cached) | %.1f GB/s\n",
+                    kind, (long long)rows, (long long)cols, R, gbs);
                 return R;
             }
 
