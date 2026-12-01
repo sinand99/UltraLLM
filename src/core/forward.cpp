@@ -2980,7 +2980,21 @@ namespace fnx {
             out.layers_run = (int)L + 1;
         }
 
-        if (use_cache && NL == (int64_t)hp.n_layers) moe_cache_build(m);
+        // P6c: FNX_MOE_PROFILE_FULL=1 defers the resident-cache build to the LAST
+        // prefill chunk, so g_moe_route (which accumulates while !g_moe_built)
+        // covers the whole prompt instead of chunk 0. DEFAULT OFF -- unmeasured,
+        // and the coverage arithmetic cuts both ways: a denser profile ranks the
+        // true distribution better but gives the 2.15 GB hot arena more distinct
+        // misses to cover (25.2% at 512 tokens vs 40.1% at 53).
+        //
+        // Side effect when ON: no slab and no hot arena exist during chunks
+        // 0..N-2, so prefill runs with ~7.3 GB of VRAM free. That is the elastic-
+        // lending goal reached by deferral rather than eviction, and "full cache
+        // restored before decode" holds by construction.
+        const bool profile_full = getenv("FNX_MOE_PROFILE_FULL") != nullptr;
+        if (use_cache && NL == (int64_t)hp.n_layers &&
+            (!profile_full || cfg.need_logits))
+            moe_cache_build(m);
         if (use_cache) ctx->n_ctx += T;
 
         auto log_diag = [&]() {
