@@ -458,6 +458,9 @@ static void usage() {
         "                      PCIe tier, QSA indexer). Default is cacheless.\n"
         "  --max-ctx N         context size for --cached (default 4096)\n"
         "  --chunk N           prefill chunk for --cached (0 = one pass)\n"
+        "  --no-stop           do NOT stop at EoS (decode all --greedy N steps)\n"
+        "  --stop-ids a,b,c    override the stop set. Default: GGUF eos_id +\n"
+        "                      <|endoftext|>. Add 248046 to also stop at <|im_end|>\n"
         "  --gold-file PATH    reference top-20: 'logprob<TAB>byte,byte,...'\n"
         "  --tf-file PATH      teacher-force these tokens, one per line, same format\n");
 }
@@ -483,6 +486,11 @@ int main(int argc, char** argv) {
     bool cached = false;
     int64_t max_ctx = 4096;
     int chunk = 0;
+    // EoS stop, DEFAULT ON. Decoding past <|endoftext|> is out of contract:
+    // measured 214 x <|im_start|> after step 41, and the degenerate routing
+    // set churns the MoE cache (1560 -> 1426 over 64 steps).
+    bool        stop_eos = true;
+    std::string stop_ids_arg;
 
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--layers"))         cfg.n_layers = atoi(argv[++i]);
@@ -511,6 +519,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--cached"))         cached = true;
         else if (!strcmp(argv[i], "--max-ctx"))        max_ctx = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--chunk"))          chunk = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--no-stop"))        stop_eos = false;
+        else if (!strcmp(argv[i], "--stop-ids"))       stop_ids_arg = argv[++i];
         else if (!strcmp(argv[i], "--gold-file"))      gold_file = argv[++i];
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
@@ -544,6 +554,38 @@ int main(int argc, char** argv) {
     auto name_of = [&](int32_t id) -> std::string {
         if (id >= 0 && id < (int32_t)tk.id_to_token.size()) return tk.id_to_token[id];
         return "?";
+        };
+
+    // ---- EoS stop set -------------------------------------------------------
+    // hp.eos_id comes from tokenizer.ggml.eos_token_id; <|endoftext|> is looked
+    // up in the vocab. Both are ASCII in 0x21..0x7E, where the GPT-2 byte table
+    // is the identity, so a direct key lookup is correct here.
+    // --stop-ids replaces the set entirely; --no-stop empties it.
+    std::vector<int32_t> stop_ids;
+    if (!stop_ids_arg.empty()) {
+        if (!parse_ids(stop_ids_arg.c_str(), stop_ids)) {
+            LOGE("--stop-ids: cannot parse"); Log::inst().close(); return 1;
+        }
+    }
+    else {
+        if (m.hp.eos_id >= 0) stop_ids.push_back(m.hp.eos_id);
+        auto it_eot = tk.token_to_id.find("<|endoftext|>");
+        if (it_eot != tk.token_to_id.end()) stop_ids.push_back(it_eot->second);
+    }
+    std::sort(stop_ids.begin(), stop_ids.end());
+    stop_ids.erase(std::unique(stop_ids.begin(), stop_ids.end()), stop_ids.end());
+    if (!stop_eos) stop_ids.clear();
+    {
+        std::string s;
+        for (size_t i = 0; i < stop_ids.size(); ++i) {
+            if (i) s += ", ";
+            s += std::to_string(stop_ids[i]);
+            s += " '"; s += name_of(stop_ids[i]); s += '\'';
+        }
+        LOGI("greedy stop: %s", stop_ids.empty() ? "DISABLED" : s.c_str());
+    }
+    auto is_stop = [&](int32_t id) -> bool {
+        return std::binary_search(stop_ids.begin(), stop_ids.end(), id);
         };
 
     std::vector<int32_t> tok(IDS, IDS + NIDS);
@@ -762,6 +804,16 @@ int main(int argc, char** argv) {
                 gen.push_back(best);
                 printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
                 LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
+                // The EOG token IS part of the output, so it is kept in gen.
+                // Breaking here also skips feeding it back: one fewer 60 ms
+                // step, and the cache is not advanced past the turn.
+                if (is_stop(best)) {
+                    printf("  EoS id %d at step %d — stopping after %zu ids\n",
+                        best, step, gen.size());
+                    LOGI("greedy: EoS id %d at step %d, stopping after %zu ids",
+                        best, step, gen.size());
+                    break;
+                }
                 std::vector<int32_t> one = { best };
                 fo.logits.clear();
                 if (!forward_run(m, one, cfg, fo, err, &ictx)) {
@@ -788,6 +840,13 @@ int main(int argc, char** argv) {
                 seq.push_back(best);
                 printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
                 LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
+                if (is_stop(best)) {
+                    printf("  EoS id %d at step %d — stopping after %zu ids\n",
+                        best, step, gen.size());
+                    LOGI("greedy: EoS id %d at step %d, stopping after %zu ids",
+                        best, step, gen.size());
+                    break;
+                }
             }
         }
         cfg.verbose = saved_verbose;
@@ -815,9 +874,12 @@ int main(int argc, char** argv) {
                 rc = 6;
             }
             else if (gen.size() < gold_ids.size()) {
-                printf("GREEDY: prefix matches %zu/%zu (ran out of steps)\n",
-                    n, gold_ids.size());
-                LOGW("greedy prefix matches %zu/%zu", n, gold_ids.size());
+                const bool eos = !gen.empty() && is_stop(gen.back());
+                const char* why = eos ? "stopped at EoS" : "ran out of steps";
+                printf("GREEDY: prefix matches %zu/%zu (%s)\n",
+                    n, gold_ids.size(), why);
+                LOGW("greedy prefix matches %zu/%zu (%s)",
+                    n, gold_ids.size(), why);
             }
             else {
                 printf("GREEDY: MATCH %zu/%zu\n", n, gold_ids.size());
