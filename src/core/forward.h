@@ -36,4 +36,9 @@ namespace fnx {
         std::string& err,
         InferContext* ctx = nullptr);
 
+    // P6e spike driver. Implemented in forward.cpp because native_resolve and
+    // the cuda:: namespace are in scope there; main.cpp includes neither.
+    bool spike_dense_gemm_report(const ModelSpec& m, const char* name,
+        int T, std::string& err);
+
 } // namespace fnx

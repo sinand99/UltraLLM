@@ -88,6 +88,13 @@ namespace fnx {
             const float* xs, int64_t xstride,
             float* const* ys, int T);
 
+        // P6e SPIKE. Q6_K slot only. Compares dequant->FP16 + one cuBLAS GEMM
+        // against T native GEMVs on the same weights and the same T inputs.
+        // rep[0]=dequant [1]=x-cvt [2]=gemm [3]=d2h [4]=spike total
+        // rep[5]=baseline total [6]=max abs diff. All ms except [6].
+        bool spike_dense_gemm(int slot, int kind, int64_t rows, int64_t cols,
+            const float* xs, int T, float* ys, double* rep);
+
         // P5a: whole HC mix on device, ONE graph per prefix.
         //   norm(x)*nw -> down/inject -> silu -> up -> gated-mean combine
         // Only `out` (E floats) and `inj` (hc floats) return to the host; xn and

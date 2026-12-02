@@ -1,6 +1,7 @@
 #include "gemv_quant.cuh"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
+#include <cublas_v2.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1975,6 +1976,154 @@ namespace fnx {
         bool iq4xs_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 3); }
         bool q5k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 4); }
         bool q8_0_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 5); }
+        // ================= P6e spike: dequant -> FP16 + cuBLAS =================
+        // Element mapping transcribed from gemv_q6k_kernel: that kernel's lane
+        // owns element e = k*32 + lane of each 256-block, so
+        //   lane = e&31, k = e>>5, h = k>>2, g = k&3, is = (e>>4)&1
+        //   qb = ql[lane + 32*(2h + (g&1))], hb = qh[lane + 32h]
+        // Weight expression keeps the SAME shape, (d * sf) * qf. The I2F trick
+        // in the GEMV is exact over these ranges, so plain casts produce the
+        // identical fp32 weight; the ONLY new rounding is the FP16 store.
+        __global__ void spike_deq_q6k_fp16(const block_q6_K* __restrict__ M,
+            __half* __restrict__ out, int64_t rows, int64_t cols) {
+            const int64_t nb = cols / 256;
+            const int64_t total = rows * cols;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            for (int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                idx < total; idx += stride) {
+                const int64_t row = idx / cols;
+                const int c = (int)(idx - row * cols);
+                const int b = c >> 8, e = c & 255;
+                const block_q6_K* b6 = M + row * nb + b;
+                const int lane = e & 31, k = e >> 5;
+                const int h = k >> 2, g = k & 3;
+                const int is = (e >> 4) & 1;
+                const uint8_t qb = b6->ql[lane + 32 * (2 * h + (g & 1))];
+                const uint8_t hb = b6->qh[lane + 32 * h];
+                const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                const int s8 = (int)b6->scales[8 * h + is + 2 * g];
+                const float d = __half2float(__ushort_as_half(b6->d));
+                const float w = (d * (float)s8) * (float)(q6 - 32);
+                out[idx] = __float2half(w);
+            }
+        }
+
+        __global__ void spike_cvt_f32_f16(const float* __restrict__ s,
+            __half* __restrict__ dst, size_t n) {
+            const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < n) dst[i] = __float2half(s[i]);
+        }
+
+        static cublasHandle_t g_spike_cublas = nullptr;
+
+        bool spike_dense_gemm(int slot, int kind, int64_t rows, int64_t cols,
+            const float* xs, int T, float* ys, double* rep) {
+            for (int i = 0; i < 7; ++i) rep[i] = 0.0;
+            if (!nat_valid(slot, rows, cols) || !g_natS || !xs || !ys) return false;
+            if (kind != 0) return false;                       // Q6_K only
+            if (cols % 256 != 0 || rows <= 0 || T <= 0) return false;
+            if (rows > 0x7fffffff || cols > 0x7fffffff || T > 0x7fffffff) return false;
+            // NatSlot carries dM only. kind is a PARAMETER everywhere in this
+            // file (see nat_run's signature) -- it is not stored per slot.
+            NatSlot& sl = g_nat[slot];
+            if (!sl.dM) return false;
+
+            const size_t nw = (size_t)rows * (size_t)cols;
+            const size_t nx = (size_t)T * (size_t)cols;
+            const size_t ny = (size_t)rows * (size_t)T;
+
+            __half* Wf = nullptr; __half* Xf = nullptr;
+            float* X32 = nullptr; float* Y = nullptr; float* Yref = nullptr;
+            cudaEvent_t ev[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+            bool ok = false;
+
+            do {
+                if (cudaMalloc(&Wf, nw * 2) != cudaSuccess) break;
+                if (cudaMalloc(&X32, nx * 4) != cudaSuccess) break;
+                if (cudaMalloc(&Xf, nx * 2) != cudaSuccess) break;
+                if (cudaMalloc(&Y, ny * 4) != cudaSuccess) break;
+                if (cudaMallocHost(&Yref, ny * 4) != cudaSuccess) break;
+                bool evok = true;
+                for (int i = 0; i < 5; ++i)
+                    if (cudaEventCreate(&ev[i]) != cudaSuccess) { evok = false; break; }
+                if (!evok) break;
+                if (!g_spike_cublas) {
+                    if (cublasCreate(&g_spike_cublas) != CUBLAS_STATUS_SUCCESS) {
+                        g_spike_cublas = nullptr; break;
+                    }
+                }
+                if (cublasSetStream(g_spike_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) break;
+
+                const int dblocks = (int)((nw + 255) / 256);
+                const int cblocks = (int)((nx + 255) / 256);
+                const float alpha = 1.0f, beta = 0.0f;
+
+                const auto w0 = std::chrono::steady_clock::now();
+                cudaEventRecord(ev[0], g_natS);
+                spike_deq_q6k_fp16 << <dblocks, 256, 0, g_natS >> > (
+                    (const block_q6_K*)sl.dM, Wf, rows, cols);
+                cudaEventRecord(ev[1], g_natS);
+                if (cudaMemcpyAsync(X32, xs, nx * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) break;
+                spike_cvt_f32_f16 << <cblocks, 256, 0, g_natS >> > (X32, Xf, nx);
+                cudaEventRecord(ev[2], g_natS);
+                // Row-major W[rows x cols] == col-major [cols x rows], ld=cols.
+                // Row-major X[T x cols]    == col-major [cols x T],    ld=cols.
+                // C col-major [rows x T], ld=rows  ==  row-major Y[T x rows],
+                // which is exactly the layout native_gemv_multi_t produces.
+                if (cublasGemmEx(g_spike_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                    (int)rows, (int)T, (int)cols,
+                    &alpha, Wf, CUDA_R_16F, (int)cols,
+                    Xf, CUDA_R_16F, (int)cols,
+                    &beta, Y, CUDA_R_32F, (int)rows,
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) break;
+                cudaEventRecord(ev[3], g_natS);
+                if (cudaMemcpyAsync(Yref, Y, ny * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) break;
+                cudaEventRecord(ev[4], g_natS);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) break;
+                const auto w1 = std::chrono::steady_clock::now();
+
+                float ms[4] = { 0, 0, 0, 0 };
+                for (int i = 0; i < 4; ++i)
+                    cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
+                rep[0] = ms[0]; rep[1] = ms[1]; rep[2] = ms[2]; rep[3] = ms[3];
+                rep[4] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+
+                // Baseline: exactly what the current prefill path does for this
+                // tensor -- T separate nat_run calls, each H2D+launch+D2H+sync.
+                std::vector<float> yb(ny, 0.0f);
+                const auto b0 = std::chrono::steady_clock::now();
+                bool bok = true;
+                for (int t = 0; t < T; ++t) {
+                    if (!nat_run(slot, xs + (size_t)t * cols,
+                        yb.data() + (size_t)t * rows, rows, cols, 0)) {
+                        bok = false; break;
+                    }
+                }
+                const auto b1 = std::chrono::steady_clock::now();
+                if (!bok) break;
+                rep[5] = std::chrono::duration<double, std::milli>(b1 - b0).count();
+
+                double mx = 0.0;
+                for (size_t i = 0; i < ny; ++i) {
+                    const double d = fabs((double)Yref[i] - (double)yb[i]);
+                    if (d > mx) mx = d;
+                }
+                rep[6] = mx;
+                memcpy(ys, Yref, ny * 4);
+                ok = true;
+            } while (0);
+
+            if (Wf)  cudaFree(Wf);
+            if (X32) cudaFree(X32);
+            if (Xf)  cudaFree(Xf);
+            if (Y)   cudaFree(Y);
+            if (Yref) cudaFreeHost(Yref);
+            for (int i = 0; i < 5; ++i) if (ev[i]) cudaEventDestroy(ev[i]);
+            if (!ok) cudaGetLastError();
+            return ok;
+        }
+
         bool iq4nl_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 6); }
 
 

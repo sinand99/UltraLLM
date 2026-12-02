@@ -476,6 +476,8 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> paths;
     std::string dump_path, cmp_path;
+    bool spike_gemm = false;
+    int  spike_T = 512;
     bool sweep = false;
     bool sweep2 = false;
     double max_rms = 0.05;
@@ -523,6 +525,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--stop-ids"))       stop_ids_arg = argv[++i];
         else if (!strcmp(argv[i], "--gold-file"))      gold_file = argv[++i];
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
+        else if (!strcmp(argv[i], "--spike-gemm"))     spike_gemm = true;
+        else if (!strcmp(argv[i], "--spike-t"))        spike_T = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
         else if (!strcmp(argv[i], "--compare-logits")) cmp_path = argv[++i];
         else paths.push_back(argv[i]);
@@ -634,6 +638,20 @@ int main(int argc, char** argv) {
     LOGI("fwd: %zu tokens, gdn_map=%s, max_rms=%.4f",
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
+
+    // ------------------------------------------------------------ P6e spike
+    // Measurement only. No forward_run, no cache, no prefill. The driver lives
+    // in forward.cpp: main.cpp includes neither gemv_quant.cuh (so cuda:: is
+    // not a visible namespace here) nor sees the static gemv_gpu.
+    if (spike_gemm) {
+        std::string serr;
+        if (!spike_dense_gemm_report(m, "blk.3.attn_q.weight", spike_T, serr)) {
+            LOGE("%s", serr.c_str());
+            Log::inst().close(); return 1;
+        }
+        Log::inst().close();
+        return 0;
+    }
 
     // ------------------------------------------------------------ teacher forcing
     // The real P1 gate. Free-running greedy compounds: one divergence changes

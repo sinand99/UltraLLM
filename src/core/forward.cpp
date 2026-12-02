@@ -859,6 +859,43 @@ namespace fnx {
         }
     }
 
+    // P6e spike driver. native_resolve gives the REAL slot and kind, so we do
+    // not guess slot 0 and do not invent a NatSlot::kind member.
+    bool spike_dense_gemm_report(const ModelSpec& m, const char* name,
+        int T, std::string& err) {
+        NativeEntry e;
+        if (!native_resolve(m, name, e)) {
+            err = std::string("spike: cannot resolve ") + name;
+            return false;
+        }
+        const int64_t rows = e.rows, cols = e.cols;
+        LOGI("spike: %s slot=%d kind=%d rows=%lld cols=%lld T=%d",
+            name, e.slot, e.kind, (long long)rows, (long long)cols, T);
+        if (e.kind != 0) { err = "spike: tensor is not Q6_K"; return false; }
+        if (T <= 0 || rows <= 0 || cols <= 0) { err = "spike: bad shape"; return false; }
+
+        // Deterministic non-trivial inputs. A one-hot would exercise one lane
+        // and hide both the FP16 rounding and the GEMM's real cost.
+        std::vector<float> xs((size_t)T * (size_t)cols);
+        std::vector<float> ys((size_t)T * (size_t)rows, 0.0f);
+        uint32_t st = 12345u;
+        for (size_t i = 0; i < xs.size(); ++i) {
+            st = st * 1664525u + 1013904223u;
+            xs[i] = ((float)(st >> 8) / 8388608.0f) - 1.0f;   // [-1,1)
+        }
+        double rep[7];
+        if (!cuda::spike_dense_gemm(e.slot, e.kind, rows, cols,
+            xs.data(), T, ys.data(), rep)) {
+            err = "spike: cuda path refused";
+            return false;
+        }
+        LOGI("spike: dequant=%.2f x-cvt=%.2f gemm=%.2f d2h=%.2f | spike total=%.2f ms",
+            rep[0], rep[1], rep[2], rep[3], rep[4]);
+        LOGI("spike: baseline %d native GEMVs = %.2f ms | speedup %.2fx | max|diff|=%.6g",
+            T, rep[5], rep[5] / (rep[4] > 0.0 ? rep[4] : 1.0), rep[6]);
+        return true;
+    }
+
     static void gemv_gpu(const ModelSpec& m, const std::string& name,
         const float* x, float* y, std::string& err) {
         ScopedNs _timer(g_ns_dense);
