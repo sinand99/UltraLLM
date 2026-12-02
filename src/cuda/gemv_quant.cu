@@ -2059,6 +2059,29 @@ namespace fnx {
                 const int cblocks = (int)((nx + 255) / 256);
                 const float alpha = 1.0f, beta = 0.0f;
 
+                // WARM-UP, UNTIMED. The first cublasGemmEx on a fresh handle
+                // loads/selects the cuBLAS kernel library: measured ~83 ms on
+                // this box, INDEPENDENT of T (83.43 at T=8 vs 94.25 at T=512)
+                // and of shape. That is library init, not GEMM cost, and it
+                // invalidated the first spike run. Everything below is warm.
+                {
+                    const int db = (int)((nw + 255) / 256);
+                    const int cb = (int)((nx + 255) / 256);
+                    spike_deq_q6k_fp16 << <db, 256, 0, g_natS >> > (
+                        (const block_q6_K*)sl.dM, Wf, rows, cols);
+                    cudaMemcpyAsync(X32, xs, nx * 4, cudaMemcpyHostToDevice, g_natS);
+                    spike_cvt_f32_f16 << <cb, 256, 0, g_natS >> > (X32, Xf, nx);
+                    cublasGemmEx(g_spike_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)rows, (int)T, (int)cols,
+                        &alpha, Wf, CUDA_R_16F, (int)cols,
+                        Xf, CUDA_R_16F, (int)cols,
+                        &beta, Y, CUDA_R_32F, (int)rows,
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                        cudaGetLastError(); break;
+                    }
+                }
+
                 const auto w0 = std::chrono::steady_clock::now();
                 cudaEventRecord(ev[0], g_natS);
                 spike_deq_q6k_fp16 << <dblocks, 256, 0, g_natS >> > (
@@ -2088,6 +2111,27 @@ namespace fnx {
                     cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
                 rep[0] = ms[0]; rep[1] = ms[1]; rep[2] = ms[2]; rep[3] = ms[3];
                 rep[4] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+
+                // Isolate the GEMM: 5 back-to-back, warm, nothing else queued.
+                // ev[0]/ev[1] are free again -- ms[] was already read above.
+                {
+                    cudaEventRecord(ev[0], g_natS);
+                    for (int r = 0; r < 5; ++r)
+                        cublasGemmEx(g_spike_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                            (int)rows, (int)T, (int)cols,
+                            &alpha, Wf, CUDA_R_16F, (int)cols,
+                            Xf, CUDA_R_16F, (int)cols,
+                            &beta, Y, CUDA_R_32F, (int)rows,
+                            CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    cudaEventRecord(ev[1], g_natS);
+                    if (cudaEventSynchronize(ev[1]) == cudaSuccess) {
+                        float g5 = 0.0f;
+                        cudaEventElapsedTime(&g5, ev[0], ev[1]);
+                        LOGI("spike: gemm warm x5 = %.2f ms -> %.3f ms/gemm",
+                            (double)g5, (double)g5 / 5.0);
+                    }
+                    else cudaGetLastError();
+                }
 
                 // Baseline: exactly what the current prefill path does for this
                 // tensor -- T separate nat_run calls, each H2D+launch+D2H+sync.
