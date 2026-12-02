@@ -2329,7 +2329,24 @@ namespace fnx {
                         }
                         for (; i < Sk; ++i) od[i] = tmp[i] * sn[i] * sig(zd[i]);
                     }
-                    gemv_gpu(m, L_name(L, "ssm_out.weight"), o.at(t), blk.at(t), err);
+                }
+                // BISECT ONLY. Default OFF = the shipped, verified state.
+                // The loop split is value-identical either way (no cross-t
+                // dependency in the epilogue), so both arms differ ONLY in
+                // whether this one projection uses the FP16 GEMM.
+                {
+                    static int on = -1;
+                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '1') ? 1 : 0; }
+                    if (on) {
+                        const std::string oname = L_name(L, "ssm_out.weight");
+                        float* oy = blk.at(0);
+                        const int64_t oys = E;
+                        gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
+                    }
+                    else {
+                        for (int64_t t = 0; t < T; ++t)
+                            gemv_gpu(m, L_name(L, "ssm_out.weight"), o.at(t), blk.at(t), err);
+                    }
                 }
             }
             else {
@@ -2655,7 +2672,20 @@ namespace fnx {
                     else {
                         for (int64_t i = 0; i < Hq * Dh; ++i) ao.at(t)[i] *= sig(g.at(t)[i]);
                     }
-                    gemv_gpu(m, L_name(L, "attn_output.weight"), ao.at(t), blk.at(t), err);
+                }
+                {
+                    static int on = -1;
+                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_ATTNO"); on = (e && e[0] == '1') ? 1 : 0; }
+                    if (on) {
+                        const std::string oname = L_name(L, "attn_output.weight");
+                        float* oy = blk.at(0);
+                        const int64_t oys = E;
+                        gemv_gpu_group_t(m, &oname, 1, ao.at(0), Hq * Dh, &oy, &oys, (int)T, err);
+                    }
+                    else {
+                        for (int64_t t = 0; t < T; ++t)
+                            gemv_gpu(m, L_name(L, "attn_output.weight"), ao.at(t), blk.at(t), err);
+                    }
                 }
             }
 
