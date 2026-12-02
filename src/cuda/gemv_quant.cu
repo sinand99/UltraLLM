@@ -2004,16 +2004,36 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_GEMV_T"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
+        // Columns per multi-column launch. MEASURED step2: T=8 gave only 1.15x
+        // on the converted kernel time vs 4-5x predicted from unpack amortisation.
+        // Hypothesis: dropping s_x turned 8 shared loads into 64 global loads per
+        // lane per block, and load issue cancelled the saving. Sweep to find out.
+        static int gemv_t_tile() {
+            static int v = -1;
+            if (v < 0) {
+                const char* e = getenv("FNX_GEMV_TILE");
+                const int t = (e && *e) ? atoi(e) : 8;
+                v = (t == 2 || t == 4 || t == 8) ? t : 8;
+            }
+            return v;
+        }
         static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, int R, int T, cudaStream_t st) {
             // Full tiles only, Q6_K only: ONE instantiation, and every column
             // keeps gemv_q6k_kernel's exact order. Partial tiles and other
             // kinds take the per-column path (still bit-exact).
-            if (kind == 0 && T == 8 && gemv_t_wanted()) {
+            if (kind == 0 && gemv_t_wanted() && (T == 2 || T == 4 || T == 8)) {
                 const int wpb = 8;
                 dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                gemv_q6k_T_kernel<8> << <grd, blk, 0, st >> > (
-                    (const block_q6_K*)dM, dX, dY, rows, cols);
+                if (T == 2)
+                    gemv_q6k_T_kernel<2> << <grd, blk, 0, st >> > (
+                        (const block_q6_K*)dM, dX, dY, rows, cols);
+                else if (T == 4)
+                    gemv_q6k_T_kernel<4> << <grd, blk, 0, st >> > (
+                        (const block_q6_K*)dM, dX, dY, rows, cols);
+                else
+                    gemv_q6k_T_kernel<8> << <grd, blk, 0, st >> > (
+                        (const block_q6_K*)dM, dX, dY, rows, cols);
                 return;
             }
             for (int t = 0; t < T; ++t)
@@ -2040,7 +2060,7 @@ namespace fnx {
                 sumrows += rows[i];
             }
             // Tile so the buffers are sized once and never grow mid-run.
-            const int TILE = 8;
+            const int TILE = gemv_t_tile();
             if (!mt_buf((size_t)TILE * (size_t)C, (size_t)TILE * (size_t)sumrows)) return false;
 
             int Rs[8];
