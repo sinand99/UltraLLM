@@ -462,7 +462,10 @@ static void usage() {
         "  --stop-ids a,b,c    override the stop set. Default: GGUF eos_id +\n"
         "                      <|endoftext|>. Add 248046 to also stop at <|im_end|>\n"
         "  --gold-file PATH    reference top-20: 'logprob<TAB>byte,byte,...'\n"
-        "  --tf-file PATH      teacher-force these tokens, one per line, same format\n");
+        "  --tf-file PATH      teacher-force these tokens, one per line, same format\n"
+        "  --spike-gemm        P6e spike: dequant+cuBLAS vs T native GEMVs, then exit\n"
+        "  --spike-t N         columns for the spike (default 512)\n"
+        "  --spike-name NAME   tensor for the spike (default blk.0.attn_qkv.weight)\n");
 }
 
 int main(int argc, char** argv) {
@@ -478,6 +481,7 @@ int main(int argc, char** argv) {
     std::string dump_path, cmp_path;
     bool spike_gemm = false;
     int  spike_T = 512;
+    std::string spike_name;
     bool sweep = false;
     bool sweep2 = false;
     double max_rms = 0.05;
@@ -527,6 +531,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
         else if (!strcmp(argv[i], "--compare-logits")) cmp_path = argv[++i];
+        else if (!strcmp(argv[i], "--spike-gemm"))     spike_gemm = true;
+        else if (!strcmp(argv[i], "--spike-t"))        spike_T = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--spike-name"))     spike_name = argv[++i];
+        // An unrecognised --option must NEVER fall through to paths:
+        // ModelSpec::load would try to open it as a GGUF shard and die with
+        // "CreateFile failed: --whatever" before any mode branch runs.
+        else if (!strncmp(argv[i], "--", 2)) {
+            fprintf(stderr, "unknown option: %s\n", argv[i]);
+            usage(); Log::inst().close(); return 1;
+        }
         else paths.push_back(argv[i]);
     }
     if (paths.size() < 2) { usage(); Log::inst().close(); return 1; }
@@ -647,39 +661,27 @@ int main(int argc, char** argv) {
     // blk.3.attn_q.weight is IQ4_XS (measured). The per-suffix census prints
     // one type per suffix and is NOT a per-layer guarantee: blk.1.attn_qkv is
     // Q5_K, blk.1.attn_gate is Q6_K while blk.0.attn_gate is Q4_K.
-    {
-        bool        spike_gemm = false;
-        int         spike_T = 512;
-        std::string spike_name;
-        for (int i = 1; i < argc; ++i) {
-            if (!strcmp(argv[i], "--spike-gemm")) spike_gemm = true;
-            else if (!strcmp(argv[i], "--spike-t") && i + 1 < argc)
-                spike_T = atoi(argv[++i]);
-            else if (!strcmp(argv[i], "--spike-name") && i + 1 < argc)
-                spike_name = argv[++i];
+    if (spike_gemm) {
+        const char* nm = spike_name.empty() ? "blk.0.attn_qkv.weight"
+            : spike_name.c_str();
+        const ModelSpec::Tensor* t = m.find(nm);
+        if (!t) { LOGE("spike: %s missing", nm); Log::inst().close(); return 1; }
+        LOGI("spike: %s type=%s ne=[%lld,%lld] bytes=%llu",
+            nm, spec_type_name(t->type),
+            (long long)t->ne[0], (long long)t->ne[1],
+            (unsigned long long)t->nbytes);
+        if (t->type != 14) {
+            LOGE("spike: %s is %s, not Q6_K -- pick another with --spike-name",
+                nm, spec_type_name(t->type));
+            Log::inst().close(); return 1;
         }
-        if (spike_gemm) {
-            const char* nm = spike_name.empty() ? "blk.0.attn_qkv.weight"
-                : spike_name.c_str();
-            const ModelSpec::Tensor* t = m.find(nm);
-            if (!t) { LOGE("spike: %s missing", nm); Log::inst().close(); return 1; }
-            LOGI("spike: %s type=%s ne=[%lld,%lld] bytes=%llu",
-                nm, spec_type_name(t->type),
-                (long long)t->ne[0], (long long)t->ne[1],
-                (unsigned long long)t->nbytes);
-            if (t->type != 14) {
-                LOGE("spike: %s is %s, not Q6_K -- pick another with --spike-name",
-                    nm, spec_type_name(t->type));
-                Log::inst().close(); return 1;
-            }
-            std::string serr;
-            if (!spike_dense_gemm_report(m, nm, spike_T, serr)) {
-                LOGE("%s", serr.c_str());
-                Log::inst().close(); return 1;
-            }
-            Log::inst().close();
-            return 0;
+        std::string serr;
+        if (!spike_dense_gemm_report(m, nm, spike_T, serr)) {
+            LOGE("%s", serr.c_str());
+            Log::inst().close(); return 1;
         }
+        Log::inst().close();
+        return 0;
     }
 
     // ------------------------------------------------------------ teacher forcing
