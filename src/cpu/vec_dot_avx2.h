@@ -7,4 +7,15 @@ namespace fnx {
     bool vec_dot_fused_supported(uint32_t type, int64_t n);
     bool vec_dot_fused(uint32_t type, const uint8_t* row, const float* x,
         int64_t n, float& out);
+
+    // One weight decode, four independent dots. BIT-EXACT per column:
+    // each column keeps its own accumulator, sees the same w sequence in
+    // the same order, and reduces at the same point as vec_dot_fused.
+    // Only the grid formats that share iq8 are covered (18/21/22).
+    // out4 must have room for 4 floats.
+    bool vec_dot_fused_x4_supported(uint32_t type, int64_t n);
+    bool vec_dot_fused_x4(uint32_t type, const uint8_t* row,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3,
+        int64_t n, float* out4);
 } // namespace fnx

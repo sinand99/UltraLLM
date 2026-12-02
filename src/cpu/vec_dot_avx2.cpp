@@ -362,6 +362,148 @@ namespace fnx {
         return sum;
     }
 
+    // ============================================================ x4: one decode, four dots
+    // w is computed EXACTLY as in iq8 above -- same sign table, same
+    // cvt chain, same (db * q) multiply -- then reused for four FMAs.
+    // Per-column accumulation order and hsum position are unchanged,
+    // so each out4[j] is bit-identical to vec_dot_fused(type,row,xj,n).
+    static inline void iq8_x4(__m256* acc, uint64_t grid8, uint8_t sb, float db,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3) {
+        __m128i b = _mm_cvtsi64_si128((long long)grid8);
+        b = _mm_sign_epi8(b, sgn8(sb));
+        const __m256 q = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(b));
+        const __m256 w = _mm256_mul_ps(_mm256_set1_ps(db), q);
+        acc[0] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x0), acc[0]);
+        acc[1] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x1), acc[1]);
+        acc[2] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x2), acc[2]);
+        acc[3] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x3), acc[3]);
+    }
+
+#define X4_ZERO __m256 acc[4] = { _mm256_setzero_ps(), _mm256_setzero_ps(), \
+                                  _mm256_setzero_ps(), _mm256_setzero_ps() }
+
+    static void vdot_iq3_xxs_x4(const uint8_t* row,
+        const float* x0, const float* x1, const float* x2, const float* x3,
+        int64_t n, float* out) {
+        using namespace iq;
+        const int64_t nb = n / QK_K;
+        float sum[4] = { 0.f, 0.f, 0.f, 0.f };
+        for (int64_t b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t)b * BLOCK_IQ3_XXS_SIZE;
+            const float d = h2f(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint8_t* ss = qs + 64;
+            const size_t off = (size_t)b * QK_K;
+            X4_ZERO;
+            for (int ib = 0; ib < 8; ++ib) {
+                uint32_t aux; memcpy(&aux, ss + 4 * ib, 4);
+                const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
+                for (int l = 0; l < 4; ++l) {
+                    const uint8_t  sb = ksigns_iq2xs[(aux >> (7 * l)) & 127];
+                    const uint32_t g1 = iq3xxs_grid[qs[8 * ib + 2 * l + 0]];
+                    const uint32_t g2 = iq3xxs_grid[qs[8 * ib + 2 * l + 1]];
+                    const size_t o = off + ib * 32 + l * 8;
+                    iq8_x4(acc, (uint64_t)g1 | ((uint64_t)g2 << 32), sb, db,
+                        x0 + o, x1 + o, x2 + o, x3 + o);
+                }
+            }
+            for (int j = 0; j < 4; ++j) sum[j] += hsum256_single(acc[j]);
+        }
+        for (int j = 0; j < 4; ++j) out[j] = sum[j];
+    }
+
+    static void vdot_iq2_s_x4(const uint8_t* row,
+        const float* x0, const float* x1, const float* x2, const float* x3,
+        int64_t n, float* out) {
+        using namespace iq;
+        const int64_t nb = n / QK_K;
+        float sum[4] = { 0.f, 0.f, 0.f, 0.f };
+        for (int64_t b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t)b * BLOCK_IQ2_S_SIZE;
+            const float d = h2f(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint8_t* qh = p + 66;
+            const uint8_t* sc = p + 74;
+            const uint8_t* sg = qs + 32;
+            const size_t off = (size_t)b * QK_K;
+            X4_ZERO;
+            for (int ib = 0; ib < 8; ++ib) {
+                const float db0 = d * (0.5f + (float)(sc[ib] & 0x0f)) * 0.25f;
+                const float db1 = d * (0.5f + (float)(sc[ib] >> 4)) * 0.25f;
+                for (int l = 0; l < 4; ++l) {
+                    const uint32_t hi = ((uint32_t)qh[ib] << (8 - 2 * l)) & 0x300u;
+                    const uint64_t g8 = iq2s_grid[qs[4 * ib + l] | hi];
+                    const size_t o = off + ib * 32 + l * 8;
+                    iq8_x4(acc, g8, sg[4 * ib + l], (l < 2) ? db0 : db1,
+                        x0 + o, x1 + o, x2 + o, x3 + o);
+                }
+            }
+            for (int j = 0; j < 4; ++j) sum[j] += hsum256_single(acc[j]);
+        }
+        for (int j = 0; j < 4; ++j) out[j] = sum[j];
+    }
+
+    static void vdot_iq3_s_x4(const uint8_t* row,
+        const float* x0, const float* x1, const float* x2, const float* x3,
+        int64_t n, float* out) {
+        using namespace iq;
+        const int64_t nb = n / QK_K;
+        float sum[4] = { 0.f, 0.f, 0.f, 0.f };
+        for (int64_t b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t)b * BLOCK_IQ3_S_SIZE;
+            const float d = h2f(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const uint8_t* qh = p + 66;
+            const uint8_t* sg = p + 74;
+            const uint8_t* sc = p + 106;
+            const size_t off = (size_t)b * QK_K;
+            X4_ZERO;
+            for (int pr = 0; pr < 4; ++pr) {
+                const float db1 = d * (float)(1 + 2 * (sc[pr] & 0x0f));
+                const float db2 = d * (float)(1 + 2 * (sc[pr] >> 4));
+                for (int hf = 0; hf < 2; ++hf) {
+                    const float    db = hf ? db2 : db1;
+                    const uint32_t hb = qh[2 * pr + hf];
+                    for (int l = 0; l < 4; ++l) {
+                        const uint32_t h1 = (hb << (8 - 2 * l)) & 256u;
+                        const uint32_t h2 = (hb << (7 - 2 * l)) & 256u;
+                        const int qb = 16 * pr + 8 * hf + 2 * l;
+                        const uint32_t g1 = iq3s_grid[qs[qb + 0] | h1];
+                        const uint32_t g2 = iq3s_grid[qs[qb + 1] | h2];
+                        const size_t o = off + (2 * pr + hf) * 32 + l * 8;
+                        iq8_x4(acc, (uint64_t)g1 | ((uint64_t)g2 << 32),
+                            sg[8 * pr + 4 * hf + l], db,
+                            x0 + o, x1 + o, x2 + o, x3 + o);
+                    }
+                }
+            }
+            for (int j = 0; j < 4; ++j) sum[j] += hsum256_single(acc[j]);
+        }
+        for (int j = 0; j < 4; ++j) out[j] = sum[j];
+    }
+
+#undef X4_ZERO
+
+    bool vec_dot_fused_x4_supported(uint32_t type, int64_t n) {
+        if (n <= 0 || (n % 256) != 0) return false;
+        return type == 18 || type == 21 || type == 22;
+    }
+
+    bool vec_dot_fused_x4(uint32_t type, const uint8_t* row,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3,
+        int64_t n, float* out4) {
+        if (!row || !x0 || !x1 || !x2 || !x3 || !out4) return false;
+        if (!vec_dot_fused_x4_supported(type, n)) return false;
+        switch (type) {
+        case 18: vdot_iq3_xxs_x4(row, x0, x1, x2, x3, n, out4); return true;
+        case 21: vdot_iq3_s_x4(row, x0, x1, x2, x3, n, out4);   return true;
+        case 22: vdot_iq2_s_x4(row, x0, x1, x2, x3, n, out4);   return true;
+        default: return false;
+        }
+    }
+
     // ============================================================ dispatch
     bool vec_dot_fused_supported(uint32_t type, int64_t n) {
         if (n <= 0) return false;
