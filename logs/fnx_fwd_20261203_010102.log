@@ -1,0 +1,260 @@
+01:01:02.798 [INFO ] [t7108] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+01:01:02.802 [INFO ] [t7108] spec: shard 0 data_off=11024384 (align 32)
+01:01:02.802 [INFO ] [t7108] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+01:01:02.802 [INFO ] [t7108] spec: shard 1 data_off=192 (align 32)
+01:01:02.802 [INFO ] [t7108] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+01:01:02.802 [INFO ] [t7108] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+01:01:02.802 [INFO ] [t7108] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+01:01:02.802 [INFO ] [t7108] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=61.86 GB faults=48051
+01:01:17.431 [INFO ] [t7108] spec: pinned 144 expert tensors (50.29 GB) in 14.6 s (3.44 GB/s, 4 readers)
+01:01:17.431 [INFO ] [t7108] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=11.34 GB
+01:01:17.431 [INFO ] [t7108] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 11.34 -> 11.34 GB, page faults +1
+01:01:17.431 [INFO ] [t7108] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+01:01:17.528 [INFO ] [t7108] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+01:01:17.530 [INFO ] [t7108] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+01:01:17.531 [WARN ] [t7108] reference: COMPILED TABLE — provenance unknown, prompt may not match
+01:01:17.531 [INFO ] [t7108] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+01:01:17.531 [INFO ] [t7108] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+01:01:17.552 [INFO ] [t7108] parsed .\probe_long\llamacpp_long_tf.tsv: 32 entries (32 encoded-key, 0 raw-key)
+01:01:17.552 [INFO ] [t7108] === teacher-forced, 32 positions (CACHED) ===
+01:01:17.615 [INFO ] [t7108] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+01:01:17.615 [INFO ] [t7108]   GDN state: 36 x 786432 floats (113.2 MB)
+01:01:17.615 [INFO ] [t7108]   GDN conv:  36 x 30720 floats (4.4 MB)
+01:01:17.615 [INFO ] [t7108]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+01:01:17.615 [INFO ] [t7108]   PLE conv:  92160 floats (0.4 MB)
+01:01:17.615 [INFO ] [t7108]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+01:01:17.723 [INFO ] [t7108] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+01:01:17.723 [INFO ] [t7108] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+01:01:17.723 [INFO ] [t7108] cpu probe: 728 ns (entry)
+01:01:17.747 [INFO ] [t7108] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+01:01:17.747 [INFO ] [t7108] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+01:01:17.759 [INFO ] [t7108] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+01:01:17.759 [INFO ] [t7108] native: requant ... (rest suppressed; total in vram census)
+01:01:17.841 [INFO ] [t7108] gemm_t: warm-up done (rows=10240 cols=2560 T=53)
+01:01:25.213 [INFO ] [t7108] moe cache: VRAM free 3.96 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.16 GB (VRAM reserve binds)
+01:01:25.221 [INFO ] [t7108] moe slab: host availPhys 7.25 -> 7.25 GB (delta 0.00 GB) for 3.16 GB of VRAM
+01:01:25.221 [INFO ] [t7108] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+01:01:25.615 [INFO ] [t7108] moe cache: 1560 experts resident (gate+up+down), 3.16 GB of 3.16 GB (6648 candidates)
+01:01:25.615 [INFO ] [t7108] moe cache fill: skipped 4936 on capacity, 0 on upload error | experts 3161.91 MB of 3157.26 MB budget (ring + 256 MiB segment rounding excluded)
+01:01:25.615 [INFO ] [t7108] moe cache: adaptive admission armed (interval=64, decay=0.97)
+01:01:25.615 [INFO ] [t7108] moe cache: self-check worst_abs=1.273e-11 OK
+01:01:25.615 [INFO ] [t7108] hot arena: physical available 7.25 GB, reserve 2.50 GB, cap 4.75 GB
+01:01:26.136 [INFO ] [t7108] hot arena: 1042 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.51 s
+01:01:26.136 [INFO ] [t7108] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+01:01:26.136 [INFO ] [t7108] hot arena: route coverage 40.1% of non-resident routes (3881/9687)
+01:01:26.230 [INFO ] [t7108] pcie tier: probed H2D 25.59 GB/s (2 MB x32) from hot arena
+01:01:26.530 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.530 [INFO ] [t7108] fwd: step dense=1487.9 moe=2297.7 gdn=69.9 head=267.5 sum=4123.1 wall=8806.3 gap=4683.2 | ok=35089 gpu=0 str=0
+01:01:26.530 [INFO ] [t7108] fwd: GPU native: uploads=665 ok=35089 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+01:01:26.530 [INFO ] [t7108] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+01:01:26.530 [INFO ] [t7108] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+01:01:26.530 [INFO ] [t7108] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+01:01:26.530 [INFO ] [t7108] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+01:01:26.530 [INFO ] [t7108] fwd: MoE down: uploads=0 gpu=0 fused=25440 cpu=0 streamed=0 (0.0 MB)
+01:01:26.530 [INFO ] [t7108] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 25440 rows | cpu_now=0.0 GB/s (n/a, T>1)
+01:01:26.530 [INFO ] [t7108] fwd: graph: builds=0 replays=0 direct=35089 pinned=0
+01:01:26.530 [INFO ] [t7108] fwd: gemv multi: merged=785 launches_saved=785
+01:01:26.530 [INFO ] [t7108] fwd: sub ms: weights=18.23 hc_norm=0.0 hc_comb=0.0 hc_inj=7.7
+01:01:26.530 [INFO ] [t7108] fwd: sub ms: moe A=1798.0 B=443.6 reduce=48.1 rest=8.0
+01:01:26.530 [INFO ] [t7108] fwd: sub ms: moe plan=2.47 submit=0.00 wait=0.00 shexp=250.46 | wall=8806.3 gap=4683.2
+01:01:26.530 [INFO ] [t7108] fwd: sub ms: gdn ab=173.9 conv=7.2 epi=22.2 | qsa att=194.3
+01:01:26.530 [INFO ] [t7108] fwd: sub ms: router=8.88 embed=1.18 ple=4.66 | NX=512 NU=10 FS=640
+01:01:26.530 [INFO ] [t7108] fwd: moe cpu traffic=13612.7 MB, A+B=2241.6 ms -> 6.1 GB/s effective
+01:01:26.530 [INFO ] [t7108] fwd: gemv ms/step: h2d=76.15 launch=452.64 d2h=301.27 sync=304.96 (over 1 passes, n=35089 groups=8369)
+01:01:26.530 [INFO ] [t7108] fwd: hc fused calls=0
+01:01:26.530 [INFO ] [t7108] fwd: hc dev calls=5088 graphs=96 (expect 96 prefixes) asub=0
+01:01:26.530 [INFO ] [t7108] cpu probe: 747 ns (exit)
+01:01:26.530 [INFO ] [t7108] fwd: mem: faults=14267768 (+1787603) ws=57547 MB (+6547) peak=57547 MB availPhys=4.55 GB vramFree=0.18 GB cpu=24656.2 ms
+01:01:26.530 [INFO ] [t7108]   tf[ 0] ref=  1596 We             lp=-0.005615 | ours=  1596 We             lp=-0.061357  d=-0.05574 HIT
+01:01:26.530 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+01:01:26.594 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.594 [INFO ] [t7108] fwd: step dense=29.9 moe=22.2 gdn=4.1 head=1.4 sum=57.6 wall=65.8 gap=8.3 | ok=665 gpu=350 str=37
+01:01:26.594 [INFO ] [t7108]   tf[ 1] ref=  1144 Ġneed         lp=-0.000353 | ours=  1144 Ġneed         lp=-0.002931  d=-0.00258 HIT
+01:01:26.594 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+01:01:26.657 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.657 [INFO ] [t7108] fwd: step dense=25.6 moe=22.6 gdn=4.1 head=1.4 sum=53.7 wall=63.7 gap=10.1 | ok=665 gpu=341 str=49
+01:01:26.657 [INFO ] [t7108]   tf[ 2] ref=  4087 Ġanswer       lp=-0.045154 | ours=   310 Ġto           lp=-5.313374  d=-5.26822 MISS
+01:01:26.657 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+01:01:26.736 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.736 [INFO ] [t7108] fwd: step dense=26.3 moe=30.6 gdn=5.4 head=1.4 sum=63.6 wall=75.6 gap=12.0 | ok=665 gpu=353 str=59
+01:01:26.736 [INFO ] [t7108]   tf[ 3] ref=  1156 Ġuser         lp=-0.013224 | ours=  1156 Ġuser         lp=-0.341935  d=-0.32871 HIT
+01:01:26.736 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+01:01:26.799 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.799 [INFO ] [t7108] fwd: step dense=26.0 moe=29.5 gdn=3.8 head=1.4 sum=60.6 wall=68.8 gap=8.2 | ok=665 gpu=216 str=45
+01:01:26.799 [INFO ] [t7108]   tf[ 4] ref=   579 's             lp=-0.067862 | ours=  2640 Ġsays         lp=-1.372055  d=-1.30419 MISS
+01:01:26.799 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+01:01:26.878 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.878 [INFO ] [t7108] fwd: step dense=25.7 moe=28.1 gdn=3.7 head=1.4 sum=58.9 wall=67.0 gap=8.1 | ok=665 gpu=236 str=53
+01:01:26.878 [INFO ] [t7108]   tf[ 5] ref=  3296 Ġquestion     lp=-0.423054 | ours=   328 Ġ"            lp=-16.305790  d=-15.88274 MISS
+01:01:26.878 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+01:01:26.941 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:26.941 [INFO ] [t7108] pcie tier: autotune cpu=21.1 GB/s (median of 6) pcie=25.6 GB/s -> f=0.548
+01:01:26.941 [INFO ] [t7108] fwd: step dense=25.8 moe=25.1 gdn=3.7 head=1.4 sum=55.9 wall=64.0 gap=8.0 | ok=665 gpu=292 str=59
+01:01:26.941 [INFO ] [t7108]   tf[ 6] ref=    25 :              lp=-0.605849 | ours=    13 .              lp=-1.424176  d=-0.81833 MISS
+01:01:26.941 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+01:01:27.004 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.004 [INFO ] [t7108] fwd: step dense=26.6 moe=23.5 gdn=4.2 head=1.4 sum=55.7 wall=64.8 gap=9.1 | ok=665 gpu=321 str=45
+01:01:27.004 [INFO ] [t7108]   tf[ 7] ref=   328 Ġ"            lp=-0.108512 | ours=   328 Ġ"            lp=-0.243116  d=-0.13460 HIT
+01:01:27.004 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+01:01:27.067 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.067 [INFO ] [t7108] fwd: step dense=25.9 moe=27.7 gdn=3.6 head=1.4 sum=58.6 wall=67.1 gap=8.5 | ok=665 gpu=237 str=39
+01:01:27.083 [INFO ] [t7108]   tf[ 8] ref=   623 In             lp=-0.002607 | ours=  5834 hi             lp=-7.949759  d=-7.94715 MISS
+01:01:27.083 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+01:01:27.146 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.146 [INFO ] [t7108] fwd: step dense=25.9 moe=25.1 gdn=5.4 head=1.4 sum=57.7 wall=67.3 gap=9.5 | ok=665 gpu=301 str=61
+01:01:27.146 [INFO ] [t7108]   tf[ 9] ref=   799 Ġone          lp=-0.000004 | ours=   279 Ġthe          lp=-4.554380  d=-4.55438 MISS
+01:01:27.146 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+01:01:27.209 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.209 [INFO ] [t7108] fwd: step dense=26.0 moe=30.3 gdn=3.9 head=1.4 sum=61.6 wall=71.4 gap=9.9 | ok=665 gpu=247 str=51
+01:01:27.209 [INFO ] [t7108] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+01:01:27.209 [INFO ] [t7108] fwd: MoE down: uploads=0 gpu=247 fused=233 cpu=0 streamed=51 (101.8 MB)
+01:01:27.209 [INFO ] [t7108] fwd: moe split: resident=40.8% streamed=10.6% cpu=48.5% of 480 rows | cpu_now=18.6 GB/s
+01:01:27.209 [INFO ] [t7108] fwd: pcie f_eff=0.180 of 284 misses vs f=0.548  <-- coverage-bound
+01:01:27.209 [INFO ] [t7108] fwd: pcie tier: f=0.548 (tuned) pcie_bw=25.6 GB/s
+01:01:27.209 [INFO ] [t7108] fwd: graph: builds=0 replays=0 direct=41739 pinned=0
+01:01:27.209 [INFO ] [t7108] fwd: gemv multi: merged=1045 launches_saved=1095
+01:01:27.209 [INFO ] [t7108] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+01:01:27.209 [INFO ] [t7108] fwd: sub ms: moe A=18.4 B=7.4 reduce=0.6 rest=3.9
+01:01:27.209 [INFO ] [t7108] fwd: sub ms: moe plan=0.29 submit=1.55 wait=1.44 shexp=0.35 | wall=71.4 gap=9.9
+01:01:27.209 [INFO ] [t7108] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=5.5
+01:01:27.209 [INFO ] [t7108] fwd: sub ms: router=0.23 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+01:01:27.209 [INFO ] [t7108] fwd: moe cpu traffic=480.2 MB, A+B=25.8 ms -> 18.6 GB/s effective
+01:01:27.209 [INFO ] [t7108] fwd: gemv ms/step: h2d=2.28 launch=7.33 d2h=7.92 sync=9.28 (over 10 passes, n=41739 groups=10419)
+01:01:27.209 [INFO ] [t7108] fwd: hc fused calls=0
+01:01:27.209 [INFO ] [t7108] fwd: hc dev calls=6048 graphs=96 (expect 96 prefixes) asub=80
+01:01:27.209 [INFO ] [t7108] cpu probe: 782 ns (exit)
+01:01:27.209 [INFO ] [t7108] fwd: mem: faults=14274448 (+6680) ws=57553 MB (+7) peak=57553 MB availPhys=4.56 GB vramFree=0.18 GB cpu=2812.5 ms
+01:01:27.225 [INFO ] [t7108]   tf[10] ref= 11316 Ġsentence     lp=-0.000027 | ours= 11316 Ġsentence     lp=-0.551034  d=-0.55101 HIT
+01:01:27.225 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=63
+01:01:27.288 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.288 [INFO ] [t7108] fwd: step dense=25.8 moe=29.9 gdn=4.1 head=1.4 sum=61.3 wall=71.2 gap=9.9 | ok=665 gpu=244 str=52
+01:01:27.288 [INFO ] [t7108]   tf[11] ref=    11 ,              lp=-0.000003 | ours=    11 ,              lp=-0.162145  d=-0.16214 HIT
+01:01:27.288 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=64
+01:01:27.351 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.351 [INFO ] [t7108] fwd: step dense=25.9 moe=25.0 gdn=3.9 head=1.4 sum=56.2 wall=65.9 gap=9.7 | ok=665 gpu=314 str=52
+01:01:27.351 [INFO ] [t7108]   tf[12] ref=  1204 Ġhow          lp=-0.000017 | ours=  1092 Ġwhat         lp=-3.432198  d=-3.43218 MISS
+01:01:27.351 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=65
+01:01:27.430 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.430 [INFO ] [t7108] fwd: step dense=26.2 moe=30.0 gdn=4.7 head=1.4 sum=62.3 wall=72.1 gap=9.8 | ok=665 gpu=230 str=56
+01:01:27.430 [INFO ] [t7108]   tf[13] ref=  1599 Ġmany         lp=-0.000049 | ours=   635 Ġdo           lp=-2.503500  d=-2.50345 MISS
+01:01:27.430 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=66
+01:01:27.509 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.509 [INFO ] [t7108] fwd: step dense=25.9 moe=33.2 gdn=3.6 head=1.4 sum=64.0 wall=72.8 gap=8.8 | ok=665 gpu=147 str=44
+01:01:27.509 [INFO ] [t7108]   tf[14] ref=  5879 Ġled          lp=-0.000031 | ours=  4105 Ġwords        lp=-11.330781  d=-11.33075 MISS
+01:01:27.509 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=67
+01:01:27.588 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.588 [INFO ] [t7108] fwd: step dense=25.9 moe=39.8 gdn=3.9 head=1.4 sum=71.0 wall=80.0 gap=9.0 | ok=665 gpu=73 str=24
+01:01:27.588 [INFO ] [t7108]   tf[15] ref= 10322 gers           lp=-0.000111 | ours= 10322 gers           lp=-1.245474  d=-1.24536 HIT
+01:01:27.588 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=68
+01:01:27.666 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.666 [INFO ] [t7108] fwd: step dense=25.9 moe=37.4 gdn=3.7 head=1.4 sum=68.4 wall=77.1 gap=8.7 | ok=665 gpu=69 str=33
+01:01:27.666 [INFO ] [t7108]   tf[16] ref=  1503 Ġdoes         lp=-0.000034 | ours=   513 Ġare          lp=-1.430463  d=-1.43043 MISS
+01:01:27.666 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=69
+01:01:27.746 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.746 [INFO ] [t7108] fwd: step dense=27.0 moe=40.5 gdn=5.1 head=1.8 sum=74.5 wall=85.6 gap=11.1 | ok=665 gpu=88 str=40
+01:01:27.762 [INFO ] [t7108]   tf[17] ref=   279 Ġthe          lp=-0.000341 | ours=   279 Ġthe          lp=-1.491038  d=-1.49070 HIT
+01:01:27.762 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=70
+01:01:27.825 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.825 [INFO ] [t7108] fwd: step dense=25.8 moe=31.1 gdn=3.7 head=1.4 sum=61.9 wall=71.1 gap=9.2 | ok=665 gpu=180 str=41
+01:01:27.825 [INFO ] [t7108]   tf[18] ref= 17593 Ġarchive      lp=-0.000004 | ours= 17408 Ġblockchain   lp=-10.633672  d=-10.63367 MISS
+01:01:27.825 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+01:01:27.904 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.904 [INFO ] [t7108] fwd: step dense=25.7 moe=36.2 gdn=3.9 head=1.4 sum=67.2 wall=76.2 gap=9.1 | ok=665 gpu=93 str=41
+01:01:27.904 [INFO ] [t7108]   tf[19] ref=  2426 Ġkeep         lp=-0.000112 | ours=  6435 Ġcontain      lp=-3.216656  d=-3.21654 MISS
+01:01:27.904 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+01:01:27.983 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:27.983 [INFO ] [t7108] fwd: step dense=25.8 moe=34.4 gdn=3.5 head=1.4 sum=65.1 wall=73.9 gap=8.8 | ok=665 gpu=106 str=51
+01:01:27.983 [INFO ] [t7108] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+01:01:27.983 [INFO ] [t7108] fwd: MoE down: uploads=0 gpu=106 fused=374 cpu=0 streamed=51 (103.8 MB)
+01:01:27.983 [INFO ] [t7108] fwd: moe split: resident=11.5% streamed=10.6% cpu=77.9% of 480 rows | cpu_now=24.5 GB/s
+01:01:27.983 [INFO ] [t7108] fwd: pcie f_eff=0.120 of 425 misses vs f=0.548  <-- coverage-bound
+01:01:27.983 [INFO ] [t7108] fwd: pcie tier: f=0.548 (tuned) pcie_bw=25.6 GB/s
+01:01:27.983 [INFO ] [t7108] fwd: graph: builds=0 replays=0 direct=48389 pinned=0
+01:01:27.983 [INFO ] [t7108] fwd: gemv multi: merged=1305 launches_saved=1405
+01:01:27.983 [INFO ] [t7108] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+01:01:27.983 [INFO ] [t7108] fwd: sub ms: moe A=21.9 B=9.4 reduce=0.6 rest=2.6
+01:01:27.983 [INFO ] [t7108] fwd: sub ms: moe plan=0.23 submit=1.33 wait=0.52 shexp=0.26 | wall=73.9 gap=8.8
+01:01:27.983 [INFO ] [t7108] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.4 | qsa att=5.1
+01:01:27.983 [INFO ] [t7108] fwd: sub ms: router=0.19 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+01:01:27.983 [INFO ] [t7108] fwd: moe cpu traffic=765.5 MB, A+B=31.2 ms -> 24.5 GB/s effective
+01:01:27.983 [INFO ] [t7108] fwd: gemv ms/step: h2d=2.33 launch=7.46 d2h=7.91 sync=9.17 (over 10 passes, n=48389 groups=12469)
+01:01:27.983 [INFO ] [t7108] fwd: hc fused calls=0
+01:01:27.983 [INFO ] [t7108] fwd: hc dev calls=7008 graphs=96 (expect 96 prefixes) asub=160
+01:01:27.983 [INFO ] [t7108] cpu probe: 755 ns (exit)
+01:01:27.983 [INFO ] [t7108] fwd: mem: faults=14279862 (+5414) ws=57555 MB (+2) peak=57555 MB availPhys=4.59 GB vramFree=0.18 GB cpu=4203.1 ms
+01:01:27.983 [INFO ] [t7108]   tf[20] ref=  7285 ?"             lp=-0.000675 | ours=  7285 ?"             lp=-0.617426  d=-0.61675 HIT
+01:01:27.983 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+01:01:28.046 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.046 [INFO ] [t7108] fwd: step dense=26.6 moe=27.4 gdn=3.9 head=1.4 sum=59.2 wall=68.2 gap=8.9 | ok=665 gpu=230 str=48
+01:01:28.046 [INFO ] [t7108]   tf[21] ref=  2302 ĠThey         lp=-0.805404 | ours= 14235 ĠNeed         lp=-5.410230  d=-4.60483 MISS
+01:01:28.046 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+01:01:28.125 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.125 [INFO ] [t7108] fwd: step dense=25.7 moe=28.6 gdn=3.6 head=1.4 sum=59.3 wall=68.3 gap=9.0 | ok=665 gpu=195 str=33
+01:01:28.125 [INFO ] [t7108]   tf[22] ref= 11173 Ġrepeated     lp=-0.768213 | ours=  2466 Ġask          lp=-7.415231  d=-6.64702 MISS
+01:01:28.125 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=75
+01:01:28.188 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.188 [INFO ] [t7108] fwd: step dense=26.2 moe=29.4 gdn=3.6 head=1.4 sum=60.6 wall=70.2 gap=9.6 | ok=665 gpu=202 str=63
+01:01:28.188 [INFO ] [t7108]   tf[23] ref=  1788 Ġsame         lp=-0.540694 | ours= 15131 Ġhi           lp=-3.247984  d=-2.70729 MISS
+01:01:28.188 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=76
+01:01:28.266 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.266 [INFO ] [t7108] fwd: step dense=25.9 moe=31.9 gdn=3.6 head=1.4 sum=62.8 wall=71.9 gap=9.1 | ok=665 gpu=176 str=61
+01:01:28.266 [INFO ] [t7108]   tf[24] ref= 13901 Ġparagraph    lp=-0.516673 | ours=  3296 Ġquestion     lp=-6.521937  d=-6.00526 MISS
+01:01:28.266 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+01:01:28.329 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.329 [INFO ] [t7108] fwd: step dense=25.8 moe=28.7 gdn=3.6 head=1.4 sum=59.5 wall=69.0 gap=9.5 | ok=665 gpu=205 str=47
+01:01:28.345 [INFO ] [t7108]   tf[25] ref=   220 Ġ             lp=-0.424212 | ours=    13 .              lp=-2.809257  d=-2.38505 MISS
+01:01:28.345 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+01:01:28.408 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.408 [INFO ] [t7108] fwd: step dense=25.8 moe=30.9 gdn=3.6 head=1.4 sum=61.7 wall=71.0 gap=9.3 | ok=665 gpu=159 str=30
+01:01:28.408 [INFO ] [t7108]   tf[26] ref=    18 3              lp=-0.000402 | ours=    20 5              lp=-1.949361  d=-1.94896 MISS
+01:01:28.408 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+01:01:28.487 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.487 [INFO ] [t7108] fwd: step dense=25.7 moe=31.1 gdn=3.8 head=1.4 sum=62.0 wall=71.7 gap=9.6 | ok=665 gpu=189 str=25
+01:01:28.487 [INFO ] [t7108]   tf[27] ref=    15 0              lp=-0.000150 | ours=  2942 Ġtimes        lp=-3.636030  d=-3.63588 MISS
+01:01:28.487 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+01:01:28.550 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.550 [INFO ] [t7108] fwd: step dense=26.3 moe=33.7 gdn=3.7 head=1.4 sum=65.0 wall=74.4 gap=9.4 | ok=665 gpu=118 str=18
+01:01:28.566 [INFO ] [t7108]   tf[28] ref=  2942 Ġtimes        lp=-0.000239 | ours=  2942 Ġtimes        lp=-0.205302  d=-0.20506 HIT
+01:01:28.566 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=81
+01:01:28.629 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.629 [INFO ] [t7108] fwd: step dense=25.8 moe=31.8 gdn=3.6 head=1.4 sum=62.4 wall=72.1 gap=9.6 | ok=665 gpu=132 str=33
+01:01:28.629 [INFO ] [t7108]   tf[29] ref=    13 .              lp=-0.155575 | ours=    13 .              lp=-0.500519  d=-0.34494 HIT
+01:01:28.629 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=82
+01:01:28.708 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.708 [INFO ] [t7108] fwd: step dense=25.8 moe=28.8 gdn=3.7 head=1.4 sum=59.7 wall=69.2 gap=9.4 | ok=665 gpu=205 str=46
+01:01:28.708 [INFO ] [t7108] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+01:01:28.708 [INFO ] [t7108] fwd: MoE down: uploads=0 gpu=205 fused=275 cpu=0 streamed=46 (94.4 MB)
+01:01:28.708 [INFO ] [t7108] fwd: moe split: resident=33.1% streamed=9.6% cpu=57.3% of 480 rows | cpu_now=22.9 GB/s
+01:01:28.708 [INFO ] [t7108] fwd: pcie f_eff=0.143 of 321 misses vs f=0.548  <-- coverage-bound
+01:01:28.708 [INFO ] [t7108] fwd: pcie tier: f=0.548 (tuned) pcie_bw=25.6 GB/s
+01:01:28.708 [INFO ] [t7108] fwd: graph: builds=0 replays=0 direct=55039 pinned=0
+01:01:28.708 [INFO ] [t7108] fwd: gemv multi: merged=1565 launches_saved=1715
+01:01:28.708 [INFO ] [t7108] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+01:01:28.708 [INFO ] [t7108] fwd: sub ms: moe A=17.0 B=7.4 reduce=0.5 rest=3.8
+01:01:28.708 [INFO ] [t7108] fwd: sub ms: moe plan=0.25 submit=1.42 wait=1.72 shexp=0.26 | wall=69.2 gap=9.4
+01:01:28.708 [INFO ] [t7108] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=5.6
+01:01:28.708 [INFO ] [t7108] fwd: sub ms: router=0.19 embed=0.00 ple=0.10 | NX=512 NU=10 FS=640
+01:01:28.708 [INFO ] [t7108] fwd: moe cpu traffic=559.3 MB, A+B=24.5 ms -> 22.9 GB/s effective
+01:01:28.708 [INFO ] [t7108] fwd: gemv ms/step: h2d=2.16 launch=7.20 d2h=7.82 sync=9.64 (over 10 passes, n=55039 groups=14519)
+01:01:28.708 [INFO ] [t7108] fwd: hc fused calls=0
+01:01:28.708 [INFO ] [t7108] fwd: hc dev calls=7968 graphs=96 (expect 96 prefixes) asub=240
+01:01:28.708 [INFO ] [t7108] cpu probe: 759 ns (exit)
+01:01:28.708 [INFO ] [t7108] fwd: mem: faults=14286172 (+6310) ws=57560 MB (+5) peak=57560 MB availPhys=4.59 GB vramFree=0.18 GB cpu=4343.8 ms
+01:01:28.708 [INFO ] [t7108]   tf[30] ref= 14235 ĠNeed         lp=-0.122090 | ours= 14235 ĠNeed         lp=-0.449221  d=-0.32713 HIT
+01:01:28.708 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=83
+01:01:28.771 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.771 [INFO ] [t7108] fwd: step dense=26.9 moe=29.1 gdn=4.1 head=1.4 sum=61.5 wall=73.5 gap=12.0 | ok=665 gpu=288 str=44
+01:01:28.787 [INFO ] [t7108]   tf[31] ref=  4087 Ġanswer       lp=-0.861604 | ours=  4087 Ġanswer       lp=-1.552864  d=-0.69126 HIT
+01:01:28.787 [INFO ] [t7108] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=84
+01:01:28.851 [INFO ] [t7108] fwd: logits computed for last position (248320 vocab)
+01:01:28.851 [INFO ] [t7108] fwd: step dense=25.6 moe=26.7 gdn=3.7 head=1.4 sum=57.4 wall=67.0 gap=9.6 | ok=665 gpu=273 str=65
+01:01:28.851 [INFO ] [t7108] === teacher-forced verdict ===
+01:01:28.851 [INFO ] [t7108]   top1 agreement = 13/32 (40.6%)
+01:01:28.851 [INFO ] [t7108]   chosen-lp RMS  = 4.921353
+01:01:28.851 [INFO ] [t7108]   chosen-lp KL   = 2.663287 nats (partial: chosen token only)
+01:01:28.851 [INFO ] [t7108]   band: Strata-vs-llamacpp 0.022 | llamaCpp CPU-vs-GPU 0.058 | ours-vs-Strata@53 0.0142
