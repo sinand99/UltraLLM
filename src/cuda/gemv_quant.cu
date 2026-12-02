@@ -2296,6 +2296,276 @@ namespace fnx {
             return true;
         }
 
+        // ================= P6e: dequant writers + cuBLAS GEMM =================
+// Element mappings transcribed from the GEMV kernels above. For a
+// linear element index c within a row:
+//   Q6_K   : b=c>>8, e=c&255, lane=e&31, k=e>>5, h=k>>2, g=k&3, is=(e>>4)&1
+//   Q4_K   : b=c>>8, k=(c&255)>>5, lane=c&31
+//   IQ4_XS : b=c>>8, ib=(c&255)>>5, lane=c&31, j=lane&15, hi=lane>=16
+//   Q5_K   : b=c>>8, g=(c&255)>>6, r=c&63, l=r&31, half=r>>5
+//   Q8_0   : b=c>>5, j=c&31
+//   IQ4_NL : b=c>>5, e=c&31, j=e&15, hi=e>=16
+//   BF16   : raw uint16 << 16
+// The weight EXPRESSION SHAPE is kept identical to the GEMV so the
+// fp32 value before the FP16 store is the same. The I2F exponent
+// trick used in the GEMVs is exact over these ranges, so plain
+// casts give identical floats. The ONLY new rounding is __float2half.
+        __global__ void gt_deq_kernel(int kind, const void* __restrict__ M,
+            __half* __restrict__ out, int64_t rows, int64_t cols) {
+            const int64_t total = rows * cols;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            const int nb256 = (int)(cols / 256);
+            const int nb32 = (int)(cols / 32);
+            for (int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                idx < total; idx += stride) {
+                const int64_t row = idx / cols;
+                const int c = (int)(idx - row * cols);
+                float w = 0.0f;
+                if (kind == 0) {                                  // Q6_K
+                    const block_q6_K* b6 = (const block_q6_K*)M + row * nb256 + (c >> 8);
+                    const int e = c & 255, lane = e & 31, k = e >> 5;
+                    const int h = k >> 2, g = k & 3, is = (e >> 4) & 1;
+                    const uint8_t qb = b6->ql[lane + 32 * (2 * h + (g & 1))];
+                    const uint8_t hb = b6->qh[lane + 32 * h];
+                    const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                    const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                    const int s8 = (int)b6->scales[8 * h + is + 2 * g];
+                    const float d = __half2float(__ushort_as_half(b6->d));
+                    w = (d * (float)s8) * (float)(q6 - 32);
+                }
+                else if (kind == 1) {                             // BF16
+                    const uint32_t u = ((uint32_t)((const uint16_t*)M)[row * cols + c]) << 16;
+                    memcpy(&w, &u, 4);
+                }
+                else if (kind == 2) {                             // Q4_K
+                    const block_q4_K* bk = (const block_q4_K*)M + row * nb256 + (c >> 8);
+                    const int lane = c & 31, k = (c & 255) >> 5;
+                    const uint8_t bb = (k < 2) ? bk->qs[lane]
+                        : (k < 4) ? bk->qs[lane + 32]
+                        : (k < 6) ? bk->qs[lane + 64]
+                        : bk->qs[lane + 96];
+                    const int nib = (k & 1) ? (bb >> 4) : (bb & 0x0F);
+                    int sc, m; q4k_scale_min(k, bk->scales, sc, m);
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    const float dm = __half2float(__ushort_as_half(bk->dmin));
+                    w = (d * (float)sc) * (float)nib - (dm * (float)m);
+                }
+                else if (kind == 3) {                             // IQ4_XS
+                    const block_iq4_xs* bx = (const block_iq4_xs*)M + row * nb256 + (c >> 8);
+                    const int lane = c & 31, ib = (c & 255) >> 5;
+                    const int j = lane & 15; const bool hi = (lane >= 16);
+                    const int lo = (bx->scales_l[ib >> 1] >> (4 * (ib & 1))) & 0x0F;
+                    const int ls = lo | (((bx->scales_h >> (2 * ib)) & 3) << 4);
+                    const float d = __half2float(__ushort_as_half(bx->d));
+                    const float dl = d * (float)(ls - 32);
+                    const uint8_t q = bx->qs[16 * ib + j];
+                    const int nib = hi ? (q >> 4) : (q & 0x0F);
+                    w = dl * (float)c_iq4nl_values[nib];
+                }
+                else if (kind == 4) {                             // Q5_K
+                    const block_q5_k* bk = (const block_q5_k*)M + row * nb256 + (c >> 8);
+                    const int r = c & 63, g = (c & 255) >> 6;
+                    const int l = r & 31, half = r >> 5;
+                    int sc, m; q4k_scale_min(2 * g + half, bk->scales, sc, m);
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    const float dm = __half2float(__ushort_as_half(bk->dmin));
+                    const float d1 = d * (float)sc, m1 = dm * (float)m;
+                    const uint8_t qb = bk->qs[32 * g + l];
+                    const int nib4 = half ? (qb >> 4) : (qb & 0x0F);
+                    const int hi_bit = (bk->qh[l] >> (2 * g + half)) & 1;
+                    const int q5 = nib4 + hi_bit * 16;
+                    w = d1 * (float)q5 - m1;
+                }
+                else if (kind == 5) {                             // Q8_0
+                    const block_q8_0* bk = (const block_q8_0*)M + row * nb32 + (c >> 5);
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    w = d * (float)bk->qs[c & 31];
+                }
+                else {                                            // IQ4_NL
+                    const block_iq4_nl* bk = (const block_iq4_nl*)M + row * nb32 + (c >> 5);
+                    const int e = c & 31, j = e & 15; const bool hi = (e >= 16);
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    const uint8_t q = bk->qs[j];
+                    const int nib = hi ? (q >> 4) : (q & 0x0F);
+                    w = d * (float)c_iq4nl_values[nib];
+                }
+                out[idx] = __float2half(w);
+            }
+        }
+
+        __global__ void gt_cvt_kernel(const float* __restrict__ s,
+            __half* __restrict__ d, size_t n) {
+            const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < n) d[i] = __float2half(s[i]);
+        }
+
+        // Scratch. NOT g_natX/g_natY: those are baked into captured HC
+        // graphs and nat_xy() invalidates every graph on growth. These are
+        // private to this path, so growth is safe mid-run.
+        static __half* g_gtW = nullptr;  static size_t g_gtWcap = 0;   // FP16 weights
+        static float* g_gtX32 = nullptr; static size_t g_gtX32cap = 0;
+        static __half* g_gtXf = nullptr;  static size_t g_gtXfcap = 0;
+        static float* g_gtY = nullptr;  static size_t g_gtYcap = 0;   // device out
+        static float* g_gtHy = nullptr;  static size_t g_gtHycap = 0;   // pinned landing
+        static cublasHandle_t g_gt_cublas = nullptr;
+
+        static bool gt_buf(size_t nw, size_t nx, size_t ny, size_t nh) {
+            if (nw > g_gtWcap) {
+                if (g_gtW) cudaFree(g_gtW);
+                g_gtW = nullptr; g_gtWcap = 0;
+                if (cudaMalloc(&g_gtW, nw * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_gtWcap = nw;
+            }
+            if (nx > g_gtX32cap) {
+                if (g_gtX32) cudaFree(g_gtX32);
+                g_gtX32 = nullptr; g_gtX32cap = 0;
+                if (cudaMalloc(&g_gtX32, nx * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_gtX32cap = nx;
+            }
+            if (nx > g_gtXfcap) {
+                if (g_gtXf) cudaFree(g_gtXf);
+                g_gtXf = nullptr; g_gtXfcap = 0;
+                if (cudaMalloc(&g_gtXf, nx * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_gtXfcap = nx;
+            }
+            if (ny > g_gtYcap) {
+                if (g_gtY) cudaFree(g_gtY);
+                g_gtY = nullptr; g_gtYcap = 0;
+                if (cudaMalloc(&g_gtY, ny * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_gtYcap = ny;
+            }
+            if (nh > g_gtHycap) {
+                if (g_gtHy) cudaFreeHost(g_gtHy);
+                g_gtHy = nullptr; g_gtHycap = 0;
+                if (cudaHostAlloc(&g_gtHy, nh * 4, cudaHostAllocDefault) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                g_gtHycap = nh;
+            }
+            return true;
+        }
+
+        static bool gemm_t_wanted() {
+            static int v = -1;
+            // DEFAULT OFF. FP16 weight+activation rounding is a NEW numerics
+            // surface: measured max|diff| 1.46e-3 vs the fp32 Q6_K path.
+            // Flip to default ON only after 32/32 ids + KL pass.
+            if (v < 0) { const char* e = getenv("FNX_GEMM_T"); v = (e && e[0] == '1') ? 1 : 0; }
+            return v != 0;
+        }
+
+        bool native_gemm_t(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* xs, int64_t xstride, float* const* ys, int T) {
+            if (!gemm_t_wanted()) return false;
+            if (n < 1 || n > 8 || T < 2 || !xs || !ys || !g_natS) return false;
+            if (g_agPend && !native_gemv_group_finish()) return false;
+            if (g_asPend && !native_gemv_finish()) return false;
+
+            const int64_t C = cols[0];
+            if (xstride != C) return false;
+            int64_t maxrows = 0, sumrows = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (cols[i] != C) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], C)) return false;
+                if (!g_nat[slots[i]].dM || !ys[i]) return false;
+                if (rows[i] > maxrows) maxrows = rows[i];
+                sumrows += rows[i];
+            }
+            // Floors cover every current group (GDN 10240+6144, QSA
+            // 12288+512+512) so the buffers are sized ONCE, not per group.
+            const int64_t mr = maxrows > 16384 ? maxrows : 16384;
+            const int64_t sr = sumrows > 32768 ? sumrows : 32768;
+            if (!gt_buf((size_t)mr * (size_t)C, (size_t)T * (size_t)C,
+                (size_t)mr * (size_t)T, (size_t)sr * (size_t)T)) return false;
+
+            if (!g_gt_cublas) {
+                if (cublasCreate(&g_gt_cublas) != CUBLAS_STATUS_SUCCESS) {
+                    g_gt_cublas = nullptr; return false;
+                }
+            }
+            if (cublasSetStream(g_gt_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
+
+            const float alpha = 1.0f, beta = 0.0f;
+            const size_t nx = (size_t)T * (size_t)C;
+            const int cvb = (int)((nx + 255) / 256);
+
+            typedef std::chrono::nanoseconds ns_t;
+            const auto t0 = std::chrono::steady_clock::now();
+            if (cudaMemcpyAsync(g_gtX32, xs, nx * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            gt_cvt_kernel << <cvb, 256, 0, g_natS >> > (g_gtX32, g_gtXf, nx);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+
+            // ONE-TIME warm-up on the REAL first shape. The first
+            // cublasGemmEx on a fresh handle loads/selects the kernel
+            // library: measured ~83 ms, independent of T and shape. Doing
+            // it here keeps that out of the steady-state stage timers.
+            static bool warmed = false;
+            if (!warmed) {
+                const int64_t nw0 = rows[0] * C;
+                const int db0 = (int)((nw0 + 255) / 256);
+                gt_deq_kernel << <db0, 256, 0, g_natS >> > (
+                    kinds[0], g_nat[slots[0]].dM, g_gtW, rows[0], C);
+                for (int rep = 0; rep < 2; ++rep)
+                    cublasGemmEx(g_gt_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)rows[0], (int)T, (int)C,
+                        &alpha, g_gtW, CUDA_R_16F, (int)C,
+                        g_gtXf, CUDA_R_16F, (int)C,
+                        &beta, g_gtY, CUDA_R_32F, (int)rows[0],
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                warmed = true;
+                LOGI("gemm_t: warm-up done (rows=%lld cols=%lld T=%d)",
+                    (long long)rows[0], (long long)C, T);
+            }
+
+            int64_t off[8];
+            { int64_t a = 0; for (int i = 0; i < n; ++i) { off[i] = a; a += rows[i] * T; } }
+
+            for (int i = 0; i < n; ++i) {
+                const int64_t nw = rows[i] * C;
+                const int db = (int)((nw + 255) / 256);
+                gt_deq_kernel << <db, 256, 0, g_natS >> > (
+                    kinds[i], g_nat[slots[i]].dM, g_gtW, rows[i], C);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                // Row-major W[rows x C] == col-major [C x rows], ld=C.
+                // Row-major X[T x C]    == col-major [C x T],    ld=C.
+                // C col-major [rows x T], ld=rows == row-major [T x rows],
+                // which is the layout the caller's Act expects.
+                if (cublasGemmEx(g_gt_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                    (int)rows[i], (int)T, (int)C,
+                    &alpha, g_gtW, CUDA_R_16F, (int)C,
+                    g_gtXf, CUDA_R_16F, (int)C,
+                    &beta, g_gtY, CUDA_R_32F, (int)rows[i],
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) return false;
+                // Same stream: this D2H completes before tensor i+1
+                // overwrites g_gtW / g_gtY. Pinned, so truly async.
+                if (cudaMemcpyAsync(g_gtHy + off[i], g_gtY,
+                    (size_t)(rows[i] * T) * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+            }
+            const auto t2 = std::chrono::steady_clock::now();
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto t3 = std::chrono::steady_clock::now();
+            for (int i = 0; i < n; ++i)
+                memcpy(ys[i], g_gtHy + off[i], (size_t)(rows[i] * T) * 4);
+            const auto t4 = std::chrono::steady_clock::now();
+
+            g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
+            g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
+            g_ns_sync += std::chrono::duration_cast<ns_t>(t3 - t2).count();
+            g_ns_d2h += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            g_direct_calls += (int64_t)n * T;
+            ++g_group_calls;
+            return true;
+        }
+
         int64_t iq4nl_row_bytes(int64_t cols) {
             if (cols <= 0 || (cols % QK4_NL) != 0) return -1;
             return (cols / QK4_NL) * (int64_t)sizeof(block_iq4_nl);

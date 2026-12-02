@@ -846,6 +846,14 @@ namespace fnx {
         }
         if (rok && T > 1) {
             ScopedNs _t(g_ns_dense);
+            // P6e: dequant->FP16 + one cuBLAS GEMM per tensor over all T
+            // columns. NOT bit-exact. FNX_GEMM_T=1 enables; on refusal or
+            // when disabled we fall through to the bit-exact multi_t path.
+            if (cuda::native_gemm_t(n, slots, kinds, rows, cols,
+                xs, xstride, ys, T)) {
+                g_native_ok_count.fetch_add((int64_t)n * T);
+                return;
+            }
             if (cuda::native_gemv_multi_t(n, slots, kinds, rows, cols,
                 xs, xstride, ys, T)) {
                 g_native_ok_count.fetch_add((int64_t)n * T);

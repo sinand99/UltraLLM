@@ -95,6 +95,16 @@ namespace fnx {
         bool spike_dense_gemm(int slot, int kind, int64_t rows, int64_t cols,
             const float* xs, int T, float* ys, double* rep);
 
+        // P6e: dequantise to FP16 + ONE cuBLAS GEMM per tensor over all T columns.
+        // Same signature as native_gemv_multi_t so the caller can try either.
+        // NOT bit-exact: FP16 rounding of weights AND activations (measured
+        // max|diff| 1.46e-3 on blk.0.attn_qkv at T=512). Gated on ids + KL.
+        // FNX_GEMM_T=1 enables. Requires uniform cols and xstride == cols.
+        bool native_gemm_t(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* xs, int64_t xstride,
+            float* const* ys, int T);
+
         // P5a: whole HC mix on device, ONE graph per prefix.
         //   norm(x)*nw -> down/inject -> silu -> up -> gated-mean combine
         // Only `out` (E floats) and `inj` (hc floats) return to the host; xn and
