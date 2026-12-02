@@ -525,8 +525,6 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--stop-ids"))       stop_ids_arg = argv[++i];
         else if (!strcmp(argv[i], "--gold-file"))      gold_file = argv[++i];
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
-        else if (!strcmp(argv[i], "--spike-gemm"))     spike_gemm = true;
-        else if (!strcmp(argv[i], "--spike-t"))        spike_T = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
         else if (!strcmp(argv[i], "--compare-logits")) cmp_path = argv[++i];
         else paths.push_back(argv[i]);
@@ -640,17 +638,48 @@ int main(int argc, char** argv) {
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
 
     // ------------------------------------------------------------ P6e spike
-    // Measurement only. No forward_run, no cache, no prefill. The driver lives
-    // in forward.cpp: main.cpp includes neither gemv_quant.cuh (so cuda:: is
-    // not a visible namespace here) nor sees the static gemv_gpu.
-    if (spike_gemm) {
-        std::string serr;
-        if (!spike_dense_gemm_report(m, "blk.3.attn_q.weight", spike_T, serr)) {
-            LOGE("%s", serr.c_str());
-            Log::inst().close(); return 1;
+    // Self-contained: locals + its own argv scan. No dependency on earlier
+    // edits to the variable block or the arg loop.
+    //
+    // VERIFIED from the fnx_meta blk.0 dump:
+    //   blk.0.attn_qkv.weight  Q6_K  ne=[2560,10240]  21,504,000 B
+    //   blk.0.ssm_out.weight   Q6_K  ne=[6144,2560]   12,902,400 B
+    // blk.3.attn_q.weight is IQ4_XS (measured). The per-suffix census prints
+    // one type per suffix and is NOT a per-layer guarantee: blk.1.attn_qkv is
+    // Q5_K, blk.1.attn_gate is Q6_K while blk.0.attn_gate is Q4_K.
+    {
+        bool        spike_gemm = false;
+        int         spike_T = 512;
+        std::string spike_name;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--spike-gemm")) spike_gemm = true;
+            else if (!strcmp(argv[i], "--spike-t") && i + 1 < argc)
+                spike_T = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-name") && i + 1 < argc)
+                spike_name = argv[++i];
         }
-        Log::inst().close();
-        return 0;
+        if (spike_gemm) {
+            const char* nm = spike_name.empty() ? "blk.0.attn_qkv.weight"
+                : spike_name.c_str();
+            const ModelSpec::Tensor* t = m.find(nm);
+            if (!t) { LOGE("spike: %s missing", nm); Log::inst().close(); return 1; }
+            LOGI("spike: %s type=%s ne=[%lld,%lld] bytes=%llu",
+                nm, spec_type_name(t->type),
+                (long long)t->ne[0], (long long)t->ne[1],
+                (unsigned long long)t->nbytes);
+            if (t->type != 14) {
+                LOGE("spike: %s is %s, not Q6_K -- pick another with --spike-name",
+                    nm, spec_type_name(t->type));
+                Log::inst().close(); return 1;
+            }
+            std::string serr;
+            if (!spike_dense_gemm_report(m, nm, spike_T, serr)) {
+                LOGE("%s", serr.c_str());
+                Log::inst().close(); return 1;
+            }
+            Log::inst().close();
+            return 0;
+        }
     }
 
     // ------------------------------------------------------------ teacher forcing
