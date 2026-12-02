@@ -2329,15 +2329,7 @@ namespace fnx {
                         }
                         for (; i < Sk; ++i) od[i] = tmp[i] * sn[i] * sig(zd[i]);
                     }
-                }
-                // P6e: epilogue for ALL t first, then ONE batched projection.
-                // ssm_out is Q6_K [inner x E] in every GDN layer (fnx_meta),
-                // rows=E, cols=inner. 512 nat_run calls -> 1 per layer.
-                {
-                    const std::string oname = L_name(L, "ssm_out.weight");
-                    float* oy = blk.at(0);
-                    const int64_t oys = E;
-                    gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
+                    gemv_gpu(m, L_name(L, "ssm_out.weight"), o.at(t), blk.at(t), err);
                 }
             }
             else {
@@ -2663,15 +2655,7 @@ namespace fnx {
                     else {
                         for (int64_t i = 0; i < Hq * Dh; ++i) ao.at(t)[i] *= sig(g.at(t)[i]);
                     }
-                }
-                // P6e: gate for ALL t, then ONE batched projection.
-                // attn_output is Q4_K [qsa_q_dim x E] in every QSA layer,
-                // rows=E, cols=Hq*Dh. 512 nat_run calls -> 1 per layer.
-                {
-                    const std::string oname = L_name(L, "attn_output.weight");
-                    float* oy = blk.at(0);
-                    const int64_t oys = E;
-                    gemv_gpu_group_t(m, &oname, 1, ao.at(0), Hq * Dh, &oy, &oys, (int)T, err);
+                    gemv_gpu(m, L_name(L, "attn_output.weight"), ao.at(t), blk.at(t), err);
                 }
             }
 
