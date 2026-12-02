@@ -826,6 +826,34 @@ namespace fnx {
         for (int j = 0; j < n; ++j) gemv_gpu(m, names[j], x, ys[j], err);
     }
 
+    // P6d: T columns, one weight read per tile. Falls back to the per-token
+    // path on any refusal. Bit-identical either way.
+    static void gemv_gpu_group_t(const ModelSpec& m, const std::string* names, int n,
+        const float* xs, int64_t xstride, float* const* ys, const int64_t* ystride,
+        int T, std::string& err) {
+        if (T <= 0 || n <= 0) return;
+        NativeEntry e[8];
+        int slots[8], kinds[8]; int64_t rows[8], cols[8];
+        bool rok = (n <= 8);
+        for (int i = 0; rok && i < n; ++i) {
+            if (!native_resolve(m, names[i], e[i])) { rok = false; break; }
+            slots[i] = e[i].slot; kinds[i] = e[i].kind;
+            rows[i] = e[i].rows;  cols[i] = e[i].cols;
+        }
+        if (rok && T > 1) {
+            ScopedNs _t(g_ns_dense);
+            if (cuda::native_gemv_multi_t(n, slots, kinds, rows, cols,
+                xs, xstride, ys, T)) {
+                g_native_ok_count.fetch_add((int64_t)n * T);
+                return;
+            }
+        }
+        for (int t = 0; t < T; ++t)
+            for (int i = 0; i < n; ++i)
+                gemv_gpu(m, names[i], xs + (size_t)t * xstride,
+                    ys[i] + (size_t)t * ystride[i], err);
+    }
+
     static void gemv_gpu(const ModelSpec& m, const std::string& name,
         const float* x, float* y, std::string& err) {
         ScopedNs _timer(g_ns_dense);
@@ -2018,13 +2046,10 @@ namespace fnx {
                     }
                 }
                 if (!gdn_async) {
-                    for (int64_t t = 0; t < T; ++t) {
-                        {
-                            const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
-                            float* gy[2] = { qkv.at(t), z.at(t) };
-                            gemv_gpu_group(m, gn, 2, cur.at(t), gy, err);
-                        }
-                    }
+                    const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
+                    float* gy[2] = { qkv.at(0), z.at(0) };
+                    const int64_t ys2[2] = { qkvD, inner };
+                    gemv_gpu_group_t(m, gn, 2, cur.at(0), E, gy, ys2, (int)T, err);
                 }
                 // 2 x [2560 x 48] fp64 dots per token were SERIAL: 8.85M MACs per
                 // token on one thread (~2.2 ms). Rows are independent, so a block
@@ -2292,13 +2317,14 @@ namespace fnx {
                 Qf.alloc_nz(T, 2 * Hq * Dh); Kf.alloc_nz(T, Hkv* Dh); Vf.alloc_nz(T, Hkv* Dh);
                 q.alloc_nz(T, Hq* Dh); k.alloc_nz(T, Hkv* Dh); v.alloc_nz(T, Hkv* Dh);
                 g.alloc_nz(T, Hq* Dh); ao.alloc_nz(T, Hq* Dh);
+                {
+                    const std::string qn[3] = { L_name(L, "attn_q.weight"), L_name(L, "attn_k.weight"),
+                                                L_name(L, "attn_v.weight") };
+                    float* qy[3] = { Qf.at(0), Kf.at(0), Vf.at(0) };
+                    const int64_t ys3[3] = { 2 * Hq * Dh, Hkv * Dh, Hkv * Dh };
+                    gemv_gpu_group_t(m, qn, 3, cur.at(0), E, qy, ys3, (int)T, err);
+                }
                 for (int64_t t = 0; t < T; ++t) {
-                    {
-                        const std::string qn[3] = { L_name(L, "attn_q.weight"), L_name(L, "attn_k.weight"),
-                                                    L_name(L, "attn_v.weight") };
-                        float* qy[3] = { Qf.at(t), Kf.at(t), Vf.at(t) };
-                        gemv_gpu_group(m, qn, 3, cur.at(t), qy, err);
-                    }
                     if (g_ref.on && g_ref.qsplit == 1) {
                         const int64_t n = Hq * Dh;
                         for (int64_t h = 0; h < Hq; ++h)

@@ -831,6 +831,7 @@ namespace fnx {
             }
         }
 
+
         // Autotune scratch. MUST NOT be g_natY: in the group path, member i's
         // autotune would overwrite member 0..i-1's already-computed output.
         // That produced max_abs 2.32 / cos 0.9748 on the logits (2026-11-24).
@@ -1920,6 +1921,99 @@ namespace fnx {
         bool q5k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 4); }
         bool q8_0_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 5); }
         bool iq4nl_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 6); }
+
+
+        // ---- P6d multi-column scratch ----
+        // Deliberately NOT g_natX/g_natY: nat_xy() calls graphs_invalidate_all()
+        // on growth, and a prefill batch must never invalidate the HC graphs.
+        static float* g_mtX = nullptr; static size_t g_mtXcap = 0;
+        static float* g_mtY = nullptr; static size_t g_mtYcap = 0;
+        static bool mt_buf(size_t nx, size_t ny) {
+            if (nx > g_mtXcap) {
+                if (g_mtX) cudaFree(g_mtX);
+                g_mtX = nullptr; g_mtXcap = 0;
+                if (cudaMalloc(&g_mtX, nx * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_mtXcap = nx;
+            }
+            if (ny > g_mtYcap) {
+                if (g_mtY) cudaFree(g_mtY);
+                g_mtY = nullptr; g_mtYcap = 0;
+                if (cudaMalloc(&g_mtY, ny * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_mtYcap = ny;
+            }
+            return true;
+        }
+
+        // STEP 1: per-column dispatch. Identical kernels, identical order.
+        // STEP 2 replaces the body with one multi-column kernel per tensor.
+        static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
+            int rows, int cols, int R, int T, cudaStream_t st) {
+            for (int t = 0; t < T; ++t)
+                launch_kind_r(kind, dM, dX + (size_t)t * cols,
+                    dY + (size_t)t * rows, rows, cols, R, st);
+        }
+
+        bool native_gemv_multi_t(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* xs, int64_t xstride, float* const* ys, int T) {
+            if (n < 1 || n > 8 || T < 1 || !xs || !ys || !g_natS) return false;
+            if (g_agPend && !native_gemv_group_finish()) return false;
+            if (g_asPend && !native_gemv_finish()) return false;
+
+            const int64_t C = cols[0];
+            if (xstride != C) return false;          // Act gives contiguous T x C
+            int64_t sumrows = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (cols[i] != C) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], C)) return false;
+                if (!g_nat[slots[i]].dM || !ys[i]) return false;
+                sumrows += rows[i];
+            }
+            // Tile so the buffers are sized once and never grow mid-run.
+            const int TILE = 8;
+            if (!mt_buf((size_t)TILE * (size_t)C, (size_t)TILE * (size_t)sumrows)) return false;
+
+            int Rs[8];
+            for (int i = 0; i < n; ++i)
+                Rs[i] = r_pick(kinds[i], rows[i], cols[i], g_nat[slots[i]].dM);
+
+            typedef std::chrono::nanoseconds ns_t;
+            for (int t0 = 0; t0 < T; t0 += TILE) {
+                const int nt = (T - t0 < TILE) ? (T - t0) : TILE;
+                int64_t off[8]; int64_t a = 0;
+                for (int i = 0; i < n; ++i) { off[i] = a; a += rows[i] * nt; }
+
+                const auto h0 = std::chrono::steady_clock::now();
+                if (cudaMemcpyAsync(g_mtX, xs + (size_t)t0 * C,
+                    (size_t)nt * C * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                    return false;
+                const auto h1 = std::chrono::steady_clock::now();
+
+                for (int i = 0; i < n; ++i)
+                    launch_kind_t(kinds[i], g_nat[slots[i]].dM, g_mtX,
+                        g_mtY + off[i], (int)rows[i], (int)C, Rs[i], nt, g_natS);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                const auto h2 = std::chrono::steady_clock::now();
+
+                for (int i = 0; i < n; ++i)
+                    if (cudaMemcpyAsync(ys[i] + (size_t)t0 * rows[i], g_mtY + off[i],
+                        (size_t)nt * rows[i] * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+                        return false;
+                const auto h3 = std::chrono::steady_clock::now();
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                const auto h4 = std::chrono::steady_clock::now();
+
+                g_ns_h2d += std::chrono::duration_cast<ns_t>(h1 - h0).count();
+                g_ns_launch += std::chrono::duration_cast<ns_t>(h2 - h1).count();
+                g_ns_d2h += std::chrono::duration_cast<ns_t>(h3 - h2).count();
+                g_ns_sync += std::chrono::duration_cast<ns_t>(h4 - h3).count();
+                g_direct_calls += (int64_t)n * nt;
+                ++g_group_calls;
+            }
+            return true;
+        }
 
         int64_t iq4nl_row_bytes(int64_t cols) {
             if (cols <= 0 || (cols % QK4_NL) != 0) return -1;

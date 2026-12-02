@@ -78,6 +78,16 @@ namespace fnx {
             const float* x, float* const* ys);
         bool native_gemv_group_finish();
 
+        // P6d: n tensors sharing ONE input block of T columns. xs is T x cols with
+        // row stride xstride (must equal cols); ys[i] is T x rows[i], contiguous.
+        // Columns are tiled internally, so scratch never reallocates mid-run and
+        // g_natX/g_natY are untouched (captured HC graphs stay valid).
+        // Requires uniform cols. Bit-exact vs T separate group calls.
+        bool native_gemv_multi_t(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* xs, int64_t xstride,
+            float* const* ys, int T);
+
         // P5a: whole HC mix on device, ONE graph per prefix.
         //   norm(x)*nw -> down/inject -> silu -> up -> gated-mean combine
         // Only `out` (E floats) and `inj` (hc floats) return to the host; xn and
