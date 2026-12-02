@@ -832,6 +832,10 @@ namespace fnx {
         const float* xs, int64_t xstride, float* const* ys, const int64_t* ystride,
         int T, std::string& err) {
         if (T <= 0 || n <= 0) return;
+        // T==1 must keep the ORIGINAL group path: one H2D, one P4c-merged
+        // launch, one D2H, one sync. Falling through to the per-tensor loop
+        // cost QSA 2 extra round-trips x 12 layers per decode token.
+        if (T == 1) { gemv_gpu_group(m, names, n, xs, ys, err); return; }
         NativeEntry e[8];
         int slots[8], kinds[8]; int64_t rows[8], cols[8];
         bool rok = (n <= 8);
@@ -848,10 +852,11 @@ namespace fnx {
                 return;
             }
         }
-        for (int t = 0; t < T; ++t)
-            for (int i = 0; i < n; ++i)
-                gemv_gpu(m, names[i], xs + (size_t)t * xstride,
-                    ys[i] + (size_t)t * ystride[i], err);
+        for (int t = 0; t < T; ++t) {
+            float* yv[8];
+            for (int i = 0; i < n; ++i) yv[i] = ys[i] + (size_t)t * ystride[i];
+            gemv_gpu_group(m, names, n, xs + (size_t)t * xstride, yv, err);
+        }
     }
 
     static void gemv_gpu(const ModelSpec& m, const std::string& name,

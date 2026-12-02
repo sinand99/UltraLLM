@@ -151,6 +151,61 @@ namespace fnx {
             if (lane == 0) y[row] = acc;
         }
 
+        // P6d: T columns, ONE weight read. Per column the (b,k) accumulation
+        // order and the 5-step shuffle tree are IDENTICAL to gemv_q6k_kernel,
+        // so every column is bit-identical. x comes from global instead of
+        // shared: T*cols*4 = 80 KB at T=8 is L2-resident and shared by all
+        // warps, and it avoids the 48 KB shared wall (T*cols*4 would be 80 KB).
+        // No s_x, no __syncthreads, smem = 0.
+        template<int T>
+        __global__ void gemv_q6k_T_kernel(const block_q6_K* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_q6_K* rp = M + (size_t)row * nb;
+            const int is = lane >> 4;
+            float acc[T];
+#pragma unroll
+            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q6_K* b6 = rp + b;
+                const float d = __half2float(__ushort_as_half(b6->d));
+                const uint8_t* ql = b6->ql;
+                const uint8_t* qh = b6->qh;
+                const int8_t* sc = b6->scales;
+                const uint8_t a0 = ql[lane], a1 = ql[lane + 32];
+                const uint8_t a2 = ql[lane + 64], a3 = ql[lane + 96];
+                const uint8_t h0 = qh[lane], h1 = qh[lane + 32];
+                const int xb0 = b * QK_K + lane;
+#pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const int h = k >> 2, g = k & 3;
+                    const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
+                    const uint8_t hb = h ? h1 : h0;
+                    const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                    const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                    const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
+                    const int s8 = (int)sc[8 * h + is + 2 * g];
+                    const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
+                    const float w = (d * sf) * qf;
+                    const int xi = xb0 + k * 32;
+#pragma unroll
+                    for (int t = 0; t < T; ++t)
+                        acc[t] += w * x[(size_t)t * cols + xi];
+                }
+            }
+#pragma unroll
+            for (int t = 0; t < T; ++t) {
+                float a = acc[t];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0) y[(size_t)t * rows + row] = a;
+            }
+        }
+
         // ================= Q6_K =================
         __global__ void gemv_q6k_kernel(const block_q6_K* __restrict__ M,
             const float* __restrict__ x,
@@ -1944,10 +1999,23 @@ namespace fnx {
             return true;
         }
 
-        // STEP 1: per-column dispatch. Identical kernels, identical order.
-        // STEP 2 replaces the body with one multi-column kernel per tensor.
+        static bool gemv_t_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_GEMV_T"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
         static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, int R, int T, cudaStream_t st) {
+            // Full tiles only, Q6_K only: ONE instantiation, and every column
+            // keeps gemv_q6k_kernel's exact order. Partial tiles and other
+            // kinds take the per-column path (still bit-exact).
+            if (kind == 0 && T == 8 && gemv_t_wanted()) {
+                const int wpb = 8;
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                gemv_q6k_T_kernel<8> << <grd, blk, 0, st >> > (
+                    (const block_q6_K*)dM, dX, dY, rows, cols);
+                return;
+            }
             for (int t = 0; t < T; ++t)
                 launch_kind_r(kind, dM, dX + (size_t)t * cols,
                     dY + (size_t)t * rows, rows, cols, R, st);
