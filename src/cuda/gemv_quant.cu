@@ -2486,10 +2486,24 @@ namespace fnx {
             // 34 MB of pinned host, which pushed moe_cache_build from
             // cap-bound (3.22 GB) to reserve-bound (3.10 GB) and left
             // decode vramFree at 0.12 GB instead of 0.25.
-            const int64_t mr = maxrows > 12288 ? maxrows : 12288;
-            const int64_t sr = sumrows > 16384 ? sumrows : 16384;
-            if (!gt_buf((size_t)mr * (size_t)C, (size_t)T * (size_t)C,
-                (size_t)mr * (size_t)T, (size_t)sr * (size_t)T)) return false;
+            // MEASURED: forcing mr=12288 regardless of C allocated
+            // 12288*6144*2 = 151 MB for g_gtW when the group's real max rows
+            // is 2560 (31.5 MB). Device scratch 96 -> 195 MB drove decode
+            // vramFree to 0.05 and once 0.00 GB. Size by ELEMENT COUNT with
+            // floors that cover the largest REAL need of any current group:
+            //   cur groups   maxrows 12288, C 2560 -> 31.5M weights
+            //   attn_output  maxrows  2560, C 6144 -> 15.7M weights
+            //   x            T 512 * C 6144        ->  3.15M
+            //   y            maxrows 12288 * T 512 ->  6.29M
+            //   landing      sumrows 16384 * T 512 ->  8.39M
+            const size_t nw = (size_t)maxrows * (size_t)C;
+            const size_t nx = (size_t)T * (size_t)C;
+            const size_t ny = (size_t)maxrows * (size_t)T;
+            const size_t nh = (size_t)sumrows * (size_t)T;
+            if (!gt_buf(nw < 31457280u ? 31457280u : nw,
+                nx < 3145728u ? 3145728u : nx,
+                ny < 6291456u ? 6291456u : ny,
+                nh < 8388608u ? 8388608u : nh)) return false;
 
             if (!g_gt_cublas) {
                 if (cublasCreate(&g_gt_cublas) != CUBLAS_STATUS_SUCCESS) {
@@ -2499,7 +2513,6 @@ namespace fnx {
             if (cublasSetStream(g_gt_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
 
             const float alpha = 1.0f, beta = 0.0f;
-            const size_t nx = (size_t)T * (size_t)C;
             const int cvb = (int)((nx + 255) / 256);
 
             typedef std::chrono::nanoseconds ns_t;

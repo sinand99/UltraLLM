@@ -2675,7 +2675,12 @@ namespace fnx {
                 }
                 {
                     static int on = -1;
-                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_ATTNO"); on = (e && e[0] == '1') ? 1 : 0; }
+                    // DEFAULT ON 2026-12-03. Bisect: attn_output alone keeps
+                    // 32/32 top-1 and KL 0.007455 (vs 0.006890 baseline, band
+                    // 0.022). ssm_out alone gave 30/32 and KL 0.013157 --
+                    // its input `o` is unbounded, `ao` is a softmax convex
+                    // combination times sigmoid. FNX_GEMM_T_ATTNO=0 disables.
+                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_ATTNO"); on = (e && e[0] == '0') ? 0 : 1; }
                     if (on) {
                         const std::string oname = L_name(L, "attn_output.weight");
                         float* oy = blk.at(0);
