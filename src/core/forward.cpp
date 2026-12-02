@@ -1272,9 +1272,22 @@ namespace fnx {
             LOGI("moe cache: adaptive admission armed (interval=%d, decay=0.97)", adapt_interval());
         }
 
-        // end-to-end self-check vs the validated CPU fused path on 3 spike inputs
-        const Cand& x = c[0];
-        const MoeRes r = g_moe_res[moe_key(x.L, x.e)];
+        // Probe an ADMITTED expert, not c[0]. c[0] is the top CANDIDATE, and the
+        // fill loop skips layers whose gate/up or down format has no GPU kernel
+        // (moe_gu_kind/moe_dn_kind < 0 -- 7 ring size classes, not all computable).
+        // When c[0] fell in such a layer, operator[] default-constructed
+        // MoeRes{-1,-1,-1}, submit failed, worst=1e30, and the whole cache was
+        // disabled despite 1575 good uploads. MEASURED 2026-12-02, prof_full.
+        size_t probe_i = 0;
+        while (probe_i < c.size() &&
+            !g_moe_res.count(moe_key(c[probe_i].L, c[probe_i].e))) ++probe_i;
+        if (probe_i == c.size()) {
+            LOGI("moe cache: self-check SKIPPED, no admitted candidate");
+            g_moe_on = false; g_moe_res.clear(); cuda::moe_down_shutdown();
+            return;
+        }
+        const Cand& x = c[probe_i];
+        const MoeRes r = g_moe_res.at(moe_key(x.L, x.e));
         const ModelSpec::Tensor* tg = m.find(L_name(x.L, "ffn_gate_exps.weight").c_str());
         const ModelSpec::Tensor* tu = m.find(L_name(x.L, "ffn_up_exps.weight").c_str());
         const ModelSpec::Tensor* td = m.find(L_name(x.L, "ffn_down_exps.weight").c_str());
