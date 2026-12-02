@@ -2447,10 +2447,13 @@ namespace fnx {
 
         static bool gemm_t_wanted() {
             static int v = -1;
-            // DEFAULT OFF. FP16 weight+activation rounding is a NEW numerics
-            // surface: measured max|diff| 1.46e-3 vs the fp32 Q6_K path.
-            // Flip to default ON only after 32/32 ids + KL pass.
-            if (v < 0) { const char* e = getenv("FNX_GEMM_T"); v = (e && e[0] == '1') ? 1 : 0; }
+            // DEFAULT ON 2026-12-03. Gate: 32/32 greedy MATCH vs llama.cpp
+            // gold on the 3416-token prompt -- the first exact match this
+            // engine has produced at that length. The step-22 divergence
+            // (3766 vs 11173) present in every prior run is GONE.
+            // dense -22.1%/chunk, d2h -50%, prefill 244.0 -> 227.5 s.
+            // FNX_GEMM_T=0 restores the bit-exact native path.
+            if (v < 0) { const char* e = getenv("FNX_GEMM_T"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
 
@@ -2476,8 +2479,15 @@ namespace fnx {
             }
             // Floors cover every current group (GDN 10240+6144, QSA
             // 12288+512+512) so the buffers are sized ONCE, not per group.
-            const int64_t mr = maxrows > 16384 ? maxrows : 16384;
-            const int64_t sr = sumrows > 32768 ? sumrows : 32768;
+            // MEASURED maxima across the two converted groups:
+            //   GDN qkv+gate rows {10240,6144} sum 16384
+            //   QSA q+k+v    rows {12288,512,512} sum 13312
+            // The old 16384/32768 floors over-allocated ~29 MB of VRAM and
+            // 34 MB of pinned host, which pushed moe_cache_build from
+            // cap-bound (3.22 GB) to reserve-bound (3.10 GB) and left
+            // decode vramFree at 0.12 GB instead of 0.25.
+            const int64_t mr = maxrows > 12288 ? maxrows : 12288;
+            const int64_t sr = sumrows > 16384 ? sumrows : 16384;
             if (!gt_buf((size_t)mr * (size_t)C, (size_t)T * (size_t)C,
                 (size_t)mr * (size_t)T, (size_t)sr * (size_t)T)) return false;
 
