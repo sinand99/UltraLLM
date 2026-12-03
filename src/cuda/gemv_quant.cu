@@ -4011,21 +4011,55 @@ namespace fnx {
             const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
             int64_t gb, int64_t ub, int64_t db_,
             const float* xs, int K, float* ys, double* rep) {
-            if (!g_natS || K < 1 || E < 1 || FE < 1 || !qg || !qu || !qd || !xs || !ys || !rep)
+            // The spike runs BEFORE any forward pass, so the lazy native
+            // init has not happened. The dense spike reached it via
+            // native_resolve -> upload; this one calls no resolve.
+            //   g_natS          : created here if absent
+            //   moe_tables_init : populates d_iq3xxs_grid / d_iq2s_grid /
+            //                     d_iq3s_grid / d_ksigns. Without it the
+            //                     tables are ZERO and every weight decodes
+            //                     to 0 -- which would look like a writer
+            //                     index bug in max|diff|.
+            if (K < 1 || E < 1 || FE < 1 || !qg || !qu || !qd || !xs || !ys || !rep) {
+                fprintf(stderr, "spike moe: bad args K=%d E=%lld FE=%lld\n",
+                    K, (long long)E, (long long)FE);
                 return false;
-            if (gufmt < 0 || gufmt > 2 || dfmt < 3 || dfmt > 4) return false;
+            }
+            if (gufmt < 0 || gufmt > 2 || dfmt < 3 || dfmt > 4) {
+                fprintf(stderr, "spike moe: bad fmt gu=%d dn=%d\n", gufmt, dfmt);
+                return false;
+            }
+            if (!g_natS) {
+                if (cudaStreamCreate(&g_natS) != cudaSuccess) {
+                    fprintf(stderr, "spike moe: cudaStreamCreate failed\n");
+                    cudaGetLastError(); return false;
+                }
+                fprintf(stderr, "spike moe: created stream (pre-forward run)\n");
+            }
+            if (!moe_tables_init()) {
+                fprintf(stderr, "spike moe: moe_tables_init failed\n");
+                return false;
+            }
             const size_t nq = (size_t)(gb + ub + db_);
             const size_t nw = (size_t)(2 * FE * E + E * FE);      // Wg,Wu,Wd
             const size_t nx = (size_t)K * (size_t)E;
             const size_t nh = (size_t)K * (size_t)FE;
             const size_t ny = (size_t)(2 * FE * K + E * K);       // Yg,Yu,Yd
-            if (!sm_buf(nq, nw, nx, ny, nh, (size_t)E * K)) return false;
+            if (!sm_buf(nq, nw, nx, ny, nh, (size_t)E * K)) {
+                fprintf(stderr, "spike moe: sm_buf failed nq=%zu nw=%zu nx=%zu ny=%zu\n",
+                    nq, nw, nx, ny);
+                return false;
+            }
             if (!g_sm_cublas) {
                 if (cublasCreate(&g_sm_cublas) != CUBLAS_STATUS_SUCCESS) {
+                    fprintf(stderr, "spike moe: cublasCreate failed\n");
                     g_sm_cublas = nullptr; return false;
                 }
             }
-            if (cublasSetStream(g_sm_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
+            if (cublasSetStream(g_sm_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) {
+                fprintf(stderr, "spike moe: cublasSetStream failed\n");
+                return false;
+            }
 
             uint8_t* Qg = g_smQ; uint8_t* Qu = Qg + gb; uint8_t* Qd = Qu + ub;
             __half* Wg = g_smW; __half* Wu = Wg + (size_t)FE * E;
@@ -4074,7 +4108,8 @@ namespace fnx {
                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
                 }
                 if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
-                    cudaGetLastError();
+                    fprintf(stderr, "spike moe: warm-up sync failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
                     for (int i = 0; i < 8; ++i) cudaEventDestroy(ev[i]);
                     return false;
                 }
