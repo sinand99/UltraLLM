@@ -3532,7 +3532,7 @@ namespace fnx {
                     if (gu_ok && dn_ok && pdk >= 0 &&
                         cuda::moe_down_slice_bytes(pdk, E, FE)
                         == (int64_t)tdn->row_bytes * E &&
-                        moe_pf_slab_ensure()) {
+                        true) {   // slab unused: the grouped driver owns its pool
                         struct PfSlot { int g = -1, u = -1, d = -1; size_t bg = 0, bu = 0, bd = 0; };
                         std::vector<PfSlot> pfs((size_t)NX);
                         std::vector<int32_t> uploaded;
@@ -3542,8 +3542,14 @@ namespace fnx {
                         const size_t bu = (size_t)FE * tu->row_bytes;
                         const size_t bd = (size_t)E * tdn->row_bytes;
                         {
+                            // DISABLED 2026-12-04. This loop uploaded all ~333
+                            // experts into the scratch slab, and moe_grouped_layer
+                            // then uploaded the SAME 34 GB again into its own pool.
+                            // MEASURED: moe plan 3354 ms/chunk of pure redundant
+                            // PCIe, and nothing ever read the slab copy.
+                            // The grouped driver owns its uploads.
                             SubNs _t(P_MOE_PLAN);
-                            for (int32_t e : active) {
+                            for (int32_t e : active) if (false) {
                                 const uint8_t* pg = m.row(*tg, 0, e);
                                 const uint8_t* pu = m.row(*tu, 0, e);
                                 const uint8_t* pd = m.row(*tdn, 0, e);
