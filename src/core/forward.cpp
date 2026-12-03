@@ -358,6 +358,49 @@ namespace fnx {
     }
 #endif
 
+    // ---- P9b: QSA score dot, fp32 option ----
+    // Scoped to the QSA KQ score loop ONLY. GDN recurrence, alpha/beta, PLE
+    // gate, shexp router and the head fallback all keep the fp64 dot().
+    // cpu_probe_ns() also keeps dot(), so the clock yardstick stays
+    // comparable across arms.
+    //
+    // The fp32 body below is a verbatim copy of the FNX_DOT_FP32=1 branch of
+    // dot() above: same two accumulators, same 16/8/scalar loop structure,
+    // same hsum tree, same double tail. So this is exactly "the global fp32
+    // switch, applied to one call site".
+    //
+    // NOT bit-exact vs fp64: each product rounds to 24 bits instead of being
+    // exact in double. Default OFF; gate on 32/32 ids + KL.
+    //
+    // Thread-safe init: function-local static const with an IIFE is
+    // guaranteed initialised once by C++11. The `static int v=-1` pattern
+    // used elsewhere in this file races when called from pool workers.
+    static inline bool qsa_fp32_wanted() {
+        static const bool v = [] {
+            const char* e = getenv("FNX_QSA_FP32");
+            return (e && e[0] == '1');
+            }();
+        return v;
+    }
+
+    static inline double qsa_dot(const float* a, const float* b, int64_t n) {
+        if (!qsa_fp32_wanted()) return dot(a, b, n);
+        int64_t i = 0;
+        __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps();
+        for (; i + 16 <= n; i += 16) {
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+            s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+        }
+        for (; i + 8 <= n; i += 8)
+            s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+        const __m256 s = _mm256_add_ps(s0, s1);
+        __m128 t = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+        t = _mm_hadd_ps(t, t); t = _mm_hadd_ps(t, t);
+        double r = (double)_mm_cvtss_f32(t);
+        for (; i < n; ++i) r += (double)a[i] * (double)b[i];
+        return r;
+    }
+
     // CPU rate yardstick. PBO2 + Curve Optimizer pulls clocks continuously under
     // AVX2 load, so a probe taken BEFORE the work misses it. Called at entry and
     // at exit; the EXIT number reflects the clock the pass actually ran at.
@@ -2713,7 +2756,7 @@ namespace fnx {
                                     ks = ctx->qsa_k[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
                                 }
                                 else ks = k.at(s - pos_start) + hk * Dh;
-                                sc[s] = (float)dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
+                                sc[s] = (float)qsa_dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
                             }
                         }
                         softmax(sc.data(), n_kv_total);
@@ -2792,7 +2835,7 @@ namespace fnx {
                                 for (int64_t j = 0; j < grp; ++j) {
                                     const float* qp = q.at(t) + (h0 + j) * Dh;
                                     scb[(size_t)j * n_kv_total + s] =
-                                        (float)dot(qp, ks, Dh) * kqsc;
+                                        (float)qsa_dot(qp, ks, Dh) * kqsc;
                                 }
                             }
                             for (int64_t j = 0; j < grp; ++j)
