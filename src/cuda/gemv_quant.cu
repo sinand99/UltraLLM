@@ -873,6 +873,230 @@ namespace fnx {
             return nat_upload(slot, M, (size_t)rows * (size_t)rb);
         }
 
+        // ================= T-column variants (P5b launch batching) =========
+        // Each column's arithmetic is the ORIGINAL kernel's, verbatim: same
+        // lane assignment, same block loop, same expression order, same
+        // reduction tree. s_x is re-staged per column; the weight rows stay
+        // L2-resident across the loop. BIT-EXACT, one launch instead of T.
+        // Barriers are outside the row guard; `row` is warp-uniform so the
+        // guard cannot diverge a warp (IQ4_NL reduces inside its loop).
+
+        __global__ void gemv_q4k_T_kernel(const block_q4_K* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            for (int tc = 0; tc < T; ++tc) {
+                const float* xt = x + (size_t)tc * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row < rows) {
+                    const block_q4_K* rp = M + (size_t)row * nb;
+                    float acc = 0.0f;
+                    for (int b = 0; b < nb; ++b) {
+                        const block_q4_K* bk = rp + b;
+                        const float d = __half2float(__ushort_as_half(bk->d));
+                        const float dm = __half2float(__ushort_as_half(bk->dmin));
+                        const uint8_t* q = bk->qs;
+                        const uint8_t b0 = q[lane], b1 = q[lane + 32];
+                        const uint8_t b2 = q[lane + 64], b3 = q[lane + 96];
+                        const float* xb = s_x + b * QK_K;
+#pragma unroll
+                        for (int k = 0; k < 8; ++k) {
+                            int sc, m;
+                            q4k_scale_min(k, bk->scales, sc, m);
+                            const uint8_t bb = (k < 2) ? b0 : (k < 4) ? b1 : (k < 6) ? b2 : b3;
+                            const int nib = (k & 1) ? (bb >> 4) : (bb & 0x0F);
+                            const float scf = __int_as_float(0x4B400000 + sc) - 12582912.0f;
+                            const float mf = __int_as_float(0x4B400000 + m) - 12582912.0f;
+                            const float nf = __int_as_float(0x4B400000 + nib) - 12582912.0f;
+                            const float w = (d * scf) * nf - (dm * mf);
+                            acc += w * xb[k * 32 + lane];
+                        }
+                    }
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        acc += __shfl_down_sync(0xffffffffu, acc, off);
+                    if (lane == 0) y[(size_t)tc * rows + row] = acc;
+                }
+                __syncthreads();
+            }
+        }
+
+        __global__ void gemv_iq4xs_T_kernel(const block_iq4_xs* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const int  j = lane & 15;
+            const bool hi = (lane >= 16);
+            for (int tc = 0; tc < T; ++tc) {
+                const float* xt = x + (size_t)tc * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row < rows) {
+                    const block_iq4_xs* rp = M + (size_t)row * nb;
+                    float acc = 0.0f;
+                    for (int b = 0; b < nb; ++b) {
+                        const block_iq4_xs* bx = rp + b;
+                        const float d = __half2float(__ushort_as_half(bx->d));
+                        const uint16_t sh = bx->scales_h;
+                        const float* xb = s_x + b * QK_K;
+#pragma unroll
+                        for (int ib = 0; ib < 8; ++ib) {
+                            const int lo = (bx->scales_l[ib >> 1] >> (4 * (ib & 1))) & 0x0F;
+                            const int ls = lo | (((sh >> (2 * ib)) & 3) << 4);
+                            const float dl = d * (float)(ls - 32);
+                            const uint8_t q = bx->qs[16 * ib + j];
+                            const int nib = hi ? (q >> 4) : (q & 0x0F);
+                            const float w = dl * (float)c_iq4nl_values[nib];
+                            acc += w * xb[32 * ib + lane];
+                        }
+                    }
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        acc += __shfl_down_sync(0xffffffffu, acc, off);
+                    if (lane == 0) y[(size_t)tc * rows + row] = acc;
+                }
+                __syncthreads();
+            }
+        }
+
+        __global__ void gemv_q5k_T_kernel(const block_q5_k* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            for (int tc = 0; tc < T; ++tc) {
+                const float* xt = x + (size_t)tc * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row < rows) {
+                    const block_q5_k* rp = M + (size_t)row * nb;
+                    float acc = 0.0f;
+                    for (int b = 0; b < nb; ++b) {
+                        const block_q5_k* bk = rp + b;
+                        const float d = __half2float(__ushort_as_half(bk->d));
+                        const float dm = __half2float(__ushort_as_half(bk->dmin));
+                        const float* xb = s_x + b * QK_K;
+                        for (int g = 0; g < 4; ++g) {
+                            int sc0, m0, sc1, m1;
+                            q4k_scale_min(2 * g, bk->scales, sc0, m0);
+                            q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
+                            const float d1 = d * (__int_as_float(0x4B400000 + sc0) - 12582912.0f);
+                            const float m1f = dm * (__int_as_float(0x4B400000 + m0) - 12582912.0f);
+                            const float d2 = d * (__int_as_float(0x4B400000 + sc1) - 12582912.0f);
+                            const float m2f = dm * (__int_as_float(0x4B400000 + m1) - 12582912.0f);
+                            const int ql_base = 32 * g;
+                            const int ebase = 64 * g;
+                            {
+                                const int l = lane;
+                                const uint8_t ql_byte = bk->qs[ql_base + l];
+                                const int lo4 = ql_byte & 0x0F;
+                                const int hi_bit = (bk->qh[l] >> (2 * g)) & 1;
+                                const int q5 = lo4 + hi_bit * 16;
+                                acc += (d1 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m1f) * xb[ebase + l];
+                            }
+                            {
+                                const int l = lane;
+                                const uint8_t ql_byte = bk->qs[ql_base + l];
+                                const int hi4 = ql_byte >> 4;
+                                const int hi_bit = (bk->qh[l] >> (2 * g + 1)) & 1;
+                                const int q5 = hi4 + hi_bit * 16;
+                                acc += (d2 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m2f) * xb[ebase + 32 + l];
+                            }
+                        }
+                    }
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        acc += __shfl_down_sync(0xffffffffu, acc, off);
+                    if (lane == 0) y[(size_t)tc * rows + row] = acc;
+                }
+                __syncthreads();
+            }
+        }
+
+        __global__ void gemv_q8_0_T_kernel(const block_q8_0* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK8_0;
+            for (int tc = 0; tc < T; ++tc) {
+                const float* xt = x + (size_t)tc * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row < rows) {
+                    const block_q8_0* rp = M + (size_t)row * nb;
+                    float acc = 0.0f;
+                    for (int b = 0; b < nb; ++b) {
+                        const block_q8_0* bk = rp + b;
+                        const float d = __half2float(__ushort_as_half(bk->d));
+                        const int eidx = b * QK8_0 + lane;
+                        acc += (d * (float)bk->qs[lane]) * s_x[eidx];
+                    }
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        acc += __shfl_down_sync(0xffffffffu, acc, off);
+                    if (lane == 0) y[(size_t)tc * rows + row] = acc;
+                }
+                __syncthreads();
+            }
+        }
+
+        // IQ4_NL: the reduction is PER BLOCK inside the loop, not once at the
+        // end. Preserved verbatim. `row` is warp-uniform so all 32 lanes enter
+        // the guard together and the in-loop shuffle is well-defined.
+        __global__ void gemv_iq4_nl_T_kernel(const block_iq4_nl* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK4_NL;
+            const int  j = lane & 15;
+            const bool hi = (lane >= 16);
+            for (int tc = 0; tc < T; ++tc) {
+                const float* xt = x + (size_t)tc * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row < rows) {
+                    const block_iq4_nl* rp = M + (size_t)row * nb;
+                    float acc = 0.0f;
+                    for (int b = 0; b < nb; ++b) {
+                        const block_iq4_nl* blk = rp + b;
+                        const float d = __half2float(__ushort_as_half(blk->d));
+                        const uint8_t q = blk->qs[j];
+                        const int nib = hi ? (q >> 4) : (q & 0x0F);
+                        float t = (float)c_iq4nl_values[nib] * s_x[b * QK4_NL + lane];
+#pragma unroll
+                        for (int off = 16; off > 0; off >>= 1)
+                            t += __shfl_down_sync(0xffffffffu, t, off);
+                        if (lane == 0) acc += d * t;
+                    }
+                    if (lane == 0) y[(size_t)tc * rows + row] = acc;
+                }
+                __syncthreads();
+            }
+        }
+
         // ---- one place that launches the right kernel (used by BOTH paths) ----
         static void launch_kind(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, cudaStream_t st) {
@@ -2326,6 +2550,33 @@ namespace fnx {
                     gemv_bf16_RT_kernel<1> << <grd, blk, smem, st >> >
                     ((const uint16_t*)dM, dX, dY, rows, cols, T);
                 return;
+            }
+            // P5b: kinds 2/3/4/5/6 get the same T-loop treatment as BF16.
+            // Same grid/block/smem as launch_kind, so the per-column arithmetic
+            // is unchanged. cols*4 of shared: 2.5 KB at 640, 10 KB at 2560,
+            // 24 KB at 6144 -- all under the 48 KB default.
+            if (T >= 2 && (size_t)cols * 4 <= 48u * 1024u) {
+                const int wpb = 8;
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                const size_t smem = (size_t)cols * 4;
+                switch (kind) {
+                case 2:
+                    gemv_q4k_T_kernel << <grd, blk, smem, st >> >
+                        ((const block_q4_K*)dM, dX, dY, rows, cols, T); return;
+                case 3:
+                    gemv_iq4xs_T_kernel << <grd, blk, smem, st >> >
+                        ((const block_iq4_xs*)dM, dX, dY, rows, cols, T); return;
+                case 4:
+                    gemv_q5k_T_kernel << <grd, blk, smem, st >> >
+                        ((const block_q5_k*)dM, dX, dY, rows, cols, T); return;
+                case 5:
+                    gemv_q8_0_T_kernel << <grd, blk, smem, st >> >
+                        ((const block_q8_0*)dM, dX, dY, rows, cols, T); return;
+                case 6:
+                    gemv_iq4_nl_T_kernel << <grd, blk, smem, st >> >
+                        ((const block_iq4_nl*)dM, dX, dY, rows, cols, T); return;
+                default: break;
+                }
             }
             for (int t = 0; t < T; ++t) {
                 launch_kind_r(kind, dM, dX + (size_t)t * cols,
