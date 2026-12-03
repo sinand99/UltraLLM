@@ -142,6 +142,13 @@ namespace fnx {
         P_ROUTER,        // softmax(NX) + partial_sort top-NU, per layer
         P_EMBED,         // token_embd dequant + res broadcast
         P_PLE,           // the one PLE layer
+        // ---- gap attribution (instrumentation only, no behaviour change) ----
+        P_ALLOC,     // Act::alloc / alloc_nz : resize + assign-zero, ALL sites
+        P_COPY,      // acc -> blk copy loop after the MoE reduce
+        P_NORM,      // GDN l2_norm(qn,kn) loop
+        P_ROPE,      // QSA freq table + rope loops
+        P_IDXMASK,   // P6a selection-mask build (score_pick + fill_mask)
+        P_KVWRITE,   // QSA K/V cache write copies
         P_COUNT
     };
     static std::atomic<int64_t> g_ns_sub[P_COUNT] = {};
@@ -1499,10 +1506,14 @@ namespace fnx {
     struct Act {
         int64_t T = 0, D = 0;
         std::vector<float> v;
-        void alloc(int64_t t, int64_t d) { T = t; D = d; v.assign((size_t)t * d, 0.0f); act_pin(v.data(), v.size()); }
+        void alloc(int64_t t, int64_t d) {
+            SubNs _a(P_ALLOC);
+            T = t; D = d; v.assign((size_t)t * d, 0.0f); act_pin(v.data(), v.size());
+        }
         // Grow-only, NOT zeroed. Only for buffers where every element read was
         // written first in this pass (MoE part/hb). accumulators must use alloc().
         void alloc_nz(int64_t t, int64_t d) {
+            SubNs _a(P_ALLOC);
             T = t; D = d;
             const size_t n = (size_t)t * d;
             if (v.size() < n) v.resize(n);
@@ -2182,6 +2193,7 @@ namespace fnx {
                 const float qsc = (g_ref.on && g_ref.gdn_qsc == 1)
                     ? 1.0f : 1.0f / sqrtf((float)Sk);
                 for (int64_t t = 0; t < T; ++t) {
+                    SubNs _n(P_NORM);
                     for (int64_t h = 0; h < Hk; ++h) {
                         l2_norm(conv.at(t) + h * Sk, qn.at(t) + h * Sk, Sk, eps);
                         for (int64_t i = 0; i < Sk; ++i) qn.at(t)[h * Sk + i] *= qsc;
@@ -2415,6 +2427,7 @@ namespace fnx {
                 }
 
                 const int64_t nr = hp.rope_dims, half = nr / 2;
+                SubNs _r(P_ROPE);
                 std::vector<double> freq((size_t)half);
                 for (int64_t i = 0; i < half; ++i)
                     freq[i] = 1.0 / pow((double)hp.rope_base, (double)(2 * i) / (double)nr);
@@ -2536,6 +2549,7 @@ namespace fnx {
                 if (use_cache) {
                     const int qidx = ctx->qsa_layer_idx[L];
                     if (qidx >= 0) {
+                        SubNs _w(P_KVWRITE);
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t cp = ctx->n_ctx + t;
                             if (cp < ctx->n_max_ctx) {
@@ -2558,6 +2572,7 @@ namespace fnx {
                 static qsa::ScoreScratch iscr;
                 const uint8_t* mk = nullptr;
                 if (idx_on) {
+                    SubNs _m(P_IDXMASK);
                     const qsa::Grouping igrp{ (uint32_t)KP, hp.idx_top_k };
                     bool need = false;
                     for (int64_t t = 0; t < T && !need; ++t)
@@ -3260,7 +3275,10 @@ namespace fnx {
                         for (int64_t j = 0; j < E; ++j) acc.at(t)[j] += sg * op[j];
                     }
                 }
-                for (int64_t t = 0; t < T; ++t) std::copy(acc.at(t), acc.at(t) + E, blk.at(t));
+                {
+                    SubNs _c(P_COPY);
+                    for (int64_t t = 0; t < T; ++t) std::copy(acc.at(t), acc.at(t) + E, blk.at(t));
+                }
                 if (cfg.verbose)
                     LOGI("fwd: L%u %s  moe experts=%zu/%lld gpu=%d cpu=%lld", L, full ? "QSA" : "GDN",
                         active.size(), (long long)NX, ngpu, (long long)ncr);
@@ -3465,6 +3483,9 @@ namespace fnx {
                     sm(P_ROUTER), sm(P_EMBED), sm(P_PLE),
                     (long long)hp.n_expert, (long long)hp.n_expert_used,
                     (long long)hp.n_ff_shexp);
+                LOGI("fwd: gap ms: alloc=%.1f copy=%.1f norm=%.1f rope=%.1f idxmask=%.1f kvwrite=%.1f",
+                    sm(P_ALLOC), sm(P_COPY), sm(P_NORM), sm(P_ROPE),
+                    sm(P_IDXMASK), sm(P_KVWRITE));
                 const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
                 LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
                     traf, ma + mb, traf / std::max(0.001, ma + mb));
