@@ -2677,12 +2677,118 @@ namespace fnx {
                                 vv = ctx->qsa_v[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
                             }
                             else vv = v.at(s - pos_start) + hk * Dh;
-                            for (int64_t i = 0; i < Dh; ++i) o[i] += p * vv[i];
+                            // Explicit AVX2, mul THEN add -- not FMA. MSVC does not contract
+                            // the scalar loop under /fp:precise (same finding as fnx_conv), so
+                            // two roundings in the same order => bit-identical. The compiler
+                            // could not auto-vectorize this because o and vv may alias in its
+                            // view; the intrinsic form says what we mean.
+                            {
+                                int64_t i = 0;
+                                const __m256 vp = _mm256_set1_ps(p);
+                                for (; i + 8 <= Dh; i += 8) {
+                                    const __m256 a = _mm256_loadu_ps(o + i);
+                                    const __m256 b = _mm256_loadu_ps(vv + i);
+                                    _mm256_storeu_ps(o + i, _mm256_add_ps(a, _mm256_mul_ps(vp, b)));
+                                }
+                                for (; i < Dh; ++i) o[i] += p * vv[i];
+                            }
                         }
                     }
                     }
                     };
-                if (qnt == 1) { qsa_body(0, 1); }
+                // ---- P9b: one K/V row read, grp query heads ----
+                // Partition over (hk, t-block) so every head sharing a K/V row is in
+                // ONE thread. The old h += nth stride scattered them (thread 0 got
+                // h=0,11,22 -> hk 0,0,1), capping reuse at ~2.2x instead of grp=12.
+                // ntask = Hkv * (nth/Hkv) = 10 at nth=11, so parallelism is 10/11
+                // while K/V traffic drops 12x. At T=1 there are only Hkv tasks, so
+                // the guard below leaves decode on the untouched per-head path.
+                //
+                // BIT-EXACT per (h,t,s): same dot() on the same pointers, same
+                // softmax per row, same s-order accumulation into each ao row, and
+                // the value step is mul-then-add exactly as Edit 1. Only the loop
+                // nest and the thread partition change.
+                auto qsa_tiled = [&](int tid, int nth) {
+                    const int ntb = std::max(1, nth / (int)Hkv);
+                    const int ntask = (int)Hkv * ntb;
+                    static thread_local std::vector<float> scb;   // grp rows x n_kv
+                    const size_t need = (size_t)grp * (size_t)n_kv_total;
+                    if (scb.size() < need) scb.resize(need);
+                    const int qidx = use_cache ? ctx->qsa_layer_idx[L] : -1;
+                    const float* kbase = (qidx >= 0) ? ctx->qsa_k[qidx].data() : nullptr;
+                    const float* vbase = (qidx >= 0) ? ctx->qsa_v[qidx].data() : nullptr;
+                    for (int task = tid; task < ntask; task += nth) {
+                        const int hk = task / ntb;
+                        const int tb = task % ntb;
+                        const int64_t t0 = (T * tb) / ntb, t1 = (T * (tb + 1)) / ntb;
+                        const int64_t h0 = (int64_t)hk * grp;
+                        for (int64_t t = t0; t < t1; ++t) {
+                            const int64_t lim = pos_start + t;
+                            const uint8_t* mrow = mk ? (mk + (size_t)(t * n_kv_total)) : nullptr;
+                            // ---- scores: read ks ONCE, dot grp queries against it ----
+                            for (int64_t s = 0; s < n_kv_total; ++s) {
+                                if (s > lim || (mrow && !mrow[s])) {
+                                    for (int64_t j = 0; j < grp; ++j)
+                                        scb[(size_t)j * n_kv_total + s] = -1e9f;
+                                    continue;
+                                }
+                                const float* ks = (use_cache && s < ctx->n_ctx)
+                                    ? (kbase + (size_t)(s * kv_dim) + hk * Dh)
+                                    : (k.at(s - pos_start) + hk * Dh);
+                                for (int64_t j = 0; j < grp; ++j) {
+                                    const float* qp = q.at(t) + (h0 + j) * Dh;
+                                    scb[(size_t)j * n_kv_total + s] =
+                                        (float)dot(qp, ks, Dh) * kqsc;
+                                }
+                            }
+                            for (int64_t j = 0; j < grp; ++j)
+                                softmax(scb.data() + (size_t)j * n_kv_total, n_kv_total);
+                            for (int64_t j = 0; j < grp; ++j) {
+                                float* o = ao.at(t) + (h0 + j) * Dh;
+                                std::fill(o, o + Dh, 0.0f);
+                            }
+                            // ---- values: read vv ONCE, accumulate grp outputs ----
+                            for (int64_t s = 0; s < n_kv_total; ++s) {
+                                float pv[16];
+                                bool any = false;
+                                for (int64_t j = 0; j < grp; ++j) {
+                                    pv[j] = scb[(size_t)j * n_kv_total + s];
+                                    if (pv[j] != 0.0f) any = true;
+                                }
+                                if (!any) continue;   // all heads masked -> no V read
+                                const float* vv = (use_cache && s < ctx->n_ctx)
+                                    ? (vbase + (size_t)(s * kv_dim) + hk * Dh)
+                                    : (v.at(s - pos_start) + hk * Dh);
+                                for (int64_t j = 0; j < grp; ++j) {
+                                    // per-head zero skip preserved: o starts +0.0f and
+                                    // +0.0 + (0.0*finite) == +0.0, so this is identical.
+                                    if (pv[j] == 0.0f) continue;
+                                    float* o = ao.at(t) + (h0 + j) * Dh;
+                                    const __m256 vp = _mm256_set1_ps(pv[j]);
+                                    int64_t i = 0;
+                                    for (; i + 8 <= Dh; i += 8) {
+                                        const __m256 a = _mm256_loadu_ps(o + i);
+                                        const __m256 b = _mm256_loadu_ps(vv + i);
+                                        _mm256_storeu_ps(o + i,
+                                            _mm256_add_ps(a, _mm256_mul_ps(vp, b)));
+                                    }
+                                    for (; i < Dh; ++i) o[i] += pv[j] * vv[i];
+                                }
+                            }
+                        }
+                    }
+                    };
+                static int tile_wanted = -1;
+                if (tile_wanted < 0) {
+                    const char* e = getenv("FNX_QSA_TILE");
+                    tile_wanted = (e && e[0] == '1') ? 1 : 0;
+                }
+                const int ntb_g = std::max(1, qnt / (int)Hkv);
+                const bool tile_ok = tile_wanted && !g_ref.on && grp <= 16 &&
+                    Hkv > 0 && qnt > 1 &&
+                    (int)Hkv * ntb_g >= 2 && T >= (int64_t)ntb_g;
+                if (tile_ok) { parallel_for(qnt, qsa_tiled); }
+                else if (qnt == 1) { qsa_body(0, 1); }
                 else { parallel_for(qnt, qsa_body); }
                 for (int64_t t = 0; t < T; ++t) {
                     if (g_ref.on && g_ref.qsa_gate == 1) {
