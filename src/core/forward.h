@@ -41,4 +41,11 @@ namespace fnx {
     bool spike_dense_gemm_report(const ModelSpec& m, const char* name,
         int T, std::string& err);
 
+    // P6e expert spike driver. Defined in forward.cpp WITHOUT static so
+    // main.cpp can call it -- same pattern as spike_dense_gemm_report.
+    // Resolves one (L,e), runs dequant-once + cuBLAS for K tokens, and
+    // compares against the CPU fused path. Measurement only.
+    bool spike_moe_expert_report(const ModelSpec& m, uint32_t L, int32_t e,
+        int K, std::string& err);
+
 } // namespace fnx

@@ -3853,5 +3853,281 @@ namespace fnx {
         int64_t native_hc_dev_calls() { return g_hd_calls; }
         int64_t native_hc_dev_graphs() { return g_hd_graphs; }
 
+        // ================= P6e: expert dequant writers + one-expert spike =====
+// fmt: 0 IQ3_XXS(98B/256) 1 IQ2_S(82B/256) 2 IQ3_S(110B/256)
+//      3 IQ4_NL(18B/32)  4 Q2_0(18B/64)
+// Indices transcribed from vec_dot_avx2.cpp and cross-checked against
+// moe_gu_swiglu_kernel's lane math. Both agree on every field.
+// Weight expression shape preserved; the ONLY new rounding is the
+// __float2half store.
+        __global__ void moe_deq_fp16_kernel(int fmt, const void* __restrict__ M,
+            __half* __restrict__ out, int64_t rows, int64_t cols) {
+            const int64_t total = rows * cols;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            const int qk = (fmt <= 2) ? 256 : (fmt == 3 ? 32 : 64);
+            const int rb = (fmt == 0) ? 98 : (fmt == 1) ? 82 : (fmt == 2) ? 110 : 18;
+            const int64_t nb = cols / qk;
+            for (int64_t idx = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                idx < total; idx += stride) {
+                const int64_t row = idx / cols;
+                const int c = (int)(idx - row * cols);
+                const int b = c / qk, e = c - b * qk;
+                const uint8_t* p = (const uint8_t*)M + ((size_t)row * nb + b) * rb;
+                const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+                float w = 0.0f;
+                if (fmt <= 2) {
+                    const int ib = e >> 5, l = (e >> 3) & 3, j = e & 7;
+                    if (fmt == 0) {                                  // IQ3_XXS
+                        const uint8_t* qs = p + 2; const uint8_t* ss = qs + 64;
+                        uint32_t aux; memcpy(&aux, ss + 4 * ib, 4);
+                        const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
+                        const int gi = 8 * ib + 2 * l + (j >> 2);
+                        const uint32_t gw = d_iq3xxs_grid[qs[gi]];
+                        int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t sb = d_ksigns[(aux >> (7 * l)) & 127];
+                        if (sb & (1u << j)) v = -v;
+                        w = db * (float)v;
+                    }
+                    else if (fmt == 1) {                             // IQ2_S
+                        const uint8_t* qs = p + 2; const uint8_t* qh = p + 66;
+                        const uint8_t* sc = p + 74;
+                        const int nib = (l < 2) ? (sc[ib] & 15) : (sc[ib] >> 4);
+                        const float db = d * (0.5f + (float)nib) * 0.25f;
+                        const uint32_t hi = ((uint32_t)qh[ib] << (8 - 2 * l)) & 0x300u;
+                        const uint64_t g8 = d_iq2s_grid[(uint32_t)qs[4 * ib + l] | hi];
+                        int v = (int)((g8 >> (8 * j)) & 0xFFull);
+                        const uint8_t sb = qs[32 + 4 * ib + l];
+                        if (sb & (1u << j)) v = -v;
+                        w = db * (float)v;
+                    }
+                    else {                                           // IQ3_S
+                        const uint8_t* qs = p + 2; const uint8_t* qh = p + 66;
+                        const uint8_t* sg = p + 74; const uint8_t* sc = p + 106;
+                        const int pr = ib >> 1, hf = ib & 1;
+                        const int nib = hf ? (sc[pr] >> 4) : (sc[pr] & 15);
+                        const float db = d * (float)(1 + 2 * nib);
+                        const uint32_t hb = qh[2 * pr + hf];
+                        const uint32_t h1 = (hb << (8 - 2 * l)) & 256u;
+                        const uint32_t h2 = (hb << (7 - 2 * l)) & 256u;
+                        const int qb = 16 * pr + 8 * hf + 2 * l;
+                        const uint32_t wi = (j < 4) ? ((uint32_t)qs[qb] | h1)
+                            : ((uint32_t)qs[qb + 1] | h2);
+                        const uint32_t gw = d_iq3s_grid[wi];
+                        int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
+                        const uint8_t sb = sg[8 * pr + 4 * hf + l];
+                        if (sb & (1u << j)) v = -v;
+                        w = db * (float)v;
+                    }
+                }
+                else if (fmt == 3) {                                 // IQ4_NL
+                    const uint8_t* qs = p + 2;
+                    const int j = e & 15;
+                    const uint8_t q = qs[j];
+                    const int nib = (e >= 16) ? (q >> 4) : (q & 0x0F);
+                    w = d * (float)c_iq4nl_values[nib];
+                }
+                else {                                               // Q2_0
+                    const uint8_t* qs = p + 2;
+                    const int g = e >> 3, j = e & 7;
+                    uint16_t u; memcpy(&u, qs + 2 * g, 2);
+                    const float qf = (float)(((u >> (2 * j)) & 3) - 1);
+                    w = qf * d;
+                }
+                out[idx] = __float2half(w);
+            }
+        }
+
+        // h = silu(g)*u, then FP16 for the down GEMM. Same expression order as
+        // moe_gu_swiglu_kernel: s = 1/(1+expf(-g)); h = (g*s)*u.
+        __global__ void moe_swiglu_f16_kernel(const float* __restrict__ g,
+            const float* __restrict__ u, __half* __restrict__ h, size_t n) {
+            const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= n) return;
+            const float a = g[i];
+            const float s = 1.0f / (1.0f + expf(-a));
+            h[i] = __float2half((a * s) * u[i]);
+        }
+
+        __global__ void moe_cvt_f16_kernel(const float* __restrict__ s,
+            __half* __restrict__ d, size_t n) {
+            const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < n) d[i] = __float2half(s[i]);
+        }
+
+        static uint8_t* g_smQ = nullptr; static size_t g_smQcap = 0;
+        static __half* g_smW = nullptr; static size_t g_smWcap = 0;
+        static float* g_smX = nullptr; static size_t g_smXcap = 0;
+        static __half* g_smXf = nullptr; static size_t g_smXfcap = 0;
+        static float* g_smY = nullptr; static size_t g_smYcap = 0;
+        static __half* g_smHf = nullptr; static size_t g_smHfcap = 0;
+        static float* g_smHy = nullptr; static size_t g_smHycap = 0;
+        static cublasHandle_t g_sm_cublas = nullptr;
+
+        static bool sm_buf(size_t nq, size_t nw, size_t nx, size_t ny,
+            size_t nh, size_t nho) {
+            if (nq > g_smQcap) {
+                if (g_smQ) cudaFree(g_smQ); g_smQ = nullptr; g_smQcap = 0;
+                if (cudaMalloc(&g_smQ, nq) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smQcap = nq;
+            }
+            if (nw > g_smWcap) {
+                if (g_smW) cudaFree(g_smW); g_smW = nullptr; g_smWcap = 0;
+                if (cudaMalloc(&g_smW, nw * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smWcap = nw;
+            }
+            if (nx > g_smXcap) {
+                if (g_smX) cudaFree(g_smX); g_smX = nullptr; g_smXcap = 0;
+                if (cudaMalloc(&g_smX, nx * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smXcap = nx;
+            }
+            if (nx > g_smXfcap) {
+                if (g_smXf) cudaFree(g_smXf); g_smXf = nullptr; g_smXfcap = 0;
+                if (cudaMalloc(&g_smXf, nx * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smXfcap = nx;
+            }
+            if (ny > g_smYcap) {
+                if (g_smY) cudaFree(g_smY); g_smY = nullptr; g_smYcap = 0;
+                if (cudaMalloc(&g_smY, ny * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smYcap = ny;
+            }
+            if (nh > g_smHfcap) {
+                if (g_smHf) cudaFree(g_smHf); g_smHf = nullptr; g_smHfcap = 0;
+                if (cudaMalloc(&g_smHf, nh * 2) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_smHfcap = nh;
+            }
+            if (nho > g_smHycap) {
+                if (g_smHy) cudaFreeHost(g_smHy); g_smHy = nullptr; g_smHycap = 0;
+                if (cudaHostAlloc(&g_smHy, nho * 4, cudaHostAllocDefault) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                g_smHycap = nho;
+            }
+            return true;
+        }
+
+        // One expert, K tokens. rep[0..7] = upload, dequant, x-cvt, gemm g+u,
+        // swiglu, gemm down, d2h, total (ms). ys receives K*E floats.
+        bool spike_moe_gemm(int gufmt, int dfmt, int64_t E, int64_t FE,
+            const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
+            int64_t gb, int64_t ub, int64_t db_,
+            const float* xs, int K, float* ys, double* rep) {
+            if (!g_natS || K < 1 || E < 1 || FE < 1 || !qg || !qu || !qd || !xs || !ys || !rep)
+                return false;
+            if (gufmt < 0 || gufmt > 2 || dfmt < 3 || dfmt > 4) return false;
+            const size_t nq = (size_t)(gb + ub + db_);
+            const size_t nw = (size_t)(2 * FE * E + E * FE);      // Wg,Wu,Wd
+            const size_t nx = (size_t)K * (size_t)E;
+            const size_t nh = (size_t)K * (size_t)FE;
+            const size_t ny = (size_t)(2 * FE * K + E * K);       // Yg,Yu,Yd
+            if (!sm_buf(nq, nw, nx, ny, nh, (size_t)E * K)) return false;
+            if (!g_sm_cublas) {
+                if (cublasCreate(&g_sm_cublas) != CUBLAS_STATUS_SUCCESS) {
+                    g_sm_cublas = nullptr; return false;
+                }
+            }
+            if (cublasSetStream(g_sm_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
+
+            uint8_t* Qg = g_smQ; uint8_t* Qu = Qg + gb; uint8_t* Qd = Qu + ub;
+            __half* Wg = g_smW; __half* Wu = Wg + (size_t)FE * E;
+            __half* Wd = Wu + (size_t)FE * E;
+            float* Yg = g_smY; float* Yu = Yg + (size_t)FE * K;
+            float* Yd = Yu + (size_t)FE * K;
+            const float alpha = 1.0f, beta = 0.0f;
+            const int cvb = (int)((nx + 255) / 256);
+            const int swb = (int)((nh + 255) / 256);
+            const int dbg = (int)(((size_t)FE * E + 255) / 256);
+            const int ddb = (int)(((size_t)E * FE + 255) / 256);
+
+            typedef std::chrono::nanoseconds ns_t;
+            cudaEvent_t ev[8];
+            for (int i = 0; i < 8; ++i)
+                if (cudaEventCreate(&ev[i]) != cudaSuccess) {
+                    for (int j = 0; j < i; ++j) cudaEventDestroy(ev[j]);
+                    cudaGetLastError(); return false;
+                }
+
+            // WARM-UP, UNTIMED. First cublasGemmEx on a fresh handle costs
+            // ~83 ms of library load, independent of shape (measured on the
+            // dense spike). Do the real shapes once so the timed pass is warm.
+            {
+                cudaMemcpyAsync(Qg, qg, (size_t)gb, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(Qu, qu, (size_t)ub, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(Qd, qd, (size_t)db_, cudaMemcpyHostToDevice, g_natS);
+                moe_deq_fp16_kernel << <dbg, 256, 0, g_natS >> > (gufmt, Qg, Wg, FE, E);
+                moe_deq_fp16_kernel << <dbg, 256, 0, g_natS >> > (gufmt, Qu, Wu, FE, E);
+                moe_deq_fp16_kernel << <ddb, 256, 0, g_natS >> > (dfmt, Qd, Wd, E, FE);
+                cudaMemcpyAsync(g_smX, xs, nx * 4, cudaMemcpyHostToDevice, g_natS);
+                moe_cvt_f16_kernel << <cvb, 256, 0, g_natS >> > (g_smX, g_smXf, nx);
+                for (int r = 0; r < 2; ++r) {
+                    cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)FE, K, (int)E, &alpha, Wg, CUDA_R_16F, (int)E,
+                        g_smXf, CUDA_R_16F, (int)E, &beta, Yg, CUDA_R_32F, (int)FE,
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)FE, K, (int)E, &alpha, Wu, CUDA_R_16F, (int)E,
+                        g_smXf, CUDA_R_16F, (int)E, &beta, Yu, CUDA_R_32F, (int)FE,
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                    moe_swiglu_f16_kernel << <swb, 256, 0, g_natS >> > (Yg, Yu, g_smHf, nh);
+                    cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)E, K, (int)FE, &alpha, Wd, CUDA_R_16F, (int)FE,
+                        g_smHf, CUDA_R_16F, (int)FE, &beta, Yd, CUDA_R_32F, (int)E,
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                }
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                    cudaGetLastError();
+                    for (int i = 0; i < 8; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+            }
+
+            const auto w0 = std::chrono::steady_clock::now();
+            cudaEventRecord(ev[0], g_natS);
+            cudaMemcpyAsync(Qg, qg, (size_t)gb, cudaMemcpyHostToDevice, g_natS);
+            cudaMemcpyAsync(Qu, qu, (size_t)ub, cudaMemcpyHostToDevice, g_natS);
+            cudaMemcpyAsync(Qd, qd, (size_t)db_, cudaMemcpyHostToDevice, g_natS);
+            cudaEventRecord(ev[1], g_natS);
+            moe_deq_fp16_kernel << <dbg, 256, 0, g_natS >> > (gufmt, Qg, Wg, FE, E);
+            moe_deq_fp16_kernel << <dbg, 256, 0, g_natS >> > (gufmt, Qu, Wu, FE, E);
+            moe_deq_fp16_kernel << <ddb, 256, 0, g_natS >> > (dfmt, Qd, Wd, E, FE);
+            cudaEventRecord(ev[2], g_natS);
+            cudaMemcpyAsync(g_smX, xs, nx * 4, cudaMemcpyHostToDevice, g_natS);
+            moe_cvt_f16_kernel << <cvb, 256, 0, g_natS >> > (g_smX, g_smXf, nx);
+            cudaEventRecord(ev[3], g_natS);
+            cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                (int)FE, K, (int)E, &alpha, Wg, CUDA_R_16F, (int)E,
+                g_smXf, CUDA_R_16F, (int)E, &beta, Yg, CUDA_R_32F, (int)FE,
+                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                (int)FE, K, (int)E, &alpha, Wu, CUDA_R_16F, (int)E,
+                g_smXf, CUDA_R_16F, (int)E, &beta, Yu, CUDA_R_32F, (int)FE,
+                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            cudaEventRecord(ev[4], g_natS);
+            moe_swiglu_f16_kernel << <swb, 256, 0, g_natS >> > (Yg, Yu, g_smHf, nh);
+            cudaEventRecord(ev[5], g_natS);
+            cublasGemmEx(g_sm_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                (int)E, K, (int)FE, &alpha, Wd, CUDA_R_16F, (int)FE,
+                g_smHf, CUDA_R_16F, (int)FE, &beta, Yd, CUDA_R_32F, (int)E,
+                CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            cudaEventRecord(ev[6], g_natS);
+            cudaMemcpyAsync(g_smHy, Yd, (size_t)E * K * 4, cudaMemcpyDeviceToHost, g_natS);
+            cudaEventRecord(ev[7], g_natS);
+            const bool ok = (cudaEventSynchronize(ev[7]) == cudaSuccess);
+            const auto w1 = std::chrono::steady_clock::now();
+            if (!ok) {
+                cudaGetLastError();
+                for (int i = 0; i < 8; ++i) cudaEventDestroy(ev[i]);
+                return false;
+            }
+            float ms[7] = { 0,0,0,0,0,0,0 };
+            for (int i = 0; i < 7; ++i) cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
+            for (int i = 0; i < 8; ++i) cudaEventDestroy(ev[i]);
+            for (int i = 0; i < 7; ++i) rep[i] = (double)ms[i];
+            rep[7] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+            // Yd is col-major [E x K] == row-major [K x E], which is what the
+            // caller's part rows expect.
+            memcpy(ys, g_smHy, (size_t)E * K * 4);
+            return true;
+        }
+
 } // namespace cuda
 } // namespace fnx

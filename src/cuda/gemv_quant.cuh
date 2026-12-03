@@ -95,6 +95,15 @@ namespace fnx {
         bool spike_dense_gemm(int slot, int kind, int64_t rows, int64_t cols,
             const float* xs, int T, float* ys, double* rep);
 
+        // P6e expert spike. gufmt 0/1/2 = IQ3_XXS/IQ2_S/IQ3_S,
+        // dfmt 3/4 = IQ4_NL/Q2_0. One expert, K tokens.
+        // rep[0..7] = upload, dequant, x-cvt, gemm g+u, swiglu, gemm down,
+        //             d2h, total (ms). ys = K*E floats.
+        bool spike_moe_gemm(int gufmt, int dfmt, int64_t E, int64_t FE,
+            const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
+            int64_t gb, int64_t ub, int64_t db_,
+            const float* xs, int K, float* ys, double* rep);
+
         // P6e: dequantise to FP16 + ONE cuBLAS GEMM per tensor over all T columns.
         // Same signature as native_gemv_multi_t so the caller can try either.
         // NOT bit-exact: FP16 rounding of weights AND activations (measured

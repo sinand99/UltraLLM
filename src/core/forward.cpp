@@ -1552,6 +1552,72 @@ namespace fnx {
         }
     }
 
+    // P6e expert spike driver. Resolves one (L,e), builds K synthetic token
+    // vectors, runs dequant-once + cuBLAS, compares against the CPU fused
+    // path for the SAME expert. Measurement only; exits before prefill.
+    bool spike_moe_expert_report(const ModelSpec& m, uint32_t L, int32_t e,
+        int K, std::string& err) {
+        const int64_t E = m.hp.n_embd, FE = m.hp.n_ff_exp;
+        const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+        const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+        const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+        if (!tg || !tu || !td) { err = "spike: expert tensors missing"; return false; }
+        if (tg->type != tu->type) { err = "spike: gate/up type mismatch"; return false; }
+        const int gu = moe_gu_kind(tg->type), dn = moe_dn_kind(td->type);
+        if (gu < 0 || dn < 0) { err = "spike: unsupported expert format"; return false; }
+        const int dfmt = (dn == 0) ? 3 : 4;
+        const int64_t gb = (int64_t)FE * tg->row_bytes;
+        const int64_t ub = (int64_t)FE * tu->row_bytes;
+        const int64_t db = (int64_t)E * td->row_bytes;
+        const uint8_t* qg = m.row(*tg, 0, e);
+        const uint8_t* qu = m.row(*tu, 0, e);
+        const uint8_t* qd = m.row(*td, 0, e);
+        if (!qg || !qu || !qd) { err = "spike: expert row null"; return false; }
+
+        std::vector<float> xs((size_t)K * E), ys((size_t)K * E, 0.f);
+        for (size_t i = 0; i < xs.size(); ++i)
+            xs[i] = (float)((int)(i * 2654435761u % 2003u) - 1001) * 0.001f;
+
+        double rep[8] = { 0,0,0,0,0,0,0,0 };
+        LOGI("spike moe: L%u e%d gu_type=%u dn_type=%u E=%lld FE=%lld K=%d bytes=%.2f MB",
+            L, e, (unsigned)tg->type, (unsigned)td->type,
+            (long long)E, (long long)FE, K, (double)(gb + ub + db) / 1e6);
+        if (!cuda::spike_moe_gemm(gu, dfmt, E, FE, qg, qu, qd, gb, ub, db,
+                xs.data(), K, ys.data(), rep)) {
+            err = "spike: spike_moe_gemm failed"; return false;
+        }
+        LOGI("spike moe: upload=%.3f dequant=%.3f xcvt=%.3f gemm_gu=%.3f "
+            "swiglu=%.3f gemm_dn=%.3f d2h=%.3f | total=%.3f ms",
+            rep[0], rep[1], rep[2], rep[3], rep[4], rep[5], rep[6], rep[7]);
+
+        const auto c0 = std::chrono::steady_clock::now();
+        std::vector<float> h((size_t)FE);
+        double worst = 0.0;
+        for (int k = 0; k < K; ++k) {
+            const float* x = xs.data() + (size_t)k * E;
+            for (int64_t r = 0; r < FE; ++r) {
+                float g = 0.f, u = 0.f;
+                if (!fused_dot(tg->type, m.row(*tg, r, e), x, E, g) ||
+                    !fused_dot(tu->type, m.row(*tu, r, e), x, E, u)) {
+                    err = "spike: CPU gate/up failed"; return false;
+                }
+                h[(size_t)r] = silu(g) * u;
+            }
+            for (int64_t r = 0; r < E; ++r) {
+                float s = 0.f;
+                if (!fused_dot(td->type, m.row(*td, r, e), h.data(), FE, s)) {
+                    err = "spike: CPU down failed"; return false;
+                }
+                worst = std::max(worst, (double)fabsf(ys[(size_t)k * E + r] - s));
+            }
+        }
+        const double cms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - c0).count();
+        LOGI("spike moe: CPU %d tokens = %.3f ms | speedup %.2fx | max|diff|=%.6g",
+            K, cms, cms / (rep[7] > 0 ? rep[7] : 1), worst);
+        return true;
+    }
+
     // ---- P6c: prefill-only elastic lending --------------------------------
     // MEASURED: every prefill chunk logs "moe split: resident=0.0%
     // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on
