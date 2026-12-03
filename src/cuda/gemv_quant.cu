@@ -4603,12 +4603,23 @@ namespace fnx {
             const int32_t* experts, int n_experts, const int32_t* cstart,
             const float* cur, int T, const int32_t* tok, int64_t ncr,
             float* part_out) {
-            if (!g_natS || n_experts <= 0 || ncr <= 0 || T <= 0) return false;
-            if (!gbase || !ubase || !dbase || !experts || !cstart || !cur || !tok || !part_out)
+            if (!g_natS || n_experts <= 0 || ncr <= 0 || T <= 0) {
+                fprintf(stderr, "moe grp: bad args stream=%d ne=%d ncr=%lld T=%d\n",
+                    (int)(g_natS != nullptr), n_experts, (long long)ncr, T);
                 return false;
-            if (!moe_tables_init()) return false;
+            }
+            if (!gbase || !ubase || !dbase || !experts || !cstart || !cur || !tok || !part_out) {
+                fprintf(stderr, "moe grp: null argument\n");
+                return false;
+            }
+            if (!moe_tables_init()) { fprintf(stderr, "moe grp: tables_init failed\n"); return false; }
             const size_t rbg = gr_rb(gu_ty, E), rbd = gr_rb(dn_ty, FE);
-            if (!rbg || !rbd) return false;
+            if (!rbg || !rbd) {
+                fprintf(stderr, "moe grp: unsupported ty gu=%d dn=%d (rb %zu/%zu) "
+                    "-- raw GGUF types required, not kind indices\n",
+                    gu_ty, dn_ty, rbg, rbd);
+                return false;
+            }
 
             const int NG = 16;
             const size_t eb_g = (size_t)FE * rbg, eb_d = (size_t)E * rbd;

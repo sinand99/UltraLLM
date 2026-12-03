@@ -1,0 +1,1244 @@
+00:07:55.578 [INFO ] [t13120] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+00:07:55.594 [INFO ] [t13120] spec: shard 0 data_off=11024384 (align 32)
+00:07:55.594 [INFO ] [t13120] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+00:07:55.594 [INFO ] [t13120] spec: shard 1 data_off=192 (align 32)
+00:07:55.594 [INFO ] [t13120] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+00:07:55.594 [INFO ] [t13120] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+00:07:55.594 [INFO ] [t13120] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+00:07:55.594 [INFO ] [t13120] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=61.86 GB faults=48026
+00:08:09.679 [INFO ] [t13120] spec: pinned 144 expert tensors (50.29 GB) in 14.1 s (3.57 GB/s, 4 readers)
+00:08:09.679 [INFO ] [t13120] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=11.37 GB
+00:08:09.679 [INFO ] [t13120] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 11.37 -> 11.37 GB, page faults +2
+00:08:09.679 [INFO ] [t13120] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+00:08:09.789 [INFO ] [t13120] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+00:08:09.789 [INFO ] [t13120] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+00:08:09.789 [INFO ] [t13120] prompt: 3416 ids from .\probe_long\long_prompt_ids.txt
+00:08:09.789 [WARN ] [t13120] reference: COMPILED TABLE — provenance unknown, prompt may not match
+00:08:09.789 [INFO ] [t13120] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+00:08:09.789 [INFO ] [t13120] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+00:08:09.789 [INFO ] [t13120] parsed .\probe_long\llamacpp_long_tf.tsv: 32 entries (32 encoded-key, 0 raw-key)
+00:08:09.789 [INFO ] [t13120] === teacher-forced, 32 positions (CACHED) ===
+00:08:09.852 [INFO ] [t13120] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+00:08:09.852 [INFO ] [t13120]   GDN state: 36 x 786432 floats (113.2 MB)
+00:08:09.852 [INFO ] [t13120]   GDN conv:  36 x 30720 floats (4.4 MB)
+00:08:09.852 [INFO ] [t13120]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+00:08:09.852 [INFO ] [t13120]   PLE conv:  92160 floats (0.4 MB)
+00:08:09.852 [INFO ] [t13120]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+00:08:09.852 [INFO ] [t13120] fwd: core chunk 3416 tokens into 512-token passes (FNX_CORE_CHUNK) +lend
+00:08:09.984 [INFO ] [t13120] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+00:08:09.984 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+00:08:09.984 [INFO ] [t13120] cpu probe: 756 ns (entry)
+00:08:10.010 [INFO ] [t13120] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+00:08:10.010 [INFO ] [t13120] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+00:08:10.026 [INFO ] [t13120] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+00:08:10.026 [INFO ] [t13120] native: requant ... (rest suppressed; total in vram census)
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+00:08:10.183 [INFO ] [t13120] gemm_t: warm-up done (rows=10240 cols=2560 T=512)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 178.6 GB/s
+00:08:10.388 [INFO ] [t13120] moe x4: bit-exact self-check OK (type=18)
+pool: slow wake 480.57 ms (nth=11 spin=2000 region=573.00 ms)
+00:08:10.956 [INFO ] [t13120] moe dn4: bit-exact self-check OK (type=20)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 538.9 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 462.7 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+pool: slow wake 203.53 ms (nth=11 spin=2000 region=205.43 ms)
+00:08:11.682 [INFO ] [t13120] moe x4: bit-exact self-check OK (type=22)
+00:08:11.791 [INFO ] [t13120] moe dn4: bit-exact self-check OK (type=42)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 96.0 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 44.7 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+pool: slow wake 34.40 ms (nth=11 spin=2000 region=65.22 ms)
+pool: slow wake 3.36 ms (nth=11 spin=2000 region=53.54 ms)
+00:08:18.769 [INFO ] [t13120] moe x4: bit-exact self-check OK (type=21)
+00:08:32.375 [INFO ] [t13120] moe cache: VRAM free 3.92 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.12 GB (VRAM reserve binds)
+moe slab: 12 segs x 256 MiB = 3221.23 MB (requested 3119.51 MB)
+00:08:32.375 [INFO ] [t13120] moe slab: host availPhys 7.23 -> 7.23 GB (delta 0.00 GB) for 3.12 GB of VRAM
+00:08:32.375 [INFO ] [t13120] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+00:08:32.768 [INFO ] [t13120] moe cache: 1565 experts resident (gate+up+down), 3.16 GB of 3.12 GB (15987 candidates)
+00:08:32.768 [INFO ] [t13120] moe cache fill: skipped 14105 on capacity, 0 on upload error | experts 3162.04 MB of 3119.51 MB budget (ring + 256 MiB segment rounding excluded)
+00:08:32.768 [INFO ] [t13120] moe cache: adaptive admission armed (interval=64, decay=0.97)
+00:08:32.784 [INFO ] [t13120] moe cache: self-check worst_abs=1.455e-11 OK
+00:08:32.784 [INFO ] [t13120] hot arena: physical available 7.23 GB, reserve 2.50 GB, cap 4.73 GB
+00:08:33.336 [INFO ] [t13120] hot arena: 1051 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.55 s
+00:08:33.336 [INFO ] [t13120] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+00:08:33.336 [INFO ] [t13120] hot arena: route coverage 25.2% of non-resident routes (33138/131531)
+00:08:33.414 [INFO ] [t13120] pcie tier: probed H2D 25.59 GB/s (2 MB x32) from hot arena
+00:08:33.414 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:08:33.414 [INFO ] [t13120] fwd: step dense=8185.0 moe=7798.2 gdn=635.0 head=0.0 sum=16618.2 wall=23437.2 gap=6819.1 | ok=338944 gpu=0 str=0
+00:08:33.414 [INFO ] [t13120] fwd: GPU native: uploads=662 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:08:33.414 [INFO ] [t13120] vram census: kind=Q6_K    tensors= 128 bytes= 1356.36 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=Q8_0    tensors= 289 bytes=  674.39 MB
+00:08:33.414 [INFO ] [t13120] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+00:08:33.414 [INFO ] [t13120] native: requant total 288 tensors, 672.65 MB uploaded as Q8_0
+00:08:33.414 [INFO ] [t13120] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+00:08:33.414 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:08:33.414 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:08:33.414 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=338944 pinned=0
+00:08:33.414 [INFO ] [t13120] fwd: gemv multi: merged=6752 launches_saved=6752
+00:08:33.414 [INFO ] [t13120] fwd: sub ms: weights=23.85 hc_norm=0.0 hc_comb=0.0 hc_inj=97.7
+00:08:33.414 [INFO ] [t13120] fwd: sub ms: moe A=5608.4 B=1832.3 reduce=274.2 rest=83.3
+00:08:33.414 [INFO ] [t13120] fwd: sub ms: moe plan=14.05 submit=0.00 wait=0.00 shexp=855.49 | wall=23437.2 gap=6819.1
+00:08:33.414 [INFO ] [t13120] fwd: sub ms: gdn ab=292.8 conv=75.2 epi=218.2 | qsa att=752.6
+00:08:33.414 [INFO ] [t13120] fwd: sub ms: router=80.32 embed=0.74 ple=44.10 | NX=512 NU=10 FS=640
+00:08:33.414 [INFO ] [t13120] fwd: gap ms: alloc=157.8 copy=17.4 norm=95.6 rope=47.0 idxmask=0.0 kvwrite=2.0
+00:08:33.414 [INFO ] [t13120] fwd: moe cpu traffic=32756.3 MB, A+B=7440.7 ms -> 4.4 GB/s effective
+00:08:33.414 [INFO ] [t13120] fwd: gemv ms/step: h2d=428.57 launch=3136.03 d2h=1985.05 sync=2562.28 (over 1 passes, n=338944 groups=85820)
+00:08:33.414 [INFO ] [t13120] fwd: hc fused calls=0
+00:08:33.414 [INFO ] [t13120] fwd: hc dev calls=49152 graphs=96 (expect 96 prefixes) asub=0
+00:08:33.414 [INFO ] [t13120] cpu probe: 752 ns (exit)
+00:08:33.414 [INFO ] [t13120] fwd: mem: faults=14314957 (+1834828) ws=57316 MB (+6316) peak=57316 MB availPhys=5.06 GB vramFree=0.68 GB cpu=98453.1 ms
+00:08:33.430 [INFO ] [t13120] moe lend: released slab, VRAM free 0.68 -> 3.92 GB (profile frozen)
+00:08:33.430 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+00:08:33.650 [INFO ] [t13120] moe pf: scratch slab 2.68 GB (free was 3.92 GB)
+00:08:33.792 [INFO ] [t13120] moe pf: L0 fell back to CPU (alloc=1)
+00:08:34.342 [INFO ] [t13120] moe pf: L1 fell back to CPU (alloc=1)
+00:08:34.783 [INFO ] [t13120] moe pf: L2 fell back to CPU (alloc=1)
+00:08:35.271 [INFO ] [t13120] moe pf: L3 fell back to CPU (alloc=1)
+00:08:35.665 [INFO ] [t13120] moe pf: L4 fell back to CPU (alloc=1)
+00:08:36.088 [INFO ] [t13120] moe pf: L5 fell back to CPU (alloc=1)
+00:08:36.499 [INFO ] [t13120] moe pf: L6 fell back to CPU (alloc=1)
+00:08:37.034 [INFO ] [t13120] moe pf: L7 fell back to CPU (alloc=1)
+00:08:37.444 [INFO ] [t13120] moe pf: L8 fell back to CPU (alloc=1)
+00:08:37.885 [INFO ] [t13120] moe pf: L9 fell back to CPU (alloc=1)
+00:08:38.279 [INFO ] [t13120] moe pf: L10 fell back to CPU (alloc=1)
+00:08:38.799 [INFO ] [t13120] moe pf: L11 fell back to CPU (alloc=1)
+00:08:39.209 [INFO ] [t13120] moe pf: L12 fell back to CPU (alloc=1)
+00:08:39.619 [INFO ] [t13120] moe pf: L13 fell back to CPU (alloc=1)
+00:08:40.079 [INFO ] [t13120] moe pf: L14 fell back to CPU (alloc=1)
+pool: slow wake 3.39 ms (nth=11 spin=2000 region=101.94 ms)
+00:08:40.595 [INFO ] [t13120] moe pf: L15 fell back to CPU (alloc=1)
+00:08:41.004 [INFO ] [t13120] moe pf: L16 fell back to CPU (alloc=1)
+00:08:41.445 [INFO ] [t13120] moe pf: L17 fell back to CPU (alloc=1)
+00:08:41.869 [INFO ] [t13120] moe pf: L18 fell back to CPU (alloc=1)
+00:08:42.358 [INFO ] [t13120] moe pf: L19 fell back to CPU (alloc=1)
+00:08:42.767 [INFO ] [t13120] moe pf: L20 fell back to CPU (alloc=1)
+00:08:43.192 [INFO ] [t13120] moe pf: L21 fell back to CPU (alloc=1)
+00:08:43.617 [INFO ] [t13120] moe pf: L22 fell back to CPU (alloc=1)
+00:08:44.121 [INFO ] [t13120] moe pf: L23 fell back to CPU (alloc=1)
+00:08:44.530 [INFO ] [t13120] moe pf: L24 fell back to CPU (alloc=1)
+00:08:44.970 [INFO ] [t13120] moe pf: L25 fell back to CPU (alloc=1)
+00:08:45.412 [INFO ] [t13120] moe pf: L26 fell back to CPU (alloc=1)
+00:08:45.931 [INFO ] [t13120] moe pf: L27 fell back to CPU (alloc=1)
+00:08:46.357 [INFO ] [t13120] moe pf: L28 fell back to CPU (alloc=1)
+00:08:46.782 [INFO ] [t13120] moe pf: L29 fell back to CPU (alloc=1)
+00:08:47.223 [INFO ] [t13120] moe pf: L30 fell back to CPU (alloc=1)
+00:08:47.736 [INFO ] [t13120] moe pf: L31 fell back to CPU (alloc=1)
+00:08:48.151 [INFO ] [t13120] moe pf: L32 fell back to CPU (alloc=1)
+00:08:48.576 [INFO ] [t13120] moe pf: L33 fell back to CPU (alloc=1)
+00:08:48.969 [INFO ] [t13120] moe pf: L34 fell back to CPU (alloc=1)
+00:08:49.473 [INFO ] [t13120] moe pf: L35 fell back to CPU (alloc=1)
+00:08:49.882 [INFO ] [t13120] moe pf: L36 fell back to CPU (alloc=1)
+pool: slow wake 2.61 ms (nth=11 spin=2000 region=20.19 ms)
+00:08:50.307 [INFO ] [t13120] moe pf: L37 fell back to CPU (alloc=1)
+00:08:50.717 [INFO ] [t13120] moe pf: L38 fell back to CPU (alloc=1)
+00:08:51.189 [INFO ] [t13120] moe pf: L39 fell back to CPU (alloc=1)
+00:08:51.614 [INFO ] [t13120] moe pf: L40 fell back to CPU (alloc=1)
+00:08:52.039 [INFO ] [t13120] moe pf: L41 fell back to CPU (alloc=1)
+pool: slow wake 2.90 ms (nth=11 spin=2000 region=33.95 ms)
+00:08:52.464 [INFO ] [t13120] moe pf: L42 fell back to CPU (alloc=1)
+00:08:52.968 [INFO ] [t13120] moe pf: L43 fell back to CPU (alloc=1)
+00:08:53.377 [INFO ] [t13120] moe pf: L44 fell back to CPU (alloc=1)
+pool: slow wake 3.27 ms (nth=11 spin=2000 region=20.27 ms)
+00:08:53.803 [INFO ] [t13120] moe pf: L45 fell back to CPU (alloc=1)
+00:08:54.244 [INFO ] [t13120] moe pf: L46 fell back to CPU (alloc=1)
+00:08:54.875 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:08:54.875 [INFO ] [t13120] fwd: step dense=7935.7 moe=10390.5 gdn=641.2 head=0.0 sum=18967.4 wall=21448.5 gap=2481.1 | ok=338944 gpu=0 str=0
+00:08:54.875 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:08:54.875 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:08:54.875 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:08:54.875 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=677888 pinned=0
+00:08:54.875 [INFO ] [t13120] fwd: gemv multi: merged=13408 launches_saved=13408
+00:08:54.875 [INFO ] [t13120] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=90.9
+00:08:54.875 [INFO ] [t13120] fwd: sub ms: moe A=4949.7 B=1669.8 reduce=292.1 rest=3478.9
+00:08:54.875 [INFO ] [t13120] fwd: sub ms: moe plan=3441.84 submit=0.00 wait=0.00 shexp=731.04 | wall=21448.5 gap=2481.1
+00:08:54.875 [INFO ] [t13120] fwd: sub ms: gdn ab=89.8 conv=77.1 epi=219.6 | qsa att=1257.2
+00:08:54.875 [INFO ] [t13120] fwd: sub ms: router=80.38 embed=0.55 ple=44.30 | NX=512 NU=10 FS=640
+00:08:54.875 [INFO ] [t13120] fwd: gap ms: alloc=79.8 copy=17.6 norm=94.3 rope=45.1 idxmask=0.0 kvwrite=1.8
+00:08:54.875 [INFO ] [t13120] fwd: moe cpu traffic=28980.8 MB, A+B=6619.5 ms -> 4.4 GB/s effective
+00:08:54.875 [INFO ] [t13120] fwd: gemv ms/step: h2d=433.12 launch=3027.47 d2h=1937.74 sync=2498.67 (over 1 passes, n=677888 groups=171640)
+00:08:54.875 [INFO ] [t13120] fwd: hc fused calls=0
+00:08:54.875 [INFO ] [t13120] fwd: hc dev calls=98304 graphs=96 (expect 96 prefixes) asub=0
+00:08:54.875 [INFO ] [t13120] cpu probe: 754 ns (exit)
+00:08:54.875 [INFO ] [t13120] fwd: mem: faults=14441177 (+126220) ws=57317 MB (+1) peak=57406 MB availPhys=5.06 GB vramFree=1.03 GB cpu=99406.2 ms
+00:08:54.890 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+00:08:55.158 [INFO ] [t13120] moe pf: L0 fell back to CPU (alloc=1)
+00:08:55.694 [INFO ] [t13120] moe pf: L1 fell back to CPU (alloc=1)
+00:08:56.102 [INFO ] [t13120] moe pf: L2 fell back to CPU (alloc=1)
+00:08:56.626 [INFO ] [t13120] moe pf: L3 fell back to CPU (alloc=1)
+00:08:57.001 [INFO ] [t13120] moe pf: L4 fell back to CPU (alloc=1)
+00:08:57.411 [INFO ] [t13120] moe pf: L5 fell back to CPU (alloc=1)
+00:08:57.805 [INFO ] [t13120] moe pf: L6 fell back to CPU (alloc=1)
+00:08:58.325 [INFO ] [t13120] moe pf: L7 fell back to CPU (alloc=1)
+00:08:58.717 [INFO ] [t13120] moe pf: L8 fell back to CPU (alloc=1)
+00:08:59.142 [INFO ] [t13120] moe pf: L9 fell back to CPU (alloc=1)
+00:08:59.520 [INFO ] [t13120] moe pf: L10 fell back to CPU (alloc=1)
+00:09:00.054 [INFO ] [t13120] moe pf: L11 fell back to CPU (alloc=1)
+00:09:00.449 [INFO ] [t13120] moe pf: L12 fell back to CPU (alloc=1)
+00:09:00.858 [INFO ] [t13120] moe pf: L13 fell back to CPU (alloc=1)
+00:09:01.283 [INFO ] [t13120] moe pf: L14 fell back to CPU (alloc=1)
+00:09:01.833 [INFO ] [t13120] moe pf: L15 fell back to CPU (alloc=1)
+00:09:02.273 [INFO ] [t13120] moe pf: L16 fell back to CPU (alloc=1)
+00:09:02.714 [INFO ] [t13120] moe pf: L17 fell back to CPU (alloc=1)
+00:09:03.186 [INFO ] [t13120] moe pf: L18 fell back to CPU (alloc=1)
+00:09:03.721 [INFO ] [t13120] moe pf: L19 fell back to CPU (alloc=1)
+00:09:04.130 [INFO ] [t13120] moe pf: L20 fell back to CPU (alloc=1)
+00:09:04.570 [INFO ] [t13120] moe pf: L21 fell back to CPU (alloc=1)
+00:09:05.011 [INFO ] [t13120] moe pf: L22 fell back to CPU (alloc=1)
+pool: slow wake 2.27 ms (nth=11 spin=2000 region=99.85 ms)
+pool: slow wake 2.49 ms (nth=11 spin=2000 region=35.00 ms)
+00:09:05.547 [INFO ] [t13120] moe pf: L23 fell back to CPU (alloc=1)
+00:09:05.956 [INFO ] [t13120] moe pf: L24 fell back to CPU (alloc=1)
+00:09:06.396 [INFO ] [t13120] moe pf: L25 fell back to CPU (alloc=1)
+00:09:06.821 [INFO ] [t13120] moe pf: L26 fell back to CPU (alloc=1)
+00:09:07.390 [INFO ] [t13120] moe pf: L27 fell back to CPU (alloc=1)
+00:09:07.813 [INFO ] [t13120] moe pf: L28 fell back to CPU (alloc=1)
+00:09:08.253 [INFO ] [t13120] moe pf: L29 fell back to CPU (alloc=1)
+00:09:08.693 [INFO ] [t13120] moe pf: L30 fell back to CPU (alloc=1)
+00:09:09.259 [INFO ] [t13120] moe pf: L31 fell back to CPU (alloc=1)
+00:09:09.685 [INFO ] [t13120] moe pf: L32 fell back to CPU (alloc=1)
+00:09:10.126 [INFO ] [t13120] moe pf: L33 fell back to CPU (alloc=1)
+pool: slow wake 2.03 ms (nth=11 spin=2000 region=103.45 ms)
+00:09:10.535 [INFO ] [t13120] moe pf: L34 fell back to CPU (alloc=1)
+00:09:11.086 [INFO ] [t13120] moe pf: L35 fell back to CPU (alloc=1)
+00:09:11.495 [INFO ] [t13120] moe pf: L36 fell back to CPU (alloc=1)
+00:09:11.935 [INFO ] [t13120] moe pf: L37 fell back to CPU (alloc=1)
+00:09:12.345 [INFO ] [t13120] moe pf: L38 fell back to CPU (alloc=1)
+00:09:12.881 [INFO ] [t13120] moe pf: L39 fell back to CPU (alloc=1)
+00:09:13.323 [INFO ] [t13120] moe pf: L40 fell back to CPU (alloc=1)
+00:09:13.764 [INFO ] [t13120] moe pf: L41 fell back to CPU (alloc=1)
+00:09:14.190 [INFO ] [t13120] moe pf: L42 fell back to CPU (alloc=1)
+00:09:14.739 [INFO ] [t13120] moe pf: L43 fell back to CPU (alloc=1)
+00:09:15.165 [INFO ] [t13120] moe pf: L44 fell back to CPU (alloc=1)
+00:09:15.589 [INFO ] [t13120] moe pf: L45 fell back to CPU (alloc=1)
+00:09:16.014 [INFO ] [t13120] moe pf: L46 fell back to CPU (alloc=1)
+00:09:16.708 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:09:16.708 [INFO ] [t13120] fwd: step dense=7940.6 moe=10216.6 gdn=629.6 head=0.0 sum=18786.8 wall=21818.9 gap=3032.1 | ok=338944 gpu=0 str=0
+00:09:16.708 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:09:16.708 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:09:16.708 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:09:16.708 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=1016832 pinned=0
+00:09:16.708 [INFO ] [t13120] fwd: gemv multi: merged=20064 launches_saved=20064
+00:09:16.708 [INFO ] [t13120] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=91.2
+00:09:16.708 [INFO ] [t13120] fwd: sub ms: moe A=4957.4 B=1678.4 reduce=291.3 rest=3289.4
+00:09:16.708 [INFO ] [t13120] fwd: sub ms: moe plan=3259.90 submit=0.00 wait=0.00 shexp=730.69 | wall=21818.9 gap=3032.1
+00:09:16.708 [INFO ] [t13120] fwd: sub ms: gdn ab=89.0 conv=76.4 epi=220.9 | qsa att=1812.0
+00:09:16.708 [INFO ] [t13120] fwd: sub ms: router=80.37 embed=0.54 ple=44.31 | NX=512 NU=10 FS=640
+00:09:16.708 [INFO ] [t13120] fwd: gap ms: alloc=75.0 copy=17.5 norm=93.8 rope=46.5 idxmask=0.0 kvwrite=1.8
+00:09:16.708 [INFO ] [t13120] fwd: moe cpu traffic=30450.4 MB, A+B=6635.8 ms -> 4.6 GB/s effective
+00:09:16.708 [INFO ] [t13120] fwd: gemv ms/step: h2d=424.46 launch=3039.58 d2h=1929.00 sync=2509.35 (over 1 passes, n=1016832 groups=257460)
+00:09:16.708 [INFO ] [t13120] fwd: hc fused calls=0
+00:09:16.708 [INFO ] [t13120] fwd: hc dev calls=147456 graphs=96 (expect 96 prefixes) asub=0
+00:09:16.708 [INFO ] [t13120] cpu probe: 778 ns (exit)
+00:09:16.708 [INFO ] [t13120] fwd: mem: faults=14566052 (+124875) ws=57318 MB (+1) peak=57407 MB availPhys=5.06 GB vramFree=1.03 GB cpu=104250.0 ms
+00:09:16.708 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+00:09:16.959 [INFO ] [t13120] moe pf: L0 fell back to CPU (alloc=1)
+00:09:17.509 [INFO ] [t13120] moe pf: L1 fell back to CPU (alloc=1)
+00:09:17.918 [INFO ] [t13120] moe pf: L2 fell back to CPU (alloc=1)
+pool: slow wake 5.36 ms (nth=11 spin=2000 region=180.37 ms)
+00:09:18.472 [INFO ] [t13120] moe pf: L3 fell back to CPU (alloc=1)
+00:09:18.848 [INFO ] [t13120] moe pf: L4 fell back to CPU (alloc=1)
+00:09:19.258 [INFO ] [t13120] moe pf: L5 fell back to CPU (alloc=1)
+00:09:19.650 [INFO ] [t13120] moe pf: L6 fell back to CPU (alloc=1)
+00:09:20.233 [INFO ] [t13120] moe pf: L7 fell back to CPU (alloc=1)
+00:09:20.610 [INFO ] [t13120] moe pf: L8 fell back to CPU (alloc=1)
+00:09:21.020 [INFO ] [t13120] moe pf: L9 fell back to CPU (alloc=1)
+00:09:21.397 [INFO ] [t13120] moe pf: L10 fell back to CPU (alloc=1)
+00:09:21.983 [INFO ] [t13120] moe pf: L11 fell back to CPU (alloc=1)
+00:09:22.374 [INFO ] [t13120] moe pf: L12 fell back to CPU (alloc=1)
+00:09:22.768 [INFO ] [t13120] moe pf: L13 fell back to CPU (alloc=1)
+00:09:23.209 [INFO ] [t13120] moe pf: L14 fell back to CPU (alloc=1)
+00:09:23.791 [INFO ] [t13120] moe pf: L15 fell back to CPU (alloc=1)
+00:09:24.201 [INFO ] [t13120] moe pf: L16 fell back to CPU (alloc=1)
+00:09:24.594 [INFO ] [t13120] moe pf: L17 fell back to CPU (alloc=1)
+00:09:25.034 [INFO ] [t13120] moe pf: L18 fell back to CPU (alloc=1)
+00:09:25.633 [INFO ] [t13120] moe pf: L19 fell back to CPU (alloc=1)
+pool: slow wake 2.61 ms (nth=11 spin=2000 region=4.80 ms)
+00:09:26.058 [INFO ] [t13120] moe pf: L20 fell back to CPU (alloc=1)
+00:09:26.514 [INFO ] [t13120] moe pf: L21 fell back to CPU (alloc=1)
+00:09:26.985 [INFO ] [t13120] moe pf: L22 fell back to CPU (alloc=1)
+00:09:27.583 [INFO ] [t13120] moe pf: L23 fell back to CPU (alloc=1)
+00:09:27.993 [INFO ] [t13120] moe pf: L24 fell back to CPU (alloc=1)
+00:09:28.418 [INFO ] [t13120] moe pf: L25 fell back to CPU (alloc=1)
+00:09:28.843 [INFO ] [t13120] moe pf: L26 fell back to CPU (alloc=1)
+00:09:29.458 [INFO ] [t13120] moe pf: L27 fell back to CPU (alloc=1)
+00:09:29.883 [INFO ] [t13120] moe pf: L28 fell back to CPU (alloc=1)
+00:09:30.328 [INFO ] [t13120] moe pf: L29 fell back to CPU (alloc=1)
+00:09:30.749 [INFO ] [t13120] moe pf: L30 fell back to CPU (alloc=1)
+00:09:31.378 [INFO ] [t13120] moe pf: L31 fell back to CPU (alloc=1)
+00:09:31.803 [INFO ] [t13120] moe pf: L32 fell back to CPU (alloc=1)
+00:09:32.244 [INFO ] [t13120] moe pf: L33 fell back to CPU (alloc=1)
+00:09:32.653 [INFO ] [t13120] moe pf: L34 fell back to CPU (alloc=1)
+00:09:33.268 [INFO ] [t13120] moe pf: L35 fell back to CPU (alloc=1)
+00:09:33.677 [INFO ] [t13120] moe pf: L36 fell back to CPU (alloc=1)
+00:09:34.102 [INFO ] [t13120] moe pf: L37 fell back to CPU (alloc=1)
+00:09:34.527 [INFO ] [t13120] moe pf: L38 fell back to CPU (alloc=1)
+00:09:35.108 [INFO ] [t13120] moe pf: L39 fell back to CPU (alloc=1)
+00:09:35.565 [INFO ] [t13120] moe pf: L40 fell back to CPU (alloc=1)
+00:09:36.008 [INFO ] [t13120] moe pf: L41 fell back to CPU (alloc=1)
+00:09:36.445 [INFO ] [t13120] moe pf: L42 fell back to CPU (alloc=1)
+00:09:37.042 [INFO ] [t13120] moe pf: L43 fell back to CPU (alloc=1)
+00:09:37.484 [INFO ] [t13120] moe pf: L44 fell back to CPU (alloc=1)
+00:09:37.909 [INFO ] [t13120] moe pf: L45 fell back to CPU (alloc=1)
+pool: slow wake 15.78 ms (nth=11 spin=2000 region=32.26 ms)
+00:09:38.350 [INFO ] [t13120] moe pf: L46 fell back to CPU (alloc=1)
+00:09:39.075 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:09:39.075 [INFO ] [t13120] fwd: step dense=7960.9 moe=10178.0 gdn=644.6 head=0.0 sum=18783.5 wall=22374.3 gap=3590.8 | ok=338944 gpu=0 str=0
+00:09:39.075 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:09:39.075 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:09:39.075 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:09:39.075 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=1355776 pinned=0
+00:09:39.075 [INFO ] [t13120] fwd: gemv multi: merged=26720 launches_saved=26720
+00:09:39.075 [INFO ] [t13120] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=90.6
+00:09:39.075 [INFO ] [t13120] fwd: sub ms: moe A=4982.6 B=1670.7 reduce=294.1 rest=3230.6
+00:09:39.075 [INFO ] [t13120] fwd: sub ms: moe plan=3198.55 submit=0.00 wait=0.00 shexp=730.59 | wall=22374.3 gap=3590.8
+00:09:39.075 [INFO ] [t13120] fwd: sub ms: gdn ab=91.5 conv=75.9 epi=220.3 | qsa att=2375.0
+00:09:39.075 [INFO ] [t13120] fwd: sub ms: router=80.58 embed=0.53 ple=44.24 | NX=512 NU=10 FS=640
+00:09:39.075 [INFO ] [t13120] fwd: gap ms: alloc=71.6 copy=17.7 norm=94.3 rope=47.1 idxmask=0.0 kvwrite=1.9
+00:09:39.075 [INFO ] [t13120] fwd: moe cpu traffic=30251.4 MB, A+B=6653.3 ms -> 4.5 GB/s effective
+00:09:39.075 [INFO ] [t13120] fwd: gemv ms/step: h2d=432.90 launch=3040.75 d2h=1944.74 sync=2503.73 (over 1 passes, n=1355776 groups=343280)
+00:09:39.075 [INFO ] [t13120] fwd: hc fused calls=0
+00:09:39.075 [INFO ] [t13120] fwd: hc dev calls=196608 graphs=96 (expect 96 prefixes) asub=0
+00:09:39.075 [INFO ] [t13120] cpu probe: 758 ns (exit)
+00:09:39.075 [INFO ] [t13120] fwd: mem: faults=14690983 (+124931) ws=57319 MB (+1) peak=57408 MB availPhys=5.07 GB vramFree=1.04 GB cpu=110484.4 ms
+00:09:39.091 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+00:09:39.343 [INFO ] [t13120] moe pf: L0 fell back to CPU (alloc=1)
+00:09:39.896 [INFO ] [t13120] moe pf: L1 fell back to CPU (alloc=1)
+pool: slow wake 2.00 ms (nth=11 spin=2000 region=20.72 ms)
+00:09:40.304 [INFO ] [t13120] moe pf: L2 fell back to CPU (alloc=1)
+00:09:40.983 [INFO ] [t13120] moe pf: L3 fell back to CPU (alloc=1)
+00:09:41.361 [INFO ] [t13120] moe pf: L4 fell back to CPU (alloc=1)
+00:09:41.755 [INFO ] [t13120] moe pf: L5 fell back to CPU (alloc=1)
+00:09:42.149 [INFO ] [t13120] moe pf: L6 fell back to CPU (alloc=1)
+pool: slow wake 6.45 ms (nth=11 spin=2000 region=102.35 ms)
+00:09:42.841 [INFO ] [t13120] moe pf: L7 fell back to CPU (alloc=1)
+00:09:43.235 [INFO ] [t13120] moe pf: L8 fell back to CPU (alloc=1)
+00:09:43.644 [INFO ] [t13120] moe pf: L9 fell back to CPU (alloc=1)
+00:09:44.022 [INFO ] [t13120] moe pf: L10 fell back to CPU (alloc=1)
+00:09:44.717 [INFO ] [t13120] moe pf: L11 fell back to CPU (alloc=1)
+00:09:45.094 [INFO ] [t13120] moe pf: L12 fell back to CPU (alloc=1)
+00:09:45.504 [INFO ] [t13120] moe pf: L13 fell back to CPU (alloc=1)
+00:09:45.945 [INFO ] [t13120] moe pf: L14 fell back to CPU (alloc=1)
+00:09:46.639 [INFO ] [t13120] moe pf: L15 fell back to CPU (alloc=1)
+00:09:47.048 [INFO ] [t13120] moe pf: L16 fell back to CPU (alloc=1)
+00:09:47.472 [INFO ] [t13120] moe pf: L17 fell back to CPU (alloc=1)
+00:09:47.912 [INFO ] [t13120] moe pf: L18 fell back to CPU (alloc=1)
+00:09:48.590 [INFO ] [t13120] moe pf: L19 fell back to CPU (alloc=1)
+00:09:49.001 [INFO ] [t13120] moe pf: L20 fell back to CPU (alloc=1)
+00:09:49.456 [INFO ] [t13120] moe pf: L21 fell back to CPU (alloc=1)
+00:09:49.896 [INFO ] [t13120] moe pf: L22 fell back to CPU (alloc=1)
+00:09:50.606 [INFO ] [t13120] moe pf: L23 fell back to CPU (alloc=1)
+00:09:51.047 [INFO ] [t13120] moe pf: L24 fell back to CPU (alloc=1)
+00:09:51.520 [INFO ] [t13120] moe pf: L25 fell back to CPU (alloc=1)
+00:09:51.992 [INFO ] [t13120] moe pf: L26 fell back to CPU (alloc=1)
+00:09:52.716 [INFO ] [t13120] moe pf: L27 fell back to CPU (alloc=1)
+00:09:53.164 [INFO ] [t13120] moe pf: L28 fell back to CPU (alloc=1)
+00:09:53.598 [INFO ] [t13120] moe pf: L29 fell back to CPU (alloc=1)
+00:09:54.023 [INFO ] [t13120] moe pf: L30 fell back to CPU (alloc=1)
+00:09:54.764 [INFO ] [t13120] moe pf: L31 fell back to CPU (alloc=1)
+00:09:55.174 [INFO ] [t13120] moe pf: L32 fell back to CPU (alloc=1)
+00:09:55.599 [INFO ] [t13120] moe pf: L33 fell back to CPU (alloc=1)
+00:09:56.024 [INFO ] [t13120] moe pf: L34 fell back to CPU (alloc=1)
+00:09:56.717 [INFO ] [t13120] moe pf: L35 fell back to CPU (alloc=1)
+00:09:57.141 [INFO ] [t13120] moe pf: L36 fell back to CPU (alloc=1)
+00:09:57.566 [INFO ] [t13120] moe pf: L37 fell back to CPU (alloc=1)
+00:09:57.992 [INFO ] [t13120] moe pf: L38 fell back to CPU (alloc=1)
+00:09:58.685 [INFO ] [t13120] moe pf: L39 fell back to CPU (alloc=1)
+00:09:59.125 [INFO ] [t13120] moe pf: L40 fell back to CPU (alloc=1)
+00:09:59.566 [INFO ] [t13120] moe pf: L41 fell back to CPU (alloc=1)
+00:09:59.991 [INFO ] [t13120] moe pf: L42 fell back to CPU (alloc=1)
+00:10:00.701 [INFO ] [t13120] moe pf: L43 fell back to CPU (alloc=1)
+00:10:01.124 [INFO ] [t13120] moe pf: L44 fell back to CPU (alloc=1)
+00:10:01.566 [INFO ] [t13120] moe pf: L45 fell back to CPU (alloc=1)
+00:10:01.991 [INFO ] [t13120] moe pf: L46 fell back to CPU (alloc=1)
+00:10:02.826 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:10:02.826 [INFO ] [t13120] fwd: step dense=7938.5 moe=10357.4 gdn=632.0 head=0.0 sum=18927.8 wall=23741.1 gap=4813.3 | ok=338944 gpu=0 str=0
+00:10:02.826 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:10:02.826 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:10:02.826 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:10:02.826 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=1694720 pinned=0
+00:10:02.826 [INFO ] [t13120] fwd: gemv multi: merged=33376 launches_saved=33376
+00:10:02.826 [INFO ] [t13120] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=90.6
+00:10:02.826 [INFO ] [t13120] fwd: sub ms: moe A=5013.7 B=1705.4 reduce=290.8 rest=3347.4
+00:10:02.826 [INFO ] [t13120] fwd: sub ms: moe plan=3310.67 submit=0.00 wait=0.00 shexp=733.78 | wall=23741.1 gap=4813.3
+00:10:02.826 [INFO ] [t13120] fwd: sub ms: gdn ab=89.6 conv=75.9 epi=220.6 | qsa att=2618.8
+00:10:02.826 [INFO ] [t13120] fwd: sub ms: router=80.51 embed=0.53 ple=44.28 | NX=512 NU=10 FS=640
+00:10:02.826 [INFO ] [t13120] fwd: gap ms: alloc=80.8 copy=17.6 norm=94.5 rope=48.0 idxmask=976.0 kvwrite=1.9
+00:10:02.826 [INFO ] [t13120] fwd: moe cpu traffic=31241.1 MB, A+B=6719.1 ms -> 4.6 GB/s effective
+00:10:02.826 [INFO ] [t13120] fwd: gemv ms/step: h2d=432.09 launch=3016.18 d2h=1938.63 sync=2512.84 (over 1 passes, n=1694720 groups=429100)
+00:10:02.826 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:02.826 [INFO ] [t13120] fwd: hc dev calls=245760 graphs=96 (expect 96 prefixes) asub=0
+00:10:02.826 [INFO ] [t13120] cpu probe: 759 ns (exit)
+00:10:02.826 [INFO ] [t13120] fwd: mem: faults=14816249 (+125266) ws=57322 MB (+2) peak=57409 MB availPhys=5.09 GB vramFree=1.03 GB cpu=116578.1 ms
+00:10:02.826 [INFO ] [t13120] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+00:10:03.092 [INFO ] [t13120] moe pf: L0 fell back to CPU (alloc=1)
+00:10:03.630 [INFO ] [t13120] moe pf: L1 fell back to CPU (alloc=1)
+00:10:04.036 [INFO ] [t13120] moe pf: L2 fell back to CPU (alloc=1)
+00:10:04.744 [INFO ] [t13120] moe pf: L3 fell back to CPU (alloc=1)
+00:10:05.137 [INFO ] [t13120] moe pf: L4 fell back to CPU (alloc=1)
+pool: slow wake 4.40 ms (nth=11 spin=2000 region=106.50 ms)
+00:10:05.549 [INFO ] [t13120] moe pf: L5 fell back to CPU (alloc=1)
+00:10:05.925 [INFO ] [t13120] moe pf: L6 fell back to CPU (alloc=1)
+00:10:06.650 [INFO ] [t13120] moe pf: L7 fell back to CPU (alloc=1)
+00:10:07.043 [INFO ] [t13120] moe pf: L8 fell back to CPU (alloc=1)
+00:10:07.452 [INFO ] [t13120] moe pf: L9 fell back to CPU (alloc=1)
+00:10:07.830 [INFO ] [t13120] moe pf: L10 fell back to CPU (alloc=1)
+pool: slow wake 11.73 ms (nth=11 spin=2000 region=218.30 ms)
+00:10:08.539 [INFO ] [t13120] moe pf: L11 fell back to CPU (alloc=1)
+00:10:08.932 [INFO ] [t13120] moe pf: L12 fell back to CPU (alloc=1)
+pool: slow wake 3.96 ms (nth=11 spin=2000 region=19.46 ms)
+00:10:09.341 [INFO ] [t13120] moe pf: L13 fell back to CPU (alloc=1)
+00:10:09.766 [INFO ] [t13120] moe pf: L14 fell back to CPU (alloc=1)
+00:10:10.490 [INFO ] [t13120] moe pf: L15 fell back to CPU (alloc=1)
+00:10:10.916 [INFO ] [t13120] moe pf: L16 fell back to CPU (alloc=1)
+00:10:11.325 [INFO ] [t13120] moe pf: L17 fell back to CPU (alloc=1)
+00:10:11.765 [INFO ] [t13120] moe pf: L18 fell back to CPU (alloc=1)
+00:10:12.474 [INFO ] [t13120] moe pf: L19 fell back to CPU (alloc=1)
+00:10:12.883 [INFO ] [t13120] moe pf: L20 fell back to CPU (alloc=1)
+00:10:13.324 [INFO ] [t13120] moe pf: L21 fell back to CPU (alloc=1)
+00:10:13.765 [INFO ] [t13120] moe pf: L22 fell back to CPU (alloc=1)
+00:10:14.490 [INFO ] [t13120] moe pf: L23 fell back to CPU (alloc=1)
+00:10:14.900 [INFO ] [t13120] moe pf: L24 fell back to CPU (alloc=1)
+00:10:15.325 [INFO ] [t13120] moe pf: L25 fell back to CPU (alloc=1)
+00:10:15.751 [INFO ] [t13120] moe pf: L26 fell back to CPU (alloc=1)
+00:10:16.523 [INFO ] [t13120] moe pf: L27 fell back to CPU (alloc=1)
+pool: slow wake 2.95 ms (nth=11 spin=2000 region=112.77 ms)
+00:10:16.980 [INFO ] [t13120] moe pf: L28 fell back to CPU (alloc=1)
+pool: slow wake 13.91 ms (nth=11 spin=2000 region=30.34 ms)
+00:10:17.469 [INFO ] [t13120] moe pf: L29 fell back to CPU (alloc=1)
+00:10:17.925 [INFO ] [t13120] moe pf: L30 fell back to CPU (alloc=1)
+00:10:18.698 [INFO ] [t13120] moe pf: L31 fell back to CPU (alloc=1)
+00:10:19.123 [INFO ] [t13120] moe pf: L32 fell back to CPU (alloc=1)
+00:10:19.548 [INFO ] [t13120] moe pf: L33 fell back to CPU (alloc=1)
+00:10:19.957 [INFO ] [t13120] moe pf: L34 fell back to CPU (alloc=1)
+00:10:20.682 [INFO ] [t13120] moe pf: L35 fell back to CPU (alloc=1)
+00:10:21.092 [INFO ] [t13120] moe pf: L36 fell back to CPU (alloc=1)
+00:10:21.518 [INFO ] [t13120] moe pf: L37 fell back to CPU (alloc=1)
+00:10:21.942 [INFO ] [t13120] moe pf: L38 fell back to CPU (alloc=1)
+00:10:22.651 [INFO ] [t13120] moe pf: L39 fell back to CPU (alloc=1)
+00:10:23.108 [INFO ] [t13120] moe pf: L40 fell back to CPU (alloc=1)
+pool: slow wake 2.35 ms (nth=11 spin=2000 region=37.37 ms)
+00:10:23.549 [INFO ] [t13120] moe pf: L41 fell back to CPU (alloc=1)
+00:10:23.974 [INFO ] [t13120] moe pf: L42 fell back to CPU (alloc=1)
+00:10:24.701 [INFO ] [t13120] moe pf: L43 fell back to CPU (alloc=1)
+00:10:25.128 [INFO ] [t13120] moe pf: L44 fell back to CPU (alloc=1)
+00:10:25.535 [INFO ] [t13120] moe pf: L45 fell back to CPU (alloc=1)
+00:10:25.960 [INFO ] [t13120] moe pf: L46 fell back to CPU (alloc=1)
+00:10:26.829 [INFO ] [t13120] fwd: head skipped (non-final chunk, 512 tokens)
+00:10:26.829 [INFO ] [t13120] fwd: step dense=7935.0 moe=10222.3 gdn=641.2 head=0.0 sum=18798.4 wall=24001.7 gap=5203.3 | ok=338944 gpu=0 str=0
+00:10:26.829 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+00:10:26.829 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=245760 cpu=0 streamed=0 (0.0 MB)
+00:10:26.829 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 245760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:10:26.829 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2033664 pinned=0
+00:10:26.829 [INFO ] [t13120] fwd: gemv multi: merged=40032 launches_saved=40032
+00:10:26.829 [INFO ] [t13120] fwd: sub ms: weights=0.15 hc_norm=0.0 hc_comb=0.0 hc_inj=90.1
+00:10:26.829 [INFO ] [t13120] fwd: sub ms: moe A=4976.7 B=1681.1 reduce=292.2 rest=3272.2
+00:10:26.829 [INFO ] [t13120] fwd: sub ms: moe plan=3240.25 submit=0.00 wait=0.00 shexp=731.28 | wall=24001.7 gap=5203.3
+00:10:26.829 [INFO ] [t13120] fwd: sub ms: gdn ab=88.7 conv=75.8 epi=220.7 | qsa att=2792.7
+00:10:26.829 [INFO ] [t13120] fwd: sub ms: router=80.48 embed=0.53 ple=44.33 | NX=512 NU=10 FS=640
+00:10:26.829 [INFO ] [t13120] fwd: gap ms: alloc=71.4 copy=17.6 norm=94.0 rope=48.7 idxmask=1197.7 kvwrite=1.9
+00:10:26.829 [INFO ] [t13120] fwd: moe cpu traffic=30637.4 MB, A+B=6657.9 ms -> 4.6 GB/s effective
+00:10:26.829 [INFO ] [t13120] fwd: gemv ms/step: h2d=442.04 launch=3017.66 d2h=1935.58 sync=2501.56 (over 1 passes, n=2033664 groups=514920)
+00:10:26.829 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:26.829 [INFO ] [t13120] fwd: hc dev calls=294912 graphs=96 (expect 96 prefixes) asub=0
+00:10:26.829 [INFO ] [t13120] cpu probe: 759 ns (exit)
+00:10:26.829 [INFO ] [t13120] fwd: mem: faults=14941463 (+125214) ws=57323 MB (+1) peak=57412 MB availPhys=5.09 GB vramFree=1.01 GB cpu=117734.4 ms
+00:10:26.845 [INFO ] [t13120] moe cache: VRAM free 3.92 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.12 GB (VRAM reserve binds)
+moe slab: 12 segs x 256 MiB = 3221.23 MB (requested 3119.51 MB)
+00:10:26.845 [INFO ] [t13120] moe slab: host availPhys 5.14 -> 5.14 GB (delta 0.00 GB) for 3.12 GB of VRAM
+00:10:26.845 [INFO ] [t13120] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+00:10:27.253 [INFO ] [t13120] moe cache: 1565 experts resident (gate+up+down), 3.16 GB of 3.12 GB (15987 candidates)
+00:10:27.253 [INFO ] [t13120] moe cache fill: skipped 14105 on capacity, 0 on upload error | experts 3162.04 MB of 3119.51 MB budget (ring + 256 MiB segment rounding excluded)
+00:10:27.253 [INFO ] [t13120] moe cache: adaptive admission armed (interval=64, decay=0.97)
+00:10:27.253 [INFO ] [t13120] moe cache: self-check worst_abs=1.455e-11 OK
+00:10:27.253 [INFO ] [t13120] pcie tier: probed H2D 25.61 GB/s (2 MB x32) from hot arena
+00:10:27.253 [INFO ] [t13120] moe lend: restored, 1565 residents, g_moe_on=1
+00:10:27.253 [INFO ] [t13120] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+pool: slow wake 3.01 ms (nth=11 spin=2000 region=25.10 ms)
+pool: slow wake 4.44 ms (nth=11 spin=2000 region=28.24 ms)
+gemv R table: kind=0 rows=248320 cols=2560 -> R=2 (cached) | 408.3 GB/s
+00:10:42.135 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.135 [INFO ] [t13120] fwd: step dense=5451.3 moe=5088.8 gdn=426.2 head=181.8 sum=11148.0 wall=14883.2 gap=3735.2 | ok=227731 gpu=0 str=0
+00:10:42.135 [INFO ] [t13120] fwd: GPU native: uploads=3 ok=227731 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.135 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=0 fused=165120 cpu=0 streamed=0 (0.0 MB)
+00:10:42.135 [INFO ] [t13120] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 165120 rows | cpu_now=0.0 GB/s (n/a, T>1)
+00:10:42.135 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2261395 pinned=0
+00:10:42.135 [INFO ] [t13120] fwd: gemv multi: merged=44504 launches_saved=44504
+00:10:42.135 [INFO ] [t13120] fwd: sub ms: weights=0.18 hc_norm=0.0 hc_comb=0.0 hc_inj=59.5
+00:10:42.135 [INFO ] [t13120] fwd: sub ms: moe A=3631.3 B=1236.0 reduce=194.0 rest=27.5
+00:10:42.135 [INFO ] [t13120] fwd: sub ms: moe plan=7.75 submit=0.00 wait=0.00 shexp=509.48 | wall=14883.2 gap=3735.2
+00:10:42.135 [INFO ] [t13120] fwd: sub ms: gdn ab=62.5 conv=56.9 epi=154.4 | qsa att=1998.5
+00:10:42.135 [INFO ] [t13120] fwd: sub ms: router=54.41 embed=0.39 ple=29.68 | NX=512 NU=10 FS=640
+00:10:42.135 [INFO ] [t13120] fwd: gap ms: alloc=40.7 copy=11.2 norm=62.6 rope=29.9 idxmask=924.0 kvwrite=1.2
+00:10:42.135 [INFO ] [t13120] fwd: moe cpu traffic=31225.8 MB, A+B=4867.3 ms -> 6.4 GB/s effective
+00:10:42.135 [INFO ] [t13120] fwd: gemv ms/step: h2d=291.67 launch=2004.64 d2h=1347.66 sync=1757.86 (over 1 passes, n=2261395 groups=572600)
+00:10:42.135 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.135 [INFO ] [t13120] fwd: hc dev calls=327936 graphs=96 (expect 96 prefixes) asub=0
+00:10:42.151 [INFO ] [t13120] cpu probe: 910 ns (exit)
+00:10:42.151 [INFO ] [t13120] fwd: mem: faults=15139911 (+198448) ws=57847 MB (+525) peak=57847 MB availPhys=4.56 GB vramFree=0.15 GB cpu=82171.9 ms
+00:10:42.151 [INFO ] [t13120]   tf[ 0] ref=  1596 We             lp=-0.005615 | ours=  1596 We             lp=-0.004484  d=+0.00113 HIT
+00:10:42.151 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 336.9 GB/s
+gemv R table: kind=0 rows=6144 cols=2560 -> R=4 (cached) | 315.0 GB/s
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 98.4 GB/s
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 354.9 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+pool: slow wake 3.36 ms (nth=11 spin=2000 region=3.38 ms)
+pool: slow wake 2.90 ms (nth=11 spin=2000 region=3.56 ms)
+pool: slow wake 17.59 ms (nth=11 spin=2000 region=17.61 ms)
+00:10:42.262 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.262 [INFO ] [t13120] fwd: step dense=31.1 moe=36.9 gdn=3.8 head=1.4 sum=73.2 wall=117.4 gap=44.1 | ok=665 gpu=121 str=51
+00:10:42.262 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.262 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=121 fused=359 cpu=0 streamed=51 (103.7 MB)
+00:10:42.262 [INFO ] [t13120] fwd: moe split: resident=14.6% streamed=10.6% cpu=74.8% of 480 rows | cpu_now=21.9 GB/s
+00:10:42.262 [INFO ] [t13120] fwd: pcie f_eff=0.124 of 410 misses vs f=0.523  <-- coverage-bound
+00:10:42.262 [INFO ] [t13120] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+00:10:42.262 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2262060 pinned=0
+00:10:42.262 [INFO ] [t13120] fwd: gemv multi: merged=44530 launches_saved=44535
+00:10:42.262 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.262 [INFO ] [t13120] fwd: sub ms: moe A=24.6 B=9.0 reduce=0.7 rest=2.6
+00:10:42.262 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.35 wait=0.41 shexp=0.33 | wall=117.4 gap=44.1
+00:10:42.262 [INFO ] [t13120] fwd: sub ms: gdn ab=22.3 conv=0.4 epi=0.5 | qsa att=16.3
+00:10:42.262 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+00:10:42.262 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:42.262 [INFO ] [t13120] fwd: moe cpu traffic=737.3 MB, A+B=33.7 ms -> 21.9 GB/s effective
+00:10:42.262 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.52 launch=7.31 d2h=8.46 sync=9.76 (over 1 passes, n=2262060 groups=572805)
+00:10:42.262 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.262 [INFO ] [t13120] fwd: hc dev calls=328032 graphs=96 (expect 96 prefixes) asub=8
+00:10:42.262 [INFO ] [t13120] cpu probe: 806 ns (exit)
+00:10:42.262 [INFO ] [t13120] fwd: mem: faults=15141536 (+1625) ws=57826 MB (-22) peak=57847 MB availPhys=4.58 GB vramFree=0.04 GB cpu=562.5 ms
+00:10:42.262 [INFO ] [t13120]   tf[ 1] ref=  1144 Ġneed         lp=-0.000353 | ours=  1144 Ġneed         lp=-0.000277  d=+0.00008 HIT
+00:10:42.262 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+00:10:42.357 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.357 [INFO ] [t13120] fwd: step dense=27.4 moe=34.1 gdn=3.7 head=1.4 sum=66.6 wall=91.1 gap=24.4 | ok=665 gpu=122 str=50
+00:10:42.357 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.357 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=122 fused=358 cpu=0 streamed=50 (101.2 MB)
+00:10:42.357 [INFO ] [t13120] fwd: moe split: resident=15.0% streamed=10.4% cpu=74.6% of 480 rows | cpu_now=23.9 GB/s
+00:10:42.357 [INFO ] [t13120] fwd: pcie f_eff=0.123 of 408 misses vs f=0.523  <-- coverage-bound
+00:10:42.357 [INFO ] [t13120] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+00:10:42.357 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2262725 pinned=0
+00:10:42.357 [INFO ] [t13120] fwd: gemv multi: merged=44556 launches_saved=44566
+00:10:42.357 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.357 [INFO ] [t13120] fwd: sub ms: moe A=21.8 B=8.9 reduce=0.7 rest=2.7
+00:10:42.357 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.39 wait=0.46 shexp=0.32 | wall=91.1 gap=24.4
+00:10:42.357 [INFO ] [t13120] fwd: sub ms: gdn ab=2.5 conv=0.3 epi=0.5 | qsa att=16.4
+00:10:42.357 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.01 ple=0.19 | NX=512 NU=10 FS=640
+00:10:42.357 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:42.357 [INFO ] [t13120] fwd: moe cpu traffic=734.6 MB, A+B=30.7 ms -> 23.9 GB/s effective
+00:10:42.357 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.45 launch=7.29 d2h=8.71 sync=9.76 (over 1 passes, n=2262725 groups=573010)
+00:10:42.357 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.357 [INFO ] [t13120] fwd: hc dev calls=328128 graphs=96 (expect 96 prefixes) asub=16
+00:10:42.357 [INFO ] [t13120] cpu probe: 900 ns (exit)
+00:10:42.357 [INFO ] [t13120] fwd: mem: faults=15142081 (+545) ws=57826 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=718.8 ms
+00:10:42.357 [INFO ] [t13120]   tf[ 2] ref=  4087 Ġanswer       lp=-0.045154 | ours=  4087 Ġanswer       lp=-0.037004  d=+0.00815 HIT
+00:10:42.357 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3418
+00:10:42.451 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.451 [INFO ] [t13120] fwd: step dense=27.5 moe=35.1 gdn=3.7 head=1.4 sum=67.8 wall=92.9 gap=25.1 | ok=665 gpu=146 str=58
+00:10:42.451 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.451 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=146 fused=334 cpu=0 streamed=58 (117.8 MB)
+00:10:42.451 [INFO ] [t13120] fwd: moe split: resident=18.3% streamed=12.1% cpu=69.6% of 480 rows | cpu_now=21.9 GB/s
+00:10:42.451 [INFO ] [t13120] fwd: pcie f_eff=0.148 of 392 misses vs f=0.523  <-- coverage-bound
+00:10:42.451 [INFO ] [t13120] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+00:10:42.451 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2263390 pinned=0
+00:10:42.451 [INFO ] [t13120] fwd: gemv multi: merged=44582 launches_saved=44597
+00:10:42.451 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.451 [INFO ] [t13120] fwd: sub ms: moe A=22.4 B=8.9 reduce=0.7 rest=3.2
+00:10:42.451 [INFO ] [t13120] fwd: sub ms: moe plan=0.28 submit=1.54 wait=0.59 shexp=0.36 | wall=92.9 gap=25.1
+00:10:42.451 [INFO ] [t13120] fwd: sub ms: gdn ab=1.6 conv=0.4 epi=0.5 | qsa att=16.8
+00:10:42.451 [INFO ] [t13120] fwd: sub ms: router=0.22 embed=0.00 ple=0.21 | NX=512 NU=10 FS=640
+00:10:42.451 [INFO ] [t13120] fwd: gap ms: alloc=0.2 copy=0.0 norm=0.2 rope=0.1 idxmask=3.2 kvwrite=0.0
+00:10:42.451 [INFO ] [t13120] fwd: moe cpu traffic=684.7 MB, A+B=31.3 ms -> 21.9 GB/s effective
+00:10:42.451 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.72 launch=8.18 d2h=8.24 sync=9.12 (over 1 passes, n=2263390 groups=573215)
+00:10:42.451 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.451 [INFO ] [t13120] fwd: hc dev calls=328224 graphs=96 (expect 96 prefixes) asub=24
+00:10:42.451 [INFO ] [t13120] cpu probe: 771 ns (exit)
+00:10:42.451 [INFO ] [t13120] fwd: mem: faults=15142641 (+560) ws=57826 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=734.4 ms
+00:10:42.451 [INFO ] [t13120]   tf[ 3] ref=  1156 Ġuser         lp=-0.013224 | ours=  1156 Ġuser         lp=-0.016481  d=-0.00326 HIT
+00:10:42.451 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3419
+00:10:42.546 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.546 [INFO ] [t13120] fwd: step dense=27.1 moe=31.2 gdn=3.5 head=1.4 sum=63.2 wall=86.2 gap=23.0 | ok=665 gpu=152 str=47
+00:10:42.546 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.546 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=152 fused=328 cpu=0 streamed=47 (95.7 MB)
+00:10:42.546 [INFO ] [t13120] fwd: moe split: resident=21.9% streamed=9.8% cpu=68.3% of 480 rows | cpu_now=24.1 GB/s
+00:10:42.546 [INFO ] [t13120] fwd: pcie f_eff=0.125 of 375 misses vs f=0.523  <-- coverage-bound
+00:10:42.546 [INFO ] [t13120] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+00:10:42.546 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2264055 pinned=0
+00:10:42.546 [INFO ] [t13120] fwd: gemv multi: merged=44608 launches_saved=44628
+00:10:42.546 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.546 [INFO ] [t13120] fwd: sub ms: moe A=19.8 B=8.2 reduce=0.6 rest=2.6
+00:10:42.546 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.42 wait=0.42 shexp=0.32 | wall=86.2 gap=23.0
+00:10:42.546 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=16.1
+00:10:42.546 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.01 ple=0.12 | NX=512 NU=10 FS=640
+00:10:42.546 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:42.546 [INFO ] [t13120] fwd: moe cpu traffic=673.6 MB, A+B=27.9 ms -> 24.1 GB/s effective
+00:10:42.546 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.41 launch=7.15 d2h=8.20 sync=10.18 (over 1 passes, n=2264055 groups=573420)
+00:10:42.546 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.546 [INFO ] [t13120] fwd: hc dev calls=328320 graphs=96 (expect 96 prefixes) asub=32
+00:10:42.546 [INFO ] [t13120] cpu probe: 782 ns (exit)
+00:10:42.546 [INFO ] [t13120] fwd: mem: faults=15143160 (+519) ws=57826 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=328.1 ms
+00:10:42.546 [INFO ] [t13120]   tf[ 4] ref=   579 's             lp=-0.067862 | ours=   579 's             lp=-0.076061  d=-0.00820 HIT
+00:10:42.546 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3420
+00:10:42.626 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.626 [INFO ] [t13120] fwd: step dense=26.9 moe=30.0 gdn=3.6 head=1.4 sum=62.0 wall=85.0 gap=23.0 | ok=665 gpu=176 str=57
+00:10:42.626 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.626 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=176 fused=304 cpu=0 streamed=57 (115.7 MB)
+00:10:42.626 [INFO ] [t13120] fwd: moe split: resident=24.8% streamed=11.9% cpu=63.3% of 480 rows | cpu_now=23.9 GB/s
+00:10:42.626 [INFO ] [t13120] fwd: pcie f_eff=0.158 of 361 misses vs f=0.523  <-- coverage-bound
+00:10:42.626 [INFO ] [t13120] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+00:10:42.626 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2264720 pinned=0
+00:10:42.626 [INFO ] [t13120] fwd: gemv multi: merged=44634 launches_saved=44659
+00:10:42.626 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.626 [INFO ] [t13120] fwd: sub ms: moe A=18.4 B=7.6 reduce=0.6 rest=3.4
+00:10:42.626 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.37 wait=1.19 shexp=0.31 | wall=85.0 gap=23.0
+00:10:42.626 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.0
+00:10:42.626 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.01 ple=0.13 | NX=512 NU=10 FS=640
+00:10:42.626 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:42.626 [INFO ] [t13120] fwd: moe cpu traffic=622.6 MB, A+B=26.0 ms -> 23.9 GB/s effective
+00:10:42.626 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.40 launch=7.14 d2h=8.20 sync=10.04 (over 1 passes, n=2264720 groups=573625)
+00:10:42.626 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.626 [INFO ] [t13120] fwd: hc dev calls=328416 graphs=96 (expect 96 prefixes) asub=40
+00:10:42.626 [INFO ] [t13120] cpu probe: 750 ns (exit)
+00:10:42.626 [INFO ] [t13120] fwd: mem: faults=15143678 (+518) ws=57826 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=515.6 ms
+00:10:42.626 [INFO ] [t13120]   tf[ 5] ref=  3296 Ġquestion     lp=-0.423054 | ours=  3296 Ġquestion     lp=-0.359175  d=+0.06388 HIT
+00:10:42.626 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3421
+00:10:42.721 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.721 [INFO ] [t13120] pcie tier: autotune cpu=23.9 GB/s (median of 6) pcie=25.6 GB/s -> f=0.517
+00:10:42.721 [INFO ] [t13120] fwd: step dense=27.4 moe=31.0 gdn=3.6 head=1.4 sum=63.5 wall=87.3 gap=23.8 | ok=665 gpu=152 str=50
+00:10:42.721 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.721 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=152 fused=328 cpu=0 streamed=50 (100.7 MB)
+00:10:42.721 [INFO ] [t13120] fwd: moe split: resident=21.2% streamed=10.4% cpu=68.3% of 480 rows | cpu_now=24.5 GB/s
+00:10:42.721 [INFO ] [t13120] fwd: pcie f_eff=0.132 of 378 misses vs f=0.517  <-- coverage-bound
+00:10:42.721 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:42.721 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2265385 pinned=0
+00:10:42.721 [INFO ] [t13120] fwd: gemv multi: merged=44660 launches_saved=44690
+00:10:42.721 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.721 [INFO ] [t13120] fwd: sub ms: moe A=19.5 B=8.0 reduce=0.7 rest=2.8
+00:10:42.721 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.41 wait=0.65 shexp=0.32 | wall=87.3 gap=23.8
+00:10:42.721 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=17.1
+00:10:42.721 [INFO ] [t13120] fwd: sub ms: router=0.18 embed=0.01 ple=0.12 | NX=512 NU=10 FS=640
+00:10:42.721 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:42.721 [INFO ] [t13120] fwd: moe cpu traffic=674.9 MB, A+B=27.5 ms -> 24.5 GB/s effective
+00:10:42.721 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.35 launch=7.04 d2h=8.48 sync=10.38 (over 1 passes, n=2265385 groups=573830)
+00:10:42.721 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.721 [INFO ] [t13120] fwd: hc dev calls=328512 graphs=96 (expect 96 prefixes) asub=48
+00:10:42.721 [INFO ] [t13120] cpu probe: 746 ns (exit)
+00:10:42.721 [INFO ] [t13120] fwd: mem: faults=15144197 (+519) ws=57826 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=593.8 ms
+00:10:42.721 [INFO ] [t13120]   tf[ 6] ref=    25 :              lp=-0.605849 | ours=    25 :              lp=-0.662067  d=-0.05622 HIT
+00:10:42.721 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3422
+00:10:42.815 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.815 [INFO ] [t13120] fwd: step dense=27.1 moe=34.1 gdn=3.5 head=1.4 sum=66.1 wall=88.8 gap=22.7 | ok=665 gpu=114 str=40
+00:10:42.815 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.815 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=114 fused=366 cpu=0 streamed=40 (81.3 MB)
+00:10:42.815 [INFO ] [t13120] fwd: moe split: resident=15.4% streamed=8.3% cpu=76.2% of 480 rows | cpu_now=24.2 GB/s
+00:10:42.815 [INFO ] [t13120] fwd: pcie f_eff=0.099 of 406 misses vs f=0.517  <-- coverage-bound
+00:10:42.815 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:42.815 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2266050 pinned=0
+00:10:42.815 [INFO ] [t13120] fwd: gemv multi: merged=44686 launches_saved=44721
+00:10:42.815 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.815 [INFO ] [t13120] fwd: sub ms: moe A=22.1 B=9.0 reduce=0.6 rest=2.4
+00:10:42.815 [INFO ] [t13120] fwd: sub ms: moe plan=0.24 submit=1.31 wait=0.42 shexp=0.31 | wall=88.8 gap=22.7
+00:10:42.815 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.0
+00:10:42.815 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+00:10:42.815 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:42.815 [INFO ] [t13120] fwd: moe cpu traffic=750.4 MB, A+B=31.1 ms -> 24.2 GB/s effective
+00:10:42.815 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.37 launch=6.92 d2h=8.22 sync=10.40 (over 1 passes, n=2266050 groups=574035)
+00:10:42.815 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.815 [INFO ] [t13120] fwd: hc dev calls=328608 graphs=96 (expect 96 prefixes) asub=56
+00:10:42.815 [INFO ] [t13120] cpu probe: 759 ns (exit)
+00:10:42.815 [INFO ] [t13120] fwd: mem: faults=15144715 (+518) ws=57826 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=859.4 ms
+00:10:42.815 [INFO ] [t13120]   tf[ 7] ref=   328 Ġ"            lp=-0.108512 | ours=   328 Ġ"            lp=-0.256877  d=-0.14836 HIT
+00:10:42.815 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3423
+00:10:42.894 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.894 [INFO ] [t13120] fwd: step dense=27.0 moe=31.8 gdn=3.5 head=1.4 sum=63.7 wall=86.3 gap=22.6 | ok=665 gpu=130 str=31
+00:10:42.894 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.894 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=130 fused=350 cpu=0 streamed=31 (62.7 MB)
+00:10:42.894 [INFO ] [t13120] fwd: moe split: resident=20.6% streamed=6.5% cpu=72.9% of 480 rows | cpu_now=25.0 GB/s
+00:10:42.894 [INFO ] [t13120] fwd: pcie f_eff=0.081 of 381 misses vs f=0.517  <-- coverage-bound
+00:10:42.894 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:42.894 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2266715 pinned=0
+00:10:42.894 [INFO ] [t13120] fwd: gemv multi: merged=44712 launches_saved=44752
+00:10:42.894 [INFO ] [t13120] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.894 [INFO ] [t13120] fwd: sub ms: moe A=20.1 B=8.6 reduce=0.6 rest=2.4
+00:10:42.894 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.24 wait=0.55 shexp=0.31 | wall=86.3 gap=22.6
+00:10:42.894 [INFO ] [t13120] fwd: sub ms: gdn ab=1.2 conv=0.3 epi=0.5 | qsa att=15.9
+00:10:42.894 [INFO ] [t13120] fwd: sub ms: router=0.18 embed=0.01 ple=0.11 | NX=512 NU=10 FS=640
+00:10:42.894 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:42.894 [INFO ] [t13120] fwd: moe cpu traffic=717.6 MB, A+B=28.7 ms -> 25.0 GB/s effective
+00:10:42.894 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.29 launch=6.94 d2h=8.21 sync=10.41 (over 1 passes, n=2266715 groups=574240)
+00:10:42.894 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.894 [INFO ] [t13120] fwd: hc dev calls=328704 graphs=96 (expect 96 prefixes) asub=64
+00:10:42.894 [INFO ] [t13120] cpu probe: 758 ns (exit)
+00:10:42.894 [INFO ] [t13120] fwd: mem: faults=15145234 (+519) ws=57826 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=562.5 ms
+00:10:42.909 [INFO ] [t13120]   tf[ 8] ref=   623 In             lp=-0.002607 | ours=   623 In             lp=-0.003080  d=-0.00047 HIT
+00:10:42.909 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3424
+00:10:42.988 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:42.988 [INFO ] [t13120] fwd: step dense=26.9 moe=26.3 gdn=3.5 head=1.4 sum=58.1 wall=81.0 gap=22.9 | ok=665 gpu=239 str=59
+00:10:42.988 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:42.988 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=239 fused=241 cpu=0 streamed=59 (121.3 MB)
+00:10:42.988 [INFO ] [t13120] fwd: moe split: resident=37.5% streamed=12.3% cpu=50.2% of 480 rows | cpu_now=22.9 GB/s
+00:10:42.988 [INFO ] [t13120] fwd: pcie f_eff=0.197 of 300 misses vs f=0.517  <-- coverage-bound
+00:10:42.988 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:42.988 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2267380 pinned=0
+00:10:42.988 [INFO ] [t13120] fwd: gemv multi: merged=44738 launches_saved=44783
+00:10:42.988 [INFO ] [t13120] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:42.988 [INFO ] [t13120] fwd: sub ms: moe A=15.5 B=6.3 reduce=0.6 rest=4.0
+00:10:42.988 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.46 wait=1.65 shexp=0.30 | wall=81.0 gap=22.9
+00:10:42.988 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=16.1
+00:10:42.988 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:42.988 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:42.988 [INFO ] [t13120] fwd: moe cpu traffic=496.7 MB, A+B=21.7 ms -> 22.9 GB/s effective
+00:10:42.988 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.32 launch=6.99 d2h=8.19 sync=10.21 (over 1 passes, n=2267380 groups=574445)
+00:10:42.988 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:42.988 [INFO ] [t13120] fwd: hc dev calls=328800 graphs=96 (expect 96 prefixes) asub=72
+00:10:42.988 [INFO ] [t13120] cpu probe: 846 ns (exit)
+00:10:42.988 [INFO ] [t13120] fwd: mem: faults=15145752 (+518) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=531.2 ms
+00:10:42.988 [INFO ] [t13120]   tf[ 9] ref=   799 Ġone          lp=-0.000004 | ours=   799 Ġone          lp=-0.000007  d=-0.00000 HIT
+00:10:42.988 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3425
+pool: slow wake 2.42 ms (nth=11 spin=2000 region=2.61 ms)
+00:10:43.083 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.083 [INFO ] [t13120] fwd: step dense=28.2 moe=31.4 gdn=4.0 head=1.4 sum=65.0 wall=90.3 gap=25.3 | ok=665 gpu=272 str=72
+00:10:43.083 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.083 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=272 fused=208 cpu=0 streamed=72 (147.6 MB)
+00:10:43.083 [INFO ] [t13120] fwd: moe split: resident=41.7% streamed=15.0% cpu=43.3% of 480 rows | cpu_now=16.6 GB/s
+00:10:43.083 [INFO ] [t13120] fwd: pcie f_eff=0.257 of 280 misses vs f=0.517  <-- coverage-bound
+00:10:43.083 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.083 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2268045 pinned=0
+00:10:43.083 [INFO ] [t13120] fwd: gemv multi: merged=44764 launches_saved=44814
+00:10:43.083 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.083 [INFO ] [t13120] fwd: sub ms: moe A=19.6 B=6.1 reduce=0.6 rest=5.1
+00:10:43.083 [INFO ] [t13120] fwd: sub ms: moe plan=0.29 submit=1.59 wait=2.45 shexp=0.32 | wall=90.3 gap=25.3
+00:10:43.083 [INFO ] [t13120] fwd: sub ms: gdn ab=1.6 conv=0.4 epi=0.5 | qsa att=17.3
+00:10:43.083 [INFO ] [t13120] fwd: sub ms: router=0.21 embed=0.00 ple=0.18 | NX=512 NU=10 FS=640
+00:10:43.083 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.3 kvwrite=0.0
+00:10:43.083 [INFO ] [t13120] fwd: moe cpu traffic=427.8 MB, A+B=25.7 ms -> 16.6 GB/s effective
+00:10:43.083 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.74 launch=8.72 d2h=8.45 sync=9.10 (over 1 passes, n=2268045 groups=574650)
+00:10:43.083 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.083 [INFO ] [t13120] fwd: hc dev calls=328896 graphs=96 (expect 96 prefixes) asub=80
+00:10:43.083 [INFO ] [t13120] cpu probe: 797 ns (exit)
+00:10:43.083 [INFO ] [t13120] fwd: mem: faults=15146257 (+505) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=140.6 ms
+00:10:43.083 [INFO ] [t13120]   tf[10] ref= 11316 Ġsentence     lp=-0.000027 | ours= 11316 Ġsentence     lp=-0.000038  d=-0.00001 HIT
+00:10:43.083 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3426
+00:10:43.163 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.163 [INFO ] [t13120] fwd: step dense=27.2 moe=25.8 gdn=3.6 head=1.4 sum=58.1 wall=81.3 gap=23.2 | ok=665 gpu=241 str=55
+00:10:43.163 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.163 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=241 fused=239 cpu=0 streamed=55 (112.7 MB)
+00:10:43.163 [INFO ] [t13120] fwd: moe split: resident=38.8% streamed=11.5% cpu=49.8% of 480 rows | cpu_now=22.5 GB/s
+00:10:43.163 [INFO ] [t13120] fwd: pcie f_eff=0.187 of 294 misses vs f=0.517  <-- coverage-bound
+00:10:43.163 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.163 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2268710 pinned=0
+00:10:43.163 [INFO ] [t13120] fwd: gemv multi: merged=44790 launches_saved=44845
+00:10:43.163 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.163 [INFO ] [t13120] fwd: sub ms: moe A=15.4 B=6.4 reduce=0.5 rest=3.5
+00:10:43.163 [INFO ] [t13120] fwd: sub ms: moe plan=0.27 submit=1.49 wait=1.17 shexp=0.28 | wall=81.3 gap=23.2
+00:10:43.163 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.3
+00:10:43.163 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:43.163 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.0 kvwrite=0.0
+00:10:43.163 [INFO ] [t13120] fwd: moe cpu traffic=491.3 MB, A+B=21.8 ms -> 22.5 GB/s effective
+00:10:43.163 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.34 launch=7.23 d2h=8.19 sync=10.33 (over 1 passes, n=2268710 groups=574855)
+00:10:43.163 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.163 [INFO ] [t13120] fwd: hc dev calls=328992 graphs=96 (expect 96 prefixes) asub=88
+00:10:43.163 [INFO ] [t13120] cpu probe: 836 ns (exit)
+00:10:43.163 [INFO ] [t13120] fwd: mem: faults=15146744 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=656.2 ms
+00:10:43.163 [INFO ] [t13120]   tf[11] ref=    11 ,              lp=-0.000003 | ours=    11 ,              lp=-0.000006  d=-0.00000 HIT
+00:10:43.163 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3427
+pool: slow wake 2.10 ms (nth=11 spin=2000 region=2.17 ms)
+pool: slow wake 12.15 ms (nth=11 spin=2000 region=12.18 ms)
+pool: slow wake 38.71 ms (nth=11 spin=2000 region=38.86 ms)
+00:10:43.305 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.305 [INFO ] [t13120] fwd: step dense=28.2 moe=74.3 gdn=4.0 head=1.4 sum=107.9 wall=148.6 gap=40.7 | ok=665 gpu=237 str=62
+00:10:43.305 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.305 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=237 fused=243 cpu=0 streamed=62 (125.4 MB)
+00:10:43.305 [INFO ] [t13120] fwd: moe split: resident=36.5% streamed=12.9% cpu=50.6% of 480 rows | cpu_now=7.2 GB/s
+00:10:43.305 [INFO ] [t13120] fwd: pcie f_eff=0.203 of 305 misses vs f=0.517  <-- coverage-bound
+00:10:43.305 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.305 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2269375 pinned=0
+00:10:43.305 [INFO ] [t13120] fwd: gemv multi: merged=44816 launches_saved=44876
+00:10:43.305 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.305 [INFO ] [t13120] fwd: sub ms: moe A=21.9 B=47.7 reduce=0.6 rest=4.0
+00:10:43.305 [INFO ] [t13120] fwd: sub ms: moe plan=0.31 submit=1.69 wait=1.29 shexp=0.34 | wall=148.6 gap=40.7
+00:10:43.305 [INFO ] [t13120] fwd: sub ms: gdn ab=13.8 conv=0.4 epi=0.6 | qsa att=20.5
+00:10:43.305 [INFO ] [t13120] fwd: sub ms: router=0.24 embed=0.00 ple=0.17 | NX=512 NU=10 FS=640
+00:10:43.305 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.3 rope=0.1 idxmask=3.5 kvwrite=0.0
+00:10:43.305 [INFO ] [t13120] fwd: moe cpu traffic=502.1 MB, A+B=69.6 ms -> 7.2 GB/s effective
+00:10:43.305 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.98 launch=8.99 d2h=8.49 sync=8.48 (over 1 passes, n=2269375 groups=575060)
+00:10:43.305 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.305 [INFO ] [t13120] fwd: hc dev calls=329088 graphs=96 (expect 96 prefixes) asub=96
+00:10:43.305 [INFO ] [t13120] cpu probe: 948 ns (exit)
+00:10:43.305 [INFO ] [t13120] fwd: mem: faults=15147231 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.12 GB cpu=750.0 ms
+00:10:43.321 [INFO ] [t13120]   tf[12] ref=  1204 Ġhow          lp=-0.000017 | ours=  1204 Ġhow          lp=-0.000023  d=-0.00001 HIT
+00:10:43.321 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3428
+00:10:43.400 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.400 [INFO ] [t13120] fwd: step dense=27.4 moe=30.1 gdn=3.7 head=1.4 sum=62.6 wall=86.6 gap=24.0 | ok=665 gpu=213 str=46
+00:10:43.400 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.400 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=213 fused=267 cpu=0 streamed=46 (95.8 MB)
+00:10:43.400 [INFO ] [t13120] fwd: moe split: resident=34.8% streamed=9.6% cpu=55.6% of 480 rows | cpu_now=20.9 GB/s
+00:10:43.400 [INFO ] [t13120] fwd: pcie f_eff=0.147 of 313 misses vs f=0.517  <-- coverage-bound
+00:10:43.400 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.400 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2270040 pinned=0
+00:10:43.400 [INFO ] [t13120] fwd: gemv multi: merged=44842 launches_saved=44907
+00:10:43.400 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.400 [INFO ] [t13120] fwd: sub ms: moe A=19.1 B=7.0 reduce=0.6 rest=3.4
+00:10:43.400 [INFO ] [t13120] fwd: sub ms: moe plan=0.28 submit=1.52 wait=1.00 shexp=0.30 | wall=86.6 gap=24.0
+00:10:43.400 [INFO ] [t13120] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=16.7
+00:10:43.400 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.00 ple=0.14 | NX=512 NU=10 FS=640
+00:10:43.400 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.1 kvwrite=0.0
+00:10:43.400 [INFO ] [t13120] fwd: moe cpu traffic=546.4 MB, A+B=26.1 ms -> 20.9 GB/s effective
+00:10:43.400 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.56 launch=7.81 d2h=8.15 sync=9.71 (over 1 passes, n=2270040 groups=575265)
+00:10:43.400 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.400 [INFO ] [t13120] fwd: hc dev calls=329184 graphs=96 (expect 96 prefixes) asub=104
+00:10:43.400 [INFO ] [t13120] cpu probe: 940 ns (exit)
+00:10:43.400 [INFO ] [t13120] fwd: mem: faults=15147718 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.06 GB cpu=859.4 ms
+00:10:43.400 [INFO ] [t13120]   tf[13] ref=  1599 Ġmany         lp=-0.000049 | ours=  1599 Ġmany         lp=-0.000045  d=+0.00000 HIT
+00:10:43.400 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3429
+pool: slow wake 2.98 ms (nth=11 spin=2000 region=3.29 ms)
+pool: slow wake 2.61 ms (nth=11 spin=2000 region=2.71 ms)
+00:10:43.495 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.495 [INFO ] [t13120] fwd: step dense=27.3 moe=36.5 gdn=4.1 head=1.4 sum=69.2 wall=94.7 gap=25.4 | ok=665 gpu=221 str=46
+00:10:43.495 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.495 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=221 fused=259 cpu=0 streamed=46 (96.6 MB)
+00:10:43.495 [INFO ] [t13120] fwd: moe split: resident=36.5% streamed=9.6% cpu=54.0% of 480 rows | cpu_now=16.7 GB/s
+00:10:43.495 [INFO ] [t13120] fwd: pcie f_eff=0.151 of 305 misses vs f=0.517  <-- coverage-bound
+00:10:43.495 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.495 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2270705 pinned=0
+00:10:43.495 [INFO ] [t13120] fwd: gemv multi: merged=44868 launches_saved=44938
+00:10:43.495 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.495 [INFO ] [t13120] fwd: sub ms: moe A=21.9 B=9.9 reduce=0.6 rest=4.0
+00:10:43.495 [INFO ] [t13120] fwd: sub ms: moe plan=0.30 submit=1.66 wait=1.49 shexp=0.32 | wall=94.7 gap=25.4
+00:10:43.495 [INFO ] [t13120] fwd: sub ms: gdn ab=1.8 conv=0.3 epi=0.5 | qsa att=17.3
+00:10:43.495 [INFO ] [t13120] fwd: sub ms: router=0.22 embed=0.00 ple=0.21 | NX=512 NU=10 FS=640
+00:10:43.495 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.3 rope=0.1 idxmask=3.3 kvwrite=0.0
+00:10:43.495 [INFO ] [t13120] fwd: moe cpu traffic=531.3 MB, A+B=31.8 ms -> 16.7 GB/s effective
+00:10:43.495 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.67 launch=8.32 d2h=8.16 sync=8.91 (over 1 passes, n=2270705 groups=575470)
+00:10:43.495 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.495 [INFO ] [t13120] fwd: hc dev calls=329280 graphs=96 (expect 96 prefixes) asub=112
+00:10:43.495 [INFO ] [t13120] cpu probe: 820 ns (exit)
+00:10:43.495 [INFO ] [t13120] fwd: mem: faults=15148205 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=437.5 ms
+00:10:43.511 [INFO ] [t13120]   tf[14] ref=  5879 Ġled          lp=-0.000031 | ours=  5879 Ġled          lp=-0.000037  d=-0.00001 HIT
+00:10:43.511 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3430
+00:10:43.590 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.590 [INFO ] [t13120] fwd: step dense=27.0 moe=24.8 gdn=3.7 head=1.4 sum=56.9 wall=80.3 gap=23.4 | ok=665 gpu=279 str=44
+00:10:43.590 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.590 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=279 fused=201 cpu=0 streamed=44 (92.5 MB)
+00:10:43.590 [INFO ] [t13120] fwd: moe split: resident=49.0% streamed=9.2% cpu=41.9% of 480 rows | cpu_now=22.1 GB/s
+00:10:43.590 [INFO ] [t13120] fwd: pcie f_eff=0.180 of 245 misses vs f=0.517  <-- coverage-bound
+00:10:43.590 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.590 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2271370 pinned=0
+00:10:43.590 [INFO ] [t13120] fwd: gemv multi: merged=44894 launches_saved=44969
+00:10:43.590 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.590 [INFO ] [t13120] fwd: sub ms: moe A=13.2 B=5.6 reduce=0.5 rest=5.5
+00:10:43.590 [INFO ] [t13120] fwd: sub ms: moe plan=0.28 submit=1.52 wait=3.20 shexp=0.29 | wall=80.3 gap=23.4
+00:10:43.590 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.4
+00:10:43.590 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:43.590 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.0 kvwrite=0.0
+00:10:43.590 [INFO ] [t13120] fwd: moe cpu traffic=415.4 MB, A+B=18.8 ms -> 22.1 GB/s effective
+00:10:43.590 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.39 launch=7.57 d2h=8.06 sync=9.82 (over 1 passes, n=2271370 groups=575675)
+00:10:43.590 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.590 [INFO ] [t13120] fwd: hc dev calls=329376 graphs=96 (expect 96 prefixes) asub=120
+00:10:43.590 [INFO ] [t13120] cpu probe: 784 ns (exit)
+00:10:43.590 [INFO ] [t13120] fwd: mem: faults=15148692 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=484.4 ms
+00:10:43.590 [INFO ] [t13120]   tf[15] ref= 10322 gers           lp=-0.000111 | ours= 10322 gers           lp=-0.000112  d=-0.00000 HIT
+00:10:43.590 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3431
+00:10:43.669 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.669 [INFO ] [t13120] fwd: step dense=27.0 moe=26.8 gdn=3.7 head=1.4 sum=59.0 wall=84.4 gap=25.4 | ok=665 gpu=264 str=54
+00:10:43.669 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.669 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=264 fused=216 cpu=0 streamed=54 (112.9 MB)
+00:10:43.669 [INFO ] [t13120] fwd: moe split: resident=43.8% streamed=11.2% cpu=45.0% of 480 rows | cpu_now=20.4 GB/s
+00:10:43.669 [INFO ] [t13120] fwd: pcie f_eff=0.200 of 270 misses vs f=0.517  <-- coverage-bound
+00:10:43.669 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.669 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2272035 pinned=0
+00:10:43.669 [INFO ] [t13120] fwd: gemv multi: merged=44920 launches_saved=45000
+00:10:43.669 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.669 [INFO ] [t13120] fwd: sub ms: moe A=15.7 B=6.2 reduce=0.5 rest=4.3
+00:10:43.669 [INFO ] [t13120] fwd: sub ms: moe plan=0.30 submit=1.61 wait=1.80 shexp=0.32 | wall=84.4 gap=25.4
+00:10:43.669 [INFO ] [t13120] fwd: sub ms: gdn ab=1.4 conv=0.4 epi=0.5 | qsa att=17.7
+00:10:43.669 [INFO ] [t13120] fwd: sub ms: router=0.21 embed=0.00 ple=0.14 | NX=512 NU=10 FS=640
+00:10:43.669 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.4 kvwrite=0.0
+00:10:43.669 [INFO ] [t13120] fwd: moe cpu traffic=447.3 MB, A+B=22.0 ms -> 20.4 GB/s effective
+00:10:43.669 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.58 launch=8.49 d2h=8.05 sync=8.65 (over 1 passes, n=2272035 groups=575880)
+00:10:43.669 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.669 [INFO ] [t13120] fwd: hc dev calls=329472 graphs=96 (expect 96 prefixes) asub=128
+00:10:43.669 [INFO ] [t13120] cpu probe: 856 ns (exit)
+00:10:43.669 [INFO ] [t13120] fwd: mem: faults=15149179 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=578.1 ms
+00:10:43.669 [INFO ] [t13120]   tf[16] ref=  1503 Ġdoes         lp=-0.000034 | ours=  1503 Ġdoes         lp=-0.000035  d=-0.00000 HIT
+00:10:43.669 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3432
+00:10:43.764 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.764 [INFO ] [t13120] fwd: step dense=27.9 moe=30.2 gdn=5.3 head=1.4 sum=64.8 wall=90.2 gap=25.4 | ok=665 gpu=228 str=54
+00:10:43.764 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.764 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=228 fused=252 cpu=0 streamed=54 (110.1 MB)
+00:10:43.764 [INFO ] [t13120] fwd: moe split: resident=36.2% streamed=11.2% cpu=52.5% of 480 rows | cpu_now=20.1 GB/s
+00:10:43.764 [INFO ] [t13120] fwd: pcie f_eff=0.176 of 306 misses vs f=0.517  <-- coverage-bound
+00:10:43.764 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.764 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2272700 pinned=0
+00:10:43.764 [INFO ] [t13120] fwd: gemv multi: merged=44946 launches_saved=45031
+00:10:43.764 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.764 [INFO ] [t13120] fwd: sub ms: moe A=18.5 B=7.2 reduce=0.6 rest=3.8
+00:10:43.764 [INFO ] [t13120] fwd: sub ms: moe plan=0.29 submit=1.61 wait=1.26 shexp=0.36 | wall=90.2 gap=25.4
+00:10:43.764 [INFO ] [t13120] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=17.7
+00:10:43.764 [INFO ] [t13120] fwd: sub ms: router=0.22 embed=0.00 ple=0.16 | NX=512 NU=10 FS=640
+00:10:43.764 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.3 kvwrite=0.0
+00:10:43.764 [INFO ] [t13120] fwd: moe cpu traffic=517.1 MB, A+B=25.8 ms -> 20.1 GB/s effective
+00:10:43.764 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.74 launch=8.54 d2h=8.16 sync=9.28 (over 1 passes, n=2272700 groups=576085)
+00:10:43.764 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.764 [INFO ] [t13120] fwd: hc dev calls=329568 graphs=96 (expect 96 prefixes) asub=136
+00:10:43.764 [INFO ] [t13120] cpu probe: 866 ns (exit)
+00:10:43.764 [INFO ] [t13120] fwd: mem: faults=15149666 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.06 GB cpu=250.0 ms
+00:10:43.764 [INFO ] [t13120]   tf[17] ref=   279 Ġthe          lp=-0.000341 | ours=   279 Ġthe          lp=-0.000378  d=-0.00004 HIT
+00:10:43.764 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3433
+00:10:43.858 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.858 [INFO ] [t13120] fwd: step dense=27.6 moe=30.6 gdn=3.7 head=1.4 sum=63.4 wall=88.4 gap=25.0 | ok=665 gpu=182 str=48
+00:10:43.858 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.858 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=182 fused=298 cpu=0 streamed=48 (97.2 MB)
+00:10:43.858 [INFO ] [t13120] fwd: moe split: resident=27.9% streamed=10.0% cpu=62.1% of 480 rows | cpu_now=23.1 GB/s
+00:10:43.858 [INFO ] [t13120] fwd: pcie f_eff=0.139 of 346 misses vs f=0.517  <-- coverage-bound
+00:10:43.858 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.858 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2273365 pinned=0
+00:10:43.858 [INFO ] [t13120] fwd: gemv multi: merged=44972 launches_saved=45062
+00:10:43.858 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.858 [INFO ] [t13120] fwd: sub ms: moe A=19.2 B=7.5 reduce=0.6 rest=3.4
+00:10:43.858 [INFO ] [t13120] fwd: sub ms: moe plan=0.27 submit=1.36 wait=1.24 shexp=0.30 | wall=88.4 gap=25.0
+00:10:43.858 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=18.2
+00:10:43.858 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+00:10:43.858 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.3 rope=0.1 idxmask=3.0 kvwrite=0.0
+00:10:43.858 [INFO ] [t13120] fwd: moe cpu traffic=616.6 MB, A+B=26.7 ms -> 23.1 GB/s effective
+00:10:43.858 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.53 launch=7.72 d2h=8.25 sync=9.98 (over 1 passes, n=2273365 groups=576290)
+00:10:43.858 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.858 [INFO ] [t13120] fwd: hc dev calls=329664 graphs=96 (expect 96 prefixes) asub=144
+00:10:43.858 [INFO ] [t13120] cpu probe: 830 ns (exit)
+00:10:43.858 [INFO ] [t13120] fwd: mem: faults=15150153 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=406.2 ms
+00:10:43.858 [INFO ] [t13120]   tf[18] ref= 17593 Ġarchive      lp=-0.000004 | ours= 17593 Ġarchive      lp=-0.000011  d=-0.00001 HIT
+00:10:43.858 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3434
+00:10:43.937 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:43.937 [INFO ] [t13120] fwd: step dense=27.1 moe=27.7 gdn=3.6 head=1.4 sum=59.8 wall=84.1 gap=24.3 | ok=665 gpu=227 str=46
+00:10:43.937 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:43.937 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=227 fused=253 cpu=0 streamed=46 (93.6 MB)
+00:10:43.937 [INFO ] [t13120] fwd: moe split: resident=37.7% streamed=9.6% cpu=52.7% of 480 rows | cpu_now=22.0 GB/s
+00:10:43.937 [INFO ] [t13120] fwd: pcie f_eff=0.154 of 299 misses vs f=0.517  <-- coverage-bound
+00:10:43.937 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:43.937 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2274030 pinned=0
+00:10:43.937 [INFO ] [t13120] fwd: gemv multi: merged=44998 launches_saved=45093
+00:10:43.937 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:43.937 [INFO ] [t13120] fwd: sub ms: moe A=17.1 B=6.7 reduce=0.5 rest=3.4
+00:10:43.937 [INFO ] [t13120] fwd: sub ms: moe plan=0.29 submit=1.54 wait=0.99 shexp=0.30 | wall=84.1 gap=24.3
+00:10:43.937 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.9
+00:10:43.937 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.00 ple=0.14 | NX=512 NU=10 FS=640
+00:10:43.937 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.2 kvwrite=0.0
+00:10:43.937 [INFO ] [t13120] fwd: moe cpu traffic=523.9 MB, A+B=23.8 ms -> 22.0 GB/s effective
+00:10:43.937 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.53 launch=7.88 d2h=8.06 sync=9.39 (over 1 passes, n=2274030 groups=576495)
+00:10:43.937 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:43.937 [INFO ] [t13120] fwd: hc dev calls=329760 graphs=96 (expect 96 prefixes) asub=152
+00:10:43.937 [INFO ] [t13120] cpu probe: 904 ns (exit)
+00:10:43.937 [INFO ] [t13120] fwd: mem: faults=15150640 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=406.2 ms
+00:10:43.953 [INFO ] [t13120]   tf[19] ref=  2426 Ġkeep         lp=-0.000112 | ours=  2426 Ġkeep         lp=-0.000138  d=-0.00003 HIT
+00:10:43.953 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3435
+pool: slow wake 2.97 ms (nth=11 spin=2000 region=3.11 ms)
+00:10:44.049 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.049 [INFO ] [t13120] fwd: step dense=27.4 moe=35.9 gdn=3.8 head=1.4 sum=68.5 wall=97.1 gap=28.6 | ok=665 gpu=202 str=53
+00:10:44.049 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.049 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=202 fused=278 cpu=0 streamed=53 (109.3 MB)
+00:10:44.049 [INFO ] [t13120] fwd: moe split: resident=31.0% streamed=11.0% cpu=57.9% of 480 rows | cpu_now=18.0 GB/s
+00:10:44.049 [INFO ] [t13120] fwd: pcie f_eff=0.160 of 331 misses vs f=0.517  <-- coverage-bound
+00:10:44.049 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.049 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2274695 pinned=0
+00:10:44.049 [INFO ] [t13120] fwd: gemv multi: merged=45024 launches_saved=45124
+00:10:44.049 [INFO ] [t13120] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.049 [INFO ] [t13120] fwd: sub ms: moe A=21.3 B=10.7 reduce=0.6 rest=3.3
+00:10:44.049 [INFO ] [t13120] fwd: sub ms: moe plan=0.31 submit=1.67 wait=0.60 shexp=0.34 | wall=97.1 gap=28.6
+00:10:44.049 [INFO ] [t13120] fwd: sub ms: gdn ab=3.2 conv=0.3 epi=0.6 | qsa att=18.4
+00:10:44.049 [INFO ] [t13120] fwd: sub ms: router=0.24 embed=0.00 ple=0.20 | NX=512 NU=10 FS=640
+00:10:44.049 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.3 rope=0.1 idxmask=3.6 kvwrite=0.0
+00:10:44.049 [INFO ] [t13120] fwd: moe cpu traffic=576.2 MB, A+B=32.0 ms -> 18.0 GB/s effective
+00:10:44.049 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.81 launch=9.27 d2h=8.05 sync=7.97 (over 1 passes, n=2274695 groups=576700)
+00:10:44.049 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.049 [INFO ] [t13120] fwd: hc dev calls=329856 graphs=96 (expect 96 prefixes) asub=160
+00:10:44.049 [INFO ] [t13120] cpu probe: 840 ns (exit)
+00:10:44.049 [INFO ] [t13120] fwd: mem: faults=15151127 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=453.1 ms
+00:10:44.049 [INFO ] [t13120]   tf[20] ref=  7285 ?"             lp=-0.000675 | ours=  7285 ?"             lp=-0.000544  d=+0.00013 HIT
+00:10:44.049 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3436
+00:10:44.128 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.128 [INFO ] [t13120] fwd: step dense=26.8 moe=31.9 gdn=3.5 head=1.4 sum=63.6 wall=86.6 gap=23.0 | ok=665 gpu=139 str=39
+00:10:44.128 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.128 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=139 fused=341 cpu=0 streamed=39 (79.3 MB)
+00:10:44.128 [INFO ] [t13120] fwd: moe split: resident=20.8% streamed=8.1% cpu=71.0% of 480 rows | cpu_now=24.2 GB/s
+00:10:44.128 [INFO ] [t13120] fwd: pcie f_eff=0.103 of 380 misses vs f=0.517  <-- coverage-bound
+00:10:44.128 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.128 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2275360 pinned=0
+00:10:44.128 [INFO ] [t13120] fwd: gemv multi: merged=45050 launches_saved=45155
+00:10:44.128 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.128 [INFO ] [t13120] fwd: sub ms: moe A=20.5 B=8.4 reduce=0.6 rest=2.3
+00:10:44.128 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.31 wait=0.29 shexp=0.29 | wall=86.6 gap=23.0
+00:10:44.128 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.2
+00:10:44.128 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.01 ple=0.12 | NX=512 NU=10 FS=640
+00:10:44.128 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.128 [INFO ] [t13120] fwd: moe cpu traffic=699.8 MB, A+B=28.9 ms -> 24.2 GB/s effective
+00:10:44.128 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.39 launch=7.23 d2h=8.08 sync=9.91 (over 1 passes, n=2275360 groups=576905)
+00:10:44.128 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.128 [INFO ] [t13120] fwd: hc dev calls=329952 graphs=96 (expect 96 prefixes) asub=168
+00:10:44.128 [INFO ] [t13120] cpu probe: 791 ns (exit)
+00:10:44.128 [INFO ] [t13120] fwd: mem: faults=15151648 (+521) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=578.1 ms
+00:10:44.128 [INFO ] [t13120]   tf[21] ref=  2302 ĠThey         lp=-0.805404 | ours=  2302 ĠThey         lp=-0.879383  d=-0.07398 HIT
+00:10:44.128 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3437
+pool: slow wake 3.71 ms (nth=11 spin=2000 region=4.03 ms)
+00:10:44.236 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.236 [INFO ] [t13120] fwd: step dense=27.3 moe=39.1 gdn=3.6 head=1.4 sum=71.4 wall=94.9 gap=23.5 | ok=665 gpu=132 str=49
+00:10:44.236 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.236 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=132 fused=348 cpu=0 streamed=49 (100.6 MB)
+00:10:44.236 [INFO ] [t13120] fwd: moe split: resident=17.3% streamed=10.2% cpu=72.5% of 480 rows | cpu_now=19.9 GB/s
+00:10:44.236 [INFO ] [t13120] fwd: pcie f_eff=0.123 of 397 misses vs f=0.517  <-- coverage-bound
+00:10:44.236 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.236 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2276025 pinned=0
+00:10:44.236 [INFO ] [t13120] fwd: gemv multi: merged=45076 launches_saved=45186
+00:10:44.236 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.236 [INFO ] [t13120] fwd: sub ms: moe A=25.3 B=10.5 reduce=0.6 rest=2.7
+00:10:44.236 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.25 wait=0.59 shexp=0.29 | wall=94.9 gap=23.5
+00:10:44.236 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.4
+00:10:44.236 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.01 ple=0.15 | NX=512 NU=10 FS=640
+00:10:44.236 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.0 kvwrite=0.0
+00:10:44.236 [INFO ] [t13120] fwd: moe cpu traffic=713.1 MB, A+B=35.8 ms -> 19.9 GB/s effective
+00:10:44.236 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.41 launch=7.61 d2h=8.13 sync=9.98 (over 1 passes, n=2276025 groups=577110)
+00:10:44.236 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.236 [INFO ] [t13120] fwd: hc dev calls=330048 graphs=96 (expect 96 prefixes) asub=176
+00:10:44.236 [INFO ] [t13120] cpu probe: 747 ns (exit)
+00:10:44.236 [INFO ] [t13120] fwd: mem: faults=15152169 (+521) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=406.2 ms
+00:10:44.239 [INFO ] [t13120]   tf[22] ref= 11173 Ġrepeated     lp=-0.768213 | ours= 11173 Ġrepeated     lp=-0.642760  d=+0.12545 HIT
+00:10:44.239 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3438
+00:10:44.318 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.318 [INFO ] [t13120] fwd: step dense=27.9 moe=28.9 gdn=3.7 head=1.4 sum=61.8 wall=85.0 gap=23.2 | ok=665 gpu=208 str=55
+00:10:44.318 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.318 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=208 fused=272 cpu=0 streamed=55 (111.8 MB)
+00:10:44.318 [INFO ] [t13120] fwd: moe split: resident=31.9% streamed=11.5% cpu=56.7% of 480 rows | cpu_now=22.6 GB/s
+00:10:44.318 [INFO ] [t13120] fwd: pcie f_eff=0.168 of 327 misses vs f=0.517  <-- coverage-bound
+00:10:44.318 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.318 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2276690 pinned=0
+00:10:44.318 [INFO ] [t13120] fwd: gemv multi: merged=45102 launches_saved=45217
+00:10:44.318 [INFO ] [t13120] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.318 [INFO ] [t13120] fwd: sub ms: moe A=17.3 B=7.2 reduce=0.6 rest=3.8
+00:10:44.318 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.45 wait=1.54 shexp=0.28 | wall=85.0 gap=23.2
+00:10:44.318 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.3 epi=0.5 | qsa att=16.8
+00:10:44.318 [INFO ] [t13120] fwd: sub ms: router=0.18 embed=0.01 ple=0.10 | NX=512 NU=10 FS=640
+00:10:44.318 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.8 kvwrite=0.0
+00:10:44.318 [INFO ] [t13120] fwd: moe cpu traffic=553.3 MB, A+B=24.5 ms -> 22.6 GB/s effective
+00:10:44.318 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.31 launch=7.25 d2h=8.94 sync=10.25 (over 1 passes, n=2276690 groups=577315)
+00:10:44.318 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.318 [INFO ] [t13120] fwd: hc dev calls=330144 graphs=96 (expect 96 prefixes) asub=184
+00:10:44.318 [INFO ] [t13120] cpu probe: 845 ns (exit)
+00:10:44.318 [INFO ] [t13120] fwd: mem: faults=15152690 (+521) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=406.2 ms
+00:10:44.318 [INFO ] [t13120]   tf[23] ref=  1788 Ġsame         lp=-0.540694 | ours=  1788 Ġsame         lp=-0.550459  d=-0.00977 HIT
+00:10:44.318 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3439
+00:10:44.413 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.413 [INFO ] [t13120] fwd: step dense=27.0 moe=30.3 gdn=3.7 head=1.4 sum=62.3 wall=86.4 gap=24.1 | ok=665 gpu=201 str=59
+00:10:44.413 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.413 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=201 fused=279 cpu=0 streamed=59 (118.7 MB)
+00:10:44.413 [INFO ] [t13120] fwd: moe split: resident=29.6% streamed=12.3% cpu=58.1% of 480 rows | cpu_now=21.8 GB/s
+00:10:44.413 [INFO ] [t13120] fwd: pcie f_eff=0.175 of 338 misses vs f=0.517  <-- coverage-bound
+00:10:44.413 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.413 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2277355 pinned=0
+00:10:44.413 [INFO ] [t13120] fwd: gemv multi: merged=45128 launches_saved=45248
+00:10:44.413 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.413 [INFO ] [t13120] fwd: sub ms: moe A=18.6 B=7.5 reduce=0.6 rest=3.5
+00:10:44.413 [INFO ] [t13120] fwd: sub ms: moe plan=0.27 submit=1.51 wait=1.05 shexp=0.30 | wall=86.4 gap=24.1
+00:10:44.413 [INFO ] [t13120] fwd: sub ms: gdn ab=1.5 conv=0.3 epi=0.5 | qsa att=16.5
+00:10:44.413 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.01 ple=0.18 | NX=512 NU=10 FS=640
+00:10:44.413 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.1 kvwrite=0.0
+00:10:44.413 [INFO ] [t13120] fwd: moe cpu traffic=569.3 MB, A+B=26.1 ms -> 21.8 GB/s effective
+00:10:44.413 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.48 launch=7.81 d2h=8.08 sync=9.41 (over 1 passes, n=2277355 groups=577520)
+00:10:44.413 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.413 [INFO ] [t13120] fwd: hc dev calls=330240 graphs=96 (expect 96 prefixes) asub=192
+00:10:44.413 [INFO ] [t13120] cpu probe: 816 ns (exit)
+00:10:44.413 [INFO ] [t13120] fwd: mem: faults=15153211 (+521) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=250.0 ms
+00:10:44.413 [INFO ] [t13120]   tf[24] ref= 13901 Ġparagraph    lp=-0.516673 | ours= 13901 Ġparagraph    lp=-0.618564  d=-0.10189 HIT
+00:10:44.413 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3440
+pool: slow wake 5.28 ms (nth=11 spin=2000 region=5.40 ms)
+00:10:44.507 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.507 [INFO ] [t13120] fwd: step dense=27.2 moe=35.8 gdn=3.6 head=1.4 sum=68.1 wall=92.2 gap=24.1 | ok=665 gpu=197 str=56
+00:10:44.507 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.507 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=197 fused=283 cpu=0 streamed=56 (114.6 MB)
+00:10:44.507 [INFO ] [t13120] fwd: moe split: resident=29.4% streamed=11.7% cpu=59.0% of 480 rows | cpu_now=18.2 GB/s
+00:10:44.507 [INFO ] [t13120] fwd: pcie f_eff=0.165 of 339 misses vs f=0.517  <-- coverage-bound
+00:10:44.507 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.507 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2278020 pinned=0
+00:10:44.507 [INFO ] [t13120] fwd: gemv multi: merged=45154 launches_saved=45279
+00:10:44.507 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.507 [INFO ] [t13120] fwd: sub ms: moe A=19.1 B=12.8 reduce=0.6 rest=3.4
+00:10:44.507 [INFO ] [t13120] fwd: sub ms: moe plan=0.28 submit=1.57 wait=0.89 shexp=0.30 | wall=92.2 gap=24.1
+00:10:44.507 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.8
+00:10:44.507 [INFO ] [t13120] fwd: sub ms: router=0.20 embed=0.01 ple=0.14 | NX=512 NU=10 FS=640
+00:10:44.507 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.1 kvwrite=0.0
+00:10:44.507 [INFO ] [t13120] fwd: moe cpu traffic=581.1 MB, A+B=31.9 ms -> 18.2 GB/s effective
+00:10:44.507 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.51 launch=7.92 d2h=8.15 sync=9.42 (over 1 passes, n=2278020 groups=577725)
+00:10:44.507 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.507 [INFO ] [t13120] fwd: hc dev calls=330336 graphs=96 (expect 96 prefixes) asub=200
+00:10:44.507 [INFO ] [t13120] cpu probe: 743 ns (exit)
+00:10:44.507 [INFO ] [t13120] fwd: mem: faults=15153728 (+517) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.06 GB cpu=562.5 ms
+00:10:44.507 [INFO ] [t13120]   tf[25] ref=   220 Ġ             lp=-0.424212 | ours=   220 Ġ             lp=-0.543074  d=-0.11886 HIT
+00:10:44.507 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3441
+00:10:44.586 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.586 [INFO ] [t13120] fwd: step dense=26.7 moe=31.2 gdn=3.6 head=1.4 sum=62.9 wall=85.7 gap=22.8 | ok=665 gpu=146 str=37
+00:10:44.586 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.586 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=146 fused=334 cpu=0 streamed=37 (74.6 MB)
+00:10:44.586 [INFO ] [t13120] fwd: moe split: resident=22.7% streamed=7.7% cpu=69.6% of 480 rows | cpu_now=25.0 GB/s
+00:10:44.586 [INFO ] [t13120] fwd: pcie f_eff=0.100 of 371 misses vs f=0.517  <-- coverage-bound
+00:10:44.586 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.586 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2278685 pinned=0
+00:10:44.586 [INFO ] [t13120] fwd: gemv multi: merged=45180 launches_saved=45310
+00:10:44.586 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.586 [INFO ] [t13120] fwd: sub ms: moe A=19.5 B=8.1 reduce=0.7 rest=2.9
+00:10:44.586 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.34 wait=0.93 shexp=0.28 | wall=85.7 gap=22.8
+00:10:44.586 [INFO ] [t13120] fwd: sub ms: gdn ab=1.4 conv=0.4 epi=0.5 | qsa att=15.8
+00:10:44.586 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:44.586 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.586 [INFO ] [t13120] fwd: moe cpu traffic=688.2 MB, A+B=27.6 ms -> 25.0 GB/s effective
+00:10:44.586 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.29 launch=7.08 d2h=8.09 sync=10.12 (over 1 passes, n=2278685 groups=577930)
+00:10:44.586 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.586 [INFO ] [t13120] fwd: hc dev calls=330432 graphs=96 (expect 96 prefixes) asub=208
+00:10:44.586 [INFO ] [t13120] cpu probe: 750 ns (exit)
+00:10:44.586 [INFO ] [t13120] fwd: mem: faults=15154248 (+520) ws=57827 MB (+0) peak=57847 MB availPhys=4.57 GB vramFree=0.15 GB cpu=234.4 ms
+00:10:44.586 [INFO ] [t13120]   tf[26] ref=    18 3              lp=-0.000402 | ours=    18 3              lp=-0.000485  d=-0.00008 HIT
+00:10:44.586 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3442
+00:10:44.681 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.681 [INFO ] [t13120] fwd: step dense=26.9 moe=30.4 gdn=3.5 head=1.4 sum=62.2 wall=85.0 gap=22.8 | ok=665 gpu=151 str=35
+00:10:44.681 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.681 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=151 fused=329 cpu=0 streamed=35 (70.1 MB)
+00:10:44.681 [INFO ] [t13120] fwd: moe split: resident=24.2% streamed=7.3% cpu=68.5% of 480 rows | cpu_now=24.8 GB/s
+00:10:44.681 [INFO ] [t13120] fwd: pcie f_eff=0.096 of 364 misses vs f=0.517  <-- coverage-bound
+00:10:44.681 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.681 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2279350 pinned=0
+00:10:44.681 [INFO ] [t13120] fwd: gemv multi: merged=45206 launches_saved=45341
+00:10:44.681 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.681 [INFO ] [t13120] fwd: sub ms: moe A=19.0 B=8.0 reduce=0.6 rest=2.8
+00:10:44.681 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.37 wait=0.71 shexp=0.28 | wall=85.0 gap=22.8
+00:10:44.681 [INFO ] [t13120] fwd: sub ms: gdn ab=1.2 conv=0.3 epi=0.5 | qsa att=16.1
+00:10:44.681 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:44.681 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.681 [INFO ] [t13120] fwd: moe cpu traffic=669.5 MB, A+B=27.0 ms -> 24.8 GB/s effective
+00:10:44.681 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.29 launch=7.03 d2h=8.09 sync=10.37 (over 1 passes, n=2279350 groups=578135)
+00:10:44.681 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.681 [INFO ] [t13120] fwd: hc dev calls=330528 graphs=96 (expect 96 prefixes) asub=216
+00:10:44.681 [INFO ] [t13120] cpu probe: 816 ns (exit)
+00:10:44.681 [INFO ] [t13120] fwd: mem: faults=15154750 (+502) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=250.0 ms
+00:10:44.681 [INFO ] [t13120]   tf[27] ref=    15 0              lp=-0.000150 | ours=    15 0              lp=-0.000132  d=+0.00002 HIT
+00:10:44.681 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3443
+00:10:44.760 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.760 [INFO ] [t13120] fwd: step dense=26.9 moe=31.5 gdn=3.5 head=1.4 sum=63.3 wall=86.2 gap=22.8 | ok=665 gpu=149 str=42
+00:10:44.760 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.760 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=149 fused=331 cpu=0 streamed=42 (86.7 MB)
+00:10:44.760 [INFO ] [t13120] fwd: moe split: resident=22.3% streamed=8.8% cpu=69.0% of 480 rows | cpu_now=24.5 GB/s
+00:10:44.760 [INFO ] [t13120] fwd: pcie f_eff=0.113 of 373 misses vs f=0.517  <-- coverage-bound
+00:10:44.760 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.760 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2280015 pinned=0
+00:10:44.760 [INFO ] [t13120] fwd: gemv multi: merged=45232 launches_saved=45372
+00:10:44.760 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.760 [INFO ] [t13120] fwd: sub ms: moe A=19.5 B=8.0 reduce=0.6 rest=3.3
+00:10:44.760 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.43 wait=1.10 shexp=0.29 | wall=86.2 gap=22.8
+00:10:44.760 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=15.9
+00:10:44.760 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.14 | NX=512 NU=10 FS=640
+00:10:44.760 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.760 [INFO ] [t13120] fwd: moe cpu traffic=674.4 MB, A+B=27.6 ms -> 24.5 GB/s effective
+00:10:44.760 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.32 launch=7.26 d2h=8.07 sync=10.09 (over 1 passes, n=2280015 groups=578340)
+00:10:44.760 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.760 [INFO ] [t13120] fwd: hc dev calls=330624 graphs=96 (expect 96 prefixes) asub=224
+00:10:44.760 [INFO ] [t13120] cpu probe: 780 ns (exit)
+00:10:44.760 [INFO ] [t13120] fwd: mem: faults=15155237 (+487) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=562.5 ms
+00:10:44.776 [INFO ] [t13120]   tf[28] ref=  2942 Ġtimes        lp=-0.000239 | ours=  2942 Ġtimes        lp=-0.000304  d=-0.00007 HIT
+00:10:44.776 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3444
+00:10:44.856 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.856 [INFO ] [t13120] fwd: step dense=26.6 moe=29.3 gdn=3.7 head=1.4 sum=61.0 wall=83.8 gap=22.8 | ok=665 gpu=192 str=48
+00:10:44.856 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.856 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=192 fused=288 cpu=0 streamed=48 (95.5 MB)
+00:10:44.856 [INFO ] [t13120] fwd: moe split: resident=30.0% streamed=10.0% cpu=60.0% of 480 rows | cpu_now=23.2 GB/s
+00:10:44.856 [INFO ] [t13120] fwd: pcie f_eff=0.143 of 336 misses vs f=0.517  <-- coverage-bound
+00:10:44.856 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.856 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2280680 pinned=0
+00:10:44.856 [INFO ] [t13120] fwd: gemv multi: merged=45258 launches_saved=45403
+00:10:44.856 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.856 [INFO ] [t13120] fwd: sub ms: moe A=18.2 B=7.5 reduce=0.6 rest=3.0
+00:10:44.856 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.46 wait=0.78 shexp=0.29 | wall=83.8 gap=22.8
+00:10:44.856 [INFO ] [t13120] fwd: sub ms: gdn ab=1.4 conv=0.3 epi=0.5 | qsa att=15.8
+00:10:44.856 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.01 ple=0.12 | NX=512 NU=10 FS=640
+00:10:44.856 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.856 [INFO ] [t13120] fwd: moe cpu traffic=594.1 MB, A+B=25.6 ms -> 23.2 GB/s effective
+00:10:44.856 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.31 launch=7.17 d2h=8.09 sync=9.90 (over 1 passes, n=2280680 groups=578545)
+00:10:44.856 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.856 [INFO ] [t13120] fwd: hc dev calls=330720 graphs=96 (expect 96 prefixes) asub=232
+00:10:44.856 [INFO ] [t13120] cpu probe: 747 ns (exit)
+00:10:44.856 [INFO ] [t13120] fwd: mem: faults=15155758 (+521) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=703.1 ms
+00:10:44.856 [INFO ] [t13120]   tf[29] ref=    13 .              lp=-0.155575 | ours=    13 .              lp=-0.164160  d=-0.00859 HIT
+00:10:44.856 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3445
+00:10:44.935 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:44.935 [INFO ] [t13120] fwd: step dense=27.5 moe=32.0 gdn=3.5 head=1.4 sum=64.4 wall=87.3 gap=23.0 | ok=665 gpu=126 str=42
+00:10:44.935 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:44.935 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=126 fused=354 cpu=0 streamed=42 (85.5 MB)
+00:10:44.935 [INFO ] [t13120] fwd: moe split: resident=17.5% streamed=8.8% cpu=73.8% of 480 rows | cpu_now=25.0 GB/s
+00:10:44.935 [INFO ] [t13120] fwd: pcie f_eff=0.106 of 396 misses vs f=0.517  <-- coverage-bound
+00:10:44.935 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:44.935 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2281345 pinned=0
+00:10:44.935 [INFO ] [t13120] fwd: gemv multi: merged=45284 launches_saved=45434
+00:10:44.935 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:44.935 [INFO ] [t13120] fwd: sub ms: moe A=20.5 B=8.5 reduce=0.7 rest=2.3
+00:10:44.935 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.22 wait=0.36 shexp=0.29 | wall=87.3 gap=23.0
+00:10:44.935 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.2
+00:10:44.935 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.12 | NX=512 NU=10 FS=640
+00:10:44.935 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:44.935 [INFO ] [t13120] fwd: moe cpu traffic=725.5 MB, A+B=29.0 ms -> 25.0 GB/s effective
+00:10:44.935 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.36 launch=7.35 d2h=8.24 sync=10.39 (over 1 passes, n=2281345 groups=578750)
+00:10:44.935 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:44.935 [INFO ] [t13120] fwd: hc dev calls=330816 graphs=96 (expect 96 prefixes) asub=240
+00:10:44.951 [INFO ] [t13120] cpu probe: 810 ns (exit)
+00:10:44.951 [INFO ] [t13120] fwd: mem: faults=15156276 (+518) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=406.2 ms
+00:10:44.951 [INFO ] [t13120]   tf[30] ref= 14235 ĠNeed         lp=-0.122090 | ours= 14235 ĠNeed         lp=-0.142144  d=-0.02005 HIT
+00:10:44.951 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3446
+00:10:45.030 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:45.030 [INFO ] [t13120] fwd: step dense=27.5 moe=33.7 gdn=3.5 head=1.4 sum=66.1 wall=89.2 gap=23.1 | ok=665 gpu=117 str=45
+00:10:45.030 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:45.030 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=117 fused=363 cpu=0 streamed=45 (93.2 MB)
+00:10:45.030 [INFO ] [t13120] fwd: moe split: resident=15.0% streamed=9.4% cpu=75.6% of 480 rows | cpu_now=24.3 GB/s
+00:10:45.030 [INFO ] [t13120] fwd: pcie f_eff=0.110 of 408 misses vs f=0.517  <-- coverage-bound
+00:10:45.030 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:45.030 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2282010 pinned=0
+00:10:45.030 [INFO ] [t13120] fwd: gemv multi: merged=45310 launches_saved=45465
+00:10:45.030 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:45.030 [INFO ] [t13120] fwd: sub ms: moe A=21.8 B=8.8 reduce=0.6 rest=2.5
+00:10:45.030 [INFO ] [t13120] fwd: sub ms: moe plan=0.25 submit=1.26 wait=0.47 shexp=0.28 | wall=89.2 gap=23.1
+00:10:45.030 [INFO ] [t13120] fwd: sub ms: gdn ab=1.3 conv=0.4 epi=0.5 | qsa att=16.2
+00:10:45.030 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.01 ple=0.13 | NX=512 NU=10 FS=640
+00:10:45.030 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.0
+00:10:45.030 [INFO ] [t13120] fwd: moe cpu traffic=742.5 MB, A+B=30.6 ms -> 24.3 GB/s effective
+00:10:45.030 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.30 launch=7.24 d2h=8.23 sync=10.58 (over 1 passes, n=2282010 groups=578955)
+00:10:45.030 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:45.030 [INFO ] [t13120] fwd: hc dev calls=330912 graphs=96 (expect 96 prefixes) asub=248
+00:10:45.030 [INFO ] [t13120] cpu probe: 793 ns (exit)
+00:10:45.030 [INFO ] [t13120] fwd: mem: faults=15156794 (+518) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.04 GB cpu=734.4 ms
+00:10:45.030 [INFO ] [t13120]   tf[31] ref=  4087 Ġanswer       lp=-0.861604 | ours=  4087 Ġanswer       lp=-0.790489  d=+0.07112 HIT
+00:10:45.030 [INFO ] [t13120] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3447
+00:10:45.125 [INFO ] [t13120] fwd: logits computed for last position (248320 vocab)
+00:10:45.125 [INFO ] [t13120] fwd: step dense=27.0 moe=33.7 gdn=3.7 head=1.4 sum=65.9 wall=89.5 gap=23.7 | ok=665 gpu=138 str=50
+00:10:45.125 [INFO ] [t13120] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+00:10:45.125 [INFO ] [t13120] fwd: MoE down: uploads=0 gpu=138 fused=342 cpu=0 streamed=50 (104.1 MB)
+00:10:45.125 [INFO ] [t13120] fwd: moe split: resident=18.3% streamed=10.4% cpu=71.2% of 480 rows | cpu_now=22.9 GB/s
+00:10:45.125 [INFO ] [t13120] fwd: pcie f_eff=0.128 of 392 misses vs f=0.517  <-- coverage-bound
+00:10:45.125 [INFO ] [t13120] fwd: pcie tier: f=0.517 (tuned) pcie_bw=25.6 GB/s
+00:10:45.125 [INFO ] [t13120] fwd: graph: builds=0 replays=0 direct=2282675 pinned=0
+00:10:45.125 [INFO ] [t13120] fwd: gemv multi: merged=45336 launches_saved=45496
+00:10:45.125 [INFO ] [t13120] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+00:10:45.125 [INFO ] [t13120] fwd: sub ms: moe A=21.7 B=8.8 reduce=0.7 rest=2.6
+00:10:45.125 [INFO ] [t13120] fwd: sub ms: moe plan=0.26 submit=1.42 wait=0.28 shexp=0.30 | wall=89.5 gap=23.7
+00:10:45.125 [INFO ] [t13120] fwd: sub ms: gdn ab=1.8 conv=0.4 epi=0.5 | qsa att=16.1
+00:10:45.125 [INFO ] [t13120] fwd: sub ms: router=0.19 embed=0.00 ple=0.14 | NX=512 NU=10 FS=640
+00:10:45.125 [INFO ] [t13120] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=3.0 kvwrite=0.0
+00:10:45.125 [INFO ] [t13120] fwd: moe cpu traffic=697.5 MB, A+B=30.5 ms -> 22.9 GB/s effective
+00:10:45.125 [INFO ] [t13120] fwd: gemv ms/step: h2d=2.47 launch=7.46 d2h=8.18 sync=9.69 (over 1 passes, n=2282675 groups=579160)
+00:10:45.125 [INFO ] [t13120] fwd: hc fused calls=0
+00:10:45.125 [INFO ] [t13120] fwd: hc dev calls=331008 graphs=96 (expect 96 prefixes) asub=256
+00:10:45.125 [INFO ] [t13120] cpu probe: 751 ns (exit)
+00:10:45.125 [INFO ] [t13120] fwd: mem: faults=15157314 (+520) ws=57827 MB (+0) peak=57847 MB availPhys=4.58 GB vramFree=0.15 GB cpu=750.0 ms
+00:10:45.125 [INFO ] [t13120] === teacher-forced verdict ===
+00:10:45.125 [INFO ] [t13120]   top1 agreement = 32/32 (100.0%)
+00:10:45.125 [INFO ] [t13120]   chosen-lp RMS  = 0.050234
+00:10:45.125 [INFO ] [t13120]   chosen-lp KL   = 0.007455 nats (partial: chosen token only)
+00:10:45.125 [INFO ] [t13120]   band: Strata-vs-llamacpp 0.022 | llamaCpp CPU-vs-GPU 0.058 | ours-vs-Strata@53 0.0142

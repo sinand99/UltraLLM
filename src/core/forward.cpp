@@ -3516,9 +3516,19 @@ namespace fnx {
                     tu->ne[0] == E && tu->ne[1] == FE &&
                     tdn->ne[0] == FE && tdn->ne[1] == E &&
                     (int64_t)(T * NU) <= 0x7fffffff) {
+                    // pk/pdk are KIND indices (0/1/2) for moe_gu_batch_submit
+                    // and are still used by the dead per-token block below.
+                    // moe_grouped_layer / gr_rb dispatch on RAW GGUF types
+                    // (18/22/21/23 gate/up, 20/42 down). Passing the kind index
+                    // made gr_rb return 0 and the call fail silently at its
+                    // row-bytes guard: every layer logged alloc=1 then fell back.
+                    // gu_ok admits 23 (IQ4_XS, L47) which moe_gu_kind rejects.
                     const int pk = moe_gu_kind(tg->type);
                     const int pdk = moe_dn_kind(tdn->type);
-                    if (pk >= 0 && pdk >= 0 &&
+                    const int gty = (int)tg->type, dty = (int)tdn->type;
+                    const bool gu_ok = gty == 18 || gty == 22 || gty == 21 || gty == 23;
+                    const bool dn_ok = dty == 20 || dty == 42;
+                    if (gu_ok && dn_ok && pdk >= 0 &&
                         cuda::moe_down_slice_bytes(pdk, E, FE)
                         == (int64_t)tdn->row_bytes * E &&
                         moe_pf_slab_ensure()) {
@@ -3582,7 +3592,7 @@ namespace fnx {
                             for (size_t j = 0; j < active.size(); ++j)
                                 cs[j + 1] = cs[j] + (int32_t)bucket[active[j]].size();
                             for (int64_t k = 0; k < ncr; ++k) tk[(size_t)k] = cr[(size_t)k].t;
-                            run_ok = cuda::moe_grouped_layer(pk, pdk, E, FE,
+                            run_ok = cuda::moe_grouped_layer(gty, dty, E, FE,
                                 m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
                                 (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
                                 (int64_t)E * tdn->row_bytes,
