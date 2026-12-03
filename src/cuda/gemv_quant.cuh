@@ -176,5 +176,11 @@ namespace fnx {
             const int32_t* bounds, int n_experts, int max_rows,
             float* Y, int ldy, cudaStream_t s);
 
+        // P6e grouped spike. NG experts x K tokens. xs/yd = NG*K rows of E.
+        // rep[0..6] = upload, xcvt, gemm_gu, swiglu, gemm_dn, d2h, total (ms).
+        bool spike_moe_grouped(int gu_ty, int dn_ty, int64_t E, int64_t FE,
+            const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
+            int NG, int K, const float* xs, float* yd, double* rep);
+
     } // namespace cuda
 } // namespace fnx

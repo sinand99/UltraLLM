@@ -1618,6 +1618,61 @@ namespace fnx {
         return true;
     }
 
+    bool spike_moe_grouped_report(const ModelSpec& m, uint32_t L, int NG, int K,
+        std::string& err) {
+        const int64_t E = m.hp.n_embd, FE = m.hp.n_ff_exp;
+        const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+        const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+        const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+        if (!tg || !tu || !td) { err = "spike grp: tensors missing"; return false; }
+        if (tg->type != tu->type) { err = "spike grp: gate/up type mismatch"; return false; }
+        if (NG > (int)tg->ne[2]) NG = (int)tg->ne[2];
+        const size_t rows = (size_t)NG * K;
+        std::vector<float> xs(rows * (size_t)E), yd(rows * (size_t)E, 0.f);
+        for (size_t i = 0; i < xs.size(); ++i)
+            xs[i] = (float)((int)(i * 2654435761u % 2003u) - 1001) * 0.001f;
+        double rep[7] = { 0,0,0,0,0,0,0 };
+        LOGI("spike grp: L%u gu_type=%u dn_type=%u NG=%d K=%d rows=%zu E=%lld FE=%lld",
+            L, (unsigned)tg->type, (unsigned)td->type, NG, K, rows,
+            (long long)E, (long long)FE);
+        if (!cuda::spike_moe_grouped((int)tg->type, (int)td->type, E, FE,
+            m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*td, 0, 0),
+            NG, K, xs.data(), yd.data(), rep)) {
+            err = "spike grp: kernel failed"; return false;
+        }
+        LOGI("spike grp: upload=%.3f xcvt=%.3f gemm_gu=%.3f swiglu=%.3f "
+            "gemm_dn=%.3f d2h=%.3f | total=%.3f ms",
+            rep[0], rep[1], rep[2], rep[3], rep[4], rep[5], rep[6]);
+        const auto c0 = std::chrono::steady_clock::now();
+        std::vector<float> h((size_t)FE);
+        double worst = 0.0;
+        for (int e = 0; e < NG; ++e)
+            for (int k = 0; k < K; ++k) {
+                const size_t r = (size_t)e * K + k;
+                const float* x = xs.data() + r * (size_t)E;
+                for (int64_t q = 0; q < FE; ++q) {
+                    float g = 0.f, u = 0.f;
+                    if (!fused_dot(tg->type, m.row(*tg, q, e), x, E, g) ||
+                        !fused_dot(tu->type, m.row(*tu, q, e), x, E, u)) {
+                        err = "spike grp: CPU gu failed"; return false;
+                    }
+                    h[(size_t)q] = silu(g) * u;
+                }
+                for (int64_t q = 0; q < E; ++q) {
+                    float s = 0.f;
+                    if (!fused_dot(td->type, m.row(*td, q, e), h.data(), FE, s)) {
+                        err = "spike grp: CPU down failed"; return false;
+                    }
+                    worst = std::max(worst, (double)fabsf(yd[r * (size_t)E + q] - s));
+                }
+            }
+        const double cms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - c0).count();
+        LOGI("spike grp: CPU %zu rows = %.3f ms | speedup %.2fx | max|diff|=%.6g",
+            rows, cms, cms / (rep[6] > 0 ? rep[6] : 1), worst);
+        return true;
+    }
+
     // ---- P6c: prefill-only elastic lending --------------------------------
     // MEASURED: every prefill chunk logs "moe split: resident=0.0%
     // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on

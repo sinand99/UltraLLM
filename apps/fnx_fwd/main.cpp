@@ -537,6 +537,9 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-grp"))      ++i;
+        else if (!strcmp(argv[i], "--spike-grp-ng"))   ++i;
+        else if (!strcmp(argv[i], "--spike-grp-k"))    ++i;
         else if (!strcmp(argv[i], "--spike-moe"))      ++i;
         else if (!strcmp(argv[i], "--spike-moe-e"))    ++i;
         else if (!strcmp(argv[i], "--spike-moe-k"))    ++i;
@@ -657,6 +660,23 @@ int main(int argc, char** argv) {
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
 
+    // P6e grouped-WMMA spike.
+    {
+        int gl = -1, gng = 16, gk = 16;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--spike-grp") && i + 1 < argc) gl = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-grp-ng") && i + 1 < argc) gng = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-grp-k") && i + 1 < argc) gk = atoi(argv[++i]);
+        }
+        if (gl >= 0) {
+            std::string serr;
+            if (!spike_moe_grouped_report(m, (uint32_t)gl, gng, gk, serr)) {
+                LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
+            }
+            Log::inst().close(); return 0;
+        }
+    }
+
     // ------------------------------------------------------------ P6e spike
     // Self-contained: locals + its own argv scan. No dependency on earlier
     // edits to the variable block or the arg loop.
@@ -667,7 +687,7 @@ int main(int argc, char** argv) {
     // blk.3.attn_q.weight is IQ4_XS (measured). The per-suffix census prints
     // one type per suffix and is NOT a per-layer guarantee: blk.1.attn_qkv is
     // Q5_K, blk.1.attn_gate is Q6_K while blk.0.attn_gate is Q4_K.
-        // P6e expert spike. SIBLING of the dense spike, not nested inside it:
+    // P6e expert spike. SIBLING of the dense spike, not nested inside it:
     // --spike-moe must work without --spike-gemm.
     {
         int spike_moe_L = -1, spike_moe_e = 0, spike_moe_K = 15;

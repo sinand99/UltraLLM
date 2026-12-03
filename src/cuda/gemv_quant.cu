@@ -4424,5 +4424,127 @@ namespace fnx {
             return cudaGetLastError() == cudaSuccess;
         }
 
+        // ---- P6e grouped spike: NG experts x K tokens, gate+up+swiglu+down ----
+        static uint8_t* g_grPool = nullptr; static size_t g_grCap = 0;
+        static float* g_grHy = nullptr; static size_t g_grHycap = 0;
+        static bool gr_pool(size_t need, size_t host_need) {
+            if (need > g_grCap) {
+                if (g_grPool) cudaFree(g_grPool);
+                g_grPool = nullptr; g_grCap = 0;
+                if (cudaMalloc(&g_grPool, need) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_grCap = need;
+            }
+            if (host_need > g_grHycap) {
+                if (g_grHy) cudaFreeHost(g_grHy);
+                g_grHy = nullptr; g_grHycap = 0;
+                if (cudaHostAlloc(&g_grHy, host_need * 4, cudaHostAllocDefault) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                g_grHycap = host_need;
+            }
+            return true;
+        }
+        static size_t gr_rb(int ty, int64_t n) {
+            switch (ty) {
+            case 18: return (size_t)(n / 256) * 98;
+            case 22: return (size_t)(n / 256) * 82;
+            case 21: return (size_t)(n / 256) * 110;
+            case 20: return (size_t)(n / 32) * 18;
+            case 42: return (size_t)(n / 64) * 18;
+            default: return 0;
+            }
+        }
+        static size_t gr_al(size_t x) { return (x + 255) & ~(size_t)255; }
+
+        // xs: NG*K rows of E floats, row r = (expert r/K, token r%K).
+        // yd: NG*K rows of E floats out. rep[0..6] = upload, xcvt, gemm_gu,
+        // swiglu, gemm_dn, d2h, total (ms).
+        bool spike_moe_grouped(int gu_ty, int dn_ty, int64_t E, int64_t FE,
+            const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
+            int NG, int K, const float* xs, float* yd, double* rep) {
+            if (NG < 1 || K < 1 || E < 1 || FE < 1 || !qg || !qu || !qd || !xs || !yd || !rep)
+                return false;
+            const size_t rbg = gr_rb(gu_ty, E), rbd = gr_rb(dn_ty, FE);
+            if (!rbg || !rbd) { fprintf(stderr, "spike grp: unsupported ty %d/%d\n", gu_ty, dn_ty); return false; }
+            if (!g_natS) {
+                if (cudaStreamCreate(&g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            }
+            if (!moe_tables_init()) { fprintf(stderr, "spike grp: tables_init failed\n"); return false; }
+
+            const size_t rows = (size_t)NG * K;
+            const size_t eb_g = (size_t)FE * rbg, eb_d = (size_t)E * rbd;
+            size_t o = 0;
+            const size_t oWg = o; o = gr_al(o + (size_t)NG * eb_g);
+            const size_t oWu = o; o = gr_al(o + (size_t)NG * eb_g);
+            const size_t oWd = o; o = gr_al(o + (size_t)NG * eb_d);
+            const size_t oX = o; o = gr_al(o + rows * (size_t)E * 2);
+            const size_t oYg = o; o = gr_al(o + rows * (size_t)FE * 4);
+            const size_t oYu = o; o = gr_al(o + rows * (size_t)FE * 4);
+            const size_t oH = o; o = gr_al(o + rows * (size_t)FE * 2);
+            const size_t oYd = o; o = gr_al(o + rows * (size_t)E * 4);
+            const size_t oB = o; o = gr_al(o + ((size_t)NG + 1) * 4);
+            const size_t oX32 = o; o = gr_al(o + rows * (size_t)E * 4);
+            if (!gr_pool(o, rows * (size_t)E)) { fprintf(stderr, "spike grp: pool %zu B failed\n", o); return false; }
+
+            uint8_t* Wg = g_grPool + oWg; uint8_t* Wu = g_grPool + oWu; uint8_t* Wd = g_grPool + oWd;
+            __half* Xf = (__half*)(g_grPool + oX);
+            float* Yg = (float*)(g_grPool + oYg); float* Yu = (float*)(g_grPool + oYu);
+            __half* Hf = (__half*)(g_grPool + oH); float* Yd = (float*)(g_grPool + oYd);
+            int32_t* B = (int32_t*)(g_grPool + oB); float* X32 = (float*)(g_grPool + oX32);
+
+            std::vector<int32_t> bh((size_t)NG + 1);
+            for (int e = 0; e <= NG; ++e) bh[(size_t)e] = e * K;
+            cudaMemcpyAsync(B, bh.data(), bh.size() * 4, cudaMemcpyHostToDevice, g_natS);
+
+            const int cvb = (int)((rows * (size_t)E + 255) / 256);
+            const int swb = (int)((rows * (size_t)FE + 255) / 256);
+            const int maxr = K;
+
+            // WARM-UP, UNTIMED (cuBLAS-free here, but the first WMMA launch
+            // carries module load; keep it out of the timed pass).
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool timed = (pass == 1);
+                cudaEvent_t ev[7];
+                if (timed) for (int i = 0; i < 7; ++i) cudaEventCreate(&ev[i]);
+                const auto w0 = std::chrono::steady_clock::now();
+                if (timed) cudaEventRecord(ev[0], g_natS);
+                cudaMemcpyAsync(Wg, qg, (size_t)NG * eb_g, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(Wu, qu, (size_t)NG * eb_g, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(Wd, qd, (size_t)NG * eb_d, cudaMemcpyHostToDevice, g_natS);
+                if (timed) cudaEventRecord(ev[1], g_natS);
+                cudaMemcpyAsync(X32, xs, rows * (size_t)E * 4, cudaMemcpyHostToDevice, g_natS);
+                moe_cvt_f16_kernel << <cvb, 256, 0, g_natS >> > (X32, Xf, rows * (size_t)E);
+                if (timed) cudaEventRecord(ev[2], g_natS);
+                bool ok = moe_grouped_gemm(gu_ty, Wg, eb_g, rbg, (int)FE, (int)E,
+                    Xf, (int)E, B, NG, maxr, Yg, (int)FE, g_natS);
+                ok = ok && moe_grouped_gemm(gu_ty, Wu, eb_g, rbg, (int)FE, (int)E,
+                    Xf, (int)E, B, NG, maxr, Yu, (int)FE, g_natS);
+                if (timed) cudaEventRecord(ev[3], g_natS);
+                moe_swiglu_f16_kernel << <swb, 256, 0, g_natS >> > (Yg, Yu, Hf, rows * (size_t)FE);
+                if (timed) cudaEventRecord(ev[4], g_natS);
+                ok = ok && moe_grouped_gemm(dn_ty, Wd, eb_d, rbd, (int)E, (int)FE,
+                    Hf, (int)FE, B, NG, maxr, Yd, (int)E, g_natS);
+                if (timed) cudaEventRecord(ev[5], g_natS);
+                cudaMemcpyAsync(g_grHy, Yd, rows * (size_t)E * 4, cudaMemcpyDeviceToHost, g_natS);
+                if (timed) cudaEventRecord(ev[6], g_natS);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess || !ok) {
+                    fprintf(stderr, "spike grp: run failed (pass %d): %s\n", pass,
+                        cudaGetErrorString(cudaGetLastError()));
+                    if (timed) for (int i = 0; i < 7; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (timed) {
+                    const auto w1 = std::chrono::steady_clock::now();
+                    float ms[6] = { 0,0,0,0,0,0 };
+                    for (int i = 0; i < 6; ++i) cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
+                    for (int i = 0; i < 7; ++i) cudaEventDestroy(ev[i]);
+                    for (int i = 0; i < 6; ++i) rep[i] = (double)ms[i];
+                    rep[6] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+                }
+            }
+            memcpy(yd, g_grHy, rows * (size_t)E * 4);
+            return true;
+        }
+
 } // namespace cuda
 } // namespace fnx
