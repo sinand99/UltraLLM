@@ -1572,9 +1572,15 @@ namespace fnx {
     static bool g_moe_lent = false;
 
     static bool moe_lend_wanted() {
+        // DEFAULT ON 2026-12-03. At chunk 512: 32/32, RMS 0.050234,
+        // KL 0.007455 identical to six digits; candidates 15987 and
+        // residents 1565 identical at build and restore; decode
+        // vramFree 0.14. Prefill 136.83 vs 136.48 s (neutral -- this
+        // changes no arithmetic). Frees 3.33 GB for chunks 1..N-2.
+        // FNX_MOE_LEND=0 restores the always-resident slab.
         static const bool v = [] {
             const char* e = getenv("FNX_MOE_LEND");
-            return (e && e[0] == '1');
+            return !(e && e[0] == '0');
             }();
         return v;
     }
@@ -1593,12 +1599,42 @@ namespace fnx {
             (double)fb0 / 1e9, (double)fb1 / 1e9);
     }
 
+    // P6e: scratch slab for GPU MoE during the lent window. The real slab
+    // was shut down by moe_lend_release, so moe_down_init here creates a
+    // clean arena; alloc/upload/free cycles per layer live in it.
+    static bool g_pf_slab = false;
+
+    static bool moe_pf_slab_ensure() {
+        if (g_pf_slab) return cuda::moe_down_valid();
+        size_t fb = 0, tb = 0;
+        if (!cuda::native_mem_info(fb, tb)) return false;
+        const size_t reserve = (size_t)512 * 1024 * 1024;
+        if (fb <= reserve + (size_t)256 * 1024 * 1024) {
+            LOGI("moe pf: scratch skipped, free %.2f GB too low", (double)fb / 1e9);
+            return false;
+        }
+        size_t budget = fb - reserve;
+        const size_t cap = (size_t)2560 * 1024 * 1024;   // 10 x 256 MiB
+        if (budget > cap) budget = cap;
+        if (!cuda::moe_down_init(budget)) {
+            LOGI("moe pf: scratch slab alloc failed");
+            return false;
+        }
+        g_pf_slab = true;
+        LOGI("moe pf: scratch slab %.2f GB (free was %.2f GB)",
+            (double)budget / 1e9, (double)fb / 1e9);
+        return true;
+    }
+
     // Called BEFORE the last chunk so the head still uploads AFTER the
     // cache is built -- the same ordering as today. Restoring after the
     // last chunk would see fb lower by the head's 0.53 GB and shrink the
     // budget 3.12 -> 2.58 GB, costing residents.
     static void moe_lend_restore(const ModelSpec& m) {
         if (!g_moe_lent) return;
+        // The scratch arena must go before the real cache re-inits, or
+        // moe_down_init would be called over a live slab.
+        if (g_pf_slab) { cuda::moe_down_shutdown(); g_pf_slab = false; }
         g_moe_lent = false;
         g_moe_built = false;
         moe_cache_build(m);
@@ -3311,6 +3347,122 @@ namespace fnx {
                     }
                 }
 
+                // ---- P6e: GPU MoE at T>1 in the lent scratch slab ----
+                // moe_gu_batch_submit takes ONE x for all n pairs, so it can
+                // only express a shared input. Per token, its NU experts DO
+                // share cur.at(t) -- exactly the decode case. So loop tokens
+                // and submit NU pairs each. This does NOT remove the per-pair
+                // dequant redundancy; it moves the work off the CPU. The
+                // per-pair-x kernel is the follow-up if round-trip overhead
+                // dominates.
+                //
+                // Requires the lent window: g_moe_res is empty there, so
+                // active_cpu == active and rowmap covers every router slot.
+                // DEFAULT OFF. Not bit-exact vs the CPU path (fp32 order
+                // differs, same class as the decode GPU path, self-check
+                // tol 2e-5). Gate on 32/32 ids + KL.
+                static const bool pf_want = [] {
+                    const char* e = getenv("FNX_MOE_PF_GPU");
+                    return (e && e[0] == '1');
+                    }();
+                bool pf_done = false;
+                if (pf_want && T > 1 && ncr > 0 && g_moe_lent &&
+                    tg && tu && tdn && tg->type == tu->type &&
+                    tg->ne[0] == E && tg->ne[1] == FE &&
+                    tu->ne[0] == E && tu->ne[1] == FE &&
+                    tdn->ne[0] == FE && tdn->ne[1] == E &&
+                    (int64_t)NU <= cuda::MOE_MAX_BATCH) {
+                    const int pk = moe_gu_kind(tg->type);
+                    const int pdk = moe_dn_kind(tdn->type);
+                    if (pk >= 0 && pdk >= 0 &&
+                        cuda::moe_down_slice_bytes(pdk, E, FE)
+                        == (int64_t)tdn->row_bytes * E &&
+                        moe_pf_slab_ensure()) {
+                        struct PfSlot { int g = -1, u = -1, d = -1; size_t bg = 0, bu = 0, bd = 0; };
+                        std::vector<PfSlot> pfs((size_t)NX);
+                        std::vector<int32_t> uploaded;
+                        uploaded.reserve(active.size());
+                        bool alloc_ok = true;
+                        const size_t bg = (size_t)FE * tg->row_bytes;
+                        const size_t bu = (size_t)FE * tu->row_bytes;
+                        const size_t bd = (size_t)E * tdn->row_bytes;
+                        {
+                            SubNs _t(P_MOE_PLAN);
+                            for (int32_t e : active) {
+                                const uint8_t* pg = m.row(*tg, 0, e);
+                                const uint8_t* pu = m.row(*tu, 0, e);
+                                const uint8_t* pd = m.row(*tdn, 0, e);
+                                if (!pg || !pu || !pd) { alloc_ok = false; break; }
+                                PfSlot s; s.bg = bg; s.bu = bu; s.bd = bd;
+                                s.g = cuda::moe_down_alloc((int64_t)bg);
+                                if (s.g < 0) { alloc_ok = false; break; }
+                                s.u = cuda::moe_down_alloc((int64_t)bu);
+                                if (s.u < 0) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    alloc_ok = false; break;
+                                }
+                                s.d = cuda::moe_down_alloc((int64_t)bd);
+                                if (s.d < 0) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    cuda::moe_down_free(s.u, (int64_t)bu);
+                                    alloc_ok = false; break;
+                                }
+                                if (!cuda::moe_down_upload(s.g, pg, (int64_t)bg) ||
+                                    !cuda::moe_down_upload(s.u, pu, (int64_t)bu) ||
+                                    !cuda::moe_down_upload(s.d, pd, (int64_t)bd)) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    cuda::moe_down_free(s.u, (int64_t)bu);
+                                    cuda::moe_down_free(s.d, (int64_t)bd);
+                                    alloc_ok = false; break;
+                                }
+                                pfs[(size_t)e] = s;
+                                uploaded.push_back(e);
+                            }
+                        }
+                        bool run_ok = alloc_ok;
+                        if (run_ok) {
+                            std::vector<float> tmp((size_t)(NU * E));
+                            int gs2[cuda::MOE_MAX_BATCH], us2[cuda::MOE_MAX_BATCH],
+                                ds2[cuda::MOE_MAX_BATCH];
+                            for (int64_t t = 0; t < T && run_ok; ++t) {
+                                for (int64_t j = 0; j < NU; ++j) {
+                                    const int32_t e = sel[(size_t)(t * NU + j)];
+                                    const PfSlot& s = pfs[(size_t)e];
+                                    gs2[j] = s.g; us2[j] = s.u; ds2[j] = s.d;
+                                }
+                                {
+                                    SubNs _t(P_MOE_SUBMIT);
+                                    if (!cuda::moe_gu_batch_submit(pk, pdk,
+                                        gs2, us2, ds2, (int)NU, E, FE,
+                                        cur.at(t), tmp.data())) {
+                                        run_ok = false; break;
+                                    }
+                                }
+                                {
+                                    SubNs _t(P_MOE_WAIT);
+                                    if (!cuda::moe_gu_batch_finish()) { run_ok = false; break; }
+                                }
+                                for (int64_t j = 0; j < NU; ++j) {
+                                    float* dst = part.at(rowmap[(size_t)(t * NU + j)]);
+                                    const float* src = tmp.data() + (size_t)j * E;
+                                    std::copy(src, src + E, dst);
+                                }
+                            }
+                        }
+                        // Free EVERY expert admitted this layer, including on
+                        // partial failure, so the next layer starts clean.
+                        for (int32_t e : uploaded) {
+                            const PfSlot& s = pfs[(size_t)e];
+                            cuda::moe_down_free(s.g, (int64_t)s.bg);
+                            cuda::moe_down_free(s.u, (int64_t)s.bu);
+                            cuda::moe_down_free(s.d, (int64_t)s.bd);
+                        }
+                        pf_done = run_ok;
+                        if (pf_done) g_moe_gpu_count.fetch_add(ncr);
+                        else LOGI("moe pf: L%u fell back to CPU (alloc=%d)", L, (int)alloc_ok);
+                    }
+                }
+
                 // P6e-cpu: cr is built per expert, so consecutive rows share c.e.
                 // At T=512 there are ~15 tokens per expert, so runs of 4 are the norm.
                 // At T=1 every run is length 1 and this path is inert.
@@ -3430,7 +3582,7 @@ namespace fnx {
                         }
                     }
                     };
-                { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
+                if (!pf_done) { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
                 if (bad.load()) { err = "moe gate/up row failed"; return false; }
 
                 // ---- P6e-cpu phase B: one down-row decode, four hv vectors ----
@@ -3448,8 +3600,12 @@ namespace fnx {
                     const char* e = getenv("FNX_MOE_DN4");
                     return !(e && e[0] == '0');
                     }();
-                bool b4on = b4want && fused_d && ncr >= 4 &&
+                bool b4on = b4want && fused_d && ncr >= 4 && !pf_done &&
                     vec_dot_fused_dn4_supported(tdn->type, FE);
+                // !pf_done is REQUIRED: the verify reads hb.at(k), which only
+                // phase A writes. With the GPU path replacing phase A, hb is
+                // uninitialised and the compare would fail spuriously and
+                // disable dn4 for the whole process.
                 if (b4on) {
                     static int  bver[64];
                     static bool bver_init = false;
@@ -3539,7 +3695,7 @@ namespace fnx {
                         }
                     }
                     };
-                { SubNs _t(P_MOE_B); if (ncr) parallel_for(nt, phaseB); }
+                if (!pf_done) { SubNs _t(P_MOE_B); if (ncr) parallel_for(nt, phaseB); }
                 if (bad.load()) { err = "moe down row failed"; return false; }
                 if (fused_d) g_moe_fused_count.fetch_add(ncr);
                 else         g_moe_cpu_count.fetch_add(ncr);
