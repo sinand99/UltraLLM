@@ -142,11 +142,12 @@ namespace fnx {
         uint64_t budget = 0, usage = 0;
         std::string why;
         if (wddm_shared_budget(budget, usage, why)) {
-            const uint64_t keep = 4 * GiB;
-            const uint64_t lim = budget > usage + keep ? budget - usage - keep : 0;
-            LOGI("arena pin: WDDM shared budget %.2f GB, in use %.2f GB, keep 4 GB -> cap %.2f GB",
-                (double)budget / 1e9, (double)usage / 1e9, (double)lim / 1e9);
-            return (size_t)lim;
+            // DIAGNOSTIC ONLY. This budget is the driver's theoretical
+            // ceiling, NOT what is attainable once the arena is resident:
+            // it reported 50.64 GB while availPhys was 11.24 GB. Acting on
+            // it authorised 44 GB of pinning and froze the desktop.
+            LOGI("arena pin: WDDM shared budget %.2f GB, in use %.2f GB (informational)",
+                (double)budget / 1e9, (double)usage / 1e9);
         }
         (void)cudaGetLastError();
         LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
@@ -154,9 +155,17 @@ namespace fnx {
         MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
         uint64_t ram = 0;
         if (GlobalMemoryStatusEx(&ms)) ram = (uint64_t)ms.ullTotalPhys;
-        const uint64_t lim = (ram / 2 > 8 * GiB) ? ram / 2 - 8 * GiB : 0;
-        LOGI("arena pin: cap %.2f GB (RAM %.2f GB / 2 - 8 GiB)",
-            (double)lim / 1e9, (double)ram / 1e9);
+        uint64_t lim = (ram / 2 > 8 * GiB) ? ram / 2 - 8 * GiB : 0;
+        // Hard clamp: never authorise more page-locking than free physical
+        // RAM minus 4 GiB for the OS and the compositor.
+        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
+        if (GlobalMemoryStatusEx(&ma)) {
+            const uint64_t av = (uint64_t)ma.ullAvailPhys;
+            const uint64_t phys_lim = av > 4 * GiB ? av - 4 * GiB : 0;
+            if (lim > phys_lim) lim = phys_lim;
+        }
+        LOGI("arena pin: cap %.2f GB (RAM/2 - 8 GiB, clamped by availPhys - 4 GiB)",
+            (double)lim / 1e9);
         return (size_t)lim;
     }
 
@@ -366,11 +375,19 @@ namespace fnx {
         }
         const size_t slice = arena_slice_bytes();
         uint8_t* base = (uint8_t*)m_data;
+        // STOP ON THE FIRST REFUSAL. Strata's sliced loop breaks; ours did
+        // not. MEASURED 2026-12-03: with the cap raised, this made 691
+        // attempts of which 482 were consecutive refusals, each a WDDM
+        // shared-segment allocation. dwm.exe died with 0xc00001ad
+        // (STATUS_FATAL_MEMORY_EXHAUSTION), Explorer with 0xc000027b, and the
+        // desktop froze. The compositor draws from that SAME segment.
+        // A refused page-lock is never retried.
+        bool reg_stopped = false;
 
         for (size_t off = 0; off < span; off += slice) {
             const size_t n = (std::min)(slice, span - off);
             void* p = base + off;
-            const bool want_cuda = (off < reg_budget);
+            const bool want_cuda = !reg_stopped && (off < reg_budget);
 
             if (m_large) {
                 // Large pages are non-pageable already; only register.
@@ -387,6 +404,7 @@ namespace fnx {
                         ++m_pin.reg_fails;
                         if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
                         cudaGetLastError();
+                        reg_stopped = true;   // never retry a refused page-lock
                     }
 #endif
                 }
@@ -415,6 +433,7 @@ namespace fnx {
                     ++m_pin.reg_fails;
                     if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
                     cudaGetLastError();
+                    reg_stopped = true;   // never retry a refused page-lock
                 }
 #endif
             }
