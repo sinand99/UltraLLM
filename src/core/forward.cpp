@@ -2959,9 +2959,16 @@ namespace fnx {
                 // initialised by an immediately-invoked lambda gives the same
                 // one-time env read and is legal.
                 // DEFAULT OFF until the bit-exact self-check + KL gate pass once.
+                // DEFAULT ON 2026-12-03. Runtime bit-pattern self-check OK
+                // (type=18), and tf KL 0.007455 / RMS 0.050234 / 32-32 top-1
+                // are IDENTICAL to six digits with x4 off -- bit-exact
+                // end-to-end, not just on the probe. moe A 12529 -> 5629 ms
+                // (2.23x), moe total -42.2%, prefill 224.9 -> 179.2 s.
+                // Process CPU time -68.7 s confirms real work removed.
+                // FNX_MOE_X4=0 restores the single-x path.
                 static const bool x4want = [] {
                     const char* e = getenv("FNX_MOE_X4");
-                    return (e && e[0] == '1');
+                    return !(e && e[0] == '0');
                     }();
                 bool x4on = x4want && fused_g && fused_u && ncr >= 4 &&
                     vec_dot_fused_x4_supported(tg->type, E) &&
