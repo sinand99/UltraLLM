@@ -182,5 +182,13 @@ namespace fnx {
             const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
             int NG, int K, const float* xs, float* yd, double* rep);
 
+        // P6e grouped driver: one layer. See the .cu for the layout contract.
+        bool moe_grouped_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
+            const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
+            int64_t gstride, int64_t ustride, int64_t dstride,
+            const int32_t* experts, int n_experts, const int32_t* cstart,
+            const float* cur, int T, const int32_t* tok, int64_t ncr,
+            float* part_out);
+
     } // namespace cuda
 } // namespace fnx

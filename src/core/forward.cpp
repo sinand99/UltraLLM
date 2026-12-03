@@ -3569,8 +3569,27 @@ namespace fnx {
                         // MEASURED with per-token submits: 24,576 round
                         // trips/chunk cost ~8.6 s of pure overhead and made
                         // the GPU path 1.8x SLOWER than CPU. This is 48.
+                        // Grouped WMMA replaces the per-token submit path.
+                        // cr is expert-major and ngpu==0 while lent, so
+                        // cr[k].row == k and part is already in cr order.
                         bool run_ok = alloc_ok;
                         if (run_ok) {
+                            std::vector<int32_t> ex((size_t)active.size());
+                            std::vector<int32_t> cs((size_t)active.size() + 1);
+                            std::vector<int32_t> tk((size_t)ncr);
+                            for (size_t j = 0; j < active.size(); ++j) ex[j] = active[j];
+                            cs[0] = 0;
+                            for (size_t j = 0; j < active.size(); ++j)
+                                cs[j + 1] = cs[j] + (int32_t)bucket[active[j]].size();
+                            for (int64_t k = 0; k < ncr; ++k) tk[(size_t)k] = cr[(size_t)k].t;
+                            run_ok = cuda::moe_grouped_layer(pk, pdk, E, FE,
+                                m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
+                                (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
+                                (int64_t)E * tdn->row_bytes,
+                                ex.data(), (int)ex.size(), cs.data(),
+                                cur.at(0), (int)T, tk.data(), ncr, part.at(0));
+                        }
+                        if (false) {
                             const int64_t np = T * NU;
                             static std::vector<float> tmp;
                             static std::vector<int> gs2, us2, ds2, ts2;

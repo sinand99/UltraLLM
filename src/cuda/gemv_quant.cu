@@ -4572,5 +4572,115 @@ namespace fnx {
             return true;
         }
 
+        // ---- P6e grouped driver: one layer, groups of 16 experts ----
+        __global__ void moe_gather_f16_kernel(const float* __restrict__ src,
+            const int32_t* __restrict__ tok, __half* __restrict__ dst,
+            int64_t ncr, int64_t E) {
+            const int64_t total = ncr * E;
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                i < total; i += (int64_t)gridDim.x * blockDim.x) {
+                const int64_t r = i / E, c = i - r * E;
+                dst[i] = __float2half(src[(size_t)tok[r] * (size_t)E + c]);
+            }
+        }
+
+        static uint8_t* g_glPool = nullptr; static size_t g_glCap = 0;
+        static bool gl_pool(size_t need) {
+            if (need <= g_glCap) return true;
+            if (g_glPool) cudaFree(g_glPool);
+            g_glPool = nullptr; g_glCap = 0;
+            if (cudaMalloc(&g_glPool, need) != cudaSuccess) { cudaGetLastError(); return false; }
+            g_glCap = need; return true;
+        }
+
+        // gbase/ubase/dbase = host arena address of expert 0; stride = per-expert
+        // bytes. experts[n_experts] = active ids; cstart[n_experts+1] = cr row
+        // offsets. cur = T*E floats; tok[ncr] = token index per cr row.
+        // part_out receives ncr*E floats in cr order.
+        bool moe_grouped_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
+            const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
+            int64_t gstride, int64_t ustride, int64_t dstride,
+            const int32_t* experts, int n_experts, const int32_t* cstart,
+            const float* cur, int T, const int32_t* tok, int64_t ncr,
+            float* part_out) {
+            if (!g_natS || n_experts <= 0 || ncr <= 0 || T <= 0) return false;
+            if (!gbase || !ubase || !dbase || !experts || !cstart || !cur || !tok || !part_out)
+                return false;
+            if (!moe_tables_init()) return false;
+            const size_t rbg = gr_rb(gu_ty, E), rbd = gr_rb(dn_ty, FE);
+            if (!rbg || !rbd) return false;
+
+            const int NG = 16;
+            const size_t eb_g = (size_t)FE * rbg, eb_d = (size_t)E * rbd;
+            size_t o = 0;
+            const size_t oG = o; o = gr_al(o + (size_t)NG * eb_g);
+            const size_t oU = o; o = gr_al(o + (size_t)NG * eb_g);
+            const size_t oD = o; o = gr_al(o + (size_t)NG * eb_d);
+            const size_t oX = o; o = gr_al(o + (size_t)ncr * (size_t)E * 2);
+            const size_t oYg = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 4);
+            const size_t oYu = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 4);
+            const size_t oH = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 2);
+            const size_t oYd = o; o = gr_al(o + (size_t)ncr * (size_t)E * 4);
+            const size_t oB = o; o = gr_al(o + ((size_t)NG + 1) * 4);
+            const size_t oTk = o; o = gr_al(o + (size_t)ncr * 4);
+            const size_t oCur = o; o = gr_al(o + (size_t)T * (size_t)E * 4);
+            if (!gl_pool(o)) { fprintf(stderr, "moe grp: pool %zu B failed\n", o); return false; }
+
+            uint8_t* G = g_glPool + oG; uint8_t* U = g_glPool + oU; uint8_t* D = g_glPool + oD;
+            __half* X = (__half*)(g_glPool + oX);
+            float* Yg = (float*)(g_glPool + oYg); float* Yu = (float*)(g_glPool + oYu);
+            __half* H = (__half*)(g_glPool + oH); float* Yd = (float*)(g_glPool + oYd);
+            int32_t* B = (int32_t*)(g_glPool + oB);
+            int32_t* Tk = (int32_t*)(g_glPool + oTk); float* Cu = (float*)(g_glPool + oCur);
+
+            cudaMemcpyAsync(Cu, cur, (size_t)T * (size_t)E * 4, cudaMemcpyHostToDevice, g_natS);
+            cudaMemcpyAsync(Tk, tok, (size_t)ncr * 4, cudaMemcpyHostToDevice, g_natS);
+            {
+                const int64_t tot = ncr * E;
+                const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+                moe_gather_f16_kernel << <nb, 256, 0, g_natS >> > (Cu, Tk, X, ncr, E);
+            }
+            std::vector<int32_t> bh((size_t)NG + 1);
+            for (int j0 = 0; j0 < n_experts; j0 += NG) {
+                const int nx = std::min(NG, n_experts - j0);
+                for (int q = 0; q < nx; ++q) {
+                    const int32_t e = experts[j0 + q];
+                    cudaMemcpyAsync(G + (size_t)q * eb_g, gbase + (size_t)e * gstride,
+                        eb_g, cudaMemcpyHostToDevice, g_natS);
+                    cudaMemcpyAsync(U + (size_t)q * eb_g, ubase + (size_t)e * ustride,
+                        eb_g, cudaMemcpyHostToDevice, g_natS);
+                    cudaMemcpyAsync(D + (size_t)q * eb_d, dbase + (size_t)e * dstride,
+                        eb_d, cudaMemcpyHostToDevice, g_natS);
+                }
+                for (int i = 0; i <= nx; ++i) bh[(size_t)i] = cstart[j0 + i];
+                cudaMemcpyAsync(B, bh.data(), ((size_t)nx + 1) * 4,
+                    cudaMemcpyHostToDevice, g_natS);
+                const int r0 = cstart[j0], nr = cstart[j0 + nx] - r0;
+                int maxr = 0;
+                for (int i = 0; i < nx; ++i)
+                    maxr = std::max(maxr, cstart[j0 + i + 1] - cstart[j0 + i]);
+                if (!moe_grouped_gemm(gu_ty, G, eb_g, rbg, (int)FE, (int)E,
+                    X, (int)E, B, nx, maxr, Yg, (int)FE, g_natS)) return false;
+                if (!moe_grouped_gemm(gu_ty, U, eb_g, rbg, (int)FE, (int)E,
+                    X, (int)E, B, nx, maxr, Yu, (int)FE, g_natS)) return false;
+                {
+                    const size_t n = (size_t)nr * (size_t)FE;
+                    const int nb = (int)((n + 255) / 256);
+                    moe_swiglu_f16_kernel << <nb, 256, 0, g_natS >> >
+                        (Yg + (size_t)r0 * FE, Yu + (size_t)r0 * FE, H + (size_t)r0 * FE, n);
+                }
+                if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,
+                    H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) return false;
+            }
+            cudaMemcpyAsync(part_out, Yd, (size_t)ncr * (size_t)E * 4,
+                cudaMemcpyDeviceToHost, g_natS);
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                fprintf(stderr, "moe grp: sync failed: %s\n",
+                    cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            return true;
+        }
+
 } // namespace cuda
 } // namespace fnx
