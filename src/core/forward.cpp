@@ -3371,7 +3371,7 @@ namespace fnx {
                     tg->ne[0] == E && tg->ne[1] == FE &&
                     tu->ne[0] == E && tu->ne[1] == FE &&
                     tdn->ne[0] == FE && tdn->ne[1] == E &&
-                    (int64_t)NU <= cuda::MOE_MAX_BATCH) {
+                    (int64_t)(T * NU) <= 0x7fffffff) {
                     const int pk = moe_gu_kind(tg->type);
                     const int pdk = moe_dn_kind(tdn->type);
                     if (pk >= 0 && pdk >= 0 &&
@@ -3419,32 +3419,45 @@ namespace fnx {
                                 uploaded.push_back(e);
                             }
                         }
+                        // ONE submit for the whole layer. Pair p IS router
+                        // slot p: expert = sel[p], token = p/NU. So x is the
+                        // entire cur block (nx=T rows) and ts[p]=p/NU.
+                        // MEASURED with per-token submits: 24,576 round
+                        // trips/chunk cost ~8.6 s of pure overhead and made
+                        // the GPU path 1.8x SLOWER than CPU. This is 48.
                         bool run_ok = alloc_ok;
                         if (run_ok) {
-                            std::vector<float> tmp((size_t)(NU * E));
-                            int gs2[cuda::MOE_MAX_BATCH], us2[cuda::MOE_MAX_BATCH],
-                                ds2[cuda::MOE_MAX_BATCH];
-                            for (int64_t t = 0; t < T && run_ok; ++t) {
-                                for (int64_t j = 0; j < NU; ++j) {
-                                    const int32_t e = sel[(size_t)(t * NU + j)];
-                                    const PfSlot& s = pfs[(size_t)e];
-                                    gs2[j] = s.g; us2[j] = s.u; ds2[j] = s.d;
-                                }
-                                {
-                                    SubNs _t(P_MOE_SUBMIT);
-                                    if (!cuda::moe_gu_batch_submit(pk, pdk,
-                                        gs2, us2, ds2, (int)NU, E, FE,
-                                        cur.at(t), tmp.data())) {
-                                        run_ok = false; break;
-                                    }
-                                }
-                                {
-                                    SubNs _t(P_MOE_WAIT);
-                                    if (!cuda::moe_gu_batch_finish()) { run_ok = false; break; }
-                                }
-                                for (int64_t j = 0; j < NU; ++j) {
-                                    float* dst = part.at(rowmap[(size_t)(t * NU + j)]);
-                                    const float* src = tmp.data() + (size_t)j * E;
+                            const int64_t np = T * NU;
+                            static std::vector<float> tmp;
+                            static std::vector<int> gs2, us2, ds2, ts2;
+                            if ((int64_t)tmp.size() < np * E) tmp.resize((size_t)(np * E));
+                            if ((int64_t)gs2.size() < np) {
+                                gs2.resize((size_t)np); us2.resize((size_t)np);
+                                ds2.resize((size_t)np); ts2.resize((size_t)np);
+                            }
+                            for (int64_t p = 0; p < np; ++p) {
+                                const int32_t e = sel[(size_t)p];
+                                const PfSlot& s = pfs[(size_t)e];
+                                gs2[(size_t)p] = s.g;
+                                us2[(size_t)p] = s.u;
+                                ds2[(size_t)p] = s.d;
+                                ts2[(size_t)p] = (int)(p / NU);
+                            }
+                            {
+                                SubNs _t(P_MOE_SUBMIT);
+                                if (!cuda::moe_gu_batch_submit(pk, pdk,
+                                    gs2.data(), us2.data(), ds2.data(), (int)np,
+                                    E, FE, cur.at(0), tmp.data(),
+                                    ts2.data(), T)) run_ok = false;
+                            }
+                            if (run_ok) {
+                                SubNs _t(P_MOE_WAIT);
+                                if (!cuda::moe_gu_batch_finish()) run_ok = false;
+                            }
+                            if (run_ok) {
+                                for (int64_t p = 0; p < np; ++p) {
+                                    float* dst = part.at(rowmap[(size_t)p]);
+                                    const float* src = tmp.data() + (size_t)p * E;
                                     std::copy(src, src + E, dst);
                                 }
                             }

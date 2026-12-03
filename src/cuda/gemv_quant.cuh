@@ -141,11 +141,13 @@ namespace fnx {
         // down_kind: 0=IQ4_NL(20)  1=Q2_0(42)
         // submit is ASYNC on the native stream; finish() syncs and copies out.
         // y must stay alive until finish() returns. One batch in flight at a time.
+        // ts[i] = which x row pair i reads; nx = number of x rows staged.
+        // Defaults preserve the decode call site exactly: ts=nullptr -> all
+        // zeros, nx=1 -> one shared x, bit-identical to the old behaviour.
         bool moe_gu_batch_submit(int gu_kind, int down_kind,
-            const int* gate_slots, const int* up_slots,
-            const int* down_slots, int n,
-            int64_t E, int64_t FE,
-            const float* x, float* y);
+            const int* gs, const int* us, const int* ds, int n,
+            int64_t E, int64_t FE, const float* x, float* y,
+            const int* ts = nullptr, int64_t nx = 1);
         bool moe_gu_batch_finish();
         // Async single GEMV on the native stream (shared-expert down). No sync inside.
         // x is consumed at submit; y is filled by native_gemv_finish(). Both buffers

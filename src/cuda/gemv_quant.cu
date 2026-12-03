@@ -3219,8 +3219,15 @@ namespace fnx {
         // stage layout: [gate offs | up offs | down offs][x floats]
         static const size_t MOE_OFF_BYTES = 3 * MOE_MAX_BATCH * sizeof(size_t);
 
-        static bool moe_pin_ensure(int64_t E, int64_t FE) {
-            const size_t need = MOE_OFF_BYTES + (size_t)E * 4;
+        // Grow-only pair cap. Decode stays at MOE_MAX_BATCH=64; prefill grows
+        // it to T*NU (5120 at T=512) so a whole layer is ONE submit.
+        static int g_mx_cap = MOE_MAX_BATCH;
+
+        static bool moe_pin_ensure(int64_t E, int64_t FE, int64_t nx, int cap) {
+            if (cap > g_mx_cap) g_mx_cap = cap;
+            const size_t offr = (size_t)3 * g_mx_cap * sizeof(size_t);
+            const size_t tsr = (size_t)g_mx_cap * sizeof(int);
+            const size_t need = offr + tsr + (size_t)nx * (size_t)E * 4;
             if (need > g_mx_stgcap) {
                 if (g_mx_stgd) { cudaFree(g_mx_stgd); g_mx_stgd = nullptr; }
                 if (g_mx_stgh) { cudaFreeHost(g_mx_stgh); g_mx_stgh = nullptr; }
@@ -3231,13 +3238,13 @@ namespace fnx {
                 }
                 g_mx_stgcap = need;
             }
-            const size_t nh = (size_t)MOE_MAX_BATCH * (size_t)FE;
+            const size_t nh = (size_t)g_mx_cap * (size_t)FE;
             if (nh > g_mx_hcap) {
                 if (g_mx_h) { cudaFree(g_mx_h); g_mx_h = nullptr; g_mx_hcap = 0; }
                 if (cudaMalloc(&g_mx_h, nh * 4) != cudaSuccess) { g_mx_h = nullptr; return false; }
                 g_mx_hcap = nh;
             }
-            const size_t no = (size_t)MOE_MAX_BATCH * (size_t)E;
+            const size_t no = (size_t)g_mx_cap * (size_t)E;
             if (no > g_mx_ocap) {
                 if (g_mx_o) { cudaFree(g_mx_o); g_mx_o = nullptr; g_mx_ocap = 0; }
                 if (cudaMalloc(&g_mx_o, no * 4) != cudaSuccess) { g_mx_o = nullptr; return false; }
@@ -3271,9 +3278,14 @@ namespace fnx {
         //   kind 1 IQ2_S   : 1024 x u64 = 8192 B  (18 KB total -> 5 blocks/SM,
         //                    BELOW the 6-block thread limit; unused by IQ3_S)
         //   kind 2 IQ3_S   : 512 x u32 = 2048 B  (12 KB total, no occupancy loss)
+        // ts[e] selects which of the staged x rows pair e reads. With ts all
+        // zero (the decode case) this is x[i] exactly as before -- bit-identical.
+        // moe_down_kernel already reads per-pair (xe = x + e*cols), so only
+        // this kernel needed the change.
         template<int STAGE>
         __global__ void moe_gu_swiglu_kernel(const size_t* __restrict__ offg,
             const size_t* __restrict__ offu,
+            const int* __restrict__ ts,
             const float* __restrict__ x,
             float* __restrict__ h,
             int rows, int cols, int kind) {
@@ -3281,7 +3293,8 @@ namespace fnx {
             const int e = blockIdx.y;
             const int tid = threadIdx.y * blockDim.x + threadIdx.x;
             const int nth = blockDim.x * blockDim.y;
-            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            const float* xe = x + (size_t)ts[e] * (size_t)cols;
+            for (int i = tid; i < cols; i += nth) s_x[i] = xe[i];
 
             // Grid region follows s_x, rounded to 8 for the uint64 IQ2_S table.
             // The dynamic shared base is >=16-byte aligned by CUDA guarantee.
@@ -3426,19 +3439,26 @@ namespace fnx {
 
         bool moe_gu_batch_submit(int gu_kind, int down_kind,
             const int* gs, const int* us, const int* ds, int n,
-            int64_t E, int64_t FE, const float* x, float* y) {
+            int64_t E, int64_t FE, const float* x, float* y,
+            const int* ts, int64_t nx) {
             if (g_moe_segs.empty() || !g_natS) return false;
             if (g_mx_pend) return false;                       // one batch in flight
             if (!moe_tables_init()) return false;
-            if (n <= 0 || n > MOE_MAX_BATCH) return false;
+            if (n <= 0) return false;
             if (E <= 0 || FE <= 0 || (E % 256) != 0 || (FE % 64) != 0) return false;
             if (E > 0x7fffffff || FE > 0x7fffffff) return false;
             if (gu_kind < 0 || gu_kind > 2 || down_kind < 0 || down_kind > 1) return false;
             if (!gs || !us || !ds || !x || !y) return false;
+            if (nx < 1 || nx > 0x7fffffff) return false;
             if (moe_down_slice_bytes(down_kind, E, FE) < 0) return false;
-            if (!moe_pin_ensure(E, FE)) return false;
+            if (!moe_pin_ensure(E, FE, nx, n)) return false;
+            const int cap = g_mx_cap;
+            if (n > cap) return false;
 
+            const size_t offr = (size_t)3 * cap * sizeof(size_t);
+            const size_t tsr = (size_t)cap * sizeof(int);
             size_t* off = (size_t*)g_mx_stgh;
+            int* tts = (int*)(g_mx_stgh + offr);
             for (int i = 0; i < n; ++i) {
                 const int a = gs[i], b = us[i], c = ds[i];
                 if (a < 0 || b < 0 || c < 0) return false;
@@ -3446,17 +3466,21 @@ namespace fnx {
                     (size_t)b >= g_moe_off.size() ||
                     (size_t)c >= g_moe_off.size()) return false;
                 off[i] = g_moe_off[a];
-                off[MOE_MAX_BATCH + i] = g_moe_off[b];
-                off[2 * MOE_MAX_BATCH + i] = g_moe_off[c];
+                off[cap + i] = g_moe_off[b];
+                off[2 * cap + i] = g_moe_off[c];
+                const int t = ts ? ts[i] : 0;
+                if (t < 0 || (int64_t)t >= nx) return false;
+                tts[i] = t;
             }
-            memcpy(g_mx_stgh + MOE_OFF_BYTES, x, (size_t)E * 4);
+            memcpy(g_mx_stgh + offr + tsr, x, (size_t)nx * (size_t)E * 4);
 
-            const size_t stg = MOE_OFF_BYTES + (size_t)E * 4;
+            const size_t stg = offr + tsr + (size_t)nx * (size_t)E * 4;
             if (cudaMemcpyAsync(g_mx_stgd, g_mx_stgh, stg,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
 
             const size_t* doff = (const size_t*)g_mx_stgd;
-            const float* dx = (const float*)(g_mx_stgd + MOE_OFF_BYTES);
+            const int* dts = (const int*)(g_mx_stgd + offr);
+            const float* dx = (const float*)(g_mx_stgd + offr + tsr);
             const int wpb = 8;
             dim3 blk(32, wpb);
             dim3 ggu((unsigned)((FE + wpb - 1) / wpb), (unsigned)n);
@@ -3477,10 +3501,10 @@ namespace fnx {
             }
             if (grid_smem)
                 moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, g_natS >> > (
-                    doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             else
                 moe_gu_swiglu_kernel<0> << <ggu, blk, (size_t)E * 4, g_natS >> > (
-                    doff, doff + MOE_MAX_BATCH, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
@@ -3500,10 +3524,10 @@ namespace fnx {
             }
             if (down_once)
                 moe_down_once_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
-                    doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+                    doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             else
                 moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
-                    doff + 2 * MOE_MAX_BATCH, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+                    doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             const size_t ny = (size_t)n * (size_t)E;
