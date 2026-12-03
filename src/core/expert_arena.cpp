@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <string>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -24,6 +25,14 @@
 #endif
 #if FNX_HAVE_CUDA
 #include <cuda_runtime.h>
+#endif
+
+// MUST be after the #ifndef FNX_HAVE_CUDA block above: an undefined macro in
+// #if evaluates to 0, so guarding this include earlier silently skipped it
+// while the function body below still compiled -> C2065 on every DXGI type.
+// windows.h is already included above, which dxgi1_4.h requires.
+#if FNX_HAVE_CUDA && defined(_WIN32)
+#include <dxgi1_4.h>
 #endif
 
 namespace fnx {
@@ -65,6 +74,92 @@ namespace fnx {
         return (size_t)gib * 1024 * 1024 * 1024;
     }
 
+#if FNX_HAVE_CUDA && defined(_WIN32)
+    // The WDDM NON-LOCAL (shared) segment budget for THIS adapter, matched by
+    // the CUDA device's LUID. Page-locked host memory the GPU maps is charged
+    // here -- NOT against ullAvailPhys. Transcribed from Strata
+    // platform/memory.cpp::gpu_shared_memory_budget.
+    static bool wddm_shared_budget(uint64_t& budget, uint64_t& usage, std::string& why) {
+        budget = usage = 0;
+        int dev = 0;
+        cudaDeviceProp p{};
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaGetDeviceProperties(&p, dev) != cudaSuccess) {
+            (void)cudaGetLastError();
+            why = "no CUDA device properties";
+            return false;
+        }
+        HMODULE dxgi = LoadLibraryA("dxgi.dll");
+        if (!dxgi) { why = "dxgi.dll not found"; return false; }
+        using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+        const auto create = (CreateFactory)(void*)GetProcAddress(dxgi, "CreateDXGIFactory1");
+        IDXGIFactory1* factory = nullptr;
+        if (!create || FAILED(create(__uuidof(IDXGIFactory1), (void**)&factory)) || !factory) {
+            why = "CreateDXGIFactory1 failed";
+            FreeLibrary(dxgi);
+            return false;
+        }
+        bool ok = false;
+        why = "no DXGI adapter has the CUDA device's LUID";
+        for (UINT i = 0; ; ++i) {
+            IDXGIAdapter1* a = nullptr;
+            if (factory->EnumAdapters1(i, &a) == DXGI_ERROR_NOT_FOUND || !a) break;
+            DXGI_ADAPTER_DESC1 d{};
+            if (SUCCEEDED(a->GetDesc1(&d)) &&
+                std::memcmp(&d.AdapterLuid, p.luid, sizeof d.AdapterLuid) == 0) {
+                IDXGIAdapter3* a3 = nullptr;
+                DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+                if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3)) && a3 &&
+                    SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info))) {
+                    budget = info.Budget;
+                    usage = info.CurrentUsage;
+                    ok = budget > 0;
+                    why = ok ? "" : "adapter reports no shared-memory budget";
+                }
+                else why = "QueryVideoMemoryInfo failed";
+                if (a3) a3->Release();
+                a->Release();
+                break;
+            }
+            a->Release();
+        }
+        factory->Release();
+        FreeLibrary(dxgi);
+        return ok;
+    }
+#endif
+
+    // How much of the arena may be registered. MEASURED 2026-12-03: the old
+    // cap was `availPhys - 2 GB`, which is RAM, not the segment pinned pages
+    // are charged to. Registering 8960 MB against it left the WDDM shared
+    // segment full; moe_cache_build then took "1 on upload error", the
+    // self-check returned 1e30 and the cache was DISABLED (97 residents
+    // instead of 1565, decode gpu=0 on every step).
+    // Strata's sliced_pin_limit: budget - usage - 4 GiB, fallback RAM/2 - 8 GiB.
+    static size_t arena_pin_cap_bytes() {
+        const uint64_t GiB = 1ull << 30;
+#if FNX_HAVE_CUDA && defined(_WIN32)
+        uint64_t budget = 0, usage = 0;
+        std::string why;
+        if (wddm_shared_budget(budget, usage, why)) {
+            const uint64_t keep = 4 * GiB;
+            const uint64_t lim = budget > usage + keep ? budget - usage - keep : 0;
+            LOGI("arena pin: WDDM shared budget %.2f GB, in use %.2f GB, keep 4 GB -> cap %.2f GB",
+                (double)budget / 1e9, (double)usage / 1e9, (double)lim / 1e9);
+            return (size_t)lim;
+        }
+        (void)cudaGetLastError();
+        LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
+#endif
+        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
+        uint64_t ram = 0;
+        if (GlobalMemoryStatusEx(&ms)) ram = (uint64_t)ms.ullTotalPhys;
+        const uint64_t lim = (ram / 2 > 8 * GiB) ? ram / 2 - 8 * GiB : 0;
+        LOGI("arena pin: cap %.2f GB (RAM %.2f GB / 2 - 8 GiB)",
+            (double)lim / 1e9, (double)ram / 1e9);
+        return (size_t)lim;
+    }
+
     // ---------------- process helpers ----------------
     double avail_phys_gb() {
         MEMORYSTATUSEX s; s.dwLength = sizeof(s);
@@ -98,7 +193,9 @@ namespace fnx {
 #if FNX_HAVE_CUDA
         if (want_cuda) {
             ++st.reg_calls;
-            cudaError_t e = cudaHostRegister(p, bytes, cudaHostRegisterDefault);
+            // Strata register_range uses Portable|Mapped, not Default.
+            cudaError_t e = cudaHostRegister(p, bytes,
+                cudaHostRegisterPortable | cudaHostRegisterMapped);
             if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered) {
                 st.reg_bytes += bytes;
             }
@@ -248,13 +345,11 @@ namespace fnx {
         size_t reg_budget = arena_reg_budget();
         if (reg_budget > span) reg_budget = span;
         if (reg_budget) {
-            const double avail = avail_phys_gb();
-            const double cap = avail > 2.0 ? avail - 2.0 : 0.0;
-            const size_t cap_b = (size_t)(cap * 1e9);
+            const size_t cap_b = arena_pin_cap_bytes();
             if (reg_budget > cap_b) {
                 LOGI("ExpertArena: cudaHostRegister budget clamped %zu -> %zu MB "
-                    "(availPhys %.2f GB, 2 GB kept free)",
-                    reg_budget >> 20, cap_b >> 20, avail);
+                    "(WDDM shared segment, 4 GiB kept free)",
+                    reg_budget >> 20, cap_b >> 20);
                 reg_budget = cap_b;
             }
         }
@@ -284,7 +379,8 @@ namespace fnx {
                     host_pin_range(nullptr, 0, false, one);   // no-op, keeps shape
 #if FNX_HAVE_CUDA
                     ++m_pin.reg_calls;
-                    cudaError_t e = cudaHostRegister(p, n, cudaHostRegisterDefault);
+                    cudaError_t e = cudaHostRegister(p, n,
+                        cudaHostRegisterPortable | cudaHostRegisterMapped);
                     if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
                         m_pin.reg_bytes += n;
                     else {
@@ -311,7 +407,8 @@ namespace fnx {
                 host_pin_range(nullptr, 0, false, tmp);
 #if FNX_HAVE_CUDA
                 ++m_pin.reg_calls;
-                cudaError_t e = cudaHostRegister(p, n, cudaHostRegisterDefault);
+                cudaError_t e = cudaHostRegister(p, n,
+                    cudaHostRegisterPortable | cudaHostRegisterMapped);
                 if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
                     m_pin.reg_bytes += n;
                 else {
