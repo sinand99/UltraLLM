@@ -874,6 +874,42 @@ namespace fnx {
         }
     }
 
+    // Bit-exact tiled path ONLY. Identical to gemv_gpu_group_t minus the
+    // native_gemm_t (FP16 + cuBLAS) attempt. Needed for sites where FP16
+    // was measured and REJECTED: ssm_out gave 30/32 top-1 and KL 0.013157
+    // vs 0.007455, because its input `o` is the unbounded GDN readout.
+    // multi_t keeps fp32 x and the per-column kernel order, so it is
+    // bit-identical to T separate gemv_gpu calls; the win is one
+    // H2D/D2H/sync per TILE instead of per token.
+    static void gemv_gpu_multi_t(const ModelSpec& m, const std::string* names, int n,
+        const float* xs, int64_t xstride, float* const* ys, const int64_t* ystride,
+        int T, std::string& err) {
+        if (T <= 0 || n <= 0) return;
+        if (T == 1) { gemv_gpu_group(m, names, n, xs, ys, err); return; }
+        NativeEntry e[8];
+        int slots[8], kinds[8];
+        int64_t rows[8], cols[8];
+        bool rok = (n <= 8);
+        for (int i = 0; rok && i < n; ++i) {
+            if (!native_resolve(m, names[i], e[i])) { rok = false; break; }
+            slots[i] = e[i].slot; kinds[i] = e[i].kind;
+            rows[i] = e[i].rows;  cols[i] = e[i].cols;
+        }
+        if (rok) {
+            ScopedNs _t(g_ns_dense);
+            if (cuda::native_gemv_multi_t(n, slots, kinds, rows, cols,
+                xs, xstride, ys, T)) {
+                g_native_ok_count.fetch_add((int64_t)n * T);
+                return;
+            }
+        }
+        for (int t = 0; t < T; ++t) {
+            float* yv[8];
+            for (int i = 0; i < n; ++i) yv[i] = ys[i] + (size_t)t * ystride[i];
+            gemv_gpu_group(m, names, n, xs + (size_t)t * xstride, yv, err);
+        }
+    }
+
     // P6e spike driver. native_resolve gives the REAL slot and kind, so we do
     // not guess slot 0 and do not invent a NatSlot::kind member.
     bool spike_dense_gemm_report(const ModelSpec& m, const char* name,
@@ -2347,17 +2383,31 @@ namespace fnx {
                 // dependency in the epilogue), so both arms differ ONLY in
                 // whether this one projection uses the FP16 GEMM.
                 {
+                    // Three arms, so the rejected FP16 result stays reproducible:
+                    //   FNX_GEMM_T_SSMOUT=1 -> FP16 cuBLAS (MEASURED BAD, keep OFF)
+                    //   FNX_SSMOUT_MT=1     -> bit-exact tiled multi_t
+                    //   neither             -> per-token gemv_gpu (today)
+                    // FP16 wins if both are set.
                     static int on = -1;
                     if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '1') ? 1 : 0; }
+                    static int mt = -1;
+                    if (mt < 0) { const char* e = getenv("FNX_SSMOUT_MT"); mt = (e && e[0] == '1') ? 1 : 0; }
+                    // Hoisted: the old else branch rebuilt this string 512x per
+                    // layer = 36,864 two-allocation constructions per chunk.
+                    const std::string oname = L_name(L, "ssm_out.weight");
                     if (on) {
-                        const std::string oname = L_name(L, "ssm_out.weight");
                         float* oy = blk.at(0);
                         const int64_t oys = E;
                         gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
                     }
+                    else if (mt && T > 1) {
+                        float* oy = blk.at(0);
+                        const int64_t oys = E;
+                        gemv_gpu_multi_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
+                    }
                     else {
                         for (int64_t t = 0; t < T; ++t)
-                            gemv_gpu(m, L_name(L, "ssm_out.weight"), o.at(t), blk.at(t), err);
+                            gemv_gpu(m, oname, o.at(t), blk.at(t), err);
                     }
                 }
             }
@@ -3375,14 +3425,42 @@ namespace fnx {
                 // shared expert (main thread only: gemv_gpu shared scratch)
                 {
                     SubNs _t(P_SHEXP);
+                    // P6e: batch the down projection over T. Kind 6 (IQ4_NL) has
+                    // no T-kernel, so multi_t uses the per-column launch_kind_r
+                    // fallback -- the SAME kernel and order nat_run uses. The
+                    // saving is one H2D/D2H/sync per tile instead of per token.
+                    // T==1 keeps the measured async submit path untouched.
+                    static int shexp_mt = -1;
+                    if (shexp_mt < 0) {
+                        const char* e = getenv("FNX_SHEXP_MT");
+                        shexp_mt = (e && e[0] == '1') ? 1 : 0;
+                    }
+                    const bool sh_batch = (T > 1 && !sh_async && shexp_mt);
+                    static Act sh_hb, sh_ob;   // grow-only; every element written first
                     std::vector<float> h((size_t)FS), o((size_t)E);
+                    if (sh_batch) {
+                        sh_hb.alloc_nz(T, FS);
+                        sh_ob.alloc_nz(T, E);
+                        for (int64_t t = 0; t < T; ++t) {
+                            const float* gp = shg.at(t);
+                            const float* up = shu.at(t);
+                            float* hp2 = sh_hb.at(t);
+                            for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
+                        }
+                        const std::string dn = L_name(L, "ffn_down_shexp.weight");
+                        float* dy = sh_ob.at(0);
+                        const int64_t dys = E;
+                        gemv_gpu_multi_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+                    }
                     for (int64_t t = 0; t < T; ++t) {
                         const float* op;
                         if (sh_async) {
-                            op = sh_o.data();   // T==1: down GEMV already ran async, collected above
+                            op = sh_o.data();   // T==1: already ran async, collected above
+                        }
+                        else if (sh_batch) {
+                            op = sh_ob.at(t);
                         }
                         else {
-                            // gate/up were computed above, batched with the router (shared cur).
                             const float* gp = shg.at(t);
                             const float* up = shu.at(t);
                             for (int64_t j = 0; j < FS; ++j) h[j] = silu(gp[j]) * up[j];
