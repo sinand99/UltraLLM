@@ -1906,28 +1906,83 @@ namespace fnx {
         // FNX_CORE_CHUNK=0 disables. NOTE: with this ON, main.cpp's --chunk 0 is
         // no longer a single-pass control; use FNX_CORE_CHUNK=0 for that arm.
             {
-                static int core_chunk = -1;
-                if (core_chunk < 0) {
+                // ---- P6c: chunk ladder ---------------------------------------
+                // FNX_CORE_LADDER=1 opts into the ladder. The ladder picks a
+                // single rung at prefill start (Act buffers are grow-only, so
+                // varying per chunk would not reclaim memory).
+                //
+                // Memory model: incremental device memory over the 512
+                // baseline is ~270 KB per extra token:
+                //   Act res  (T-512) * 10240 * 4 = 40 KB/tok
+                //   Act part (T-512) * 10*2560*4 = 102 KB/tok
+                //   Act hb   (T-512) * 10*640*4  =  26 KB/tok
+                //   gt_buf X32+Xf+Y              = 101 KB/tok
+                //                                   --------
+                //                                   269 KB/tok
+                // Spare: 512 MiB required. On this 8 GB card with vramFree
+                // ~696 MB at prefill start, the ladder picks 1024; rungs
+                // 1536 and 2048 do not fit.
+                //
+                // EXPECTED BENEFIT: small. qsa att work is invariant to chunk
+                // size (integral T*n_kv over the prompt = L^2/2 regardless of
+                // partition). The original P6c motivation -- batching per-token
+                // dense GEMV -- is already done by native_gemm_t. Per-chunk
+                // dispatch overhead is the only lever left.
+                static int core_chunk_env = -1;
+                if (core_chunk_env < 0) {
                     const char* e = getenv("FNX_CORE_CHUNK");
-                    core_chunk = (e && *e) ? atoi(e) : 512;
-                    if (core_chunk < 0) core_chunk = 0;
+                    core_chunk_env = (e && *e) ? atoi(e) : 512;
+                    if (core_chunk_env < 0) core_chunk_env = 0;
+                }
+                static int ladder_wanted = -1;
+                if (ladder_wanted < 0) {
+                    const char* e = getenv("FNX_CORE_LADDER");
+                    ladder_wanted = (e && e[0] == '1') ? 1 : 0;
                 }
                 const int64_t Tn = (int64_t)tokens.size();
                 const bool full = (cfg.n_layers < 0) ||
                     ((int64_t)cfg.n_layers == (int64_t)m.hp.n_layers);
-                if (core_chunk > 0 && ctx != nullptr && full && cfg.dump_layer < 0 &&
-                    Tn >(int64_t)core_chunk) {
-                    LOGI("fwd: core chunk %lld tokens into %d-token passes (FNX_CORE_CHUNK)",
-                        (long long)Tn, core_chunk);
-                    for (int64_t off = 0; off < Tn; off += (int64_t)core_chunk) {
-                        const int64_t n = std::min<int64_t>((int64_t)core_chunk, Tn - off);
+
+                int effective_chunk = core_chunk_env;
+                if (ladder_wanted && ctx != nullptr && full &&
+                    cfg.dump_layer < 0 && Tn > 512) {
+                    size_t free_bytes = 0, total_bytes = 0;
+                    static const int RUNGS[] = { 2048, 1536, 1024, 512 };
+                    static const size_t SPARE = (size_t)512 * 1024 * 1024;
+                    static const size_t PER_TOK_OVER_512 = 270 * 1024;
+                    if (cuda::native_mem_info(free_bytes, total_bytes)) {
+                        for (int rung : RUNGS) {
+                            if (rung <= 512) { effective_chunk = rung; break; }
+                            const size_t extra = (size_t)(rung - 512) * PER_TOK_OVER_512;
+                            if (free_bytes >= SPARE + extra) {
+                                effective_chunk = rung;
+                                LOGI("fwd: core ladder free=%zu MB extra=%zu MB -> picked %d",
+                                    free_bytes / (1024 * 1024),
+                                    extra / (1024 * 1024), rung);
+                                break;
+                            }
+                        }
+                        if (effective_chunk == core_chunk_env) {
+                            LOGI("fwd: core ladder free=%zu MB -> no rung fits above %d",
+                                free_bytes / (1024 * 1024), effective_chunk);
+                        }
+                    }
+                }
+
+                if (effective_chunk > 0 && ctx != nullptr && full &&
+                    cfg.dump_layer < 0 && Tn >(int64_t)effective_chunk) {
+                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s",
+                        (long long)Tn, effective_chunk,
+                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)");
+                    for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
+                        const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
                         FwdConfig sub = cfg;
                         sub.need_logits = (off + n == Tn);
                         if (!forward_run(m, part, sub, out, err, ctx)) return false;
                     }
-                    return true;   // out holds the LAST chunk's logits / finished flag
+                    return true;
                 }
             }
             static bool stack_limit_set = false;
