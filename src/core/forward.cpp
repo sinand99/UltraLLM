@@ -2237,6 +2237,7 @@ namespace fnx {
                             return false;
                         }
                         if (lend && !is_last) moe_lend_release();
+                        if (is_last) cuda::native_site_report("prefill");
                     }
                     if (lend) moe_lend_restore(m);   // no-op if already restored
                     return true;

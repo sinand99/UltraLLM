@@ -1559,6 +1559,35 @@ namespace fnx {
             else cudaGetLastError();
         }
 
+        // Per-shape launch counter. nat_run and native_gemv_group are the only
+        // two launch choke points; every direct call passes one of them.
+        // Main thread only (dense path), so no atomics needed.
+        struct LaunchSite { int64_t rows, cols; int kind; uint64_t n; };
+        static LaunchSite g_sites[64];
+        static void site_note(int64_t rows, int64_t cols, int kind, uint64_t n) {
+            for (int i = 0; i < 64; ++i) {
+                LaunchSite& s = g_sites[i];
+                if (s.n == 0) { s.rows = rows; s.cols = cols; s.kind = kind; s.n = n; return; }
+                if (s.rows == rows && s.cols == cols && s.kind == kind) { s.n += n; return; }
+            }
+        }
+        void native_site_report(const char* tag) {
+            LaunchSite t[64];
+            memcpy(t, g_sites, sizeof t);
+            for (int i = 0; i < 64; ++i)
+                for (int j = i + 1; j < 64; ++j)
+                    if (t[j].n > t[i].n) { LaunchSite x = t[i]; t[i] = t[j]; t[j] = x; }
+            uint64_t tot = 0;
+            for (int i = 0; i < 64; ++i) tot += t[i].n;
+            fprintf(stderr, "launch sites (%s): total %llu\n", tag, (unsigned long long)tot);
+            for (int i = 0; i < 12 && i < 64; ++i) {
+                if (!t[i].n) break;
+                fprintf(stderr, "  rows=%-7lld cols=%-6lld kind=%d  n=%-9llu %5.1f%%\n",
+                    (long long)t[i].rows, (long long)t[i].cols, t[i].kind,
+                    (unsigned long long)t[i].n, tot ? 100.0 * t[i].n / tot : 0.0);
+            }
+        }
+
         // ---- GEMV dispatch ----
         // kind: 0=Q6_K 1=BF16 2=Q4_K 3=IQ4_XS 4=Q5_K 5=Q8_0 6=IQ4_NL
         //
@@ -1638,6 +1667,7 @@ namespace fnx {
             g_ns_d2h += std::chrono::duration_cast<ns_t>(t3 - t2).count();
             g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
             ++g_direct_calls;
+            site_note(rows, cols, kind, 1);
             return true;
         }
 
@@ -1848,6 +1878,7 @@ namespace fnx {
             g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
             g_direct_calls += n;
             ++g_group_calls;
+            for (int i = 0; i < n; ++i) site_note(rows[i], cols[i], kinds[i], 1);
             return true;
         }
 

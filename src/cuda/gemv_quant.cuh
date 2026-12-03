@@ -193,5 +193,7 @@ namespace fnx {
             const float* cur, int T, const int32_t* tok, int64_t ncr,
             float* part_out);
 
+        void native_site_report(const char* tag);
+
     } // namespace cuda
 } // namespace fnx
