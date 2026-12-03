@@ -2781,7 +2781,12 @@ namespace fnx {
                 static int tile_wanted = -1;
                 if (tile_wanted < 0) {
                     const char* e = getenv("FNX_QSA_TILE");
-                    tile_wanted = (e && e[0] == '1') ? 1 : 0;
+                    // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234, KL 0.007455
+                    // identical to six digits vs the per-head path. Gap at chunk5
+                    // 6316.5 -> 5165.8 ms; chunk0 qsa att 970.3 -> 789.3. Prefill
+                    // 149.3 -> 144.3 s. Decode unaffected (T=1 < ntb_g, guard holds).
+                    // FNX_QSA_TILE=0 restores the per-head partition.
+                    tile_wanted = (e && e[0] == '0') ? 0 : 1;
                 }
                 const int ntb_g = std::max(1, qnt / (int)Hkv);
                 const bool tile_ok = tile_wanted && !g_ref.on && grp <= 16 &&
