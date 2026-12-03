@@ -1779,6 +1779,7 @@ namespace fnx {
         // The scratch arena must go before the real cache re-inits, or
         // moe_down_init would be called over a live slab.
         if (g_pf_slab) { cuda::moe_down_shutdown(); g_pf_slab = false; }
+        cuda::moe_grouped_free();   // ~151 MB; decode needs it back
         g_moe_lent = false;
         g_moe_built = false;
         moe_cache_build(m);

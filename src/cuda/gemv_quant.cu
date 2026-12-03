@@ -4585,6 +4585,11 @@ namespace fnx {
         }
 
         static uint8_t* g_glPool = nullptr; static size_t g_glCap = 0;
+        // Released at lend-restore: the pool is ~151 MB and grow-only, and
+        // leaving it allocated took decode vramFree from 0.15 GB to 0.00.
+        void moe_grouped_free() {
+            if (g_glPool) { cudaFree(g_glPool); g_glPool = nullptr; g_glCap = 0; }
+        }
         static bool gl_pool(size_t need) {
             if (need <= g_glCap) return true;
             if (g_glPool) cudaFree(g_glPool);

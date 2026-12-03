@@ -182,6 +182,9 @@ namespace fnx {
             const uint8_t* qg, const uint8_t* qu, const uint8_t* qd,
             int NG, int K, const float* xs, float* yd, double* rep);
 
+        // Release the grouped driver's grow-only device pool (~151 MB).
+        void moe_grouped_free();
+
         // P6e grouped driver: one layer. See the .cu for the layout contract.
         bool moe_grouped_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
             const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
