@@ -11,6 +11,11 @@ namespace fnx {
     bool spike_moe_grouped_report(const ModelSpec& m, uint32_t L, int NG, int K,
         std::string& err);
 
+    // Runs the spike once per distinct (gu_type, dn_type) pair across all
+    // layers, so one run exercises every format instead of guessing which
+    // layer holds IQ3_S (type 21).
+    bool spike_moe_grouped_scan(const ModelSpec& m, int NG, int K, std::string& err);
+
     struct FwdConfig {
         int  n_layers = -1;
         // VERIFIED 2026-11-23, 53-token frozen prompt, IQ3_S:

@@ -1618,6 +1618,29 @@ namespace fnx {
         return true;
     }
 
+
+
+    // Scan every layer, run the spike once per distinct (gu,dn) type pair.
+    // One run covers all five formats. spike_moe_grouped_report is declared
+    // in forward.h, so no forward declaration is needed here.
+    bool spike_moe_grouped_scan(const ModelSpec& m, int NG, int K, std::string& err) {
+        bool seen[64][64] = {};
+        int done = 0;
+        for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
+            const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+            const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+            if (!tg || !td || tg->type >= 64 || td->type >= 64) continue;
+            if (seen[tg->type][td->type]) continue;
+            seen[tg->type][td->type] = true;
+            LOGI("spike scan: first layer with gu=%u dn=%u is L%u",
+                (unsigned)tg->type, (unsigned)td->type, L);
+            if (!spike_moe_grouped_report(m, L, NG, K, err)) return false;
+            ++done;
+        }
+        LOGI("spike scan: %d distinct type pairs exercised", done);
+        return true;
+    }
+
     bool spike_moe_grouped_report(const ModelSpec& m, uint32_t L, int NG, int K,
         std::string& err) {
         const int64_t E = m.hp.n_embd, FE = m.hp.n_ff_exp;

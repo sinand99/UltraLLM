@@ -537,6 +537,7 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-grp-scan")) {}   // no value; consumed
         else if (!strcmp(argv[i], "--spike-grp"))      ++i;
         else if (!strcmp(argv[i], "--spike-grp-ng"))   ++i;
         else if (!strcmp(argv[i], "--spike-grp-k"))    ++i;
@@ -667,6 +668,14 @@ int main(int argc, char** argv) {
             if (!strcmp(argv[i], "--spike-grp") && i + 1 < argc) gl = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--spike-grp-ng") && i + 1 < argc) gng = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--spike-grp-k") && i + 1 < argc) gk = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-grp-scan")) gl = -2;
+        }
+        if (gl == -2) {
+            std::string serr;
+            if (!spike_moe_grouped_scan(m, gng, gk, serr)) {
+                LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
+            }
+            Log::inst().close(); return 0;
         }
         if (gl >= 0) {
             std::string serr;
