@@ -1496,7 +1496,11 @@ namespace fnx {
         // Ranked hot-miss arena. Everything VRAM-resident is excluded; the rest
         // is ranked by the prefill routing profile and copied into a small
         // page-locked buffer the PCIe tier can stream from.
-        {
+        // P6c: skipped on a lend-restore. It is 2.15 GB of HOST memory, does
+        // not compete with VRAM, and the frozen profile plus the same budget
+        // produce the same resident set, hence the same miss vector. Rebuilding
+        // it would cost ~0.5 s and churn 2.15 GB of pinned pages for nothing.
+        if (!m.hot_base()) {
             std::vector<uint32_t> miss((size_t)(m.hp.n_layers * m.hp.n_expert), 0u);
             for (uint32_t L = 0; L < m.hp.n_layers; ++L)
                 for (int32_t e = 0; e < m.hp.n_expert; ++e) {
@@ -1546,6 +1550,60 @@ namespace fnx {
             LOGI("moe cache: gate self-test %s, cache still valid=%d",
                 gt ? "PASS" : "FAIL", (int)cuda::moe_down_valid());
         }
+    }
+
+    // ---- P6c: prefill-only elastic lending --------------------------------
+    // MEASURED: every prefill chunk logs "moe split: resident=0.0%
+    // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on
+    // T==1. The 3.22 GB slab is allocated after chunk 0 and then never
+    // touched for the rest of the prompt. Release it for the duration.
+    //
+    // g_moe_built STAYS TRUE while lent. That does two things:
+    //   (a) moe_cache_build will not rebuild on the next chunk;
+    //   (b) g_moe_route stops accumulating (its guard is !g_moe_built),
+    //       so the profile is frozen at first-chunk-only -- exactly what
+    //       it is today. Restore therefore rebuilds the SAME residents.
+    // Without (b) the profile would grow to the whole prompt and the
+    // resident set would drift (measured: 15987 -> 19964 candidates,
+    // coverage 25.2% -> 24.4% when chunk 0 was 2048 instead of 512).
+    //
+    // The hot arena is HOST memory (2.15 GB pinned) and does not compete
+    // with VRAM, so it is left intact and its rebuild is skipped.
+    static bool g_moe_lent = false;
+
+    static bool moe_lend_wanted() {
+        static const bool v = [] {
+            const char* e = getenv("FNX_MOE_LEND");
+            return (e && e[0] == '1');
+            }();
+        return v;
+    }
+
+    static void moe_lend_release() {
+        if (g_moe_lent || !g_moe_built || !g_moe_on) return;
+        size_t fb0 = 0, tb0 = 0; cuda::native_mem_info(fb0, tb0);
+        cuda::moe_down_shutdown();
+        g_moe_res.clear();
+        g_ring_cls.clear();
+        g_ring_ok = false;
+        g_moe_on = false;
+        g_moe_lent = true;
+        size_t fb1 = 0, tb1 = 0; cuda::native_mem_info(fb1, tb1);
+        LOGI("moe lend: released slab, VRAM free %.2f -> %.2f GB (profile frozen)",
+            (double)fb0 / 1e9, (double)fb1 / 1e9);
+    }
+
+    // Called BEFORE the last chunk so the head still uploads AFTER the
+    // cache is built -- the same ordering as today. Restoring after the
+    // last chunk would see fb lower by the head's 0.53 GB and shrink the
+    // budget 3.12 -> 2.58 GB, costing residents.
+    static void moe_lend_restore(const ModelSpec& m) {
+        if (!g_moe_lent) return;
+        g_moe_lent = false;
+        g_moe_built = false;
+        moe_cache_build(m);
+        LOGI("moe lend: restored, %zu residents, g_moe_on=%d",
+            g_moe_res.size(), (int)g_moe_on);
     }
 
     // ================================================================== activations
@@ -1943,45 +2001,63 @@ namespace fnx {
                 const bool full = (cfg.n_layers < 0) ||
                     ((int64_t)cfg.n_layers == (int64_t)m.hp.n_layers);
 
+                // ONE-SHOT rung. The previous version re-probed on every
+                // recursive entry: the outer call picked 2048 and split
+                // 3416 -> [2048,1368], then the 1368 call re-entered, saw
+                // free=508 MB (slab now resident) and re-chunked into 512s.
+                // MEASURED 2026-12-03. Probe once, before any allocation.
+                static int ladder_rung = -1;
                 int effective_chunk = core_chunk_env;
                 if (ladder_wanted && ctx != nullptr && full &&
                     cfg.dump_layer < 0 && Tn > 512) {
-                    size_t free_bytes = 0, total_bytes = 0;
-                    static const int RUNGS[] = { 2048, 1536, 1024, 512 };
-                    static const size_t SPARE = (size_t)512 * 1024 * 1024;
-                    static const size_t PER_TOK_OVER_512 = 270 * 1024;
-                    if (cuda::native_mem_info(free_bytes, total_bytes)) {
-                        for (int rung : RUNGS) {
-                            if (rung <= 512) { effective_chunk = rung; break; }
-                            const size_t extra = (size_t)(rung - 512) * PER_TOK_OVER_512;
-                            if (free_bytes >= SPARE + extra) {
-                                effective_chunk = rung;
-                                LOGI("fwd: core ladder free=%zu MB extra=%zu MB -> picked %d",
-                                    free_bytes / (1024 * 1024),
-                                    extra / (1024 * 1024), rung);
-                                break;
+                    if (ladder_rung < 0) {
+                        size_t free_bytes = 0, total_bytes = 0;
+                        static const int RUNGS[] = { 2048, 1536, 1024, 512 };
+                        static const size_t SPARE = (size_t)512 * 1024 * 1024;
+                        static const size_t PER_TOK_OVER_512 = 270 * 1024;
+                        ladder_rung = 512;
+                        if (cuda::native_mem_info(free_bytes, total_bytes)) {
+                            for (int rung : RUNGS) {
+                                if (rung <= 512) { ladder_rung = rung; break; }
+                                const size_t extra = (size_t)(rung - 512) * PER_TOK_OVER_512;
+                                if (free_bytes >= SPARE + extra) {
+                                    ladder_rung = rung;
+                                    LOGI("fwd: core ladder free=%zu MB extra=%zu MB -> picked %d",
+                                        free_bytes / (1024 * 1024),
+                                        extra / (1024 * 1024), rung);
+                                    break;
+                                }
                             }
                         }
-                        if (effective_chunk == core_chunk_env) {
-                            LOGI("fwd: core ladder free=%zu MB -> no rung fits above %d",
-                                free_bytes / (1024 * 1024), effective_chunk);
-                        }
                     }
+                    effective_chunk = ladder_rung;
                 }
 
                 if (effective_chunk > 0 && ctx != nullptr && full &&
                     cfg.dump_layer < 0 && Tn >(int64_t)effective_chunk) {
-                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s",
+                    const bool lend = moe_lend_wanted();
+                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s%s",
                         (long long)Tn, effective_chunk,
-                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)");
+                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)",
+                        lend ? " +lend" : "");
                     for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
                         const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
+                        const bool is_last = (off + n == Tn);
+                        // Restore BEFORE the last chunk: the head uploads inside
+                        // it, and the cache must be built first to keep today's
+                        // VRAM ordering and therefore today's resident count.
+                        if (lend && is_last) moe_lend_restore(m);
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
                         FwdConfig sub = cfg;
-                        sub.need_logits = (off + n == Tn);
-                        if (!forward_run(m, part, sub, out, err, ctx)) return false;
+                        sub.need_logits = is_last;
+                        if (!forward_run(m, part, sub, out, err, ctx)) {
+                            if (lend) moe_lend_restore(m);   // fail-closed
+                            return false;
+                        }
+                        if (lend && !is_last) moe_lend_release();
                     }
+                    if (lend) moe_lend_restore(m);   // no-op if already restored
                     return true;
                 }
             }
