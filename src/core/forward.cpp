@@ -3261,15 +3261,40 @@ namespace fnx {
                 // Their outputs are consumed later by the shared-expert block below.
                 Act shg; shg.alloc(T, FS);
                 Act shu; shu.alloc(T, FS);
-                for (int64_t t = 0; t < T; ++t) {
+                // P5b: the three router tensors all read cur, so batch them
+                // over T. Same kernels via multi_t (BF16 now has a T-loop),
+                // one H2D/D2H/sync per tile instead of per token. The CPU
+                // softmax/top-10 below is unchanged and still per token.
+                static const bool rt_batch = [] {
+                    const char* e = getenv("FNX_ROUTER_T");
+                    return !(e && e[0] == '0');
+                    }();
+                static Act prb;
+                if (rt_batch && T > 1) {
+                    prb.alloc_nz(T, NX);
                     const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
-                    L_name(L, "ffn_gate_shexp.weight"),
-                    L_name(L, "ffn_up_shexp.weight") };
-                    float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
-                    gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
+                        L_name(L, "ffn_gate_shexp.weight"),
+                        L_name(L, "ffn_up_shexp.weight") };
+                    float* my[3] = { prb.at(0), shg.at(0), shu.at(0) };
+                    const int64_t ys[3] = { NX, FS, FS };
+                    gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                }
+                for (int64_t t = 0; t < T; ++t) {
+                    float* prv = pr.data();
+                    if (rt_batch && T > 1) {
+                        prv = prb.at(t);
+                    }
+                    else {
+                        const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
+                        L_name(L, "ffn_gate_shexp.weight"),
+                        L_name(L, "ffn_up_shexp.weight") };
+                        float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
+                        gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
+                    }
                     {
                         SubNs _rt(P_ROUTER);
-                        softmax(pr.data(), NX);
+                        float* const pr = prv;   // shadows the outer vector; body unchanged
+                        softmax(pr, NX);
                     std::vector<int32_t> idx((size_t)NX);
                     std::iota(idx.begin(), idx.end(), 0);
                     std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),

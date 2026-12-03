@@ -515,6 +515,53 @@ namespace fnx {
             }
         }
 
+        // T columns in ONE launch. Per column the arithmetic is identical to
+        // gemv_bf16_R_kernel: same s_x staging, same lane stride, same shuffle
+        // tree, same acc order. BIT-EXACT.
+        // Barriers are OUTSIDE the row guard so every thread reaches them --
+        // the original's early `return` would deadlock here.
+        template<int R>
+        __global__ void gemv_bf16_RT_kernel(const uint16_t* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols, int T) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * R;
+            const int lane = threadIdx.x;
+            for (int t = 0; t < T; ++t) {
+                const float* xt = x + (size_t)t * cols;
+                for (int i = tid; i < cols; i += nth) s_x[i] = xt[i];
+                __syncthreads();
+                if (row0 < rows) {
+                    float acc[R];
+#pragma unroll
+                    for (int r = 0; r < R; ++r) acc[r] = 0.0f;
+                    for (int c = lane; c < cols; c += 32) {
+                        const float xv = s_x[c];
+#pragma unroll
+                        for (int r = 0; r < R; ++r) {
+                            const int row = row0 + r;
+                            if (row >= rows) continue;
+                            const uint32_t u = ((uint32_t)M[(size_t)row * cols + c]) << 16;
+                            float w; memcpy(&w, &u, 4);
+                            acc[r] += w * xv;
+                        }
+                    }
+#pragma unroll
+                    for (int r = 0; r < R; ++r) {
+                        float a = acc[r];
+#pragma unroll
+                        for (int off = 16; off > 0; off >>= 1)
+                            a += __shfl_down_sync(0xffffffffu, a, off);
+                        if (lane == 0 && row0 + r < rows)
+                            y[(size_t)t * rows + row0 + r] = a;
+                    }
+                }
+                __syncthreads();   // s_x is about to be overwritten
+            }
+        }
+
         template<int R>
         __global__ void gemv_bf16_R_kernel(const uint16_t* __restrict__ M,
             const float* __restrict__ x,
@@ -2261,9 +2308,30 @@ namespace fnx {
                         (const block_q6_K*)dM, dX, dY, rows, cols);
                 return;
             }
-            for (int t = 0; t < T; ++t)
+            // BF16: T columns in one launch, bit-exact. cols*4 of shared
+            // (10 KB at 2560, 40 KB at 10240) -- under the 48 KB default.
+            if (kind == 1 && T >= 2 && (size_t)cols * 4 <= 48u * 1024u) {
+                const int wpb = 8;
+                const int rr = (R >= 4) ? 4 : (R == 2 ? 2 : 1);
+                const int per = wpb * rr;
+                dim3 blk(32, wpb), grd((unsigned)((rows + per - 1) / per));
+                const size_t smem = (size_t)cols * 4;
+                if (rr == 4)
+                    gemv_bf16_RT_kernel<4> << <grd, blk, smem, st >> >
+                    ((const uint16_t*)dM, dX, dY, rows, cols, T);
+                else if (rr == 2)
+                    gemv_bf16_RT_kernel<2> << <grd, blk, smem, st >> >
+                    ((const uint16_t*)dM, dX, dY, rows, cols, T);
+                else
+                    gemv_bf16_RT_kernel<1> << <grd, blk, smem, st >> >
+                    ((const uint16_t*)dM, dX, dY, rows, cols, T);
+                return;
+            }
+            for (int t = 0; t < T; ++t) {
                 launch_kind_r(kind, dM, dX + (size_t)t * cols,
                     dY + (size_t)t * rows, rows, cols, R, st);
+                site_note(rows, cols, kind, 1);   // per-column fallback census
+            }
         }
 
         bool native_gemv_multi_t(int n, const int* slots, const int* kinds,
