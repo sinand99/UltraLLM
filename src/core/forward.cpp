@@ -2391,7 +2391,11 @@ namespace fnx {
                     static int on = -1;
                     if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '1') ? 1 : 0; }
                     static int mt = -1;
-                    if (mt < 0) { const char* e = getenv("FNX_SSMOUT_MT"); mt = (e && e[0] == '1') ? 1 : 0; }
+                    // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
+                    // KL 0.007455 identical to six digits. groups +2304 = 36x64.
+                    // dense 9124.7 -> 8693.3 ms (-4.7%), prefill 144.3 -> 141.1 s.
+                    // No VRAM cost (reuses mt_buf). FNX_SSMOUT_MT=0 restores.
+                    if (mt < 0) { const char* e = getenv("FNX_SSMOUT_MT"); mt = (e && e[0] == '0') ? 0 : 1; }
                     // Hoisted: the old else branch rebuilt this string 512x per
                     // layer = 36,864 two-allocation constructions per chunk.
                     const std::string oname = L_name(L, "ssm_out.weight");
@@ -3433,7 +3437,12 @@ namespace fnx {
                     static int shexp_mt = -1;
                     if (shexp_mt < 0) {
                         const char* e = getenv("FNX_SHEXP_MT");
-                        shexp_mt = (e && e[0] == '1') ? 1 : 0;
+                        // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
+                        // KL 0.007455 identical. groups +3072 = 48x64.
+                        // shexp sub-timer 1557.6 -> 893.9 ms (-42.6%),
+                        // dense 9124.7 -> 8409.9 (-7.8%), prefill -> 139.7 s.
+                        // FNX_SHEXP_MT=0 restores the per-token path.
+                        shexp_mt = (e && e[0] == '0') ? 0 : 1;
                     }
                     const bool sh_batch = (T > 1 && !sh_async && shexp_mt);
                     static Act sh_hb, sh_ob;   // grow-only; every element written first
