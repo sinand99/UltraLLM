@@ -2427,7 +2427,6 @@ namespace fnx {
                 }
 
                 const int64_t nr = hp.rope_dims, half = nr / 2;
-                SubNs _r(P_ROPE);
                 std::vector<double> freq((size_t)half);
                 for (int64_t i = 0; i < half; ++i)
                     freq[i] = 1.0 / pow((double)hp.rope_base, (double)(2 * i) / (double)nr);
@@ -2443,9 +2442,17 @@ namespace fnx {
                         x[ib] = a * s + b * c;
                     }
                     };
-                for (int64_t t = 0; t < T; ++t) {
-                    for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
-                    for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                // Scoped: the previous placement lived to the end of the QSA block and
+                // so also timed the indexer, KV write, mask build, attention body and
+                // attn_output GEMV. MEASURED overlap: rope - (att+idxmask+kvwrite) was a
+                // constant ~267 ms/chunk (174.7 at T=344 = 344/512 x 265), which is the
+                // real freq+rope+pooling cost. Bound the timer to the loop it names.
+                {
+                    SubNs _r(P_ROPE);
+                    for (int64_t t = 0; t < T; ++t) {
+                        for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
+                        for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                    }
                 }
 
                 // ---- P6a: indexer projections, eager pooling, query ----
