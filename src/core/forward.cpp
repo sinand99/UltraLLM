@@ -3077,10 +3077,15 @@ namespace fnx {
                 // the same property phase A uses. hb was fully written by
                 // phase A above. Formats here are IQ4_NL (20) and Q2_0 (42):
                 // two DIFFERENT kernels, so the verify is keyed BY TYPE.
-                // DEFAULT OFF until the self-check + KL + moe B gate passes.
+                // DEFAULT ON 2026-12-03. Per-type bit-pattern self-checks OK
+                // for BOTH down kernels (20 IQ4_NL, 42 Q2_0). tf 32/32,
+                // RMS 0.050234, KL 0.007455 identical to six digits with
+                // dn4 off. moe B 4029.6 -> 1933.7 ms (2.08x); process CPU
+                // -22.6 s vs 2.096 s x 11 threads = 23.05 s (ratio 0.98).
+                // FNX_MOE_DN4=0 restores the single-x down path.
                 static const bool b4want = [] {
                     const char* e = getenv("FNX_MOE_DN4");
-                    return (e && e[0] == '1');
+                    return !(e && e[0] == '0');
                     }();
                 bool b4on = b4want && fused_d && ncr >= 4 &&
                     vec_dot_fused_dn4_supported(tdn->type, FE);
