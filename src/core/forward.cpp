@@ -3511,7 +3511,11 @@ namespace fnx {
                     return (e && e[0] == '1');
                     }();
                 bool pf_done = false;
-                if (pf_want && T > 1 && ncr > 0 && g_moe_lent &&
+                // g_moe_lent dropped 2026-12-04: the grouped driver owns its
+                // pool and needs neither the slab, the cache nor the profile,
+                // so chunks 0 and 6 can use it too. MEASURED: they were the
+                // last two CPU chunks at 7483 and 5171 ms.
+                if (pf_want && T > 1 && ncr > 0 &&
                     tg && tu && tdn && tg->type == tu->type &&
                     tg->ne[0] == E && tg->ne[1] == FE &&
                     tu->ne[0] == E && tu->ne[1] == FE &&
@@ -4039,9 +4043,14 @@ namespace fnx {
         // lending goal reached by deferral rather than eviction, and "full cache
         // restored before decode" holds by construction.
         const bool profile_full = getenv("FNX_MOE_PROFILE_FULL") != nullptr;
+        // The grouped pool is ~151 MB. Free it BEFORE the one-shot cache
+        // build so fb is unchanged and residents stay 1565; and after the
+        // LAST chunk so decode gets it back. Chunks 1..5 keep it (no churn).
+        if (!g_moe_built) cuda::moe_grouped_free();
         if (use_cache && NL == (int64_t)hp.n_layers &&
             (!profile_full || cfg.need_logits))
             moe_cache_build(m);
+        if (cfg.need_logits) cuda::moe_grouped_free();
         if (use_cache) ctx->n_ctx += T;
 
         auto log_diag = [&]() {
