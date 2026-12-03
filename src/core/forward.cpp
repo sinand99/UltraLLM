@@ -2954,11 +2954,6 @@ namespace fnx {
                 // At T=512 there are ~15 tokens per expert, so runs of 4 are the norm.
                 // At T=1 every run is length 1 and this path is inert.
                 //
-                // This is BLOCK scope (inside forward_run's MoE block), so a static
-                // FUNCTION definition is illegal here. A block-scope static const
-                // initialised by an immediately-invoked lambda gives the same
-                // one-time env read and is legal.
-                // DEFAULT OFF until the bit-exact self-check + KL gate pass once.
                 // DEFAULT ON 2026-12-03. Runtime bit-pattern self-check OK
                 // (type=18), and tf KL 0.007455 / RMS 0.050234 / 32-32 top-1
                 // are IDENTICAL to six digits with x4 off -- bit-exact
@@ -2976,9 +2971,18 @@ namespace fnx {
                 if (x4on) {
                     // ONE-TIME bit-pattern verify on real weights and real activations.
                     // Main thread only, before parallel_for. Same discipline as r_verify_exact.
-                    static int verified = -1;
-                    if (verified < 0) {
-                        verified = 0;
+                    // KEYED BY TYPE: 18/21/22 share iq8_x4 but each has its own
+                    // index math transcribed separately, so a single flag would
+                    // verify IQ3_XXS on layer 0 and trust it for IQ3_S layers.
+                    static int  aver[64];
+                    static bool aver_init = false;
+                    if (!aver_init) {
+                        aver_init = true;
+                        for (int i = 0; i < 64; ++i) aver[i] = -1;
+                    }
+                    const int at = (tg->type < 64u) ? (int)tg->type : 63;
+                    if (aver[at] < 0) {
+                        aver[at] = 0;
                         for (int64_t k = 0; k + 4 <= ncr; ++k) {
                             if (cr[k].e != cr[k + 1].e || cr[k].e != cr[k + 2].e ||
                                 cr[k].e != cr[k + 3].e) continue;
@@ -2997,13 +3001,13 @@ namespace fnx {
                                     if (ba != bb) ok = false;
                                 }
                             }
-                            verified = ok ? 1 : 0;
+                            aver[at] = ok ? 1 : 0;
                             LOGI("moe x4: bit-exact self-check %s (type=%u)",
                                 ok ? "OK" : "FAILED -> disabled", (unsigned)tg->type);
                             break;
                         }
                     }
-                    if (verified != 1) x4on = false;
+                    if (aver[at] != 1) x4on = false;
                 }
                 // Phase A: gate + up + SwiGLU. Contiguous row block per thread.
                 auto phaseA = [&](int tid, int nth) {
@@ -3068,22 +3072,104 @@ namespace fnx {
                 { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
                 if (bad.load()) { err = "moe gate/up row failed"; return false; }
 
+                // ---- P6e-cpu phase B: one down-row decode, four hv vectors ----
+                // cr is built per expert, so consecutive rows share c.e --
+                // the same property phase A uses. hb was fully written by
+                // phase A above. Formats here are IQ4_NL (20) and Q2_0 (42):
+                // two DIFFERENT kernels, so the verify is keyed BY TYPE.
+                // DEFAULT OFF until the self-check + KL + moe B gate passes.
+                static const bool b4want = [] {
+                    const char* e = getenv("FNX_MOE_DN4");
+                    return (e && e[0] == '1');
+                    }();
+                bool b4on = b4want && fused_d && ncr >= 4 &&
+                    vec_dot_fused_dn4_supported(tdn->type, FE);
+                if (b4on) {
+                    static int  bver[64];
+                    static bool bver_init = false;
+                    if (!bver_init) {
+                        bver_init = true;
+                        for (int i = 0; i < 64; ++i) bver[i] = -1;
+                    }
+                    const int tt = (tdn->type < 64u) ? (int)tdn->type : 63;
+                    if (bver[tt] < 0) {
+                        bver[tt] = 0;
+                        for (int64_t k = 0; k + 4 <= ncr; ++k) {
+                            if (cr[(size_t)k].e != cr[(size_t)k + 1].e ||
+                                cr[(size_t)k].e != cr[(size_t)k + 2].e ||
+                                cr[(size_t)k].e != cr[(size_t)k + 3].e) continue;
+                            const float* hs[4] = { hb.at(k),     hb.at(k + 1),
+                                                   hb.at(k + 2), hb.at(k + 3) };
+                            bool ok = true;
+                            for (int64_t r = 0; r < E && ok; r += 211) {
+                                float a[4] = { 0,0,0,0 }, b4[4] = { 0,0,0,0 };
+                                for (int j = 0; j < 4; ++j)
+                                    ok = ok && fused_dot(tdn->type,
+                                        m.row(*tdn, r, cr[(size_t)k + j].e),
+                                        hs[j], FE, a[j]);
+                                ok = ok && vec_dot_fused_dn4(tdn->type,
+                                    m.row(*tdn, r, cr[(size_t)k].e),
+                                    hs[0], hs[1], hs[2], hs[3], FE, b4);
+                                for (int j = 0; j < 4 && ok; ++j) {
+                                    uint32_t ba = 0, bb = 0;
+                                    std::memcpy(&ba, &a[j], 4);
+                                    std::memcpy(&bb, &b4[j], 4);
+                                    if (ba != bb) ok = false;
+                                }
+                            }
+                            bver[tt] = ok ? 1 : 0;
+                            LOGI("moe dn4: bit-exact self-check %s (type=%u)",
+                                ok ? "OK" : "FAILED -> disabled",
+                                (unsigned)tdn->type);
+                            break;
+                        }
+                    }
+                    if (bver[tt] != 1) b4on = false;
+                }
                 // Phase B: down projection straight into the slot's output row.
                 auto phaseB = [&](int tid, int nth) {
                     const int64_t r0 = (E * tid) / nth, r1 = (E * (tid + 1)) / nth;
                     if (r0 >= r1) return;
-                    for (int64_t k = 0; k < ncr; ++k) {
+                    int64_t k = 0;
+                    while (k < ncr) {
                         if (bad.load(std::memory_order_relaxed)) return;
-                        const CpuRow& c = cr[(size_t)k];
-                        const float* hv = hb.at(k);
-                        float* pv = part.at(c.row);
-                        for (int64_t r = r0; r < r1; ++r) {
-                            float s = 0.f;
-                            bool ok = true;
-                            if (fused_d) ok = fused_dot(tdn->type, m.row(*tdn, r, c.e), hv, FE, s);
-                            else         s = (float)dot(Md[(size_t)k].row(r), hv, FE);
-                            if (!ok) { bad.store(true); return; }
-                            pv[r] = s;
+                        int64_t ke = k + 1;
+                        while (ke < ncr && cr[(size_t)ke].e == cr[(size_t)k].e) ++ke;
+                        if (b4on) {
+                            for (; k + 4 <= ke; k += 4) {
+                                const float* hs[4] = { hb.at(k),     hb.at(k + 1),
+                                                       hb.at(k + 2), hb.at(k + 3) };
+                                float* pv[4] = {
+                                    part.at(cr[(size_t)k].row),
+                                    part.at(cr[(size_t)k + 1].row),
+                                    part.at(cr[(size_t)k + 2].row),
+                                    part.at(cr[(size_t)k + 3].row) };
+                                const int32_t e0 = cr[(size_t)k].e;
+                                for (int64_t r = r0; r < r1; ++r) {
+                                    float s4[4] = { 0,0,0,0 };
+                                    if (!vec_dot_fused_dn4(tdn->type,
+                                        m.row(*tdn, r, e0),
+                                        hs[0], hs[1], hs[2], hs[3], FE, s4)) {
+                                        bad.store(true); return;
+                                    }
+                                    pv[0][r] = s4[0]; pv[1][r] = s4[1];
+                                    pv[2][r] = s4[2]; pv[3][r] = s4[3];
+                                }
+                            }
+                        }
+                        for (; k < ke; ++k) {
+                            if (bad.load(std::memory_order_relaxed)) return;
+                            const CpuRow& c = cr[(size_t)k];
+                            const float* hv = hb.at(k);
+                            float* pv = part.at(c.row);
+                            for (int64_t r = r0; r < r1; ++r) {
+                                float s = 0.f;
+                                bool ok = true;
+                                if (fused_d) ok = fused_dot(tdn->type, m.row(*tdn, r, c.e), hv, FE, s);
+                                else         s = (float)dot(Md[(size_t)k].row(r), hv, FE);
+                                if (!ok) { bad.store(true); return; }
+                                pv[r] = s;
+                            }
                         }
                     }
                     };

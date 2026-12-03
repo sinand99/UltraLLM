@@ -504,6 +504,115 @@ namespace fnx {
         }
     }
 
+    // ============================================================ dn4: phase B
+    // One 8-lane weight vector, four FMAs. w is computed EXACTLY as in
+    // vdot_iq4_nl: mul(vd, cvtepi32_ps(cvtepi8_epi32(v))). Only one q
+    // vector is live at a time to keep 8 accumulators + vd + w inside
+    // the 16 ymm registers.
+    static inline void iq4nl_q4(__m256* acc, __m256 vd, __m128i v,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3, size_t o) {
+        const __m256 w = _mm256_mul_ps(vd,
+            _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(v)));
+        acc[0] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x0 + o), acc[0]);
+        acc[1] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x1 + o), acc[1]);
+        acc[2] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x2 + o), acc[2]);
+        acc[3] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x3 + o), acc[3]);
+    }
+
+    static void vdot_iq4_nl_dn4(const uint8_t* row,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3,
+        int64_t n, float* out) {
+        using namespace iq;
+        const int64_t nb = n / 32;
+        const __m128i lut = _mm_loadu_si128((const __m128i*)kvalues_iq4nl);
+        const __m128i m4 = _mm_set1_epi8(0x0F);
+        // TWO accumulators per column, matching vdot_iq4_nl exactly.
+        __m256 a0[4] = { _mm256_setzero_ps(), _mm256_setzero_ps(),
+                         _mm256_setzero_ps(), _mm256_setzero_ps() };
+        __m256 a1[4] = { _mm256_setzero_ps(), _mm256_setzero_ps(),
+                         _mm256_setzero_ps(), _mm256_setzero_ps() };
+        for (int64_t b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t)b * BLOCK_IQ4_NL_SIZE;
+            const float d = h2f(*(const uint16_t*)p);
+            const __m256 vd = _mm256_set1_ps(d);
+            const __m128i qs = _mm_loadu_si128((const __m128i*)(p + 2));
+            const __m128i lo = _mm_and_si128(qs, m4);
+            const __m128i hi = _mm_and_si128(_mm_srli_epi16(qs, 4), m4);
+            const __m128i v0 = _mm_shuffle_epi8(lut, lo);
+            const __m128i v1 = _mm_shuffle_epi8(lut, hi);
+            const size_t off = (size_t)b * 32;
+            // single-x order: q0->acc0@+0, q1->acc1@+8, q2->acc0@+16, q3->acc1@+24
+            iq4nl_q4(a0, vd, v0, x0, x1, x2, x3, off + 0);
+            iq4nl_q4(a1, vd, _mm_srli_si128(v0, 8), x0, x1, x2, x3, off + 8);
+            iq4nl_q4(a0, vd, v1, x0, x1, x2, x3, off + 16);
+            iq4nl_q4(a1, vd, _mm_srli_si128(v1, 8), x0, x1, x2, x3, off + 24);
+        }
+        out[0] = hsum256_single(_mm256_add_ps(a0[0], a1[0]));
+        out[1] = hsum256_single(_mm256_add_ps(a0[1], a1[1]));
+        out[2] = hsum256_single(_mm256_add_ps(a0[2], a1[2]));
+        out[3] = hsum256_single(_mm256_add_ps(a0[3], a1[3]));
+    }
+
+    static void vdot_q2_0_dn4(const uint8_t* row,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3,
+        int64_t n, float* out) {
+        const int64_t nb = n / 64;
+        const __m256i sh = _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14);
+        const __m256i m3 = _mm256_set1_epi32(3);
+        const __m256  one = _mm256_set1_ps(1.0f);
+        float sum[4] = { 0.f, 0.f, 0.f, 0.f };
+        for (int64_t b = 0; b < nb; ++b) {
+            const uint8_t* p = row + (size_t)b * 18;
+            const float d = h2f(*(const uint16_t*)p);
+            const uint8_t* qs = p + 2;
+            const size_t off = (size_t)b * 64;
+            const __m256 vd = _mm256_set1_ps(d);
+            __m256 acc[4] = { _mm256_setzero_ps(), _mm256_setzero_ps(),
+                              _mm256_setzero_ps(), _mm256_setzero_ps() };
+            for (int g = 0; g < 8; ++g) {
+                uint16_t u; memcpy(&u, qs + 2 * g, 2);
+                const __m256i q = _mm256_and_si256(
+                    _mm256_srlv_epi32(_mm256_set1_epi32((int)u), sh), m3);
+                // same order as single-x: sub(cvt(q),one) THEN mul(...,vd)
+                const __m256 w = _mm256_mul_ps(
+                    _mm256_sub_ps(_mm256_cvtepi32_ps(q), one), vd);
+                const size_t o = off + (size_t)(8 * g);
+                acc[0] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x0 + o), acc[0]);
+                acc[1] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x1 + o), acc[1]);
+                acc[2] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x2 + o), acc[2]);
+                acc[3] = _mm256_fmadd_ps(w, _mm256_loadu_ps(x3 + o), acc[3]);
+            }
+            // per-block hsum + scalar accumulate, exactly as single-x
+            sum[0] += hsum256_single(acc[0]);
+            sum[1] += hsum256_single(acc[1]);
+            sum[2] += hsum256_single(acc[2]);
+            sum[3] += hsum256_single(acc[3]);
+        }
+        out[0] = sum[0]; out[1] = sum[1]; out[2] = sum[2]; out[3] = sum[3];
+    }
+
+    bool vec_dot_fused_dn4_supported(uint32_t type, int64_t n) {
+        if (n <= 0) return false;
+        if (type == 20) return (n % 32) == 0;   // IQ4_NL
+        if (type == 42) return (n % 64) == 0;   // Q2_0
+        return false;
+    }
+
+    bool vec_dot_fused_dn4(uint32_t type, const uint8_t* row,
+        const float* x0, const float* x1,
+        const float* x2, const float* x3,
+        int64_t n, float* out4) {
+        if (!row || !x0 || !x1 || !x2 || !x3 || !out4) return false;
+        if (!vec_dot_fused_dn4_supported(type, n)) return false;
+        if (type == 20) { vdot_iq4_nl_dn4(row, x0, x1, x2, x3, n, out4); return true; }
+        vdot_q2_0_dn4(row, x0, x1, x2, x3, n, out4);
+        return true;
+    }
+
+
     // ============================================================ dispatch
     bool vec_dot_fused_supported(uint32_t type, int64_t n) {
         if (n <= 0) return false;
