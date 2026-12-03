@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <mma.h>
 
 namespace fnx {
     namespace cuda {
@@ -166,6 +167,14 @@ namespace fnx {
         bool native_gemv_submit(int slot, int kind, const float* x, float* y,
             int64_t rows, int64_t cols);
         bool native_gemv_finish();
+
+        // P6e grouped expert WMMA. ty 18/22/21 -> WK=256; 42/20 -> WK=128.
+        // W = n_experts contiguous at expert_bytes stride; X (__half) and Y
+        // (float) rows grouped by expert, bounds[n_experts+1].
+        bool moe_grouped_gemm(int ty, const void* W, size_t expert_bytes, size_t row_bytes,
+            int n_out, int K, const void* X, int ldx,
+            const int32_t* bounds, int n_experts, int max_rows,
+            float* Y, int ldy, cudaStream_t s);
 
     } // namespace cuda
 } // namespace fnx

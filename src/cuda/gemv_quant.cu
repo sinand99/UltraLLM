@@ -13,6 +13,7 @@
 #include <tuple>
 #include <string>
 #include <algorithm>
+#include <mma.h>
 
 namespace fnx {
     namespace cuda {
@@ -4162,6 +4163,265 @@ namespace fnx {
             // caller's part rows expect.
             memcpy(ys, g_smHy, (size_t)E * K * 4);
             return true;
+        }
+
+        // ================= P6e: grouped expert WMMA (Strata pf_wmma port) ====
+        // Constants and block layouts from Strata iq_kernels.cu.
+        // WG_BM token rows x WG_BN weight rows per block; each weight
+        // superblock is dequantized ONCE into shared and reused across
+        // WG_MT*WG_BM = 256 token rows. NO global FP16 weight buffer.
+        // smem: WK=256 -> 84992 B (83.0 KiB), WK=128 -> 52224 B (51.0 KiB).
+        // Both under sm_86's 99 KiB opt-in limit; 1 block/SM at 83 KiB.
+        constexpr int WG_BM = 64, WG_BN = 128, WG_THREADS = 256, WG_XK = 128, WG_MT = 4;
+
+        // Lane-cooperative superblock dequant into shared. Transcribed from
+        // moe_gu_swiglu_kernel's kind 0/1/2 branches (element = t*32 + lane),
+        // which the one-expert spike validated at max|diff| 5-9e-5.
+        __device__ __forceinline__ void dq3xxs_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 98;
+            const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+            const uint8_t* qs = p + 2; const uint8_t* ss = qs + 64;
+            const int l = lane >> 3, j = lane & 7;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                uint32_t aux; memcpy(&aux, ss + 4 * t, 4);
+                const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
+                const int gi = 8 * t + 2 * l + (j >> 2);
+                const uint32_t gw = d_iq3xxs_grid[qs[gi]];
+                int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
+                const uint8_t sb = d_ksigns[(aux >> (7 * l)) & 127];
+                if (sb & (1u << j)) v = -v;
+                y[t * 32 + lane] = __float2half(db * (float)v);
+            }
+        }
+        __device__ __forceinline__ void dq2s_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 82;
+            const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+            const uint8_t* qs = p + 2; const uint8_t* qh = p + 66; const uint8_t* sc = p + 74;
+            const int l = lane >> 3, j = lane & 7;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int nib = (l < 2) ? (sc[t] & 15) : (sc[t] >> 4);
+                const float db = d * (0.5f + (float)nib) * 0.25f;
+                const uint32_t hi = ((uint32_t)qh[t] << (8 - 2 * l)) & 0x300u;
+                const uint64_t g8 = d_iq2s_grid[(uint32_t)qs[4 * t + l] | hi];
+                int v = (int)((g8 >> (8 * j)) & 0xFFull);
+                const uint8_t sb = qs[32 + 4 * t + l];
+                if (sb & (1u << j)) v = -v;
+                y[t * 32 + lane] = __float2half(db * (float)v);
+            }
+        }
+        __device__ __forceinline__ void dq3s_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 110;
+            const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+            const uint8_t* qs = p + 2; const uint8_t* qh = p + 66;
+            const uint8_t* sg = p + 74; const uint8_t* sc = p + 106;
+            const int l = lane >> 3, j = lane & 7;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int pr = t >> 1, hf = t & 1;
+                const int nib = hf ? (sc[pr] >> 4) : (sc[pr] & 15);
+                const float db = d * (float)(1 + 2 * nib);
+                const uint32_t hb = qh[2 * pr + hf];
+                const uint32_t h1 = (hb << (8 - 2 * l)) & 256u;
+                const uint32_t h2 = (hb << (7 - 2 * l)) & 256u;
+                const int qb = 16 * pr + 8 * hf;
+                const uint32_t wi = (j < 4) ? ((uint32_t)qs[qb + 2 * l] | h1)
+                    : ((uint32_t)qs[qb + 2 * l + 1] | h2);
+                const uint32_t gw = d_iq3s_grid[wi];
+                int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
+                const uint8_t sb = sg[8 * pr + 4 * hf + l];
+                if (sb & (1u << j)) v = -v;
+                y[t * 32 + lane] = __float2half(db * (float)v);
+            }
+        }
+
+        // ty: 18 IQ3_XXS, 22 IQ2_S, 21 IQ3_S (WK=256); 42 Q2_0, 20 IQ4_NL (WK=128)
+        template<int WK, bool Q20, bool IQNL = false>
+        __global__ void __launch_bounds__(WG_THREADS) moe_grouped_kernel(
+            int ty, const uint8_t* __restrict__ W, size_t expert_bytes, size_t row_bytes,
+            int K, const __half* __restrict__ X, int ldx,
+            const int32_t* __restrict__ bounds, int ch_per_e,
+            float* __restrict__ Y, int ldy) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+            using namespace nvcuda;
+            constexpr int LDW = WK + 8, LDX = WG_XK + 8;
+            extern __shared__ __align__(16) unsigned char wg_smem[];
+            __half* sw = reinterpret_cast<__half*>(wg_smem);
+            __half* sx = sw + WG_BN * LDW;
+            const int e = blockIdx.y / ch_per_e, ch = blockIdx.y % ch_per_e;
+            const int c0 = bounds[e] + ch * WG_MT * WG_BM, r1 = bounds[e + 1];
+            if (c0 >= r1) return;
+            const int crow = min(WG_MT * WG_BM, r1 - c0);
+            const int nmt = (crow + WG_BM - 1) / WG_BM;
+            const int n0 = blockIdx.x * WG_BN;
+            const uint8_t* we = W + (size_t)e * expert_bytes;
+            const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+            const int wm = warp >> 2, wn = warp & 3;
+            wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[WG_MT][2][2];
+#pragma unroll
+            for (int t = 0; t < WG_MT; ++t)
+#pragma unroll
+                for (int a = 0; a < 2; ++a)
+#pragma unroll
+                    for (int b = 0; b < 2; ++b) wmma::fill_fragment(acc[t][a][b], 0.0f);
+            constexpr int XQ = WG_BM * (WG_XK / 8) / WG_THREADS;   // 4
+            const int nx = WK / WG_XK, per_k = nmt * nx, total = (K / WK) * per_k;
+            uint4 xr[XQ];
+            auto load_x = [&](int it) {
+                const int kb = it / per_k, rem = it % per_k, t = rem / nx, xh = rem % nx;
+                const int rows = min(WG_BM, crow - t * WG_BM);
+#pragma unroll
+                for (int q = 0; q < XQ; ++q) {
+                    const int i = tid + q * WG_THREADS, r = i / (WG_XK / 8), c = (i % (WG_XK / 8)) * 8;
+                    xr[q] = r < rows
+                        ? *reinterpret_cast<const uint4*>(X + (size_t)(c0 + t * WG_BM + r) * ldx + kb * WK + xh * WG_XK + c)
+                        : make_uint4(0, 0, 0, 0);
+                }
+                };
+            load_x(0);
+            int it = 0;
+            for (int k0 = 0; k0 < K; k0 += WK) {
+                if constexpr (IQNL) {
+                    const int r = tid >> 1, half = tid & 1;
+                    const uint8_t* bp = we + (size_t)(n0 + r) * row_bytes + (size_t)(k0 / 32 + half * 2) * 18;
+                    __half* o = sw + r * LDW + half * 64;
+#pragma unroll
+                    for (int bl = 0; bl < 2; ++bl) {
+                        const uint8_t* b = bp + (size_t)bl * 18;
+                        const float d = __half2float(__ushort_as_half(*(const uint16_t*)b));
+                        const uint8_t* qs = b + 2;
+#pragma unroll
+                        for (int p = 0; p < 16; ++p) {
+                            o[bl * 32 + p] = __float2half(d * (float)c_iq4nl_values[qs[p] & 0xf]);
+                            o[bl * 32 + p + 16] = __float2half(d * (float)c_iq4nl_values[qs[p] >> 4]);
+                        }
+                    }
+                }
+                else if constexpr (!Q20) {
+                    for (int r = warp; r < WG_BN; r += WG_THREADS / 32) {
+                        const uint8_t* rp = we + (size_t)(n0 + r) * row_bytes;
+                        __half* yp = sw + r * LDW;
+                        if (ty == 18)      dq3xxs_s(rp, k0 / 256, yp, lane);
+                        else if (ty == 22) dq2s_s(rp, k0 / 256, yp, lane);
+                        else               dq3s_s(rp, k0 / 256, yp, lane);
+                    }
+                }
+                else {
+                    const int r = tid >> 1, blk = tid & 1;
+                    const uint8_t* b = we + (size_t)(n0 + r) * row_bytes + (size_t)(k0 / 64 + blk) * 18;
+                    const float d = __half2float(__ushort_as_half(*(const uint16_t*)b));
+                    uint4 q4; memcpy(&q4, b + 2, 16);
+                    const uint8_t* qb = reinterpret_cast<const uint8_t*>(&q4);
+                    __half* o = sw + r * LDW + blk * 64;
+#pragma unroll
+                    for (int c = 0; c < 16; ++c) {
+                        const int v = qb[c];
+                        *reinterpret_cast<__half2*>(o + 4 * c) =
+                            __floats2half2_rn(d * (float)((v & 3) - 1), d * (float)(((v >> 2) & 3) - 1));
+                        *reinterpret_cast<__half2*>(o + 4 * c + 2) =
+                            __floats2half2_rn(d * (float)(((v >> 4) & 3) - 1), d * (float)(((v >> 6) & 3) - 1));
+                    }
+                }
+#pragma unroll
+                for (int t = 0; t < WG_MT; ++t) {
+                    if (t >= nmt) break;
+#pragma unroll 1
+                    for (int xh = 0; xh < WK / WG_XK; ++xh, ++it) {
+                        __syncthreads();
+#pragma unroll
+                        for (int q = 0; q < XQ; ++q) {
+                            const int i = tid + q * WG_THREADS, r = i / (WG_XK / 8), c = (i % (WG_XK / 8)) * 8;
+                            *reinterpret_cast<uint4*>(sx + r * LDX + c) = xr[q];
+                        }
+                        __syncthreads();
+                        if (it + 1 < total) load_x(it + 1);
+#pragma unroll
+                        for (int kk = 0; kk < WG_XK; kk += 16) {
+                            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a[2];
+                            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b[2];
+#pragma unroll
+                            for (int f = 0; f < 2; ++f) {
+                                wmma::load_matrix_sync(a[f], sx + (wm * 32 + f * 16) * LDX + kk, LDX);
+                                wmma::load_matrix_sync(b[f], sw + (wn * 32 + f * 16) * LDW + xh * WG_XK + kk, LDW);
+                            }
+#pragma unroll
+                            for (int fa = 0; fa < 2; ++fa)
+#pragma unroll
+                                for (int fb = 0; fb < 2; ++fb)
+                                    wmma::mma_sync(acc[t][fa][fb], a[fa], b[fb], acc[t][fa][fb]);
+                        }
+                    }
+                }
+                __syncthreads();
+            }
+            float* so = reinterpret_cast<float*>(wg_smem);
+            constexpr int LDO = WG_BN + 4;
+#pragma unroll
+            for (int t = 0; t < WG_MT; ++t) {
+                if (t >= nmt) break;
+                const int rows = min(WG_BM, crow - t * WG_BM);
+#pragma unroll
+                for (int fa = 0; fa < 2; ++fa)
+#pragma unroll
+                    for (int fb = 0; fb < 2; ++fb)
+                        wmma::store_matrix_sync(so + (wm * 32 + fa * 16) * LDO + wn * 32 + fb * 16,
+                            acc[t][fa][fb], LDO, wmma::mem_row_major);
+                __syncthreads();
+                for (int i = tid; i < rows * (WG_BN / 4); i += WG_THREADS) {
+                    const int r = i / (WG_BN / 4), c = (i % (WG_BN / 4)) * 4;
+                    *reinterpret_cast<float4*>(Y + (size_t)(c0 + t * WG_BM + r) * ldy + n0 + c) =
+                        *reinterpret_cast<const float4*>(so + r * LDO + c);
+                }
+                __syncthreads();
+            }
+#endif
+        }
+
+        static size_t wg_smem_bytes(int wk) {
+            return (size_t)WG_BN * (wk + 8) * 2 + (size_t)WG_BM * (WG_XK + 8) * 2;
+        }
+
+        // W: n_experts contiguous, stride expert_bytes. X/Y rows grouped by
+        // expert; bounds[e] = first row of expert e, bounds[n_experts] = total.
+        bool moe_grouped_gemm(int ty, const void* W, size_t expert_bytes, size_t row_bytes,
+            int n_out, int K, const void* X, int ldx,
+            const int32_t* bounds, int n_experts, int max_rows,
+            float* Y, int ldy, cudaStream_t s) {
+            if (!W || !X || !Y || !bounds || n_experts <= 0 || max_rows <= 0) return false;
+            if (n_out % WG_BN != 0 || ldy % 4 != 0 || ldx % 8 != 0) return false;
+            const bool q20 = (ty == 42), nl = (ty == 20);
+            if (q20 || nl) { if (K % 128 != 0) return false; }
+            else {
+                if (K % 256 != 0) return false;
+                if (ty != 18 && ty != 22 && ty != 21) return false;
+            }
+            const int mt = (max_rows + WG_MT * WG_BM - 1) / (WG_MT * WG_BM);
+            if ((long long)n_experts * mt > 65535) return false;
+            const dim3 grid((unsigned)(n_out / WG_BN), (unsigned)(n_experts * mt));
+            static bool attr[64] = {};
+            int dev = 0;
+            if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+            if (!attr[dev]) {
+                cudaFuncSetAttribute(moe_grouped_kernel<256, false>,
+                    cudaFuncAttributeMaxDynamicSharedMemorySize, (int)wg_smem_bytes(256));
+                cudaFuncSetAttribute(moe_grouped_kernel<128, true>,
+                    cudaFuncAttributeMaxDynamicSharedMemorySize, (int)wg_smem_bytes(128));
+                cudaFuncSetAttribute(moe_grouped_kernel<128, false, true>,
+                    cudaFuncAttributeMaxDynamicSharedMemorySize, (int)wg_smem_bytes(128));
+                (void)cudaGetLastError();
+                attr[dev] = true;
+            }
+            if (q20)
+                moe_grouped_kernel<128, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+            else if (nl)
+                moe_grouped_kernel<128, false, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+            else
+                moe_grouped_kernel<256, false> << <grid, WG_THREADS, wg_smem_bytes(256), s >> >
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+            return cudaGetLastError() == cudaSuccess;
         }
 
 } // namespace cuda
