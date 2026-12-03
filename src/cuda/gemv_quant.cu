@@ -4236,7 +4236,31 @@ namespace fnx {
             }
         }
 
-        // ty: 18 IQ3_XXS, 22 IQ2_S, 21 IQ3_S (WK=256); 42 Q2_0, 20 IQ4_NL (WK=128)
+        // IQ4_XS (type 23): 136 B / 256 vals = d(2) scales_h(2) scales_l(4) qs(128).
+        // Element t*32+lane; ib=t. Transcribed from vdot_iq4_xs:
+        //   ls = ((sl[t/2] >> (4*(t%2))) & 15) | (((sh >> (2*t)) & 3) << 4)
+        //   dl = d * (ls - 32);  lane<16 -> low nibble of qs[16t+lane],
+        //                       else      -> high nibble of qs[16t+lane-16]
+        // Same non-linear grid as IQ4_NL (kvalues_iq4nl == c_iq4nl_values).
+        __device__ __forceinline__ void dq4xs_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 136;
+            const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
+            const uint16_t sh = *(const uint16_t*)(p + 2);
+            const uint8_t* sl = p + 4;
+            const uint8_t* qs = p + 8;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const int ls = ((sl[t >> 1] >> (4 * (t & 1))) & 0x0F)
+                    | (((sh >> (2 * t)) & 3) << 4);
+                const float dl = d * (float)(ls - 32);
+                const uint8_t b = qs[16 * t + (lane & 15)];
+                const int nib = (lane < 16) ? (b & 0x0F) : (b >> 4);
+                y[t * 32 + lane] = __float2half(dl * (float)c_iq4nl_values[nib]);
+            }
+        }
+
+        // ty: 18 IQ3_XXS, 22 IQ2_S, 21 IQ3_S, 23 IQ4_XS (WK=256);
+        //     42 Q2_0, 20 IQ4_NL (WK=128)
         template<int WK, bool Q20, bool IQNL = false>
         __global__ void __launch_bounds__(WG_THREADS) moe_grouped_kernel(
             int ty, const uint8_t* __restrict__ W, size_t expert_bytes, size_t row_bytes,
@@ -4304,7 +4328,8 @@ namespace fnx {
                         __half* yp = sw + r * LDW;
                         if (ty == 18)      dq3xxs_s(rp, k0 / 256, yp, lane);
                         else if (ty == 22) dq2s_s(rp, k0 / 256, yp, lane);
-                        else               dq3s_s(rp, k0 / 256, yp, lane);
+                        else if (ty == 21) dq3s_s(rp, k0 / 256, yp, lane);
+                        else               dq4xs_s(rp, k0 / 256, yp, lane);
                     }
                 }
                 else {
@@ -4394,7 +4419,7 @@ namespace fnx {
             if (q20 || nl) { if (K % 128 != 0) return false; }
             else {
                 if (K % 256 != 0) return false;
-                if (ty != 18 && ty != 22 && ty != 21) return false;
+                if (ty != 18 && ty != 22 && ty != 21 && ty != 23) return false;
             }
             const int mt = (max_rows + WG_MT * WG_BM - 1) / (WG_MT * WG_BM);
             if ((long long)n_experts * mt > 65535) return false;
@@ -4449,6 +4474,7 @@ namespace fnx {
             case 18: return (size_t)(n / 256) * 98;
             case 22: return (size_t)(n / 256) * 82;
             case 21: return (size_t)(n / 256) * 110;
+            case 23: return (size_t)(n / 256) * 136;
             case 20: return (size_t)(n / 32) * 18;
             case 42: return (size_t)(n / 64) * 18;
             default: return 0;
