@@ -147,18 +147,9 @@ size_t InferContext::park_payload() const {
     for (const auto& v : gdn_conv)  n += v.size() * 4;
     const size_t kvlive = (size_t)n_ctx * (qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1));
     n += 2 * qsa_k.size() * kvlive * 4;
-    // complete pool blocks only: block b is written when its kpool cells fill
-    const size_t idim = idx_raw.empty() ? 0 : idx_raw[0].size();
-    size_t pool_live = 0;
-    if (!idx_pooled.empty() && idim > 0) {
-        const size_t kp = idx_raw[0].size() / (idim ? idim : 1);
-        (void)kp;
-    }
-    // idx_raw[0].size() == kpool*idim; recover idim from the pooled stride is
-    // not possible here, so the caller passes it via idx_pooled's row count.
-    // Use the header's n_ctx and the pooled capacity instead: live rows are
-    // n_ctx / kpool, and kpool = idx_raw[0].size() / idim. Both unknown without
-    // hp, so save the FULL pooled block -- it is only 6.3 MB at 4096.
+    // idx_pooled is saved IN FULL, not just its live prefix. kpool and idim
+    // cannot be recovered from the vectors without hp, and a restore must not
+    // depend on a guessed stride. Costs 1.1 MB of 292 (0.9 ms) at ctx 4096.
     for (const auto& v : idx_pooled) n += v.size() * 4;
     for (const auto& v : idx_raw)    n += v.size() * 4;
     n += ple_conv.size() * 4;

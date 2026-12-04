@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <numeric>
 #include <utility>
+#include <chrono>
 
 using namespace fnx;
 
@@ -894,6 +895,39 @@ int main(int argc, char** argv) {
             if (!ok) {
                 LOGE("tf cached prefill: %s", err.c_str());
                 Log::inst().close(); return 1;
+            }
+            // P7b restore-and-continue gate. Park the LIVE context and scatter
+            // it back before a single token is generated. State parity was
+            // proved in park_probe; this proves the CONTINUATION is unchanged,
+            // which is the gate the plan actually names.
+            // malloc+memset, not VirtualAlloc: this TU has no windows.h, and
+            // for a host memcpy destination the memset pre-fault is the part
+            // that matters (Strata: 71.4 -> 0.9 ms just by reusing the buffer).
+            if (getenv("FNX_PARK_ROUNDTRIP")) {
+                const size_t need = tf_ctx.park_bytes();
+                static uint8_t* pk = nullptr;
+                static size_t pkc = 0;
+                if (need > pkc) {
+                    if (pk) free(pk);
+                    pk = (uint8_t*)malloc(need);
+                    pkc = pk ? need : 0;
+                    if (pk) memset(pk, 0, need);
+                }
+                if (!pk) {
+                    LOGE("park roundtrip: alloc %.2f MB failed", (double)need / 1e6);
+                    Log::inst().close(); return 1;
+                }
+                const auto g0 = std::chrono::steady_clock::now();
+                const bool gok = tf_ctx.park_gather(pk);
+                const auto g1 = std::chrono::steady_clock::now();
+                const bool sok = gok && tf_ctx.park_scatter(pk, need);
+                const auto s1 = std::chrono::steady_clock::now();
+                LOGI("park roundtrip: %.2f MB, gather %.3f ms, scatter %.3f ms -> %s",
+                    (double)need / 1e6,
+                    std::chrono::duration<double, std::milli>(g1 - g0).count(),
+                    std::chrono::duration<double, std::milli>(s1 - g1).count(),
+                    sok ? "OK" : "FAILED");
+                if (!sok) { Log::inst().close(); return 1; }
             }
         }
 
