@@ -1241,12 +1241,19 @@ namespace fnx {
         }
         const auto t0 = std::chrono::steady_clock::now();
         size_t issued = 0, done = 0;
-        int inflight = 0;
         uint64_t bytes = 0;
         bool bad = false;
+        // A slot (OVERLAPPED + buffer) may be reused ONLY after its own
+        // completion is reaped. Recycling by issue index reused slots whose
+        // IO was still pending, which is undefined and measured as fully
+        // serial: QD1 and QD32 both 106 us/sector.
+        std::vector<int> freeslot((size_t)qd);
+        for (int i = 0; i < qd; ++i) freeslot[(size_t)i] = i;
+        int nfree = qd;
+        int max_inflight = 0;
         while (done < reqs.size() && !bad) {
-            while (inflight < qd && issued < reqs.size()) {
-                const int k = (int)(issued % (size_t)qd);
+            while (nfree > 0 && issued < reqs.size()) {
+                const int k = freeslot[(size_t)--nfree];
                 OVERLAPPED& o = ov[(size_t)k];
                 memset(&o, 0, sizeof o);
                 const uint64_t pos = reqs[issued].off;
@@ -1260,18 +1267,24 @@ namespace fnx {
                         " err " + std::to_string((unsigned long)le);
                     bad = true; break;
                 }
-                ++issued; ++inflight;
+                ++issued;
             }
             if (bad) break;
+            const int inflight = qd - nfree;
+            if (inflight > max_inflight) max_inflight = inflight;
             if (inflight == 0) break;
             DWORD got = 0; ULONG_PTR key = 0; LPOVERLAPPED po = nullptr;
             if (!GetQueuedCompletionStatus(iocp, &got, &key, &po, INFINITE)) {
                 err = "ple probe: GQCS failed err " + std::to_string((unsigned long)GetLastError());
                 bad = true; break;
             }
+            const int k = (int)(po - &ov[0]);
+            if (k < 0 || k >= qd) { err = "ple probe: bad completion slot"; bad = true; break; }
+            freeslot[(size_t)nfree++] = k;
             bytes += got;
-            ++done; --inflight;
+            ++done;
         }
+        LOGI("ple probe: max in-flight %d of %d", max_inflight, qd);
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
         LOGI("ple probe: %zu sectors, %.2f MB, %.3f ms -> %.2f GB/s, %.1f us/sector",
