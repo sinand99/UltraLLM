@@ -538,6 +538,8 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-convs"))    ++i;
+        else if (!strcmp(argv[i], "--spike-conv-mib")) ++i;
         else if (!strcmp(argv[i], "--spike-prefix"))   ++i;
         else if (!strcmp(argv[i], "--spike-prefix-new")) ++i;
         else if (!strcmp(argv[i], "--spike-prefix-control")) ++i;
@@ -692,6 +694,13 @@ int main(int argc, char** argv) {
         }
         if (pn > 0) {
             if (pnew < 1) pnew = 1;
+            int nc = 1, cmib = 2048;
+            for (int i = 1; i < argc; ++i) {
+                if (!strcmp(argv[i], "--spike-convs") && i + 1 < argc) nc = atoi(argv[++i]);
+                else if (!strcmp(argv[i], "--spike-conv-mib") && i + 1 < argc) cmib = atoi(argv[++i]);
+            }
+            if (nc < 1) nc = 1;
+            if (nc > 16) nc = 16;
             const int64_t base = (int64_t)tok.size();
             const int64_t worst = base + (int64_t)pn * pnew;
             if (base + (int64_t)pn * pnew > max_ctx) {
@@ -701,51 +710,70 @@ int main(int argc, char** argv) {
             }
             const bool saved_verbose = cfg.verbose;
             cfg.verbose = false;
-            // SINGLE conversation: one user, one session, no parallel slots.
+            // ONE live context + a park set. Alternation, not simultaneity.
             static InferContext C;
-            static uint8_t* P = nullptr;
-            static size_t Pc = 0;
+            static ConvCache CC;
             if (!C.allocate(m, max_ctx)) {
                 LOGE("spike prefix: allocate failed");
                 Log::inst().close(); return 1;
             }
+            if (!CC.init((size_t)cmib * 1024 * 1024)) {
+                LOGE("spike prefix: conv cache init failed");
+                Log::inst().close(); return 1;
+            }
+            LOGI("conv cache: budget %d MiB, %d conversations, worst n_ctx=%lld",
+                cmib, nc, (long long)worst);
             // Base prefill for each conversation, then park. Conversation 1
             // starts one token later so the two histories are not identical.
-            FwdOutput fb;
-            const auto b0 = std::chrono::steady_clock::now();
-            if (!forward_run(m, tok, cfg, fb, err, &C)) {
-                LOGE("spike prefix: base: %s", err.c_str());
-                Log::inst().close(); return 1;
+            auto id_of = [](int c) { return std::string("conv") + std::to_string(c); };
+            std::string live_id;
+            for (int c = 0; c < nc; ++c) {
+                C.reset();
+                std::vector<int32_t> b(tok.begin() + (c % (int)tok.size()), tok.end());
+                FwdOutput fb;
+                const auto b0 = std::chrono::steady_clock::now();
+                if (!forward_run(m, b, cfg, fb, err, &C)) {
+                    LOGE("spike prefix: base %d: %s", c, err.c_str());
+                    Log::inst().close(); return 1;
+                }
+                const double bms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - b0).count();
+                if (!CC.put(id_of(c), C, worst)) {
+                    LOGE("spike prefix: base park %d refused", c);
+                    Log::inst().close(); return 1;
+                }
+                live_id = id_of(c);
+                LOGI("spike prefix: %s base %zu tok, prefill %.1f ms (%.2f t/s), parked %.2f MB",
+                    id_of(c).c_str(), b.size(), bms,
+                    bms > 0 ? b.size() * 1000.0 / bms : 0.0,
+                    (double)C.park_bytes() / 1e6);
             }
-            const double base_ms = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - b0).count();
-            // SIZE FOR THE WORST POSITION, once. This was the crash: sizing at
-            // the base n_ctx then gathering after an append overran by 1.57 MB.
-            const size_t cap = C.park_bytes_for(worst);
-            P = (uint8_t*)malloc(cap);
-            Pc = P ? cap : 0;
-            if (P) memset(P, 0, cap);
-            if (!P || !C.park_gather(P, Pc)) {
-                LOGE("spike prefix: base park failed");
-                Log::inst().close(); return 1;
-            }
-            LOGI("spike prefix: base %zu tok, prefill %.1f ms (%.2f t/s), "
-                "park %.2f MB sized for n_ctx=%lld (%.2f MB)",
-                tok.size(), base_ms, base_ms > 0 ? tok.size() * 1000.0 / base_ms : 0.0,
-                (double)C.park_bytes() / 1e6, (long long)worst, (double)cap / 1e6);
-            LOGI("spike prefix: %d follow-up turns x %d tokens, ONE conversation", pn, pnew);
+            CC.pin(id_of(0));            // root never dropped
+            LOGI("spike prefix: %d turns x %d tokens over %d conversations, root pinned",
+                pn, pnew, nc);
             double sum_ttft = 0, sum_cold = 0;
             int64_t sum_cached = 0, sum_total = 0;
+            double sum_switch = 0; int nswitch = 0;
             for (int t = 0; t < pn; ++t) {
-                const int64_t have = C.n_ctx;
+                const int c = t % nc;
+                const std::string want = id_of(c);
                 std::vector<int32_t> fresh;
                 for (int j = 0; j < pnew; ++j)
                     fresh.push_back(tok[(size_t)((base + t * pnew + j) % base)]);
                 const auto r0 = std::chrono::steady_clock::now();
-                if (!C.park_scatter(P, Pc)) {
-                    LOGE("spike prefix: restore failed at turn %d", t);
-                    Log::inst().close(); return 1;
+                if (live_id != want) {
+                    if (!live_id.empty() && !CC.put(live_id, C, worst)) {
+                        LOGE("spike prefix: park outgoing '%s' refused", live_id.c_str());
+                        Log::inst().close(); return 1;
+                    }
+                    if (!CC.get(want, C)) {
+                        LOGE("spike prefix: restore '%s' failed (evicted?)", want.c_str());
+                        Log::inst().close(); return 1;
+                    }
+                    live_id = want;
+                    ++nswitch;
                 }
+                const int64_t have = C.n_ctx;
                 const auto r1 = std::chrono::steady_clock::now();
                 FwdOutput fo;
                 if (!forward_run(m, fresh, cfg, fo, err, &C)) {
@@ -753,7 +781,7 @@ int main(int argc, char** argv) {
                     Log::inst().close(); return 1;
                 }
                 const auto r2 = std::chrono::steady_clock::now();
-                if (!C.park_gather(P, Pc)) {
+                if (!CC.put(want, C, worst)) {
                     LOGE("spike prefix: re-park failed at turn %d", t);
                     Log::inst().close(); return 1;
                 }
@@ -764,9 +792,10 @@ int main(int argc, char** argv) {
                 sum_ttft += rms + pms;
                 sum_cached += have;
                 sum_total += have + pnew;
-                LOGI("  turn %d: cached %lld fresh %d | restore %.1f + read %.1f "
+                sum_switch += rms;
+                LOGI("  turn %d %s: cached %lld fresh %d | switch %.1f + read %.1f "
                     "= TTFT %.1f ms | park %.1f ms",
-                    t, (long long)have, pnew, rms, pms, rms + pms, kms);
+                    t, want.c_str(), (long long)have, pnew, rms, pms, rms + pms, kms);
                 if (pctl) {
                     // CONTROL: same history, read cold from position 0.
                     InferContext X;
@@ -801,7 +830,12 @@ int main(int argc, char** argv) {
             LOGI("spike prefix: NOTE TTFT is restore + fresh/rate. At ~38 t/s a 2.5 s "
                 "budget buys ~95 fresh tokens; the plan's 2.5 s gate is denominated "
                 "in Strata's ~1443 t/s prefill, not ours.");
-            if (P) { free(P); P = nullptr; Pc = 0; }
+            LOGI("conv cache: %zu held, %.2f MB | hits %llu misses %llu parks %llu evictions %llu",
+                CC.count(), (double)CC.bytes() / 1e6,
+                (unsigned long long)CC.hits, (unsigned long long)CC.misses,
+                (unsigned long long)CC.parks, (unsigned long long)CC.evictions);
+            LOGI("spike prefix: %d switches, mean switch %.1f ms (gate <=50)",
+                nswitch, nswitch ? sum_switch / nswitch : 0.0);
             cfg.verbose = saved_verbose;
             Log::inst().close(); return 0;
         }

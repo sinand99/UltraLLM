@@ -1,0 +1,151 @@
+02:05:08.664 [INFO ] [t20880] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+02:05:08.668 [INFO ] [t20880] spec: shard 0 data_off=11024384 (align 32)
+02:05:08.668 [INFO ] [t20880] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+02:05:08.668 [INFO ] [t20880] spec: shard 1 data_off=192 (align 32)
+02:05:08.668 [INFO ] [t20880] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+02:05:08.668 [INFO ] [t20880] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+02:05:08.668 [INFO ] [t20880] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+02:05:08.670 [INFO ] [t20880] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=62.23 GB faults=48060
+02:05:23.196 [INFO ] [t20880] spec: pinned 144 expert tensors (50.29 GB) in 14.5 s (3.46 GB/s, 4 readers)
+02:05:23.196 [INFO ] [t20880] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=11.67 GB
+02:05:23.196 [INFO ] [t20880] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 11.67 -> 11.67 GB, page faults +0
+02:05:23.196 [INFO ] [t20880] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+02:05:23.330 [INFO ] [t20880] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+02:05:23.334 [INFO ] [t20880] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+02:05:23.334 [INFO ] [t20880] prompt: 3416 ids from .\probe_long\long_prompt_ids.txt
+02:05:23.334 [WARN ] [t20880] reference: COMPILED TABLE — provenance unknown, prompt may not match
+02:05:23.334 [INFO ] [t20880] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+02:05:23.334 [INFO ] [t20880] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+02:05:23.423 [INFO ] [t20880] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+02:05:23.423 [INFO ] [t20880]   GDN state: 36 x 786432 floats (113.2 MB)
+02:05:23.423 [INFO ] [t20880]   GDN conv:  36 x 30720 floats (4.4 MB)
+02:05:23.423 [INFO ] [t20880]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+02:05:23.423 [INFO ] [t20880]   PLE conv:  92160 floats (0.4 MB)
+02:05:23.423 [INFO ] [t20880]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+02:05:23.423 [INFO ] [t20880] fwd: core chunk 3416 tokens into 512-token passes (FNX_CORE_CHUNK) +lend
+02:05:23.553 [INFO ] [t20880] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+02:05:23.553 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+02:05:23.553 [INFO ] [t20880] cpu probe: 983 ns (entry)
+02:05:23.594 [INFO ] [t20880] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+02:05:23.594 [INFO ] [t20880] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+02:05:23.612 [INFO ] [t20880] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+02:05:23.612 [INFO ] [t20880] native: requant ... (rest suppressed; total in vram census)
+02:05:23.799 [INFO ] [t20880] gemm_t: warm-up done (rows=10240 cols=2560 T=512)
+02:05:24.278 [INFO ] [t20880] moe x4: bit-exact self-check OK (type=18)
+02:05:25.138 [INFO ] [t20880] moe x4: bit-exact self-check OK (type=22)
+02:05:31.677 [INFO ] [t20880] moe x4: bit-exact self-check OK (type=21)
+02:05:41.934 [INFO ] [t20880] moe cache: VRAM free 3.86 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.05 GB (VRAM reserve binds)
+02:05:41.934 [INFO ] [t20880] moe slab: host availPhys 7.18 -> 7.17 GB (delta 0.01 GB) for 3.05 GB of VRAM
+02:05:41.934 [INFO ] [t20880] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+02:05:42.335 [INFO ] [t20880] moe cache: 1565 experts resident (gate+up+down), 3.16 GB of 3.05 GB (16016 candidates)
+02:05:42.335 [INFO ] [t20880] moe cache fill: skipped 14132 on capacity, 0 on upload error | experts 3160.76 MB of 3052.40 MB budget (ring + 256 MiB segment rounding excluded)
+02:05:42.335 [INFO ] [t20880] moe cache: adaptive admission armed (interval=64, decay=0.97)
+02:05:42.335 [INFO ] [t20880] moe cache: self-check worst_abs=1.455e-11 OK
+02:05:42.335 [INFO ] [t20880] hot arena: physical available 7.17 GB, reserve 2.50 GB, cap 4.67 GB
+02:05:42.857 [INFO ] [t20880] hot arena: 1051 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.52 s
+02:05:42.857 [INFO ] [t20880] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+02:05:42.857 [INFO ] [t20880] hot arena: route coverage 25.2% of non-resident routes (33170/131585)
+02:05:42.951 [INFO ] [t20880] pcie tier: probed H2D 25.60 GB/s (2 MB x32) from hot arena
+02:05:42.951 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:05:42.951 [INFO ] [t20880] fwd: step dense=6433.2 moe=4902.1 gdn=691.0 head=0.0 sum=12026.3 wall=19398.7 gap=7372.4 | ok=338944 gpu=245760 str=0
+02:05:42.951 [INFO ] [t20880] fwd: GPU native: uploads=662 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.02 GB
+02:05:42.951 [INFO ] [t20880] vram census: kind=Q6_K    tensors= 128 bytes= 1356.36 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=Q8_0    tensors= 289 bytes=  674.39 MB
+02:05:42.951 [INFO ] [t20880] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+02:05:42.951 [INFO ] [t20880] native: requant total 288 tensors, 672.65 MB uploaded as Q8_0
+02:05:42.951 [INFO ] [t20880] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+02:05:42.951 [INFO ] [t20880] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+02:05:42.951 [INFO ] [t20880] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+02:05:42.951 [INFO ] [t20880] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+02:05:42.951 [INFO ] [t20880] fwd: graph: builds=0 replays=0 direct=191488 pinned=0
+02:05:42.951 [INFO ] [t20880] fwd: gemv multi: merged=512 launches_saved=512
+02:05:42.951 [INFO ] [t20880] fwd: sub ms: weights=27.15 hc_norm=0.0 hc_comb=0.0 hc_inj=91.6
+02:05:42.951 [INFO ] [t20880] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=4902.1
+02:05:42.951 [INFO ] [t20880] fwd: sub ms: moe plan=15.38 submit=0.00 wait=0.00 shexp=817.72 | wall=19398.7 gap=7372.4
+02:05:42.951 [INFO ] [t20880] fwd: sub ms: gdn ab=747.5 conv=85.5 epi=259.1 | qsa att=346.8
+02:05:42.951 [INFO ] [t20880] fwd: sub ms: router=84.68 embed=1.14 ple=70.44 | NX=512 NU=10 FS=640
+02:05:42.951 [INFO ] [t20880] fwd: gap ms: alloc=157.4 copy=19.5 norm=117.2 rope=47.1 idxmask=0.0 kvwrite=2.1
+02:05:42.951 [INFO ] [t20880] fwd: moe cpu traffic=32818.5 MB, A+B=0.0 ms -> 32818508.8 GB/s effective
+02:05:42.951 [INFO ] [t20880] fwd: gemv ms/step: h2d=167.93 launch=260.65 d2h=1982.14 sync=121.52 (over 1 passes, n=191488 groups=9788)
+02:05:42.951 [INFO ] [t20880] fwd: hc fused calls=0
+02:05:42.951 [INFO ] [t20880] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+02:05:42.951 [INFO ] [t20880] cpu probe: 750 ns (exit)
+02:05:42.951 [INFO ] [t20880] fwd: mem: faults=14325267 (+1845134) ws=57345 MB (+6346) peak=57345 MB availPhys=5.01 GB vramFree=0.58 GB cpu=25609.4 ms
+02:05:42.955 [INFO ] [t20880] moe lend: released slab, VRAM free 0.58 -> 3.86 GB (profile frozen)
+02:05:42.955 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+02:05:54.908 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:05:54.908 [INFO ] [t20880] fwd: step dense=6230.5 moe=3518.1 gdn=634.8 head=0.0 sum=10383.4 wall=11946.0 gap=1562.7 | ok=338944 gpu=245760 str=0
+02:05:54.908 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+02:06:06.662 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:06:06.662 [INFO ] [t20880] fwd: step dense=6252.5 moe=3344.6 gdn=626.0 head=0.0 sum=10223.1 wall=11756.6 gap=1533.5 | ok=338944 gpu=245760 str=0
+02:06:06.662 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+02:06:18.417 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:06:18.417 [INFO ] [t20880] fwd: step dense=6248.5 moe=3274.9 gdn=628.8 head=0.0 sum=10152.2 wall=11749.4 gap=1597.1 | ok=338944 gpu=245760 str=0
+02:06:18.417 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+02:06:30.522 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:06:30.522 [INFO ] [t20880] fwd: step dense=6252.5 moe=3389.4 gdn=626.1 head=0.0 sum=10268.0 wall=12104.6 gap=1836.6 | ok=338944 gpu=245760 str=0
+02:06:30.522 [INFO ] [t20880] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+02:06:42.602 [INFO ] [t20880] fwd: head skipped (non-final chunk, 512 tokens)
+02:06:42.602 [INFO ] [t20880] fwd: step dense=6240.7 moe=3326.8 gdn=621.4 head=0.0 sum=10188.9 wall=12085.2 gap=1896.3 | ok=338944 gpu=245760 str=0
+02:06:42.602 [INFO ] [t20880] moe cache: VRAM free 3.81 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.01 GB (VRAM reserve binds)
+02:06:42.618 [INFO ] [t20880] moe slab: host availPhys 5.04 -> 5.03 GB (delta 0.01 GB) for 3.01 GB of VRAM
+02:06:42.618 [INFO ] [t20880] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+02:06:43.017 [INFO ] [t20880] moe cache: 1565 experts resident (gate+up+down), 3.16 GB of 3.01 GB (16016 candidates)
+02:06:43.017 [INFO ] [t20880] moe cache fill: skipped 14132 on capacity, 0 on upload error | experts 3160.76 MB of 3008.36 MB budget (ring + 256 MiB segment rounding excluded)
+02:06:43.017 [INFO ] [t20880] moe cache: adaptive admission armed (interval=64, decay=0.97)
+02:06:43.017 [INFO ] [t20880] moe cache: self-check worst_abs=1.455e-11 OK
+02:06:43.017 [INFO ] [t20880] pcie tier: probed H2D 25.62 GB/s (2 MB x32) from hot arena
+02:06:43.017 [INFO ] [t20880] moe lend: restored, 1565 residents, g_moe_on=1
+02:06:43.017 [INFO ] [t20880] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+02:06:52.368 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:06:52.368 [INFO ] [t20880] fwd: step dense=4081.4 moe=3345.0 gdn=427.5 head=181.6 sum=8035.5 wall=9355.0 gap=1319.5 | ok=227731 gpu=165120 str=0
+02:06:52.447 [INFO ] [t20880] spike prefix: base 3416 tok, prefill 88960.3 ms (38.40 t/s), park 292.28 MB sized for n_ctx=3608 (301.72 MB)
+02:06:52.447 [INFO ] [t20880] spike prefix: 6 follow-up turns x 32 tokens, ONE conversation
+02:06:52.463 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+02:06:54.253 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:06:54.253 [INFO ] [t20880] fwd: step dense=404.6 moe=1195.9 gdn=43.1 head=1.4 sum=1645.1 wall=1795.2 gap=150.1 | ok=21187 gpu=15360 str=0
+02:06:54.269 [INFO ] [t20880]   turn 0: cached 3416 fresh 32 | restore 15.4 + read 1795.3 = TTFT 1810.8 ms | park 13.8 ms
+02:06:54.285 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3448
+02:06:56.168 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:06:56.168 [INFO ] [t20880] fwd: step dense=405.4 moe=1290.8 gdn=42.5 head=1.4 sum=1740.1 wall=1894.6 gap=154.4 | ok=21187 gpu=15360 str=0
+02:06:56.188 [INFO ] [t20880]   turn 1: cached 3448 fresh 32 | restore 14.8 + read 1894.7 = TTFT 1909.5 ms | park 13.9 ms
+02:06:56.200 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3480
+02:06:58.053 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:06:58.053 [INFO ] [t20880] fwd: step dense=403.5 moe=1246.1 gdn=42.3 head=1.4 sum=1693.3 wall=1846.8 gap=153.4 | ok=21187 gpu=15360 str=0
+02:06:58.069 [INFO ] [t20880]   turn 2: cached 3480 fresh 32 | restore 14.6 + read 1846.9 = TTFT 1861.5 ms | park 14.8 ms
+02:06:58.085 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3512
+02:06:59.830 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:06:59.830 [INFO ] [t20880] fwd: step dense=403.9 moe=1160.9 gdn=41.9 head=1.4 sum=1608.1 wall=1756.8 gap=148.7 | ok=21187 gpu=15360 str=0
+02:06:59.830 [INFO ] [t20880] fwd: GPU native: uploads=0 ok=21187 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+02:06:59.830 [INFO ] [t20880] fwd: MoE down: uploads=0 gpu=15360 fused=15360 cpu=0 streamed=0 (0.0 MB)
+02:06:59.830 [INFO ] [t20880] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 30720 rows | cpu_now=0.0 GB/s (n/a, T>1)
+02:06:59.830 [INFO ] [t20880] fwd: pcie f_eff=0.000 of 15360 misses vs f=0.523  <-- coverage-bound
+02:06:59.830 [INFO ] [t20880] fwd: graph: builds=0 replays=0 direct=1325471 pinned=0
+02:06:59.830 [INFO ] [t20880] fwd: gemv multi: merged=3544 launches_saved=3544
+02:06:59.830 [INFO ] [t20880] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=2.3
+02:06:59.830 [INFO ] [t20880] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=1160.9
+02:06:59.830 [INFO ] [t20880] fwd: sub ms: moe plan=1.28 submit=0.00 wait=0.00 shexp=43.64 | wall=1756.8 gap=148.7
+02:06:59.830 [INFO ] [t20880] fwd: sub ms: gdn ab=8.2 conv=5.1 epi=14.1 | qsa att=62.3
+02:06:59.830 [INFO ] [t20880] fwd: sub ms: router=4.98 embed=0.04 ple=2.90 | NX=512 NU=10 FS=640
+02:06:59.830 [INFO ] [t20880] fwd: gap ms: alloc=2.0 copy=0.7 norm=7.2 rope=2.9 idxmask=18.0 kvwrite=0.1
+02:06:59.845 [INFO ] [t20880] fwd: moe cpu traffic=11074.7 MB, A+B=0.0 ms -> 11074739.2 GB/s effective
+02:06:59.845 [INFO ] [t20880] fwd: gemv ms/step: h2d=84.36 launch=91.98 d2h=1172.45 sync=89.50 (over 10 passes, n=1325471 groups=67996)
+02:06:59.845 [INFO ] [t20880] fwd: hc fused calls=0
+02:06:59.845 [INFO ] [t20880] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+02:06:59.845 [INFO ] [t20880] cpu probe: 751 ns (exit)
+02:06:59.845 [INFO ] [t20880] fwd: mem: faults=15243788 (+918521) ws=58165 MB (+820) peak=58170 MB availPhys=4.09 GB vramFree=0.04 GB cpu=111734.4 ms
+02:06:59.845 [INFO ] [t20880]   turn 3: cached 3512 fresh 32 | restore 14.7 + read 1757.3 = TTFT 1772.0 ms | park 13.7 ms
+02:06:59.862 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3544
+02:07:01.779 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:07:01.779 [INFO ] [t20880] fwd: step dense=405.7 moe=1302.0 gdn=42.5 head=1.4 sum=1751.6 wall=1919.7 gap=168.1 | ok=21187 gpu=15360 str=0
+02:07:01.795 [INFO ] [t20880]   turn 4: cached 3544 fresh 32 | restore 14.6 + read 1919.8 = TTFT 1934.3 ms | park 14.1 ms
+02:07:01.811 [INFO ] [t20880] fwd: T=32 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3576
+02:07:03.616 [INFO ] [t20880] fwd: logits computed for last position (248320 vocab)
+02:07:03.616 [INFO ] [t20880] fwd: step dense=404.8 moe=1186.4 gdn=42.7 head=1.4 sum=1635.3 wall=1795.9 gap=160.6 | ok=21187 gpu=15360 str=0
+02:07:03.632 [INFO ] [t20880]   turn 5: cached 3576 fresh 32 | restore 14.6 + read 1796.0 = TTFT 1810.6 ms | park 13.9 ms
+02:07:03.632 [INFO ] [t20880] spike prefix: cached 20976/21168 = 99.09% (gate >=95%) | mean TTFT 1849.8 ms
+02:07:03.632 [INFO ] [t20880] spike prefix: NOTE TTFT is restore + fresh/rate. At ~38 t/s a 2.5 s budget buys ~95 fresh tokens; the plan's 2.5 s gate is denominated in Strata's ~1443 t/s prefill, not ours.

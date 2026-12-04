@@ -79,6 +79,38 @@ struct InferContext {
     bool park_scatter(const uint8_t* src, size_t bytes);
 };
 
+// ---- P7c: multi-conversation park set -------------------------------
+// ONE live context, N parked conversations, LRU eviction with a pinned
+// root. This is ALTERNATION, not simultaneity -- Strata's answer to the
+// same request (issue #57: controller + worker alternating against one
+// server). omp's parallel subagents interleave this way; true concurrent
+// decode would need parallel slots, which this engine does not have.
+// MEASURED on this box at ctx 4096: park 14 ms + restore 15 ms = ~29 ms,
+// against a 1.85 s turn. Each parked conversation is 292 MB.
+class ConvCache {
+public:
+    struct Entry {
+        std::vector<uint8_t> buf;   // sized for the worst position, reused
+        int64_t  n_ctx = 0;
+        uint64_t use = 0;
+        bool     pinned = false;
+    };
+    bool init(size_t budget_bytes);
+    // Park ctx under id. worst_n is the largest n_ctx this id will reach;
+    // sizing at the current n_ctx overran the buffer and killed the process.
+    bool put(const std::string& id, const InferContext& ctx, int64_t worst_n);
+    bool get(const std::string& id, InferContext& ctx);
+    bool has(const std::string& id) const;
+    void pin(const std::string& id);
+    size_t bytes() const;
+    size_t count() const { return m.size(); }
+    uint64_t hits = 0, misses = 0, parks = 0, evictions = 0;
+private:
+    std::unordered_map<std::string, Entry> m;
+    size_t budget = 0;
+    uint64_t tick = 0;
+};
+
 // P7b spike: gather/scatter rate + byte-for-byte restore parity.
 bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     std::string& err);

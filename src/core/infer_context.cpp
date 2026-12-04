@@ -311,4 +311,79 @@ bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     return bad == 0;
 }
 
+
+
+// ---------------- P7c: multi-conversation park set ------------------------
+bool ConvCache::init(size_t budget_bytes) {
+    m.clear();
+    budget = budget_bytes;
+    tick = 0;
+    hits = misses = parks = evictions = 0;
+    return budget > 0;
+}
+
+size_t ConvCache::bytes() const {
+    size_t n = 0;
+    for (const auto& kv : m) n += kv.second.buf.size();
+    return n;
+}
+
+bool ConvCache::has(const std::string& id) const {
+    return m.find(id) != m.end();
+}
+
+void ConvCache::pin(const std::string& id) {
+    auto it = m.find(id);
+    if (it != m.end()) it->second.pinned = true;
+}
+
+bool ConvCache::put(const std::string& id, const InferContext& ctx, int64_t worst_n) {
+    if (budget == 0) return false;
+    if (worst_n < ctx.n_ctx) worst_n = ctx.n_ctx;
+    const size_t need = ctx.park_bytes_for(worst_n);
+    auto it = m.find(id);
+    const size_t have = (it == m.end()) ? 0 : it->second.buf.size();
+    // LRU eviction, root never dropped. Bounded scan: the set is small.
+    while (bytes() - have + need > budget) {
+        auto victim = m.end();
+        uint64_t best = UINT64_MAX;
+        for (auto v = m.begin(); v != m.end(); ++v) {
+            if (v->first == id || v->second.pinned) continue;
+            if (v->second.use < best) { best = v->second.use; victim = v; }
+        }
+        if (victim == m.end()) break;
+        LOGI("conv cache: evict '%s' (%.2f MB, n_ctx=%lld)",
+            victim->first.c_str(), (double)victim->second.buf.size() / 1e6,
+            (long long)victim->second.n_ctx);
+        m.erase(victim);
+        ++evictions;
+    }
+    if (bytes() - have + need > budget) {
+        LOGW("conv cache: REFUSED '%s' %.2f MB, budget %.2f MB, %zu held",
+            id.c_str(), (double)need / 1e6, (double)budget / 1e6, m.size());
+        return false;
+    }
+    it = m.find(id);
+    if (it == m.end()) it = m.emplace(id, Entry()).first;
+    Entry& e = it->second;
+    if (e.buf.size() < need) e.buf.resize(need);   // resize zeroes => pre-faults
+    if (!ctx.park_gather(e.buf.data(), e.buf.size())) return false;
+    e.n_ctx = ctx.n_ctx;
+    e.use = ++tick;
+    ++parks;
+    return true;
+}
+
+bool ConvCache::get(const std::string& id, InferContext& ctx) {
+    auto it = m.find(id);
+    if (it == m.end()) { ++misses; return false; }
+    if (!ctx.park_scatter(it->second.buf.data(), it->second.buf.size())) {
+        ++misses;
+        return false;
+    }
+    it->second.use = ++tick;
+    ++hits;
+    return true;
+}
+
 } // namespace fnx
