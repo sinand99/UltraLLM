@@ -1918,12 +1918,28 @@ namespace fnx {
         int64_t start, int64_t count, std::vector<int32_t>& rows);
 
     bool ple_lru_probe_report(const ModelSpec& m, double gib, int64_t count,
-        std::string& err) {
-        const int64_t n = std::min<int64_t>(count, 65536);
-        std::vector<int32_t> tok((size_t)n);
-        for (int64_t i = 0; i < n; ++i) tok[(size_t)i] = (int32_t)(i % 200000);
+        const char* tokpath, std::string& err) {
+        std::vector<int32_t> tok;
+        bool real = false;
+        if (tokpath && tokpath[0]) {
+            FILE* f = fopen(tokpath, "rb");
+            if (f) {
+                int v;
+                while (fscanf(f, "%d", &v) == 1) tok.push_back((int32_t)v);
+                fclose(f);
+                real = !tok.empty();
+            }
+        }
+        if (!real) {
+            const int64_t n = std::min<int64_t>(count, 65536);
+            tok.resize((size_t)n);
+            for (int64_t i = 0; i < n; ++i) tok[(size_t)i] = (int32_t)(i % 200000);
+        }
+        if (count > 0 && (int64_t)tok.size() > count) tok.resize((size_t)count);
+        LOGI("ple lru: tokens %zu (%s)", tok.size(),
+            real ? "REAL ids file" : "SYNTHETIC counter -- adversarial for n-grams");
         std::vector<int32_t> rows;
-        ple_rows(m, tok, 0, n, rows);
+        ple_rows(m, tok, 0, (int64_t)tok.size(), rows);
         return ple_lru_probe(m, rows, gib, err);
     }
 

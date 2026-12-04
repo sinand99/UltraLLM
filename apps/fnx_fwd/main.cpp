@@ -538,6 +538,7 @@ int main(int argc, char** argv) {
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
         else if (!strcmp(argv[i], "--ple-lru"))        ++i;
+        else if (!strcmp(argv[i], "--ple-tok"))        ++i;
         else if (!strcmp(argv[i], "--ple-probe"))      ++i;
         else if (!strcmp(argv[i], "--ple-probe-n"))    ++i;
         else if (!strcmp(argv[i], "--spike-qsa-t"))    ++i;
@@ -672,14 +673,15 @@ int main(int argc, char** argv) {
 
     // P7a sector-LRU hit-rate simulation (no IO).
     {
-        double lg = 0.0; int ln = 65536;
+        double lg = 0.0; int ln = 65536; const char* ltp = nullptr;
         for (int i = 1; i < argc; ++i) {
             if (!strcmp(argv[i], "--ple-lru") && i + 1 < argc) lg = atof(argv[++i]);
             else if (!strcmp(argv[i], "--ple-probe-n") && i + 1 < argc) ln = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--ple-tok") && i + 1 < argc) ltp = argv[++i];
         }
         if (lg > 0.0) {
             std::string serr;
-            if (!ple_lru_probe_report(m, lg, ln, serr)) {
+            if (!ple_lru_probe_report(m, lg, ln, ltp, serr)) {
                 LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
             }
             Log::inst().close(); return 0;

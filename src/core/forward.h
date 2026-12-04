@@ -7,9 +7,10 @@
 
 namespace fnx {
 
-    // P7a sector-LRU hit-rate driver (no IO).
+    // P7a sector-LRU hit-rate driver (no IO). tokpath: real ids file; empty
+    // falls back to a synthetic counter, which is adversarial for n-grams.
     bool ple_lru_probe_report(const ModelSpec& m, double gib, int64_t count,
-        std::string& err);
+        const char* tokpath, std::string& err);
 
     // P7a PLE direct-IO probe driver.
     bool ple_io_probe_report(const ModelSpec& m, int qd, int64_t count,
