@@ -538,6 +538,9 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-prefix"))   ++i;
+        else if (!strcmp(argv[i], "--spike-prefix-new")) ++i;
+        else if (!strcmp(argv[i], "--spike-prefix-control")) ++i;
         else if (!strcmp(argv[i], "--park-probe"))     ++i;
         else if (!strcmp(argv[i], "--park-ctx"))       ++i;
         else if (!strcmp(argv[i], "--ple-lru"))        ++i;
@@ -673,6 +676,140 @@ int main(int argc, char** argv) {
     LOGI("fwd: %zu tokens, gdn_map=%s, max_rms=%.4f",
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
+
+    // P7c prefix-cache spike: two conversations alternating, each with its own
+    // park. This is Strata issue #57's workload (controller + worker against one
+    // server). Measures restore + fresh-prefill per turn against a cold re-read.
+    // NOT a checkpoint grid: root/near-tail/spread need N marks per conversation
+    // and each mark carries a full recurrent GDN snapshot (~118 MB), which this
+    // spike does not build. It measures the multi-conversation resume win only.
+    {
+        int pn = 0, pnew = 32, pctl = 0;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--spike-prefix") && i + 1 < argc) pn = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-prefix-new") && i + 1 < argc) pnew = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-prefix-control") && i + 1 < argc) pctl = atoi(argv[++i]);
+        }
+        if (pn > 0) {
+            if (pnew < 1) pnew = 1;
+            const int64_t base = (int64_t)tok.size();
+            if (base + (int64_t)pn * pnew > max_ctx) {
+                LOGE("spike prefix: base %lld + %d turns x %d > max_ctx %lld",
+                    (long long)base, pn, pnew, (long long)max_ctx);
+                Log::inst().close(); return 1;
+            }
+            const bool saved_verbose = cfg.verbose;
+            cfg.verbose = false;
+            static InferContext C[2];
+            static uint8_t* P[2] = { nullptr, nullptr };
+            static size_t Pc[2] = { 0, 0 };
+            for (int k = 0; k < 2; ++k) {
+                if (!C[k].allocate(m, max_ctx)) {
+                    LOGE("spike prefix: allocate %d failed", k);
+                    Log::inst().close(); return 1;
+                }
+            }
+            // Base prefill for each conversation, then park. Conversation 1
+            // starts one token later so the two histories are not identical.
+            double base_ms[2] = { 0, 0 };
+            for (int k = 0; k < 2; ++k) {
+                std::vector<int32_t> b(tok.begin() + k, tok.end());
+                FwdOutput fo;
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!forward_run(m, b, cfg, fo, err, &C[k])) {
+                    LOGE("spike prefix: base %d: %s", k, err.c_str());
+                    Log::inst().close(); return 1;
+                }
+                base_ms[k] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                const size_t need = C[k].park_bytes();
+                if (need > Pc[k]) {
+                    if (P[k]) free(P[k]);
+                    P[k] = (uint8_t*)malloc(need);
+                    Pc[k] = P[k] ? need : 0;
+                    if (P[k]) memset(P[k], 0, need);
+                }
+                if (!P[k] || !C[k].park_gather(P[k])) {
+                    LOGE("spike prefix: park %d failed", k);
+                    Log::inst().close(); return 1;
+                }
+                LOGI("spike prefix: conv%d base %zu tok, prefill %.1f ms, park %.2f MB",
+                    k, b.size(), base_ms[k], (double)need / 1e6);
+            }
+            LOGI("spike prefix: %d turns x %d fresh tokens, alternating", pn, pnew);
+            double sum_ttft = 0, sum_cold = 0;
+            int64_t sum_cached = 0, sum_total = 0;
+            for (int t = 0; t < pn; ++t) {
+                const int k = t & 1;
+                const int64_t have = C[k].n_ctx;
+                std::vector<int32_t> fresh;
+                for (int j = 0; j < pnew; ++j)
+                    fresh.push_back(tok[(size_t)((base + t * pnew + j) % base)]);
+                const auto r0 = std::chrono::steady_clock::now();
+                if (!C[k].park_scatter(P[k], Pc[k])) {
+                    LOGE("spike prefix: restore %d failed", k);
+                    Log::inst().close(); return 1;
+                }
+                const auto r1 = std::chrono::steady_clock::now();
+                FwdOutput fo;
+                if (!forward_run(m, fresh, cfg, fo, err, &C[k])) {
+                    LOGE("spike prefix: turn %d: %s", t, err.c_str());
+                    Log::inst().close(); return 1;
+                }
+                const auto r2 = std::chrono::steady_clock::now();
+                if (!C[k].park_gather(P[k])) {
+                    LOGE("spike prefix: re-park %d failed", k);
+                    Log::inst().close(); return 1;
+                }
+                const auto r3 = std::chrono::steady_clock::now();
+                const double rms = std::chrono::duration<double, std::milli>(r1 - r0).count();
+                const double pms = std::chrono::duration<double, std::milli>(r2 - r1).count();
+                const double kms = std::chrono::duration<double, std::milli>(r3 - r2).count();
+                sum_ttft += rms + pms;
+                sum_cached += have;
+                sum_total += have + pnew;
+                LOGI("  turn %d conv%d: cached %lld fresh %d | restore %.1f + read %.1f "
+                    "= TTFT %.1f ms | park %.1f ms",
+                    t, k, (long long)have, pnew, rms, pms, rms + pms, kms);
+                if (pctl) {
+                    // CONTROL: same history, read cold from position 0.
+                    InferContext X;
+                    if (!X.allocate(m, max_ctx)) {
+                        LOGE("spike prefix: control allocate failed");
+                        Log::inst().close(); return 1;
+                    }
+                    std::vector<int32_t> whole;
+                    for (int64_t i = 0; i < have; ++i)
+                        whole.push_back(C[k].tok_hist[(size_t)i]);
+                    for (int32_t v : fresh) whole.push_back(v);
+                    FwdOutput fo2;
+                    const auto c0 = std::chrono::steady_clock::now();
+                    const bool cok = forward_run(m, whole, cfg, fo2, err, &X);
+                    const double cms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - c0).count();
+                    if (!cok) {
+                        LOGE("spike prefix: control turn %d: %s", t, err.c_str());
+                        Log::inst().close(); return 1;
+                    }
+                    sum_cold += cms;
+                    LOGI("  turn %d CONTROL cold read %zu tok: %.1f ms (%.1fx)",
+                        t, whole.size(), cms, (rms + pms) > 0 ? cms / (rms + pms) : 0.0);
+                }
+            }
+            const double frac = sum_total ? 100.0 * (double)sum_cached / (double)sum_total : 0.0;
+            LOGI("spike prefix: cached %lld/%lld = %.2f%% (gate >=95%%) | mean TTFT %.1f ms",
+                (long long)sum_cached, (long long)sum_total, frac, sum_ttft / pn);
+            if (pctl)
+                LOGI("spike prefix: mean cold %.1f ms -> speedup %.2fx",
+                    sum_cold / pn, sum_ttft > 0 ? sum_cold / sum_ttft : 0.0);
+            LOGI("spike prefix: NOTE TTFT is restore + fresh/rate. At ~38 t/s a 2.5 s "
+                "budget buys ~95 fresh tokens; the plan's 2.5 s gate is denominated "
+                "in Strata's ~1443 t/s prefill, not ours.");
+            for (int k = 0; k < 2; ++k) if (P[k]) { free(P[k]); P[k] = nullptr; Pc[k] = 0; }
+            cfg.verbose = saved_verbose;
+            Log::inst().close(); return 0;
+        }
+    }
 
     // P7b gathered park probe.
     {
