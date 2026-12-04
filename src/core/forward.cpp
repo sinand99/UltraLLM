@@ -2581,6 +2581,27 @@ namespace fnx {
         if (have_ple) {
             const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
             if (!pt) { err = "per_layer_token_embd.weight missing"; return false; }
+            // P7a: DirectIO + sector LRU only above a context threshold.
+            // MEASURED at 3416 tokens: 4701 misses x 107 us = 0.50 s via the
+            // store vs ~11 ms through the cached mmap. The store's value is
+            // bounding PLE's footprint at 262K, not speed at short context.
+            {
+                static int64_t io_ctx = -1;
+                if (io_ctx < 0) {
+                    const char* e = getenv("FNX_PLE_IO_CTX");
+                    io_ctx = (e && *e) ? _atoi64(e) : 32768;
+                }
+                static double io_gib = -1.0;
+                if (io_gib < 0) {
+                    const char* e = getenv("FNX_PLE_GIB");
+                    io_gib = (e && *e) ? atof(e) : 1.5;
+                }
+                const int64_t span = use_cache ? ctx->n_max_ctx : T;
+                if (io_ctx > 0 && io_gib > 0.0 && span >= io_ctx && !m.ple_io_active()) {
+                    if (!m.ple_store_open(io_gib))
+                        LOGW("ple store: open failed, staying on mmap");
+                }
+            }
             const std::vector<int32_t>& ptok = use_cache ? ctx->tok_hist : tokens;
             ple_rows(m, ptok, pos_start, T, ple_idx);
             ple_emb.alloc(T, (int64_t)hp.n_embd_ple* hp.ple_n_heads);

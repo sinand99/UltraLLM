@@ -202,6 +202,7 @@ namespace fnx {
     }
 
     void ModelSpec::close() {
+        ple_store_close();
         for (auto& s : shards) {
             if (s.base)  UnmapViewOfFile(s.base);
             if (s.hmap)  CloseHandle(s.hmap);
@@ -1365,7 +1366,7 @@ namespace fnx {
     }
 
     // ---------------- P7a: PLE sector store -------------------------------
-    bool ModelSpec::ple_store_open(double gib) {
+    bool ModelSpec::ple_store_open(double gib) const {
         if (ple.ok) return true;
         const Tensor* pt = find("per_layer_token_embd.weight");
         if (!pt || pt->shard < 0 || (size_t)pt->shard >= shards.size()) return false;
@@ -1401,13 +1402,34 @@ namespace fnx {
         for (size_t i = 0; i < ple.cap; ++i) ple.free_slot[i] = (uint32_t)(ple.cap - 1 - i);
         ple.map.reserve(ple.cap * 2);
         ple.ok = true;
-        LOGI("ple store: OPEN %.2f GiB = %zu sectors of %lu B, row %llu B, %.2f GiB table",
-            gib, ple.cap, (unsigned long)ple.sec,
+        LOGI("ple store: OPEN %.2f GiB = %zu sectors of %u B, row %llu B, %.2f GiB table",
+            gib, ple.cap, (unsigned)ple.sec,
             (unsigned long long)ple.rb, (double)pt->nbytes / 1073741824.0);
+        // PARITY GATE: the store must return the SAME bytes as the mmap.
+        // 997 rows spread across the whole table; each is a cold sector read.
+        {
+            std::vector<uint8_t> a((size_t)ple.rb);
+            const uint64_t N = 997;
+            int bad = 0, n = 0;
+            for (uint64_t i = 0; i < N; ++i) {
+                const int64_t r = (int64_t)((ple.nrows * i) / N);
+                const uint8_t* src = row(*pt, r, 0);
+                if (!src) { ++bad; ++n; continue; }
+                if (!ple_row_copy(*pt, r, a.data())) { ++bad; ++n; continue; }
+                if (memcmp(a.data(), src, (size_t)ple.rb) != 0) ++bad;
+                ++n;
+            }
+            LOGI("ple store: parity %d mismatches over %d sampled rows", bad, n);
+            if (bad) {
+                LOGW("ple store: PARITY FAILED -> closing, staying on mmap");
+                ple_store_close();
+                return false;
+            }
+        }
         return true;
     }
 
-    void ModelSpec::ple_store_close() {
+    void ModelSpec::ple_store_close() const {
         if (!ple.ok) return;
         LOGI("ple store: hits %llu misses %llu (%.2f%% hit), evictions %llu",
             (unsigned long long)ple.hits, (unsigned long long)ple.misses,

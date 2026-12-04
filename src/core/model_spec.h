@@ -209,8 +209,9 @@ namespace fnx {
         // mutable: ple_row_copy is const (callers hold const ModelSpec&) but
         // updates the LRU and the hit/miss counters on every access.
         mutable PleStore ple;
-        bool ple_store_open(double gib);
-        void ple_store_close();
+        // const: callers hold const ModelSpec&; ple is mutable.
+        bool ple_store_open(double gib) const;
+        void ple_store_close() const;
         // Copy row r into dst (rb bytes). Uses the store when open, else mmap.
         bool ple_row_copy(const Tensor& t, int64_t r, uint8_t* dst) const;
         bool ple_io_active() const { return ple.ok; }
