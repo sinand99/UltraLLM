@@ -3292,9 +3292,40 @@ namespace fnx {
                 const bool tile_ok = tile_wanted && !g_ref.on && grp <= 16 &&
                     Hkv > 0 && qnt > 1 &&
                     (int)Hkv * ntb_g >= 2 && T >= (int64_t)ntb_g;
-                if (tile_ok) { parallel_for(qnt, qsa_tiled); }
-                else if (qnt == 1) { qsa_body(0, 1); }
-                else { parallel_for(qnt, qsa_body); }
+                // ---- P6f: FA2 prefill on GPU ------------------------------
+                // kvwrite above already placed every new row in the host cache,
+                // so ctx->qsa_k/qsa_v is complete to n_kv_total and one staging
+                // copy covers cached and new rows uniformly.
+                // NOT bit-exact: online softmax accumulates l in fp32 across
+                // tiles where the CPU sums in double, and the warp dot differs
+                // from qsa_dot's AVX2 tree. Spike max|diff| 2.9e-06 / 3.2e-06 on
+                // |ao| <= 1. Gated on KL, not bit-identity.
+                // T > 1 only: decode keeps the untouched CPU path.
+                bool fa2_done = false;
+                {
+                    static const bool fa2_want = [] {
+                        const char* e = getenv("FNX_FA2");
+                        return !(e && e[0] == '0');
+                        }();
+                    if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
+                        Dh == 256 && Hq == Hkv * 12 &&
+                        n_kv_total <= ctx->n_max_ctx) {
+                        fa2_done = cuda::fa2_prefill(q.at(0),
+                            ctx->qsa_k[(size_t)qi].data(),
+                            ctx->qsa_v[(size_t)qi].data(),
+                            mk, (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
+                            pos_start, kqsc, ao.at(0));
+                        if (!fa2_done) {
+                            static bool said = false;
+                            if (!said) { said = true; LOGW("fa2: fell back to CPU attention"); }
+                        }
+                    }
+                }
+                if (!fa2_done) {
+                    if (tile_ok) { parallel_for(qnt, qsa_tiled); }
+                    else if (qnt == 1) { qsa_body(0, 1); }
+                    else { parallel_for(qnt, qsa_body); }
+                }
                 for (int64_t t = 0; t < T; ++t) {
                     if (g_ref.on && g_ref.qsa_gate == 1) {
                         for (int64_t i = 0; i < Hq * Dh; ++i) {
@@ -4177,11 +4208,11 @@ namespace fnx {
         // The grouped pool is ~151 MB. Free it BEFORE the one-shot cache
         // build so fb is unchanged and residents stay 1565; and after the
         // LAST chunk so decode gets it back. Chunks 1..5 keep it (no churn).
-        if (!g_moe_built) cuda::moe_grouped_free();
+        if (!g_moe_built) { cuda::moe_grouped_free(); cuda::fa2_free(); }
         if (use_cache && NL == (int64_t)hp.n_layers &&
             (!profile_full || cfg.need_logits))
             moe_cache_build(m);
-        if (cfg.need_logits) cuda::moe_grouped_free();
+        if (cfg.need_logits) { cuda::moe_grouped_free(); cuda::fa2_free(); }
         if (use_cache) ctx->n_ctx += T;
 
         auto log_diag = [&]() {

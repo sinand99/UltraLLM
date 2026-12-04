@@ -5244,5 +5244,58 @@ namespace fnx {
             return true;
         }
 
+        // Production entry: same kernel and staging as the spike, no timing,
+        // no warm-up pass. Returns false on any failure so the caller keeps
+        // the CPU path (fail-closed).
+        bool fa2_prefill(const float* q, const float* K, const float* V,
+            const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
+            int64_t pos_start, float kqsc, float* ao_out) {
+            if (!q || !K || !V || !ao_out || T < 1 || n_kv < 1) return false;
+            if (DH != 256 || Hkv < 1 || Hq != Hkv * 12) return false;
+            if (!g_natS) return false;
+            const size_t nq = (size_t)T * Hq * DH;
+            const size_t nk = (size_t)n_kv * Hkv * DH;
+            const size_t nm = (size_t)T * n_kv;
+            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK, g_faKc, nk) ||
+                !fa_buf(g_faV, g_faVc, nk) || !fa_buf(g_faO, g_faOc, nq) ||
+                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) return false;
+            constexpr int GRP = 12, ST = 8;
+            const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
+            const dim3 grid((unsigned)Hkv, (unsigned)T), blk(GRP * 32);
+            if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faK, K, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faV, V, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (mk && cudaMemcpyAsync(g_faM, mk, nm,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fa2_prefill_kernel<256, GRP, ST> << <grid, blk, smem, g_natS >> >
+                (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
+                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(ao_out, g_faH, nq * 4);
+            return true;
+        }
+
+        // ~42 MB at T=512/n_kv=3416. Released at the same points as the
+        // grouped MoE pool so the cache build sees unchanged free VRAM.
+        void fa2_free() {
+            if (g_faQ) { cudaFree(g_faQ); g_faQ = nullptr; g_faQc = 0; }
+            if (g_faK) { cudaFree(g_faK); g_faK = nullptr; g_faKc = 0; }
+            if (g_faV) { cudaFree(g_faV); g_faV = nullptr; g_faVc = 0; }
+            if (g_faM) { cudaFree(g_faM); g_faM = nullptr; g_faMc = 0; }
+            if (g_faO) { cudaFree(g_faO); g_faO = nullptr; g_faOc = 0; }
+            if (g_faH) { cudaFreeHost(g_faH); g_faH = nullptr; g_faHc = 0; }
+        }
+
 } // namespace cuda
 } // namespace fnx
