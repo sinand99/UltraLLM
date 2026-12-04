@@ -184,4 +184,10 @@ namespace fnx {
         std::unordered_map<uint64_t, HotEntry> m_hot_index;
     };
 
+    // P7a probe: read `rows` PLE rows via FILE_FLAG_NO_BUFFERING + IOCP at
+    // queue depth `qd`. No cache. MUST be after ModelSpec: the parameter is
+    // const ModelSpec&, which is not a complete type above the class.
+    bool ple_io_probe(const ModelSpec& m, const std::vector<int32_t>& rows,
+        int qd, std::string& err);
+
 } // namespace fnx

@@ -7,6 +7,10 @@
 
 namespace fnx {
 
+    // P7a PLE direct-IO probe driver.
+    bool ple_io_probe_report(const ModelSpec& m, int qd, int64_t count,
+        std::string& err);
+
     // T-batched QSA pool-scoring spike driver.
     bool spike_qsa_score_T_report(const ModelSpec& m, int T, int n_vis, int np,
         std::string& err);

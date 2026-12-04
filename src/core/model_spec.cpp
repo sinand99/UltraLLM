@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <winioctl.h>
 
 #include <cstdio>
 #include <cstring>
@@ -1152,6 +1153,138 @@ namespace fnx {
     const ModelSpec::HotEntry* ModelSpec::hot_find(uint32_t L, int32_t e) const {
         auto it = m_hot_index.find(((uint64_t)L << 32) | (uint32_t)e);
         return it == m_hot_index.end() ? nullptr : &it->second;
+    }
+
+    // ---------------- P7a: PLE direct-IO probe ----------------------------
+    // FILE_FLAG_NO_BUFFERING requires offset and length to be integer
+    // multiples of the volume sector size (MSDN "File Buffering"); buffer
+    // addresses should be physical-sector aligned, which VirtualAlloc gives
+    // (page-aligned, 4096). A 170-byte row is NOT sector aligned, so the unit
+    // of transfer is a SECTOR, and a row may straddle two.
+    static DWORD ple_sector(HANDLE h, const char* path) {
+        STORAGE_PROPERTY_QUERY q{};
+        q.PropertyId = StorageAccessAlignmentProperty;
+        q.QueryType = PropertyStandardQuery;
+        struct { STORAGE_DESCRIPTOR_HEADER hdr; STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR d; } b{};
+        DWORD got = 0;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q,
+            &b, sizeof b, &got, nullptr) && b.d.BytesPerPhysicalSector > 0)
+            return b.d.BytesPerPhysicalSector;
+        char root[MAX_PATH] = { 0 };
+        if (path && path[0] && path[1] == ':') {
+            root[0] = path[0]; root[1] = ':'; root[2] = '\\'; root[3] = 0;
+            DWORD spc = 0, bps = 0, fc = 0, tc = 0;
+            if (GetDiskFreeSpaceA(root, &spc, &bps, &fc, &tc) && bps > 0) return bps;
+        }
+        return 4096;
+    }
+
+    bool ple_io_probe(const ModelSpec& m, const std::vector<int32_t>& rows,
+        int qd, std::string& err) {
+        const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
+        if (!pt) { err = "ple probe: table missing"; return false; }
+        if (pt->shard < 0 || (size_t)pt->shard >= m.shards.size()) {
+            err = "ple probe: bad shard"; return false;
+        }
+        const ModelSpec::Shard& s = m.shards[(size_t)pt->shard];
+        const uint64_t base = s.data_off + pt->offset;
+        const uint64_t rb = pt->row_bytes;
+        const uint64_t tbytes = pt->nbytes;
+        if (rows.empty() || rb == 0) { err = "ple probe: empty trace"; return false; }
+        if (qd < 1) qd = 1;
+        if (qd > 64) qd = 64;
+
+        HANDLE h = CreateFileA(s.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            err = "ple probe: CreateFile NO_BUFFERING failed, err " +
+                std::to_string((unsigned long)GetLastError());
+            return false;
+        }
+        const DWORD sec = ple_sector(h, s.path.c_str());
+        HANDLE iocp = CreateIoCompletionPort(h, nullptr, 0, 0);
+        if (!iocp) {
+            err = "ple probe: CreateIoCompletionPort failed"; CloseHandle(h); return false;
+        }
+        // One page-aligned allocation: qd slots of `sec` bytes each.
+        const size_t slot = ((size_t)sec + 4095) & ~(size_t)4095;
+        uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, slot * (size_t)qd,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        std::vector<OVERLAPPED> ov((size_t)qd);
+        if (!buf) {
+            err = "ple probe: VirtualAlloc failed";
+            CloseHandle(iocp); CloseHandle(h); return false;
+        }
+        LOGI("ple probe: sector=%lu B row=%llu B table=%.2f GiB rows=%llu qd=%d trace=%zu",
+            (unsigned long)sec, (unsigned long long)rb,
+            (double)tbytes / 1073741824.0,
+            (unsigned long long)pt->ne[1], qd, rows.size());
+
+        // Build the sector request list: one entry per DISTINCT sector touched,
+        // in trace order. A row spanning two sectors contributes both.
+        struct Req { uint64_t off; int slot; };
+        std::vector<Req> reqs;
+        reqs.reserve(rows.size() * 2);
+        uint64_t last = UINT64_MAX;
+        for (int32_t r : rows) {
+            if (r < 0 || (uint64_t)r >= (uint64_t)pt->ne[1]) continue;
+            const uint64_t a = base + (uint64_t)r * rb;
+            const uint64_t s0 = (a / sec) * sec;
+            const uint64_t s1 = ((a + rb - 1) / sec) * sec;
+            if (s0 != last) { reqs.push_back(Req{ s0, 0 }); last = s0; }
+            if (s1 != s0) { reqs.push_back(Req{ s1, 0 }); last = s1; }
+        }
+        if (reqs.empty()) {
+            err = "ple probe: no valid rows";
+            VirtualFree(buf, 0, MEM_RELEASE); CloseHandle(iocp); CloseHandle(h);
+            return false;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t issued = 0, done = 0;
+        int inflight = 0;
+        uint64_t bytes = 0;
+        bool bad = false;
+        while (done < reqs.size() && !bad) {
+            while (inflight < qd && issued < reqs.size()) {
+                const int k = (int)(issued % (size_t)qd);
+                OVERLAPPED& o = ov[(size_t)k];
+                memset(&o, 0, sizeof o);
+                const uint64_t pos = reqs[issued].off;
+                o.Offset = (DWORD)(pos & 0xFFFFFFFFULL);
+                o.OffsetHigh = (DWORD)(pos >> 32);
+                DWORD got = 0;
+                const BOOL ok = ReadFile(h, buf + slot * (size_t)k, sec, &got, &o);
+                const DWORD le = GetLastError();
+                if (!ok && le != ERROR_IO_PENDING) {
+                    err = "ple probe: ReadFile failed at off " + std::to_string(pos) +
+                        " err " + std::to_string((unsigned long)le);
+                    bad = true; break;
+                }
+                ++issued; ++inflight;
+            }
+            if (bad) break;
+            if (inflight == 0) break;
+            DWORD got = 0; ULONG_PTR key = 0; LPOVERLAPPED po = nullptr;
+            if (!GetQueuedCompletionStatus(iocp, &got, &key, &po, INFINITE)) {
+                err = "ple probe: GQCS failed err " + std::to_string((unsigned long)GetLastError());
+                bad = true; break;
+            }
+            bytes += got;
+            ++done; --inflight;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        LOGI("ple probe: %zu sectors, %.2f MB, %.3f ms -> %.2f GB/s, %.1f us/sector",
+            reqs.size(), (double)bytes / 1e6, ms,
+            ms > 0 ? (double)bytes / (ms * 1e6) : 0.0,
+            reqs.empty() ? 0.0 : ms * 1000.0 / (double)reqs.size());
+        LOGI("ple probe: amplification %.1fx (%.2f MB read for %.2f MB of rows)",
+            rows.empty() ? 0.0 : (double)bytes / ((double)rows.size() * (double)rb),
+            (double)bytes / 1e6, (double)rows.size() * (double)rb / 1e6);
+        VirtualFree(buf, 0, MEM_RELEASE);
+        CloseHandle(iocp);
+        CloseHandle(h);
+        return !bad;
     }
 
 } // namespace fnx

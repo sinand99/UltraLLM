@@ -1912,6 +1912,23 @@ namespace fnx {
         return true;
     }
 
+    // ple_rows is defined LATER in this file. Static forward declaration so
+    // the probe can build the real n-gram trace without moving anything.
+    static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
+        int64_t start, int64_t count, std::vector<int32_t>& rows);
+
+    bool ple_io_probe_report(const ModelSpec& m, int qd, int64_t count,
+        std::string& err) {
+        const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
+        if (!pt) { err = "ple probe: table missing"; return false; }
+        const int64_t n = std::min<int64_t>(count, 65536);
+        std::vector<int32_t> tok((size_t)n);
+        for (int64_t i = 0; i < n; ++i) tok[(size_t)i] = (int32_t)(i % 200000);
+        std::vector<int32_t> rows;
+        ple_rows(m, tok, 0, n, rows);
+        return ple_io_probe(m, rows, qd, err);
+    }
+
     // ---- P6c: prefill-only elastic lending --------------------------------
     // MEASURED: every prefill chunk logs "moe split: resident=0.0%
     // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on
