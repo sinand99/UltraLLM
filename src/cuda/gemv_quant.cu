@@ -5729,5 +5729,151 @@ namespace fnx {
             if (g_qsH) { cudaFreeHost(g_qsH); g_qsH = nullptr; g_qsHc = 0; }
         }
 
+        // ================= P5b: T-batched HC mix ============================
+        // MEASURED: 327,936 graph replays x 45.00 us = 14.76 s, 88% of the dense
+        // launch term. cudaGraphUpload was neutral (44.16 -> 45.00), and CUDA
+        // 13.4 already has constant-time straight-line launch, so the per-launch
+        // cost is a driver floor. The lever is the COUNT.
+        //
+        // Tokens are independent here: native_hc_mix takes one token's x and
+        // writes out/inj with no cross-token state, and forward.cpp calls it per
+        // res.at(t). Unlike the GDN recurrence, T-batching is valid.
+        //
+        // Buffers are laid out PER STAGE, contiguous T x rows, because that is
+        // launch_kind_t's contract (dX[t*cols], dY[t*rows]).
+        __global__ void hc_norm_T_kernel(const float* __restrict__ x,
+            const float* __restrict__ nw, float* __restrict__ xn,
+            int E, int Wr, float eps) {
+            extern __shared__ double s_ss[];
+            const int h = blockIdx.x, t = blockIdx.y;
+            const float* xs = x + (size_t)t * Wr + (size_t)h * E;
+            float* ys = xn + (size_t)t * Wr + (size_t)h * E;
+            const float* g = nw + (size_t)h * E;
+            const int tid = threadIdx.x, nth = blockDim.x;
+            double ss = 0.0;
+            for (int i = tid; i < E; i += nth) {
+                const double v = (double)xs[i];
+                ss += v * v;
+            }
+            s_ss[tid] = ss;
+            __syncthreads();
+            for (int s = nth / 2; s > 0; s >>= 1) {
+                if (tid < s) s_ss[tid] += s_ss[tid + s];
+                __syncthreads();
+            }
+            const float sc = (float)(1.0 / sqrt(s_ss[0] / (double)E + (double)eps));
+            for (int i = tid; i < E; i += nth) {
+                const float v = xs[i] * sc;
+                ys[i] = v * g[i];
+            }
+        }
+
+        __global__ void hc_comb_T_kernel(const float* __restrict__ xn,
+            const float* __restrict__ gate, float* __restrict__ out,
+            int E, int Wr, int hc, float inv_hc) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= E) return;
+            const int t = blockIdx.y;
+            const float* xg = xn + (size_t)t * Wr;
+            const float* gg = gate + (size_t)t * Wr;
+            float a = 0.0f;
+            for (int h = 0; h < hc; ++h) {
+                const float gv = gg[(size_t)h * E + i];
+                const float s = 1.0f / (1.0f + expf(-gv));
+                a += xg[(size_t)h * E + i] * s;
+            }
+            out[(size_t)t * E + i] = a * inv_hc;
+        }
+
+        static float* g_htX = nullptr;   static size_t g_htXc = 0;   // T*Wr
+        static float* g_htN = nullptr;   static size_t g_htNc = 0;   // T*Wr
+        static float* g_htL = nullptr;   static size_t g_htLc = 0;   // T*lr
+        static float* g_htJ = nullptr;   static size_t g_htJc = 0;   // T*hc
+        static float* g_htU = nullptr;   static size_t g_htUc = 0;   // T*Wr
+        static float* g_htO = nullptr;   static size_t g_htOc = 0;   // T*E
+        static float* g_htHx = nullptr;  static size_t g_htHxc = 0;  // pinned T*Wr
+        static float* g_htHy = nullptr;  static size_t g_htHyc = 0;  // pinned T*(E+hc)
+
+        template<typename T> static bool ht_dev(T*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFree(p);
+            p = nullptr; cap = 0;
+            if (cudaMalloc(&p, n * sizeof(T)) != cudaSuccess) { cudaGetLastError(); return false; }
+            cap = n; return true;
+        }
+        static bool ht_host(float*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFreeHost(p);
+            p = nullptr; cap = 0;
+            if (cudaHostAlloc(&p, n * sizeof(float), cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            cap = n; return true;
+        }
+        void hc_T_free() {
+            if (g_htX) { cudaFree(g_htX); g_htX = nullptr; g_htXc = 0; }
+            if (g_htN) { cudaFree(g_htN); g_htN = nullptr; g_htNc = 0; }
+            if (g_htL) { cudaFree(g_htL); g_htL = nullptr; g_htLc = 0; }
+            if (g_htJ) { cudaFree(g_htJ); g_htJ = nullptr; g_htJc = 0; }
+            if (g_htU) { cudaFree(g_htU); g_htU = nullptr; g_htUc = 0; }
+            if (g_htO) { cudaFree(g_htO); g_htO = nullptr; g_htOc = 0; }
+            if (g_htHx) { cudaFreeHost(g_htHx); g_htHx = nullptr; g_htHxc = 0; }
+            if (g_htHy) { cudaFreeHost(g_htHy); g_htHy = nullptr; g_htHyc = 0; }
+        }
+
+        // T tokens, one graph-equivalent chain. x is T*Wr, out T*E, inj T*hc.
+        // Same kernels, same per-token order -> bit-exact vs T single calls.
+        bool native_hc_mix_T(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host, const float* x, float* out, float* inj,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, int T) {
+            if (!key || !nw_host || !x || !out || !inj || T < 1) return false;
+            if (lr <= 0 || Wr <= 0 || E <= 0 || hc <= 0 || !g_natS) return false;
+            if (!nat_valid(sg, lr, Wr) || !nat_valid(si, hc, Wr) || !nat_valid(su, Wr, lr))
+                return false;
+            if (!g_nat[sg].dM || !g_nat[si].dM || !g_nat[su].dM) return false;
+            const size_t nX = (size_t)T * Wr, nL = (size_t)T * lr;
+            const size_t nJ = (size_t)T * hc, nO = (size_t)T * E;
+            if (!ht_dev(g_htX, g_htXc, nX) || !ht_dev(g_htN, g_htNc, nX) ||
+                !ht_dev(g_htL, g_htLc, nL) || !ht_dev(g_htJ, g_htJc, nJ) ||
+                !ht_dev(g_htU, g_htUc, nX) || !ht_dev(g_htO, g_htOc, nO) ||
+                !ht_host(g_htHx, g_htHxc, nX) || !ht_host(g_htHy, g_htHyc, nO + nJ))
+                return false;
+            // Same device norm cache as the per-token path, keyed by prefix.
+            float* nw_dev = hd_norm_dev(key, nw_host, Wr);
+            if (!nw_dev) return false;
+            const int Rg = r_pick(kg, lr, Wr, g_nat[sg].dM);
+            const int Ri = r_pick(ki, hc, Wr, g_nat[si].dM);
+            const int Ru = r_pick(ku, Wr, lr, g_nat[su].dM);
+            memcpy(g_htHx, x, nX * 4);
+            if (cudaMemcpyAsync(g_htX, g_htHx, nX * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            hc_norm_T_kernel << <dim3((unsigned)hc, (unsigned)T), 256,
+                256 * sizeof(double), g_natS >> > (g_htX, nw_dev, g_htN, (int)E, (int)Wr, eps);
+            launch_kind_t(kg, g_nat[sg].dM, g_htN, g_htL, (int)lr, (int)Wr, Rg, T, g_natS);
+            launch_kind_t(ki, g_nat[si].dM, g_htN, g_htJ, (int)hc, (int)Wr, Ri, T, g_natS);
+            // elementwise: contiguous T*lr needs no kernel change
+            hc_silu_scale_kernel << <(int)((nL + 255) / 256), 256, 0, g_natS >> >
+                (g_htL, (int)nL, inv_hc);
+            launch_kind_t(ku, g_nat[su].dM, g_htL, g_htU, (int)Wr, (int)lr, Ru, T, g_natS);
+            hc_comb_T_kernel << <dim3((unsigned)((E + 255) / 256), (unsigned)T), 256, 0, g_natS >> >
+                (g_htN, g_htU, g_htO, (int)E, (int)Wr, (int)hc, inv_hc);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(g_htHy, g_htO, nO * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaMemcpyAsync(g_htHy + nO, g_htJ, nJ * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(out, g_htHy, nO * 4);
+            memcpy(inj, g_htHy + nO, nJ * 4);
+            return true;
+        }
+
 } // namespace cuda
 } // namespace fnx

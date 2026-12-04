@@ -121,6 +121,15 @@ namespace fnx {
         // gate stay resident. Key must be stable per (prefix) for graph reuse.
         // NOT bit-exact: fp64 block-reduction order on the norm sum, and device
         // expf != MSVC expf on the combine. Gate on greedy ids + RMS.
+                // P5b: T-batched HC mix. Same kernels with a t index added, so the gate
+        // is BYTE-IDENTICAL vs T single native_hc_mix calls (not vs the host
+        // path -- native_hc_mix is already non-bit-exact there by design).
+        bool native_hc_mix_T(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host, const float* x, float* out, float* inj,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, int T);
+        void hc_T_free();
+
         bool native_hc_mix(int sg, int kg, int si, int ki, int su, int ku,
             const char* key, const float* nw_host,
             const float* x, float* out, float* inj,

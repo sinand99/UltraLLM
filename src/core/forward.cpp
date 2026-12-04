@@ -2302,6 +2302,69 @@ namespace fnx {
         // inject was computed above, batched with down (shared xn).
     }
 
+    // P5b: T-batched HC mix. MEASURED motivation: 327,936 graph replays x
+    // 45.00 us = 14.76 s, 88% of the dense launch term; cudaGraphUpload was
+    // neutral and CUDA 13.4 already has constant-time launch, so the count is
+    // the only lever. Falls back to the per-token loop on any refusal.
+    static void hc_mix_T(const HcW& W, const std::string& pfx, const ModelSpec& m,
+        Act& res, Act& cur, Act& inj, int64_t T,
+        int64_t E, int64_t hc, float eps,
+        std::vector<float>& xn, std::vector<float>& lo, std::vector<float>& gate,
+        std::string& err) {
+        const float inv_hc = 1.0f / (float)hc;
+        static const bool want = [] {
+            const char* e = getenv("FNX_HC_T");
+            return !(e && e[0] == '0');
+            }();
+        if (want && T > 1 && hc_dev_wanted() && !g_ref.on && W.have_inject) {
+            NativeEntry a, b, c;
+            if (native_resolve(m, pfx + "_down.weight", a) &&
+                native_resolve(m, pfx + "_inject.weight", b) &&
+                native_resolve(m, pfx + "_up.weight", c)) {
+                bool ok;
+                {
+                    ScopedNs _t(g_ns_dense);
+                    ok = cuda::native_hc_mix_T(a.slot, a.kind, b.slot, b.kind,
+                        c.slot, c.kind, pfx.c_str(), W.norm->data(),
+                        res.at(0), cur.at(0), inj.at(0),
+                        (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
+                        eps, inv_hc, (int)T);
+                }
+                if (ok) {
+                    g_native_ok_count.fetch_add(3 * T);
+                    // One-shot parity: recompute via the per-token path into
+                    // scratch and memcmp. FNX_HC_T_CHECK=1 only -- it doubles
+                    // this call's cost, so it is a diagnostic, not a default.
+                    static bool checked = false;
+                    if (!checked && getenv("FNX_HC_T_CHECK")) {
+                        checked = true;
+                        const int64_t Wr = (int64_t)gate.size();
+                        static Act co, io;
+                        co.alloc_nz(T, E); io.alloc_nz(T, hc);
+                        for (int64_t t = 0; t < T; ++t)
+                            std::copy(cur.at(t), cur.at(t) + E, co.at(t));
+                        std::copy(inj.at(0), inj.at(0) + T * hc, io.at(0));
+                        for (int64_t t = 0; t < T; ++t)
+                            hc_mix(W, pfx, m, res.at(t), co.at(t), io.at(t),
+                                E, hc, eps, xn, lo, gate, err);
+                        const size_t nb = (size_t)T * E * 4, ni = (size_t)T * hc * 4;
+                        const int bad_o = memcmp(cur.at(0), co.at(0), nb) != 0;
+                        const int bad_i = memcmp(inj.at(0), io.at(0), ni) != 0;
+                        LOGI("hc_T parity: out %s, inj %s (T=%lld E=%lld hc=%lld)",
+                            bad_o ? "DIFFER" : "identical",
+                            bad_i ? "DIFFER" : "identical",
+                            (long long)T, (long long)E, (long long)hc);
+                        // restore the T-path results; the check overwrote nothing
+                        // in cur/inj, co/io are scratch.
+                    }
+                    return;
+                }
+            }
+        }
+        for (int64_t t = 0; t < T; ++t)
+            hc_mix(W, pfx, m, res.at(t), cur.at(t), inj.at(t), E, hc, eps, xn, lo, gate, err);
+    }
+
     static void hc_combine(float* res, const float* blk, const float* inj, int64_t E, int64_t hc) {
         SubNs _t(P_HC_INJ);
         for (int64_t h = 0; h < hc; ++h) {
@@ -2742,9 +2805,8 @@ namespace fnx {
             // ---------- HC mix (attn) ----------
             HcW ha;
             if (!hc_load(m, L_name(L, "hc_attn"), ha, true, err)) return false;
-            for (int64_t t = 0; t < T; ++t)
-                hc_mix(ha, L_name(L, "hc_attn"), m, res.at(t), cur.at(t), inj.at(t),
-                    E, HC, eps, xn, lo, gate, err);
+            hc_mix_T(ha, L_name(L, "hc_attn"), m, res, cur, inj, T,
+                E, HC, eps, xn, lo, gate, err);
 
             // ---------- token mixer ----------
             if (!full) {
@@ -3638,9 +3700,8 @@ namespace fnx {
             // ---------- HC mix (ffn) ----------
             HcW hf;
             if (!hc_load(m, L_name(L, "hc_ffn"), hf, true, err)) return false;
-            for (int64_t t = 0; t < T; ++t)
-                hc_mix(hf, L_name(L, "hc_ffn"), m, res.at(t), cur.at(t), inj.at(t),
-                    E, HC, eps, xn, lo, gate, err);
+            hc_mix_T(hf, L_name(L, "hc_ffn"), m, res, cur, inj, T,
+                E, HC, eps, xn, lo, gate, err);
 
             // ---------- MoE ----------
             {
