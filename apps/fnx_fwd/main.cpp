@@ -727,6 +727,11 @@ int main(int argc, char** argv) {
             // starts one token later so the two histories are not identical.
             auto id_of = [](int c) { return std::string("conv") + std::to_string(c); };
             std::string live_id;
+            // Per-conversation token history, so an evicted park can be rebuilt
+            // by a cold re-read instead of aborting. This is the fallback P8's
+            // request path will need too.
+            std::vector<std::vector<int32_t>> hist((size_t)nc);
+            int nmiss = 0;
             for (int c = 0; c < nc; ++c) {
                 C.reset();
                 std::vector<int32_t> b(tok.begin() + (c % (int)tok.size()), tok.end());
@@ -738,17 +743,21 @@ int main(int argc, char** argv) {
                 }
                 const double bms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - b0).count();
+                hist[(size_t)c] = b;
                 if (!CC.put(id_of(c), C, worst)) {
                     LOGE("spike prefix: base park %d refused", c);
                     Log::inst().close(); return 1;
                 }
                 live_id = id_of(c);
+                // Pin IMMEDIATELY. Pinning after the base loop was the bug:
+                // conv0 was evicted while conv2 was being parked, before the
+                // pin existed, and the root invariant was never in force.
+                if (c == 0) CC.pin(id_of(0));
                 LOGI("spike prefix: %s base %zu tok, prefill %.1f ms (%.2f t/s), parked %.2f MB",
                     id_of(c).c_str(), b.size(), bms,
                     bms > 0 ? b.size() * 1000.0 / bms : 0.0,
                     (double)C.park_bytes() / 1e6);
             }
-            CC.pin(id_of(0));            // root never dropped
             LOGI("spike prefix: %d turns x %d tokens over %d conversations, root pinned",
                 pn, pnew, nc);
             double sum_ttft = 0, sum_cold = 0;
@@ -767,8 +776,18 @@ int main(int argc, char** argv) {
                         Log::inst().close(); return 1;
                     }
                     if (!CC.get(want, C)) {
-                        LOGE("spike prefix: restore '%s' failed (evicted?)", want.c_str());
-                        Log::inst().close(); return 1;
+                        // MISS: park evicted. Cold re-read the whole history.
+                        // Counted in the switch cost, because that is what the
+                        // caller pays. Abort-on-miss measured nothing.
+                        LOGW("  turn %d %s: PARK MISS, cold re-read %zu tokens",
+                            t, want.c_str(), hist[(size_t)c].size());
+                        C.reset();
+                        FwdOutput fc;
+                        if (!forward_run(m, hist[(size_t)c], cfg, fc, err, &C)) {
+                            LOGE("spike prefix: cold re-read '%s': %s", want.c_str(), err.c_str());
+                            Log::inst().close(); return 1;
+                        }
+                        ++nmiss;
                     }
                     live_id = want;
                     ++nswitch;
@@ -793,6 +812,7 @@ int main(int argc, char** argv) {
                 sum_cached += have;
                 sum_total += have + pnew;
                 sum_switch += rms;
+                hist[(size_t)c].insert(hist[(size_t)c].end(), fresh.begin(), fresh.end());
                 LOGI("  turn %d %s: cached %lld fresh %d | switch %.1f + read %.1f "
                     "= TTFT %.1f ms | park %.1f ms",
                     t, want.c_str(), (long long)have, pnew, rms, pms, rms + pms, kms);
@@ -834,8 +854,8 @@ int main(int argc, char** argv) {
                 CC.count(), (double)CC.bytes() / 1e6,
                 (unsigned long long)CC.hits, (unsigned long long)CC.misses,
                 (unsigned long long)CC.parks, (unsigned long long)CC.evictions);
-            LOGI("spike prefix: %d switches, mean switch %.1f ms (gate <=50)",
-                nswitch, nswitch ? sum_switch / nswitch : 0.0);
+            LOGI("spike prefix: %d switches (%d park misses), mean switch %.1f ms",
+                nswitch, nmiss, nswitch ? sum_switch / nswitch : 0.0);
             cfg.verbose = saved_verbose;
             Log::inst().close(); return 0;
         }
