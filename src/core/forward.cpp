@@ -2540,7 +2540,12 @@ namespace fnx {
             if (!pt) { err = "per_layer_token_embd.weight missing"; return false; }
             const std::vector<int32_t>& ptok = use_cache ? ctx->tok_hist : tokens;
             ple_rows(m, ptok, pos_start, T, ple_idx);
-            ple_emb.alloc(T, (int64_t)hp.n_embd_ple * hp.ple_n_heads);
+            ple_emb.alloc(T, (int64_t)hp.n_embd_ple* hp.ple_n_heads);
+            // P7a: the gather was untimed -- P_PLE covered only the layer's
+            // conv+silu, so `ple=` in the log was NOT the PLE cost. Fold the
+            // gather into the same counter; the difference against the
+            // previously measured 63.34 ms/chunk is the gather.
+            SubNs _pg(P_PLE);
             for (int64_t t = 0; t < T; ++t)
                 for (int64_t h = 0; h < hp.ple_n_heads; ++h) {
                     const int32_t r = ple_idx[(size_t)(t * hp.ple_n_heads + h)];
