@@ -4028,21 +4028,16 @@ namespace fnx {
                     if (sh_batch) {
                         sh_hb.alloc_nz(T, FS);
                         sh_ob.alloc_nz(T, E);
-                        // BIT-EXACT: same silu expression per element, each t
-                        // owns sh_hb.at(t). FS*T*48 = 15.7M expf per chunk,
-                        // ~87 ms single-threaded. The down GEMV below is
-                        // unchanged and still reads sh_hb.at(0) contiguously.
-                        auto swiglu_rows = [&](int tid, int nth) {
-                            const int64_t t0 = (T * tid) / nth, t1 = (T * (tid + 1)) / nth;
-                            for (int64_t t = t0; t < t1; ++t) {
-                                const float* gp = shg.at(t);
-                                const float* up = shu.at(t);
-                                float* hp2 = sh_hb.at(t);
-                                for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
-                            }
-                            };
-                        if (T >= 64) parallel_for(nt, swiglu_rows);
-                        else swiglu_rows(0, 1);
+                        // REVERTED 2026-12-04. Measured gain only 18.5 ms/chunk
+                        // (not the 87 estimated), and the dispatch wakes a pool
+                        // that slept through the ~3.5 s GPU MoE. See the
+                        // moe-reduce note: wake cost exceeded work saved.
+                        for (int64_t t = 0; t < T; ++t) {
+                            const float* gp = shg.at(t);
+                            const float* up = shu.at(t);
+                            float* hp2 = sh_hb.at(t);
+                            for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
+                        }
                         const std::string dn = L_name(L, "ffn_down_shexp.weight");
                         float* dy = sh_ob.at(0);
                         const int64_t dys = E;
