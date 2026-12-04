@@ -191,7 +191,9 @@ namespace fnx {
             int64_t gstride, int64_t ustride, int64_t dstride,
             const int32_t* experts, int n_experts, const int32_t* cstart,
             const float* cur, int T, const int32_t* tok, int64_t ncr,
-            float* part_out);
+            float* part_out,
+            const uint64_t* rowmap = nullptr, const float* sw = nullptr,
+            int64_t NU = 0, float* acc_io = nullptr);
 
         void native_site_report(const char* tag);
 

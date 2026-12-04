@@ -4948,6 +4948,54 @@ namespace fnx {
             g_glCap = need; return true;
         }
 
+        // Bit-exact GPU reduce: separate mul and add (__fmul_rn/__fadd_rn),
+        // k ascending, seeded from the uploaded acc so it is correct whatever
+        // acc already holds. Replaces a 52 MB D2H + a CPU loop with a 5.24 MB
+        // upload, one kernel, and a 5.24 MB D2H.
+        __global__ void moe_reduce_kernel(const float* __restrict__ Yd,
+            const uint64_t* __restrict__ rm, const float* __restrict__ sw,
+            float* __restrict__ acc, int64_t T, int64_t E, int64_t NU) {
+            const int64_t total = T * E;
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                i < total; i += (int64_t)gridDim.x * blockDim.x) {
+                const int64_t t = i / E, e = i - t * E;
+                float o = acc[i];
+                for (int64_t k = 0; k < NU; ++k) {
+                    const int64_t sl = t * NU + k;
+                    const float w = sw[sl];
+                    const float s = Yd[(size_t)rm[sl] * (size_t)E + e];
+                    o = __fadd_rn(o, __fmul_rn(w, s));
+                }
+                acc[i] = o;
+            }
+        }
+        static float* g_rdA = nullptr; static size_t g_rdAc = 0;
+        static uint64_t* g_rdR = nullptr; static size_t g_rdRc = 0;
+        static float* g_rdW = nullptr; static size_t g_rdWc = 0;
+        static float* g_rdH = nullptr; static size_t g_rdHc = 0;
+        // Self-contained: fa_buf/fa_host live in the FA2 block, which is
+        // AFTER this point in the file. Do not reference them from here.
+        template<typename T> static bool rd_buf(T*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFree(p);
+            p = nullptr; cap = 0;
+            if (cudaMalloc(&p, n * sizeof(T)) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            cap = n; return true;
+        }
+        // HOST landing: cudaHostAlloc, never cudaMalloc -- it is memcpy'd on
+        // the host after the D2H.
+        static bool rd_host(size_t n) {
+            if (n <= g_rdHc) return true;
+            if (g_rdH) cudaFreeHost(g_rdH);
+            g_rdH = nullptr; g_rdHc = 0;
+            if (cudaHostAlloc(&g_rdH, n * 4, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            g_rdHc = n; return true;
+        }
+
         // gbase/ubase/dbase = host arena address of expert 0; stride = per-expert
         // bytes. experts[n_experts] = active ids; cstart[n_experts+1] = cr row
         // offsets. cur = T*E floats; tok[ncr] = token index per cr row.
@@ -4957,7 +5005,8 @@ namespace fnx {
             int64_t gstride, int64_t ustride, int64_t dstride,
             const int32_t* experts, int n_experts, const int32_t* cstart,
             const float* cur, int T, const int32_t* tok, int64_t ncr,
-            float* part_out) {
+            float* part_out,
+            const uint64_t* rowmap, const float* sw, int64_t NU, float* acc_io) {
             if (!g_natS || n_experts <= 0 || ncr <= 0 || T <= 0) {
                 fprintf(stderr, "moe grp: bad args stream=%d ne=%d ncr=%lld T=%d\n",
                     (int)(g_natS != nullptr), n_experts, (long long)ncr, T);
@@ -5037,6 +5086,31 @@ namespace fnx {
                 }
                 if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,
                     H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) return false;
+            }
+            if (acc_io && rowmap && sw && NU > 0) {
+                const size_t na = (size_t)T * (size_t)E;
+                const size_t ns = (size_t)T * (size_t)NU;
+                if (!rd_buf(g_rdA, g_rdAc, na) || !rd_buf(g_rdR, g_rdRc, ns) ||
+                    !rd_buf(g_rdW, g_rdWc, ns) || !rd_host(na)) {
+                    fprintf(stderr, "moe grp: reduce buffers failed\n");
+                    return false;
+                }
+                cudaMemcpyAsync(g_rdA, acc_io, na * 4, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(g_rdR, rowmap, ns * sizeof(uint64_t),
+                    cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(g_rdW, sw, ns * 4, cudaMemcpyHostToDevice, g_natS);
+                const int nb = (int)std::min<size_t>((na + 255) / 256, 65535);
+                moe_reduce_kernel << <nb, 256, 0, g_natS >> >
+                    (Yd, g_rdR, g_rdW, g_rdA, (int64_t)T, E, NU);
+                if (cudaGetLastError() != cudaSuccess) return false;
+                cudaMemcpyAsync(g_rdH, g_rdA, na * 4, cudaMemcpyDeviceToHost, g_natS);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                    fprintf(stderr, "moe grp: reduce sync failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
+                memcpy(acc_io, g_rdH, na * 4);
+                return true;
             }
             cudaMemcpyAsync(part_out, Yd, (size_t)ncr * (size_t)E * 4,
                 cudaMemcpyDeviceToHost, g_natS);

@@ -3755,7 +3755,8 @@ namespace fnx {
                                 (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
                                 (int64_t)E * tdn->row_bytes,
                                 ex.data(), (int)ex.size(), cs.data(),
-                                cur.at(0), (int)T, tk.data(), ncr, part.at(0));
+                                cur.at(0), (int)T, tk.data(), ncr, part.at(0),
+                                rowmap.data(), sw.data(), NU, acc.at(0));
                         }
                         if (false) {
                             const int64_t np = T * NU;
@@ -4105,8 +4106,12 @@ namespace fnx {
                             }
                         }
                         };
-                    if (T >= 64) parallel_for(nt, reduce_rows);
-                    else reduce_rows(0, 1);
+                    // pf_done => moe_grouped_layer already reduced on device,
+                    // bit-exactly, and wrote acc directly.
+                    if (!pf_done) {
+                        if (T >= 64) parallel_for(nt, reduce_rows);
+                        else reduce_rows(0, 1);
+                    }
                 }
                 g_ns_moe.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - _moe_t0).count());
