@@ -197,6 +197,13 @@ namespace fnx {
 
         void native_site_report(const char* tag);
 
+        // P6a/P9d QSA pool scoring. Scores only; the caller sorts.
+        // rep[0..3] = upload, kernel, d2h, total (ms).
+        bool spike_qsa_score(const float* q, const float* pooled,
+            int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            float* s_out, double* rep);
+        void qsa_score_free();
+
         // P6f FA2 prefill, production. Fail-closed: false -> caller keeps CPU.
         bool fa2_prefill(const float* q, const float* K, const float* V,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,

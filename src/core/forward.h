@@ -7,6 +7,10 @@
 
 namespace fnx {
 
+    // QSA pool-scoring spike driver (forward.cpp, non-static).
+    bool spike_qsa_score_report(const ModelSpec& m, int n_vis, int np,
+        std::string& err);
+
     // P6f FA2 prefill spike driver (defined in forward.cpp, non-static).
     bool spike_fa2_report(const ModelSpec& m, int T, int n_kv, int masked,
         std::string& err);

@@ -537,6 +537,8 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-qsa"))      ++i;
+        else if (!strcmp(argv[i], "--spike-qsa-np"))   ++i;
         else if (!strcmp(argv[i], "--spike-fa2"))      ++i;
         else if (!strcmp(argv[i], "--spike-fa2-kv"))   ++i;
         else if (!strcmp(argv[i], "--spike-fa2-mask")) ++i;
@@ -663,6 +665,22 @@ int main(int argc, char** argv) {
     LOGI("fwd: %zu tokens, gdn_map=%s, max_rms=%.4f",
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
+
+    // QSA pool-scoring spike.
+    {
+        int qv = 0, qnp = 512;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--spike-qsa") && i + 1 < argc) qv = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-qsa-np") && i + 1 < argc) qnp = atoi(argv[++i]);
+        }
+        if (qv > 0) {
+            std::string serr;
+            if (!spike_qsa_score_report(m, qv, qnp, serr)) {
+                LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
+            }
+            Log::inst().close(); return 0;
+        }
+    }
 
     // P6f FA2 prefill spike.
     {
