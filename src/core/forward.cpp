@@ -3981,14 +3981,25 @@ namespace fnx {
                 // fixed-order reduction over router slots (deterministic)
                 {
                     SubNs _t(P_MOE_REDUCE);
-                    for (int64_t t = 0; t < T; ++t) {
-                        float* dst = acc.at(t);
-                        for (int64_t k = 0; k < NU; ++k) {
-                            const float* src = part.at(rowmap[(size_t)t * NU + k]);
-                            const float  w = sw[(size_t)(t * NU + k)];
-                            for (int64_t j = 0; j < E; ++j) dst[j] += w * src[j];
+                    // BIT-EXACT: each t owns acc.at(t) exclusively, part/sw/rowmap
+                    // are read-only, and each row's k-ascending then j-ascending
+                    // order is untouched. Only the t partition changes.
+                    // MEASURED single-threaded: reduce 293.5 ms/chunk, ~1.9 s of
+                    // prefill. T>=64 guard keeps decode (T=1, 0.7 ms) inline --
+                    // a pool dispatch there costs more than the work.
+                    auto reduce_rows = [&](int tid, int nth) {
+                        const int64_t t0 = (T * tid) / nth, t1 = (T * (tid + 1)) / nth;
+                        for (int64_t t = t0; t < t1; ++t) {
+                            float* dst = acc.at(t);
+                            for (int64_t k = 0; k < NU; ++k) {
+                                const float* src = part.at(rowmap[(size_t)t * NU + k]);
+                                const float  w = sw[(size_t)(t * NU + k)];
+                                for (int64_t j = 0; j < E; ++j) dst[j] += w * src[j];
+                            }
                         }
-                    }
+                        };
+                    if (T >= 64) parallel_for(nt, reduce_rows);
+                    else reduce_rows(0, 1);
                 }
                 g_ns_moe.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - _moe_t0).count());
@@ -4017,12 +4028,21 @@ namespace fnx {
                     if (sh_batch) {
                         sh_hb.alloc_nz(T, FS);
                         sh_ob.alloc_nz(T, E);
-                        for (int64_t t = 0; t < T; ++t) {
-                            const float* gp = shg.at(t);
-                            const float* up = shu.at(t);
-                            float* hp2 = sh_hb.at(t);
-                            for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
-                        }
+                        // BIT-EXACT: same silu expression per element, each t
+                        // owns sh_hb.at(t). FS*T*48 = 15.7M expf per chunk,
+                        // ~87 ms single-threaded. The down GEMV below is
+                        // unchanged and still reads sh_hb.at(0) contiguously.
+                        auto swiglu_rows = [&](int tid, int nth) {
+                            const int64_t t0 = (T * tid) / nth, t1 = (T * (tid + 1)) / nth;
+                            for (int64_t t = t0; t < t1; ++t) {
+                                const float* gp = shg.at(t);
+                                const float* up = shu.at(t);
+                                float* hp2 = sh_hb.at(t);
+                                for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
+                            }
+                            };
+                        if (T >= 64) parallel_for(nt, swiglu_rows);
+                        else swiglu_rows(0, 1);
                         const std::string dn = L_name(L, "ffn_down_shexp.weight");
                         float* dy = sh_ob.at(0);
                         const int64_t dys = E;
