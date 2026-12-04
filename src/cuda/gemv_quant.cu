@@ -5048,5 +5048,188 @@ namespace fnx {
             return true;
         }
 
+        // ================= P6f FA2 prefill spike ============================
+        // One block per (kv_head, query). GRP query heads share ONE K/V read.
+        // Online softmax per head: m, l, O[DH]. Formulas per FA2 (Dao-AILab):
+        //   mn = max(m_old, max(S_tile));  sc = exp(m_old - mn)
+        //   l  = l*sc + sum(exp(S_i - mn))
+        //   O  = O*sc + sum_i exp(S_i - mn)*V_i ;  final O /= l
+        // Masked scores use the CPU's -1e9f convention so expf underflows to
+        // exactly 0.0f, matching the existing zero-skip semantics.
+        // A FULLY-MASKED TILE IS SKIPPED: the first tile can be entirely masked
+        // when the indexer drops pool 0, and seeding m=-1e9 there would give
+        // exp(0)=1 for every masked entry and poison l and O.
+        template<int DH, int GRP, int ST>
+        __global__ void fa2_prefill_kernel(
+            const float* __restrict__ q, const float* __restrict__ K,
+            const float* __restrict__ V, const uint8_t* __restrict__ mk,
+            int n_kv, int Hkv, int Hq, int64_t pos_start, float kqsc,
+            float* __restrict__ ao) {
+            const int hk = blockIdx.x, t = blockIdx.y;
+            const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+            const int h = hk * GRP + warp;
+            const int kv_dim = Hkv * DH;
+            const int64_t lim = pos_start + t;
+            const int64_t nv = min((int64_t)n_kv, lim + 1);
+            const int nth = blockDim.x;
+
+            extern __shared__ float sm[];
+            float* s_q = sm;
+            float* s_O = s_q + GRP * DH;
+            float* s_K = s_O + GRP * DH;
+            float* s_V = s_K + ST * DH;
+            float* s_m = s_V + ST * DH;
+            float* s_l = s_m + GRP;
+
+            for (int i = tid; i < GRP * DH; i += nth) {
+                const int hh = i / DH, d = i - hh * DH;
+                s_q[i] = q[(size_t)t * Hq * DH + (size_t)(hk * GRP + hh) * DH + d];
+            }
+            for (int i = tid; i < GRP * DH; i += nth) s_O[i] = 0.0f;
+            if (tid < GRP) { s_m[tid] = -1e9f; s_l[tid] = 0.0f; }
+            __syncthreads();
+
+            const uint8_t* mrow = mk ? (mk + (size_t)t * n_kv) : nullptr;
+            const float* qw = s_q + warp * DH;
+            float* Ow = s_O + warp * DH;
+
+            for (int64_t s0 = 0; s0 < nv; s0 += ST) {
+                const int ns = (int)min((int64_t)ST, nv - s0);
+                for (int i = tid; i < ns * DH; i += nth) {
+                    const int r = i / DH, d = i - r * DH;
+                    const size_t off = (size_t)(s0 + r) * kv_dim + hk * DH + d;
+                    s_K[i] = K[off];
+                    s_V[i] = V[off];
+                }
+                __syncthreads();
+
+                float sc[ST];
+                bool any = false;
+                for (int i = 0; i < ST; ++i) {
+                    if (i >= ns) { sc[i] = -1e9f; continue; }
+                    const int64_t s = s0 + i;
+                    if (mrow && !mrow[s]) { sc[i] = -1e9f; continue; }
+                    float a = 0.0f;
+                    for (int d = lane; d < DH; d += 32) a += qw[d] * s_K[i * DH + d];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        a += __shfl_down_sync(0xffffffffu, a, off);
+                    a = __shfl_sync(0xffffffffu, a, 0);
+                    sc[i] = a * kqsc;
+                    any = true;
+                }
+                // `any` depends only on (t,s), never on the head, so it is
+                // BLOCK-uniform: no warp diverges at the barriers below.
+                if (any) {
+                    float mb = sc[0];
+#pragma unroll
+                    for (int i = 1; i < ST; ++i) mb = fmaxf(mb, sc[i]);
+                    const float mo = s_m[warp];
+                    const float mn = fmaxf(mo, mb);
+                    const float scl = expf(mo - mn);
+                    float p[ST], ps = 0.0f;
+#pragma unroll
+                    for (int i = 0; i < ST; ++i) { p[i] = expf(sc[i] - mn); ps += p[i]; }
+                    // Every lane must have READ s_m[warp] before lane 0 writes it.
+                    __syncwarp();
+                    if (lane == 0) {
+                        s_l[warp] = s_l[warp] * scl + ps;
+                        s_m[warp] = mn;
+                    }
+                    for (int d = lane; d < DH; d += 32) {
+                        float o = Ow[d] * scl;
+#pragma unroll
+                        for (int i = 0; i < ST; ++i) o += p[i] * s_V[i * DH + d];
+                        Ow[d] = o;
+                    }
+                }
+                __syncthreads();
+            }
+            const float lv = s_l[warp];
+            const float inv = (lv != 0.0f) ? 1.0f / lv : 0.0f;
+            for (int d = lane; d < DH; d += 32)
+                ao[(size_t)t * Hq * DH + (size_t)h * DH + d] = Ow[d] * inv;
+        }
+
+        static float* g_faQ = nullptr; static size_t g_faQc = 0;
+        static float* g_faK = nullptr; static size_t g_faKc = 0;
+        static float* g_faV = nullptr; static size_t g_faVc = 0;
+        static uint8_t* g_faM = nullptr; static size_t g_faMc = 0;
+        static float* g_faO = nullptr; static size_t g_faOc = 0;
+        static float* g_faH = nullptr; static size_t g_faHc = 0;
+        template<typename T> static bool fa_buf(T*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFree(p);
+            p = nullptr; cap = 0;
+            if (cudaMalloc(&p, n * sizeof(T)) != cudaSuccess) { cudaGetLastError(); return false; }
+            cap = n; return true;
+        }
+
+        // Spike: T queries against n_kv keys, one QSA layer. rep[0..3] =
+        // upload, kernel, d2h, total ms. ao_out receives T*Hq*DH floats.
+        bool spike_fa2(const float* q, const float* K, const float* V,
+            const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
+            int64_t pos_start, float kqsc, float* ao_out, double* rep) {
+            if (!q || !K || !V || !ao_out || !rep || T < 1 || n_kv < 1) return false;
+            if (DH != 256 || Hq != Hkv * 12) {
+                fprintf(stderr, "spike fa2: geometry DH=%d Hq=%d Hkv=%d unsupported\n",
+                    DH, Hq, Hkv);
+                return false;
+            }
+            if (!g_natS && cudaStreamCreate(&g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const size_t nq = (size_t)T * Hq * DH, nk = (size_t)n_kv * Hkv * DH;
+            const size_t nm = (size_t)T * n_kv;
+            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK, g_faKc, nk) ||
+                !fa_buf(g_faV, g_faVc, nk) || !fa_buf(g_faO, g_faOc, nq) ||
+                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_buf(g_faH, g_faHc, nq)) {
+                fprintf(stderr, "spike fa2: buffer alloc failed\n"); return false;
+            }
+            constexpr int GRP = 12, ST = 8;
+            const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
+            const dim3 grid((unsigned)Hkv, (unsigned)T), blk(GRP * 32);
+            cudaEvent_t ev[4];
+            for (int i = 0; i < 4; ++i) cudaEventCreate(&ev[i]);
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool tm = (pass == 1);
+                const auto w0 = std::chrono::steady_clock::now();
+                if (tm) cudaEventRecord(ev[0], g_natS);
+                cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(g_faK, K, nk * 4, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(g_faV, V, nk * 4, cudaMemcpyHostToDevice, g_natS);
+                if (mk) cudaMemcpyAsync(g_faM, mk, nm, cudaMemcpyHostToDevice, g_natS);
+                if (tm) cudaEventRecord(ev[1], g_natS);
+                fa2_prefill_kernel<256, GRP, ST> << <grid, blk, smem, g_natS >> >
+                    (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
+                        n_kv, Hkv, Hq, pos_start, kqsc, g_faO);
+                if (cudaGetLastError() != cudaSuccess) {
+                    fprintf(stderr, "spike fa2: launch failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) cudaEventRecord(ev[2], g_natS);
+                cudaMemcpyAsync(g_faH, g_faO, nq * 4, cudaMemcpyDeviceToHost, g_natS);
+                if (tm) cudaEventRecord(ev[3], g_natS);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                    fprintf(stderr, "spike fa2: sync failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) {
+                    const auto w1 = std::chrono::steady_clock::now();
+                    float ms[3] = { 0,0,0 };
+                    for (int i = 0; i < 3; ++i) cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
+                    for (int i = 0; i < 3; ++i) rep[i] = (double)ms[i];
+                    rep[3] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+                }
+            }
+            for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+            memcpy(ao_out, g_faH, nq * 4);
+            return true;
+        }
+
 } // namespace cuda
 } // namespace fnx

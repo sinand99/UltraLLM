@@ -7,6 +7,10 @@
 
 namespace fnx {
 
+    // P6f FA2 prefill spike driver (defined in forward.cpp, non-static).
+    bool spike_fa2_report(const ModelSpec& m, int T, int n_kv, int masked,
+        std::string& err);
+
     // P6e grouped-WMMA spike driver. Non-static so main.cpp can call it.
     bool spike_moe_grouped_report(const ModelSpec& m, uint32_t L, int NG, int K,
         std::string& err);

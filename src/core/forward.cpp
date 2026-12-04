@@ -1696,6 +1696,82 @@ namespace fnx {
         return true;
     }
 
+    bool spike_fa2_report(const ModelSpec& m, int T, int n_kv, int masked,
+        std::string& err) {
+        const int64_t Dh = m.hp.head_dim, Hq = m.hp.n_head, Hkv = m.hp.n_head_kv;
+        const int64_t kv_dim = Hkv * Dh, qd = Hq * Dh;
+        if (Dh != 256 || Hq != Hkv * 12) { err = "spike fa2: geometry"; return false; }
+        const int64_t pos_start = n_kv - T;
+        if (pos_start < 0) { err = "spike fa2: n_kv < T"; return false; }
+        const float kqsc = 1.0f / sqrtf((float)Dh);
+        std::vector<float> q((size_t)T * qd), K((size_t)n_kv * kv_dim),
+            V((size_t)n_kv * kv_dim), got((size_t)T * qd, 0.f);
+        auto rnd = [](size_t i, uint32_t s) {
+            return (float)((int)((i * 2654435761u + s) % 2003u) - 1001) * 0.001f;
+            };
+        for (size_t i = 0; i < q.size(); ++i) q[i] = rnd(i, 11u);
+        for (size_t i = 0; i < K.size(); ++i) K[i] = rnd(i, 23u);
+        for (size_t i = 0; i < V.size(); ++i) V[i] = rnd(i, 37u);
+        std::vector<uint8_t> mk;
+        if (masked) {
+            mk.resize((size_t)T * n_kv);
+            for (int64_t t = 0; t < T; ++t)
+                for (int64_t s = 0; s < n_kv; ++s)
+                    mk[(size_t)t * n_kv + s] = (s <= pos_start + t && ((s * 7 + t * 3) % 5) != 0) ? 1 : 0;
+            // guarantee at least one visible cell per row (the query itself)
+            for (int64_t t = 0; t < T; ++t) mk[(size_t)t * n_kv + (pos_start + t)] = 1;
+        }
+        double rep[4] = { 0,0,0,0 };
+        LOGI("spike fa2: T=%d n_kv=%d Hq=%lld Hkv=%lld Dh=%lld masked=%d",
+            T, n_kv, (long long)Hq, (long long)Hkv, (long long)Dh, masked);
+        if (!cuda::spike_fa2(q.data(), K.data(), V.data(),
+            masked ? mk.data() : nullptr, T, n_kv, (int)Hq, (int)Hkv, (int)Dh,
+            pos_start, kqsc, got.data(), rep)) {
+            err = "spike fa2: kernel failed"; return false;
+        }
+        LOGI("spike fa2: upload=%.3f kernel=%.3f d2h=%.3f | total=%.3f ms",
+            rep[0], rep[1], rep[2], rep[3]);
+        // CPU reference: the SAME qsa_dot / softmax / mul-then-add order the
+        // forward pass uses, per head, s ascending.
+        const auto c0 = std::chrono::steady_clock::now();
+        std::vector<float> sc((size_t)n_kv), ref((size_t)qd);
+        double worst = 0.0, rel = 0.0;
+        const int64_t grp = Hq / Hkv;
+        for (int64_t t = 0; t < T; ++t) {
+            for (int64_t h = 0; h < Hq; ++h) {
+                const int64_t hk = h / grp;
+                const int64_t lim = pos_start + t;
+                for (int64_t s = 0; s < n_kv; ++s) {
+                    if (s > lim) sc[(size_t)s] = -1e9f;
+                    else if (masked && !mk[(size_t)t * n_kv + s]) sc[(size_t)s] = -1e9f;
+                    else sc[(size_t)s] = (float)qsa_dot(q.data() + (size_t)t * qd + h * Dh,
+                        K.data() + (size_t)s * kv_dim + hk * Dh, Dh) * kqsc;
+                }
+                softmax(sc.data(), n_kv);
+                std::fill(ref.begin(), ref.end(), 0.0f);
+                for (int64_t s = 0; s < n_kv; ++s) {
+                    const float p = sc[(size_t)s];
+                    if (p == 0.0f) continue;
+                    const float* vv = V.data() + (size_t)s * kv_dim + hk * Dh;
+                    for (int64_t d = 0; d < Dh; ++d) ref[(size_t)d] += p * vv[d];
+                }
+                for (int64_t d = 0; d < Dh; ++d) {
+                    const size_t o = (size_t)t * qd + h * Dh + d;
+                    const double e = fabs((double)got[o] - ref[(size_t)d]);
+                    worst = std::max(worst, e);
+                    const double mg = std::max(fabs((double)ref[(size_t)d]), 1e-6);
+                    rel = std::max(rel, e / mg);
+                }
+            }
+        }
+        const double cms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - c0).count();
+        LOGI("spike fa2: CPU %.3f ms | speedup %.2fx | max|diff|=%.6g max_rel=%.6g",
+            cms, cms / (rep[3] > 0 ? rep[3] : 1), worst, rel);
+        return true;
+    }
+
+
     // ---- P6c: prefill-only elastic lending --------------------------------
     // MEASURED: every prefill chunk logs "moe split: resident=0.0%
     // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on

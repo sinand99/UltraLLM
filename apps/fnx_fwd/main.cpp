@@ -537,6 +537,9 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-fa2"))      ++i;
+        else if (!strcmp(argv[i], "--spike-fa2-kv"))   ++i;
+        else if (!strcmp(argv[i], "--spike-fa2-mask")) ++i;
         else if (!strcmp(argv[i], "--spike-grp-scan")) {}   // no value; consumed
         else if (!strcmp(argv[i], "--spike-grp"))      ++i;
         else if (!strcmp(argv[i], "--spike-grp-ng"))   ++i;
@@ -660,6 +663,23 @@ int main(int argc, char** argv) {
     LOGI("fwd: %zu tokens, gdn_map=%s, max_rms=%.4f",
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
+
+    // P6f FA2 prefill spike.
+    {
+        int ft = 0, fkv = 2048, fm = 0;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--spike-fa2") && i + 1 < argc) ft = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-fa2-kv") && i + 1 < argc) fkv = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--spike-fa2-mask") && i + 1 < argc) fm = atoi(argv[++i]);
+        }
+        if (ft > 0) {
+            std::string serr;
+            if (!spike_fa2_report(m, ft, fkv, fm, serr)) {
+                LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
+            }
+            Log::inst().close(); return 0;
+        }
+    }
 
     // P6e grouped-WMMA spike.
     {

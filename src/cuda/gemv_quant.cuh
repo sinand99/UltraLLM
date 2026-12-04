@@ -195,5 +195,11 @@ namespace fnx {
 
         void native_site_report(const char* tag);
 
+        // P6f FA2 prefill spike. DH must be 256, Hq == Hkv*12.
+        // rep[0..3] = upload, kernel, d2h, total (ms).
+        bool spike_fa2(const float* q, const float* K, const float* V,
+            const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
+            int64_t pos_start, float kqsc, float* ao_out, double* rep);
+
     } // namespace cuda
 } // namespace fnx
