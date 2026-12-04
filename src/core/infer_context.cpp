@@ -1,6 +1,16 @@
 #include "infer_context.h"
 #include "log.h"
 #include <cstring>
+#include <chrono>
+#include <vector>
+#include <cstdlib>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 namespace fnx {
 
@@ -107,6 +117,200 @@ void InferContext::reset() {
     for (auto& v : qsa_k) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : qsa_v) std::fill(v.begin(), v.end(), 0.0f);
     std::fill(ple_conv.begin(), ple_conv.end(), 0.0f);
+}
+
+// ---------------- P7b: gathered state park ------------------------------
+// Block order is fixed: gdn_state, gdn_conv, qsa_k, qsa_v, idx_pooled,
+// idx_raw, ple_conv, tok_hist. Only the LIVE prefix of the ctx-scaled blocks
+// is saved; scatter zeroes the remainder so a restore equals a fresh build.
+uint64_t InferContext::park_geom() const {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) {
+        h ^= v; h *= 1099511628211ull;
+        };
+    mix((uint64_t)n_max_ctx);
+    mix((uint64_t)gdn_state.size());
+    mix(gdn_state.empty() ? 0 : (uint64_t)gdn_state[0].size());
+    mix(gdn_conv.empty() ? 0 : (uint64_t)gdn_conv[0].size());
+    mix((uint64_t)qsa_k.size());
+    mix(qsa_k.empty() ? 0 : (uint64_t)qsa_k[0].size());
+    mix((uint64_t)idx_pooled.size());
+    mix(idx_pooled.empty() ? 0 : (uint64_t)idx_pooled[0].size());
+    mix(idx_raw.empty() ? 0 : (uint64_t)idx_raw[0].size());
+    mix((uint64_t)ple_conv.size());
+    return h;
+}
+
+size_t InferContext::park_payload() const {
+    size_t n = 0;
+    for (const auto& v : gdn_state) n += v.size() * 4;
+    for (const auto& v : gdn_conv)  n += v.size() * 4;
+    const size_t kvlive = (size_t)n_ctx * (qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1));
+    n += 2 * qsa_k.size() * kvlive * 4;
+    // complete pool blocks only: block b is written when its kpool cells fill
+    const size_t idim = idx_raw.empty() ? 0 : idx_raw[0].size();
+    size_t pool_live = 0;
+    if (!idx_pooled.empty() && idim > 0) {
+        const size_t kp = idx_raw[0].size() / (idim ? idim : 1);
+        (void)kp;
+    }
+    // idx_raw[0].size() == kpool*idim; recover idim from the pooled stride is
+    // not possible here, so the caller passes it via idx_pooled's row count.
+    // Use the header's n_ctx and the pooled capacity instead: live rows are
+    // n_ctx / kpool, and kpool = idx_raw[0].size() / idim. Both unknown without
+    // hp, so save the FULL pooled block -- it is only 6.3 MB at 4096.
+    for (const auto& v : idx_pooled) n += v.size() * 4;
+    for (const auto& v : idx_raw)    n += v.size() * 4;
+    n += ple_conv.size() * 4;
+    n += tok_hist.size() * 4;
+    return n;
+}
+
+bool InferContext::park_gather(uint8_t* dst) const {
+    if (!dst) return false;
+    ParkHeader hdr{};
+    hdr.magic = 0x50584E46u;            // 'FNXP' little-endian
+    hdr.version = 1;
+    hdr.n_ctx = n_ctx;
+    hdr.n_max_ctx = n_max_ctx;
+    hdr.geom = park_geom();
+    hdr.payload = (uint64_t)park_payload();
+    hdr.n_gdn = (uint32_t)gdn_state.size();
+    hdr.n_qsa = (uint32_t)qsa_k.size();
+    hdr.flags = 0;                      // no device blocks until P9c
+    memcpy(dst, &hdr, sizeof hdr);
+    uint8_t* p = dst + sizeof hdr;
+    auto put = [&p](const void* s, size_t b) {
+        if (b) { memcpy(p, s, b); p += b; }
+        };
+    for (const auto& v : gdn_state) put(v.data(), v.size() * 4);
+    for (const auto& v : gdn_conv)  put(v.data(), v.size() * 4);
+    const size_t kvdim = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
+    const size_t kvlive = (size_t)n_ctx * kvdim;
+    for (const auto& v : qsa_k) put(v.data(), kvlive * 4);
+    for (const auto& v : qsa_v) put(v.data(), kvlive * 4);
+    for (const auto& v : idx_pooled) put(v.data(), v.size() * 4);
+    for (const auto& v : idx_raw)    put(v.data(), v.size() * 4);
+    put(ple_conv.data(), ple_conv.size() * 4);
+    put(tok_hist.data(), tok_hist.size() * 4);
+    return (size_t)(p - dst) == sizeof hdr + hdr.payload;
+}
+
+bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
+    if (!src || bytes < sizeof(ParkHeader)) return false;
+    ParkHeader hdr{};
+    memcpy(&hdr, src, sizeof hdr);
+    if (hdr.magic != 0x50584E46u || hdr.version != 1) return false;
+    if (hdr.n_max_ctx != n_max_ctx) return false;
+    if (hdr.geom != park_geom()) return false;
+    if (hdr.n_gdn != gdn_state.size() || hdr.n_qsa != qsa_k.size()) return false;
+    if (bytes < sizeof hdr + hdr.payload) return false;
+    if (hdr.flags & 1u) return false;   // P9c device blocks: not yet supported
+    const uint8_t* p = src + sizeof hdr;
+    auto get = [&p](void* d, size_t b) {
+        if (b) { memcpy(d, p, b); p += b; }
+        };
+    for (auto& v : gdn_state) get(v.data(), v.size() * 4);
+    for (auto& v : gdn_conv)  get(v.data(), v.size() * 4);
+    const size_t kvdim = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
+    const size_t kvlive = (size_t)hdr.n_ctx * kvdim;
+    for (auto& v : qsa_k) {
+        get(v.data(), kvlive * 4);
+        if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+    }
+    for (auto& v : qsa_v) {
+        get(v.data(), kvlive * 4);
+        if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+    }
+    for (auto& v : idx_pooled) get(v.data(), v.size() * 4);
+    for (auto& v : idx_raw)    get(v.data(), v.size() * 4);
+    get(ple_conv.data(), ple_conv.size() * 4);
+    tok_hist.resize((size_t)hdr.n_ctx);
+    get(tok_hist.data(), tok_hist.size() * 4);
+    n_ctx = hdr.n_ctx;
+    return (size_t)(p - src) == sizeof hdr + hdr.payload;
+}
+
+// ---------------- P7b spike ---------------------------------------------
+bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
+    std::string& err) {
+    if (n_ctx < 1 || n_ctx > max_ctx) { err = "park probe: need 1 <= n_ctx <= max_ctx"; return false; }
+    static InferContext A, B;
+    if (!A.allocate(m, max_ctx) || !B.allocate(m, max_ctx)) {
+        err = "park probe: allocate failed"; return false;
+    }
+    // Fill the LIVE portions with deterministic non-zero data so parity is
+    // meaningful. Tails stay zero in both, so a whole-vector memcmp is valid.
+    const auto& hp = m.hp;
+    const size_t kvdim = (size_t)(hp.n_head_kv * hp.head_dim);
+    const size_t kvlive = (size_t)n_ctx * kvdim;
+    uint64_t seed = 0x1234567ull;
+    auto nxt = [&seed]() {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        return (float)((int)((seed >> 33) % 20001u) - 10000) * 1e-4f;
+        };
+    for (auto& v : A.gdn_state) for (auto& x : v) x = nxt();
+    for (auto& v : A.gdn_conv)  for (auto& x : v) x = nxt();
+    for (auto& v : A.qsa_k) for (size_t i = 0; i < kvlive && i < v.size(); ++i) v[i] = nxt();
+    for (auto& v : A.qsa_v) for (size_t i = 0; i < kvlive && i < v.size(); ++i) v[i] = nxt();
+    for (auto& v : A.idx_pooled) for (auto& x : v) x = nxt();
+    for (auto& v : A.idx_raw)    for (auto& x : v) x = nxt();
+    for (auto& x : A.ple_conv) x = nxt();
+    A.tok_hist.resize((size_t)n_ctx);
+    for (int64_t i = 0; i < n_ctx; ++i) A.tok_hist[(size_t)i] = (int32_t)(i % 200000);
+    A.n_ctx = n_ctx;
+
+    const size_t need = A.park_bytes();
+    // ONE persistent pre-faulted buffer. This is the whole point: Strata
+    // measured 71.4 -> 0.9 ms just by reusing the destination.
+    static uint8_t* park = nullptr;
+    static size_t park_cap = 0;
+    if (need > park_cap) {
+        if (park) VirtualFree(park, 0, MEM_RELEASE);
+        park = (uint8_t*)VirtualAlloc(nullptr, need, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        park_cap = park ? need : 0;
+        if (park) memset(park, 0, need);      // fault every page in ONCE
+    }
+    if (!park) { err = "park probe: VirtualAlloc failed"; return false; }
+    LOGI("park probe: n_ctx=%lld max_ctx=%lld payload %.2f MB (header %zu B)",
+        (long long)n_ctx, (long long)max_ctx,
+        (double)A.park_payload() / 1e6, sizeof(InferContext::ParkHeader));
+
+    double gms = 0, sms = 0;
+    for (int rep = 0; rep < 3; ++rep) {
+        const auto g0 = std::chrono::steady_clock::now();
+        if (!A.park_gather(park)) { err = "park probe: gather failed"; return false; }
+        const auto g1 = std::chrono::steady_clock::now();
+        if (!B.park_scatter(park, need)) { err = "park probe: scatter refused"; return false; }
+        const auto s1 = std::chrono::steady_clock::now();
+        if (rep == 2) {
+            gms = std::chrono::duration<double, std::milli>(g1 - g0).count();
+            sms = std::chrono::duration<double, std::milli>(s1 - g1).count();
+        }
+    }
+    int bad = 0;
+    auto cmp = [&bad](const char* nm, const std::vector<float>& a, const std::vector<float>& b) {
+        if (a.size() != b.size() || (a.size() && memcmp(a.data(), b.data(), a.size() * 4) != 0)) {
+            LOGW("park probe: DIFFER %s", nm); ++bad;
+        }
+        };
+    for (size_t i = 0; i < A.gdn_state.size(); ++i) cmp("gdn_state", A.gdn_state[i], B.gdn_state[i]);
+    for (size_t i = 0; i < A.gdn_conv.size(); ++i)  cmp("gdn_conv", A.gdn_conv[i], B.gdn_conv[i]);
+    for (size_t i = 0; i < A.qsa_k.size(); ++i) { cmp("qsa_k", A.qsa_k[i], B.qsa_k[i]); cmp("qsa_v", A.qsa_v[i], B.qsa_v[i]); }
+    for (size_t i = 0; i < A.idx_pooled.size(); ++i) cmp("idx_pooled", A.idx_pooled[i], B.idx_pooled[i]);
+    for (size_t i = 0; i < A.idx_raw.size(); ++i) cmp("idx_raw", A.idx_raw[i], B.idx_raw[i]);
+    cmp("ple_conv", A.ple_conv, B.ple_conv);
+    const bool tok_ok = A.tok_hist == B.tok_hist;
+    const bool ctx_ok = A.n_ctx == B.n_ctx;
+    if (!tok_ok) { LOGW("park probe: DIFFER tok_hist"); ++bad; }
+    if (!ctx_ok) { LOGW("park probe: DIFFER n_ctx"); ++bad; }
+    const double mb = (double)A.park_payload() / 1e6;
+    LOGI("park probe: gather %.3f ms (%.2f GB/s) | scatter %.3f ms (%.2f GB/s)",
+        gms, gms > 0 ? mb / gms : 0.0, sms, sms > 0 ? mb / sms : 0.0);
+    LOGI("park probe: gates gather<35 %s, scatter<30 %s | parity %s (%d diffs)",
+        gms < 35.0 ? "PASS" : "FAIL", sms < 30.0 ? "PASS" : "FAIL",
+        bad == 0 ? "IDENTICAL" : "DIFFER", bad);
+    return bad == 0;
 }
 
 } // namespace fnx

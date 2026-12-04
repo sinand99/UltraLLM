@@ -537,6 +537,8 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--park-probe"))     ++i;
+        else if (!strcmp(argv[i], "--park-ctx"))       ++i;
         else if (!strcmp(argv[i], "--ple-lru"))        ++i;
         else if (!strcmp(argv[i], "--ple-tok"))        ++i;
         else if (!strcmp(argv[i], "--ple-probe"))      ++i;
@@ -670,6 +672,21 @@ int main(int argc, char** argv) {
     LOGI("fwd: %zu tokens, gdn_map=%s, max_rms=%.4f",
         tok.size(), cfg.gdn_tiled ? "tiled (WRONG)" : "interleaved", max_rms);
     LOGI("ref defaults: %s", ref::describe(ref::from_env()).c_str());
+
+    // P7b gathered park probe.
+    {
+        int pk = 0, pc = 4096;
+        for (int i = 1; i < argc; ++i) {
+            if (!strcmp(argv[i], "--park-probe") && i + 1 < argc) pk = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--park-ctx") && i + 1 < argc) pc = atoi(argv[++i]);
+        }
+        if (pk > 0) {
+            std::string serr;
+            const bool ok = park_probe(m, pc, pk, serr);
+            if (!ok) LOGE("%s", serr.empty() ? "park probe: parity DIFFER" : serr.c_str());
+            Log::inst().close(); return ok ? 0 : 1;
+        }
+    }
 
     // P7a sector-LRU hit-rate simulation (no IO).
     {

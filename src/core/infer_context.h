@@ -46,6 +46,35 @@ struct InferContext {
     
     bool allocate(const ModelSpec& m, int64_t max_ctx);
     void reset();
+
+    // ---- P7b: gathered state park -------------------------------------
+    // Strata's measured split (DETAILS.md): checkpoint 104->34 ms with FRESH
+    // destination vectors but 71.4->0.9 ms with REUSED ones. The cost was
+    // allocating and faulting the destination, not the copy. So the park is
+    // one persistent pre-faulted buffer, and gather/scatter are pure memcpy.
+    // src=0 host today; src=1 reserved for P9c's device-resident KV tail.
+    struct ParkHeader {
+        uint32_t magic;        // 'FNXP'
+        uint32_t version;      // 1
+        int64_t  n_ctx;
+        int64_t  n_max_ctx;
+        uint64_t geom;         // fingerprint of every block's geometry
+        uint64_t payload;      // bytes following the header
+        uint32_t n_gdn, n_qsa;
+        uint32_t flags;        // bit0: device blocks present (P9c)
+    };
+    uint64_t park_geom() const;
+    size_t   park_payload() const;
+    size_t   park_bytes() const { return sizeof(ParkHeader) + park_payload(); }
+    // dst must hold park_bytes(). Writes header + every live block, in order.
+    bool park_gather(uint8_t* dst) const;
+    // Validates magic/version/geom/n_max_ctx, then scatters and zeroes the
+    // untouched KV/pool tails so the result equals a freshly-built context.
+    bool park_scatter(const uint8_t* src, size_t bytes);
 };
+
+// P7b spike: gather/scatter rate + byte-for-byte restore parity.
+bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
+    std::string& err);
 
 } // namespace fnx
