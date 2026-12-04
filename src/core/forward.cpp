@@ -2592,8 +2592,19 @@ namespace fnx {
             for (int64_t t = 0; t < T; ++t)
                 for (int64_t h = 0; h < hp.ple_n_heads; ++h) {
                     const int32_t r = ple_idx[(size_t)(t * hp.ple_n_heads + h)];
-                    dequantize_row(pt->type, m.row(*pt, r, 0),
-                        ple_emb.at(t) + h * hp.n_embd_ple, hp.n_embd_ple);
+                    if (m.ple_io_active()) {
+                        static std::vector<uint8_t> rb;
+                        rb.resize((size_t)pt->row_bytes);
+                        if (!m.ple_row_copy(*pt, r, rb.data())) {
+                            err = "ple store: row copy failed"; return false;
+                        }
+                        dequantize_row(pt->type, rb.data(),
+                            ple_emb.at(t) + h * hp.n_embd_ple, hp.n_embd_ple);
+                    }
+                    else {
+                        dequantize_row(pt->type, m.row(*pt, r, 0),
+                            ple_emb.at(t) + h * hp.n_embd_ple, hp.n_embd_ple);
+                    }
                 }
         }
 

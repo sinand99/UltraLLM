@@ -1364,4 +1364,127 @@ namespace fnx {
         return true;
     }
 
+    // ---------------- P7a: PLE sector store -------------------------------
+    bool ModelSpec::ple_store_open(double gib) {
+        if (ple.ok) return true;
+        const Tensor* pt = find("per_layer_token_embd.weight");
+        if (!pt || pt->shard < 0 || (size_t)pt->shard >= shards.size()) return false;
+        const Shard& s = shards[(size_t)pt->shard];
+        ple.base = s.data_off + pt->offset;
+        ple.rb = pt->row_bytes;
+        ple.nrows = (uint64_t)pt->ne[1];
+        if (ple.rb == 0 || ple.nrows == 0) return false;
+
+        HANDLE h = CreateFileA(s.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            LOGW("ple store: CreateFile NO_BUFFERING failed err %lu",
+                (unsigned long)GetLastError());
+            return false;
+        }
+        ple.h = (void*)h;
+        ple.sec = (uint32_t)ple_sector(h, s.path.c_str());
+        if (ple.sec == 0) ple.sec = 512;
+        ple.cap = (size_t)(gib * 1073741824.0 / (double)ple.sec);
+        if (ple.cap < 1024) { CloseHandle(h); ple.h = nullptr; return false; }
+
+        ple.pool = (uint8_t*)malloc(ple.cap * (size_t)ple.sec);
+        ple.scratch = (uint8_t*)VirtualAlloc(nullptr, 4096,
+            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!ple.pool || !ple.scratch) {
+            if (ple.pool) { free(ple.pool); ple.pool = nullptr; }
+            if (ple.scratch) { VirtualFree(ple.scratch, 0, MEM_RELEASE); ple.scratch = nullptr; }
+            CloseHandle(h); ple.h = nullptr;
+            return false;
+        }
+        ple.free_slot.resize(ple.cap);
+        for (size_t i = 0; i < ple.cap; ++i) ple.free_slot[i] = (uint32_t)(ple.cap - 1 - i);
+        ple.map.reserve(ple.cap * 2);
+        ple.ok = true;
+        LOGI("ple store: OPEN %.2f GiB = %zu sectors of %lu B, row %llu B, %.2f GiB table",
+            gib, ple.cap, (unsigned long)ple.sec,
+            (unsigned long long)ple.rb, (double)pt->nbytes / 1073741824.0);
+        return true;
+    }
+
+    void ModelSpec::ple_store_close() {
+        if (!ple.ok) return;
+        LOGI("ple store: hits %llu misses %llu (%.2f%% hit), evictions %llu",
+            (unsigned long long)ple.hits, (unsigned long long)ple.misses,
+            (ple.hits + ple.misses) ? 100.0 * (double)ple.hits / (double)(ple.hits + ple.misses) : 0.0,
+            (unsigned long long)ple.evicts);
+        if (ple.pool) free(ple.pool);
+        if (ple.scratch) VirtualFree(ple.scratch, 0, MEM_RELEASE);
+        if (ple.h) CloseHandle((HANDLE)ple.h);
+        ple = PleStore();
+    }
+
+    bool ModelSpec::ple_row_copy(const Tensor& t, int64_t r, uint8_t* dst) const {
+        if (!dst || r < 0) return false;
+        if (!ple.ok) {
+            const uint8_t* src = row(t, r, 0);
+            if (!src) return false;
+            memcpy(dst, src, (size_t)t.row_bytes);
+            return true;
+        }
+        if ((uint64_t)r >= ple.nrows) return false;
+        const uint64_t a = ple.base + (uint64_t)r * ple.rb;
+        const uint64_t s0 = (a / ple.sec) * ple.sec;
+        const uint64_t s1 = ((a + ple.rb - 1) / ple.sec) * ple.sec;
+        uint8_t* got[2] = { nullptr, nullptr };
+        const uint64_t keys[2] = { s0, s1 };
+        const int n = (s1 == s0) ? 1 : 2;
+        for (int j = 0; j < n; ++j) {
+            const uint64_t key = keys[j];
+            auto it = ple.map.find(key);
+            if (it != ple.map.end()) {
+                ++ple.hits;
+                ple.lru.splice(ple.lru.begin(), ple.lru, it->second.it);
+                got[j] = ple.pool + (size_t)it->second.slot * ple.sec;
+                continue;
+            }
+            ++ple.misses;
+            if (ple.free_slot.empty()) {
+                const uint64_t old = ple.lru.back();
+                ple.lru.pop_back();
+                auto oi = ple.map.find(old);
+                if (oi != ple.map.end()) {
+                    ple.free_slot.push_back(oi->second.slot);
+                    ple.map.erase(oi);
+                }
+                ++ple.evicts;
+            }
+            if (ple.free_slot.empty()) return false;
+            const uint32_t slot = ple.free_slot.back();
+            ple.free_slot.pop_back();
+            LARGE_INTEGER li; li.QuadPart = (LONGLONG)key;
+            OVERLAPPED ov{};
+            ov.Offset = (DWORD)(li.QuadPart & 0xFFFFFFFFULL);
+            ov.OffsetHigh = (DWORD)((li.QuadPart >> 32) & 0xFFFFFFFFULL);
+            DWORD rd = 0;
+            if (!ReadFile((HANDLE)ple.h, ple.scratch, (DWORD)ple.sec, &rd, &ov) ||
+                rd != (DWORD)ple.sec) {
+                LOGW("ple store: ReadFile failed off %llu err %lu",
+                    (unsigned long long)key, (unsigned long)GetLastError());
+                ple.free_slot.push_back(slot);
+                return false;
+            }
+            uint8_t* p = ple.pool + (size_t)slot * ple.sec;
+            memcpy(p, ple.scratch, (size_t)ple.sec);
+            ple.lru.push_front(key);
+            ple.map[key] = PleStore::Ent{ ple.lru.begin(), slot };
+            got[j] = p;
+        }
+        const size_t off0 = (size_t)(a - s0);
+        const size_t first = (size_t)ple.sec - off0;
+        if (n == 1 || first >= ple.rb) {
+            memcpy(dst, got[0] + off0, (size_t)ple.rb);
+        }
+        else {
+            memcpy(dst, got[0] + off0, first);
+            memcpy(dst + first, got[1], (size_t)ple.rb - first);
+        }
+        return true;
+    }
+
 } // namespace fnx

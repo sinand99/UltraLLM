@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <list>
 
 namespace fnx {
 
@@ -182,6 +183,37 @@ namespace fnx {
         uint8_t* m_hot_base = nullptr;
         size_t   m_hot_cap = 0, m_hot_used = 0;
         std::unordered_map<uint64_t, HotEntry> m_hot_index;
+
+        // ---- P7a: PLE sector store (DirectIO + LRU) ----
+        // Enabled only above FNX_PLE_IO_CTX (default 32768). Below that the
+        // mmap is faster: measured 4701 misses x 107 us = 0.50 s vs ~11 ms
+        // cached mmap at 3416 tokens. QD1 == QD32 on this device (107 us
+        // both, 32 confirmed in flight), so reads are synchronous.
+        // No Windows types here: this header is included by TUs that do not
+        // pull in windows.h. h is a HANDLE stored as void*, sec a DWORD as
+        // uint32_t; model_spec.cpp casts at the call sites.
+        struct PleStore {
+            void* h = nullptr;
+            uint32_t sec = 512;
+            uint64_t base = 0, rb = 0, nrows = 0;
+            size_t   cap = 0;                 // sectors
+            uint8_t* pool = nullptr;          // cap * sec, plain memory
+            uint8_t* scratch = nullptr;       // one sector, page-aligned
+            std::vector<uint32_t> free_slot;
+            std::list<uint64_t> lru;
+            struct Ent { std::list<uint64_t>::iterator it; uint32_t slot; };
+            std::unordered_map<uint64_t, Ent> map;
+            uint64_t hits = 0, misses = 0, evicts = 0;
+            bool ok = false;
+        };
+        // mutable: ple_row_copy is const (callers hold const ModelSpec&) but
+        // updates the LRU and the hit/miss counters on every access.
+        mutable PleStore ple;
+        bool ple_store_open(double gib);
+        void ple_store_close();
+        // Copy row r into dst (rb bytes). Uses the store when open, else mmap.
+        bool ple_row_copy(const Tensor& t, int64_t r, uint8_t* dst) const;
+        bool ple_io_active() const { return ple.ok; }
     };
 
     // P7a probe: read `rows` PLE rows via FILE_FLAG_NO_BUFFERING + IOCP at
