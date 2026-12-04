@@ -141,11 +141,12 @@ uint64_t InferContext::park_geom() const {
     return h;
 }
 
-size_t InferContext::park_payload() const {
+size_t InferContext::park_payload_for(int64_t nc) const {
     size_t n = 0;
     for (const auto& v : gdn_state) n += v.size() * 4;
     for (const auto& v : gdn_conv)  n += v.size() * 4;
-    const size_t kvlive = (size_t)n_ctx * (qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1));
+    const size_t kvdim0 = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
+    const size_t kvlive = (size_t)nc * kvdim0;
     n += 2 * qsa_k.size() * kvlive * 4;
     // idx_pooled is saved IN FULL, not just its live prefix. kpool and idim
     // cannot be recovered from the vectors without hp, and a restore must not
@@ -153,12 +154,18 @@ size_t InferContext::park_payload() const {
     for (const auto& v : idx_pooled) n += v.size() * 4;
     for (const auto& v : idx_raw)    n += v.size() * 4;
     n += ple_conv.size() * 4;
-    n += tok_hist.size() * 4;
+    n += (size_t)nc * 4;                 // tok_hist has n_ctx entries
     return n;
 }
 
-bool InferContext::park_gather(uint8_t* dst) const {
+bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
     if (!dst) return false;
+    const size_t need = park_bytes();
+    if (dst_bytes < need) {
+        LOGE("park_gather: buffer %.2f MB < needed %.2f MB (n_ctx=%lld) -- REFUSED",
+            (double)dst_bytes / 1e6, (double)need / 1e6, (long long)n_ctx);
+        return false;
+    }
     ParkHeader hdr{};
     hdr.magic = 0x50584E46u;            // 'FNXP' little-endian
     hdr.version = 1;
@@ -270,7 +277,7 @@ bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     double gms = 0, sms = 0;
     for (int rep = 0; rep < 3; ++rep) {
         const auto g0 = std::chrono::steady_clock::now();
-        if (!A.park_gather(park)) { err = "park probe: gather failed"; return false; }
+        if (!A.park_gather(park, need)) { err = "park probe: gather failed"; return false; }
         const auto g1 = std::chrono::steady_clock::now();
         if (!B.park_scatter(park, need)) { err = "park probe: scatter refused"; return false; }
         const auto s1 = std::chrono::steady_clock::now();

@@ -693,6 +693,7 @@ int main(int argc, char** argv) {
         if (pn > 0) {
             if (pnew < 1) pnew = 1;
             const int64_t base = (int64_t)tok.size();
+            const int64_t worst = base + (int64_t)pn * pnew;
             if (base + (int64_t)pn * pnew > max_ctx) {
                 LOGE("spike prefix: base %lld + %d turns x %d > max_ctx %lld",
                     (long long)base, pn, pnew, (long long)max_ctx);
@@ -700,65 +701,60 @@ int main(int argc, char** argv) {
             }
             const bool saved_verbose = cfg.verbose;
             cfg.verbose = false;
-            static InferContext C[2];
-            static uint8_t* P[2] = { nullptr, nullptr };
-            static size_t Pc[2] = { 0, 0 };
-            for (int k = 0; k < 2; ++k) {
-                if (!C[k].allocate(m, max_ctx)) {
-                    LOGE("spike prefix: allocate %d failed", k);
-                    Log::inst().close(); return 1;
-                }
+            // SINGLE conversation: one user, one session, no parallel slots.
+            static InferContext C;
+            static uint8_t* P = nullptr;
+            static size_t Pc = 0;
+            if (!C.allocate(m, max_ctx)) {
+                LOGE("spike prefix: allocate failed");
+                Log::inst().close(); return 1;
             }
             // Base prefill for each conversation, then park. Conversation 1
             // starts one token later so the two histories are not identical.
-            double base_ms[2] = { 0, 0 };
-            for (int k = 0; k < 2; ++k) {
-                std::vector<int32_t> b(tok.begin() + k, tok.end());
-                FwdOutput fo;
-                const auto t0 = std::chrono::steady_clock::now();
-                if (!forward_run(m, b, cfg, fo, err, &C[k])) {
-                    LOGE("spike prefix: base %d: %s", k, err.c_str());
-                    Log::inst().close(); return 1;
-                }
-                base_ms[k] = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - t0).count();
-                const size_t need = C[k].park_bytes();
-                if (need > Pc[k]) {
-                    if (P[k]) free(P[k]);
-                    P[k] = (uint8_t*)malloc(need);
-                    Pc[k] = P[k] ? need : 0;
-                    if (P[k]) memset(P[k], 0, need);
-                }
-                if (!P[k] || !C[k].park_gather(P[k])) {
-                    LOGE("spike prefix: park %d failed", k);
-                    Log::inst().close(); return 1;
-                }
-                LOGI("spike prefix: conv%d base %zu tok, prefill %.1f ms, park %.2f MB",
-                    k, b.size(), base_ms[k], (double)need / 1e6);
+            FwdOutput fb;
+            const auto b0 = std::chrono::steady_clock::now();
+            if (!forward_run(m, tok, cfg, fb, err, &C)) {
+                LOGE("spike prefix: base: %s", err.c_str());
+                Log::inst().close(); return 1;
             }
-            LOGI("spike prefix: %d turns x %d fresh tokens, alternating", pn, pnew);
+            const double base_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - b0).count();
+            // SIZE FOR THE WORST POSITION, once. This was the crash: sizing at
+            // the base n_ctx then gathering after an append overran by 1.57 MB.
+            const size_t cap = C.park_bytes_for(worst);
+            P = (uint8_t*)malloc(cap);
+            Pc = P ? cap : 0;
+            if (P) memset(P, 0, cap);
+            if (!P || !C.park_gather(P, Pc)) {
+                LOGE("spike prefix: base park failed");
+                Log::inst().close(); return 1;
+            }
+            LOGI("spike prefix: base %zu tok, prefill %.1f ms (%.2f t/s), "
+                "park %.2f MB sized for n_ctx=%lld (%.2f MB)",
+                tok.size(), base_ms, base_ms > 0 ? tok.size() * 1000.0 / base_ms : 0.0,
+                (double)C.park_bytes() / 1e6, (long long)worst, (double)cap / 1e6);
+            LOGI("spike prefix: %d follow-up turns x %d tokens, ONE conversation", pn, pnew);
             double sum_ttft = 0, sum_cold = 0;
             int64_t sum_cached = 0, sum_total = 0;
             for (int t = 0; t < pn; ++t) {
-                const int k = t & 1;
-                const int64_t have = C[k].n_ctx;
+                const int64_t have = C.n_ctx;
                 std::vector<int32_t> fresh;
                 for (int j = 0; j < pnew; ++j)
                     fresh.push_back(tok[(size_t)((base + t * pnew + j) % base)]);
                 const auto r0 = std::chrono::steady_clock::now();
-                if (!C[k].park_scatter(P[k], Pc[k])) {
-                    LOGE("spike prefix: restore %d failed", k);
+                if (!C.park_scatter(P, Pc)) {
+                    LOGE("spike prefix: restore failed at turn %d", t);
                     Log::inst().close(); return 1;
                 }
                 const auto r1 = std::chrono::steady_clock::now();
                 FwdOutput fo;
-                if (!forward_run(m, fresh, cfg, fo, err, &C[k])) {
+                if (!forward_run(m, fresh, cfg, fo, err, &C)) {
                     LOGE("spike prefix: turn %d: %s", t, err.c_str());
                     Log::inst().close(); return 1;
                 }
                 const auto r2 = std::chrono::steady_clock::now();
-                if (!C[k].park_gather(P[k])) {
-                    LOGE("spike prefix: re-park %d failed", k);
+                if (!C.park_gather(P, Pc)) {
+                    LOGE("spike prefix: re-park failed at turn %d", t);
                     Log::inst().close(); return 1;
                 }
                 const auto r3 = std::chrono::steady_clock::now();
@@ -768,9 +764,9 @@ int main(int argc, char** argv) {
                 sum_ttft += rms + pms;
                 sum_cached += have;
                 sum_total += have + pnew;
-                LOGI("  turn %d conv%d: cached %lld fresh %d | restore %.1f + read %.1f "
+                LOGI("  turn %d: cached %lld fresh %d | restore %.1f + read %.1f "
                     "= TTFT %.1f ms | park %.1f ms",
-                    t, k, (long long)have, pnew, rms, pms, rms + pms, kms);
+                    t, (long long)have, pnew, rms, pms, rms + pms, kms);
                 if (pctl) {
                     // CONTROL: same history, read cold from position 0.
                     InferContext X;
@@ -780,7 +776,7 @@ int main(int argc, char** argv) {
                     }
                     std::vector<int32_t> whole;
                     for (int64_t i = 0; i < have; ++i)
-                        whole.push_back(C[k].tok_hist[(size_t)i]);
+                        whole.push_back(C.tok_hist[(size_t)i]);
                     for (int32_t v : fresh) whole.push_back(v);
                     FwdOutput fo2;
                     const auto c0 = std::chrono::steady_clock::now();
@@ -805,7 +801,7 @@ int main(int argc, char** argv) {
             LOGI("spike prefix: NOTE TTFT is restore + fresh/rate. At ~38 t/s a 2.5 s "
                 "budget buys ~95 fresh tokens; the plan's 2.5 s gate is denominated "
                 "in Strata's ~1443 t/s prefill, not ours.");
-            for (int k = 0; k < 2; ++k) if (P[k]) { free(P[k]); P[k] = nullptr; Pc[k] = 0; }
+            if (P) { free(P); P = nullptr; Pc = 0; }
             cfg.verbose = saved_verbose;
             Log::inst().close(); return 0;
         }
@@ -1055,7 +1051,7 @@ int main(int argc, char** argv) {
                     Log::inst().close(); return 1;
                 }
                 const auto g0 = std::chrono::steady_clock::now();
-                const bool gok = tf_ctx.park_gather(pk);
+                const bool gok = tf_ctx.park_gather(pk, need);
                 const auto g1 = std::chrono::steady_clock::now();
                 const bool sok = gok && tf_ctx.park_scatter(pk, need);
                 const auto s1 = std::chrono::steady_clock::now();

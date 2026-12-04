@@ -64,10 +64,16 @@ struct InferContext {
         uint32_t flags;        // bit0: device blocks present (P9c)
     };
     uint64_t park_geom() const;
-    size_t   park_payload() const;
+    // Payload for an ARBITRARY n_ctx, so a caller can size a buffer for the
+    // largest position it will ever hold. Sizing at the current n_ctx and then
+    // gathering after an append overran the buffer by 1.57 MB and killed the
+    // process with no diagnostic.
+    size_t   park_payload_for(int64_t n) const;
+    size_t   park_payload() const { return park_payload_for(n_ctx); }
+    size_t   park_bytes_for(int64_t n) const { return sizeof(ParkHeader) + park_payload_for(n); }
     size_t   park_bytes() const { return sizeof(ParkHeader) + park_payload(); }
-    // dst must hold park_bytes(). Writes header + every live block, in order.
-    bool park_gather(uint8_t* dst) const;
+    // BOUNDS-CHECKED: refuses if dst_bytes < park_bytes(). Never overruns.
+    bool park_gather(uint8_t* dst, size_t dst_bytes) const;
     // Validates magic/version/geom/n_max_ctx, then scatters and zeroes the
     // untouched KV/pool tails so the result equals a freshly-built context.
     bool park_scatter(const uint8_t* src, size_t bytes);
