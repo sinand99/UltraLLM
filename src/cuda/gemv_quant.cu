@@ -701,6 +701,16 @@ namespace fnx {
         static int64_t g_direct_calls = 0;
 
         static int64_t g_ns_h2d = 0, g_ns_launch = 0, g_ns_d2h = 0, g_ns_sync = 0;
+
+        // ---- P5b launch census: declared HERE, above every user ----------
+        // native_site_report lives near nat_run (~1900); launch_kind_t,
+        // native_gemv_multi_t, native_gemm_t and the HC replay site are all
+        // later in the file. Declaring these next to their first incrementer
+        // was the build error.
+        static uint64_t g_lkt_calls = 0, g_lkt_fb_calls = 0, g_lkt_fb_cols = 0;
+        static uint64_t g_mt_tiles = 0, g_mt_launch_ns = 0;
+        static uint64_t g_gt_calls = 0, g_gt_launches = 0, g_gt_launch_ns = 0;
+        static uint64_t g_hc_replays = 0, g_hc_launch_ns = 0;
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync) {
             h2d = g_ns_h2d; launch = g_ns_launch; d2h = g_ns_d2h; sync = g_ns_sync;
             g_ns_h2d = g_ns_launch = g_ns_d2h = g_ns_sync = 0;
@@ -1851,6 +1861,18 @@ namespace fnx {
             uint64_t tot = 0;
             for (int i = 0; i < 64; ++i) tot += t[i].n;
             fprintf(stderr, "launch sites (%s): total %llu\n", tag, (unsigned long long)tot);
+            fprintf(stderr, "  multi_t : %llu tiles, launch %.1f ms | kind_t %llu calls,"
+                " %llu fallback (%llu cols) -> %llu batched\n",
+                (unsigned long long)g_mt_tiles, (double)g_mt_launch_ns / 1e6,
+                (unsigned long long)g_lkt_calls, (unsigned long long)g_lkt_fb_calls,
+                (unsigned long long)g_lkt_fb_cols,
+                (unsigned long long)(g_lkt_calls - g_lkt_fb_calls));
+            fprintf(stderr, "  gemm_t  : %llu calls, %llu launches, launch %.1f ms\n",
+                (unsigned long long)g_gt_calls, (unsigned long long)g_gt_launches,
+                (double)g_gt_launch_ns / 1e6);
+            fprintf(stderr, "  hc graph: %llu replays, launch %.1f ms (%.2f us/replay)\n",
+                (unsigned long long)g_hc_replays, (double)g_hc_launch_ns / 1e6,
+                g_hc_replays ? (double)g_hc_launch_ns / 1e3 / (double)g_hc_replays : 0.0);
             for (int i = 0; i < 12 && i < 64; ++i) {
                 if (!t[i].n) break;
                 fprintf(stderr, "  rows=%-7lld cols=%-6lld kind=%d  n=%-9llu %5.1f%%\n",
@@ -2513,8 +2535,11 @@ namespace fnx {
             }
             return v;
         }
+        // P5b census: multi_t's per-tile entry. T-kernel paths issue ONE launch
+        // for T columns; the fallback issues T. Counters declared at the top.
         static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, int R, int T, cudaStream_t st) {
+            ++g_lkt_calls;
             // Full tiles only, Q6_K only: ONE instantiation, and every column
             // keeps gemv_q6k_kernel's exact order. Partial tiles and other
             // kinds take the per-column path (still bit-exact).
@@ -2578,10 +2603,12 @@ namespace fnx {
                 default: break;
                 }
             }
+            ++g_lkt_fb_calls;
             for (int t = 0; t < T; ++t) {
                 launch_kind_r(kind, dM, dX + (size_t)t * cols,
                     dY + (size_t)t * rows, rows, cols, R, st);
                 site_note(rows, cols, kind, 1);   // per-column fallback census
+                ++g_lkt_fb_cols;
             }
         }
 
@@ -2643,24 +2670,26 @@ namespace fnx {
                 g_ns_sync += std::chrono::duration_cast<ns_t>(h4 - h3).count();
                 g_direct_calls += (int64_t)n * nt;
                 ++g_group_calls;
+                ++g_mt_tiles;
+                g_mt_launch_ns += (uint64_t)std::chrono::duration_cast<ns_t>(h2 - h1).count();
             }
             return true;
         }
 
         // ================= P6e: dequant writers + cuBLAS GEMM =================
-// Element mappings transcribed from the GEMV kernels above. For a
-// linear element index c within a row:
-//   Q6_K   : b=c>>8, e=c&255, lane=e&31, k=e>>5, h=k>>2, g=k&3, is=(e>>4)&1
-//   Q4_K   : b=c>>8, k=(c&255)>>5, lane=c&31
-//   IQ4_XS : b=c>>8, ib=(c&255)>>5, lane=c&31, j=lane&15, hi=lane>=16
-//   Q5_K   : b=c>>8, g=(c&255)>>6, r=c&63, l=r&31, half=r>>5
-//   Q8_0   : b=c>>5, j=c&31
-//   IQ4_NL : b=c>>5, e=c&31, j=e&15, hi=e>=16
-//   BF16   : raw uint16 << 16
-// The weight EXPRESSION SHAPE is kept identical to the GEMV so the
-// fp32 value before the FP16 store is the same. The I2F exponent
-// trick used in the GEMVs is exact over these ranges, so plain
-// casts give identical floats. The ONLY new rounding is __float2half.
+        // Element mappings transcribed from the GEMV kernels above. For a
+        // linear element index c within a row:
+        //   Q6_K   : b=c>>8, e=c&255, lane=e&31, k=e>>5, h=k>>2, g=k&3, is=(e>>4)&1
+        //   Q4_K   : b=c>>8, k=(c&255)>>5, lane=c&31
+        //   IQ4_XS : b=c>>8, ib=(c&255)>>5, lane=c&31, j=lane&15, hi=lane>=16
+        //   Q5_K   : b=c>>8, g=(c&255)>>6, r=c&63, l=r&31, half=r>>5
+        //   Q8_0   : b=c>>5, j=c&31
+        //   IQ4_NL : b=c>>5, e=c&31, j=e&15, hi=e>=16
+        //   BF16   : raw uint16 << 16
+        // The weight EXPRESSION SHAPE is kept identical to the GEMV so the
+        // fp32 value before the FP16 store is the same. The I2F exponent
+        // trick used in the GEMVs is exact over these ranges, so plain
+        // casts give identical floats. The ONLY new rounding is __float2half.
         __global__ void gt_deq_kernel(int kind, const void* __restrict__ M,
             __half* __restrict__ out, int64_t rows, int64_t cols) {
             const int64_t total = rows * cols;
@@ -2937,6 +2966,9 @@ namespace fnx {
             g_ns_d2h += std::chrono::duration_cast<ns_t>(t4 - t3).count();
             g_direct_calls += (int64_t)n * T;
             ++g_group_calls;
+            ++g_gt_calls;
+            g_gt_launches += (uint64_t)(2 * n);   // gt_deq_kernel + cublasGemmEx per tensor
+            g_gt_launch_ns += (uint64_t)std::chrono::duration_cast<ns_t>(t2 - t1).count();
             return true;
         }
 
@@ -4177,7 +4209,12 @@ namespace fnx {
             memcpy(g_hdHx, x, (size_t)Wr * 4);
             const auto t1 = std::chrono::steady_clock::now();
             if (G.ex) {
-                if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                const auto _gl0 = std::chrono::steady_clock::now();
+                const bool _glok = (cudaGraphLaunch(G.ex, g_natS) == cudaSuccess);
+                g_hc_launch_ns += (uint64_t)std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _gl0).count();
+                ++g_hc_replays;
+                if (!_glok) { cudaGetLastError(); return false; }
             }
             else {
                 hd_enqueue(G);
