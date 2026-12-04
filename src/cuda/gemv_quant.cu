@@ -1739,6 +1739,10 @@ namespace fnx {
                 return false;
             }
             cudaGraphDestroy(graph);
+            // Same one-time upload as native_hc_mix. This path is opt-in
+            // (FNX_CUDA_GRAPH=1) and currently idle, but keep it consistent.
+            if (cudaGraphUpload(s.gexec, g_natS) != cudaSuccess) cudaGetLastError();
+            else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
             s.g_rows = rows; s.g_cols = cols; s.g_kind = kind;
             ++g_graph_builds;
             return true;
@@ -4192,6 +4196,14 @@ namespace fnx {
                         cudaGraphDestroy(gr); cudaGetLastError(); return false;
                     }
                     cudaGraphDestroy(gr);
+                    // Upload ONCE. CUDA docs: cudaGraphUpload "can separate out
+                    // the cost of allocation from the launch by performing all
+                    // mappings for that graph immediately". MEASURED before this:
+                    // 44.16 us/replay x 327,936 replays = 14.48 s, 88% of the
+                    // entire dense launch term. Fail-soft: if upload is refused
+                    // the launch uploads implicitly, so behaviour is unchanged.
+                    if (cudaGraphUpload(G.ex, g_natS) != cudaSuccess) cudaGetLastError();
+                    else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
                     ++g_hd_graphs;
                 }
                 it = g_hcg.emplace(k, G).first;
