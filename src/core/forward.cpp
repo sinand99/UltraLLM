@@ -1840,6 +1840,78 @@ namespace fnx {
         return true;
     }
 
+    bool spike_qsa_score_T_report(const ModelSpec& m, int T, int n_vis, int np,
+        std::string& err) {
+        const uint32_t IH = (uint32_t)m.hp.idx_heads;
+        const uint32_t ID = (uint32_t)m.hp.idx_head_dim;
+        if (IH < 1 || ID < 1) { err = "spike qsaT: no indexer geometry"; return false; }
+        if (T < 1 || n_vis < 1 || np < 1 || np > n_vis) {
+            err = "spike qsaT: need T>=1 and 1 <= np <= n_vis"; return false;
+        }
+        const float scale = 1.0f / std::sqrt((float)ID);
+        std::vector<float> q((size_t)T * IH * ID), pooled((size_t)n_vis * ID);
+        auto rnd = [](size_t i, uint32_t s) {
+            return (float)((int)((i * 2654435761u + s) % 2003u) - 1001) * 0.001f;
+            };
+        for (size_t i = 0; i < q.size(); ++i) q[i] = rnd(i, 5u);
+        for (size_t i = 0; i < pooled.size(); ++i) pooled[i] = rnd(i, 17u);
+        std::vector<float> sg((size_t)T * (size_t)n_vis, 0.f);
+        double rep[4] = { 0,0,0,0 };
+        LOGI("spike qsaT: T=%d n_vis=%d np=%d IH=%u ID=%u", T, n_vis, np, IH, ID);
+        if (!cuda::spike_qsa_score_T(q.data(), pooled.data(), T, (int64_t)n_vis,
+            IH, ID, scale, sg.data(), rep)) {
+            err = "spike qsaT: kernel failed"; return false;
+        }
+        LOGI("spike qsaT: upload=%.3f kernel=%.3f d2h=%.3f | gpu_total=%.3f ms",
+            rep[0], rep[1], rep[2], rep[3]);
+
+        // T sorts on CPU, score_pick's exact comparator. Serial here so the
+        // sort cost is visible on its own.
+        const auto s0 = std::chrono::steady_clock::now();
+        std::vector<uint32_t> pg((size_t)T * np, 0xffffffffu);
+        std::vector<uint32_t> idx((size_t)n_vis);
+        for (int t = 0; t < T; ++t) {
+            const float* sr = sg.data() + (size_t)t * n_vis;
+            for (int i = 0; i < n_vis; ++i) idx[(size_t)i] = (uint32_t)i;
+            std::partial_sort(idx.begin(), idx.begin() + np, idx.end(),
+                [&](uint32_t a, uint32_t b) {
+                    const float sa = sr[(size_t)a], sb = sr[(size_t)b];
+                    if (sa != sb) return sa > sb;
+                    return a < b;
+                });
+            for (int i = 0; i < np; ++i) pg[(size_t)t * np + i] = idx[(size_t)i];
+        }
+        const double sms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - s0).count();
+
+        // Reference: T real score_pick calls, exactly what the forward path does.
+        const auto r0 = std::chrono::steady_clock::now();
+        qsa::ScoreScratch sc;
+        std::vector<uint32_t> pr((size_t)np, 0xffffffffu);
+        double worst = 0.0; int ndiff = 0;
+        for (int t = 0; t < T; ++t) {
+            qsa::score_pick(q.data() + (size_t)t * IH * ID, pooled.data(),
+                (int64_t)n_vis, IH, ID, (uint32_t)np, pr.data(), sc);
+            for (int p = 0; p < n_vis; ++p)
+                worst = std::max(worst,
+                    (double)fabsf(sg[(size_t)t * n_vis + p] - sc.s[(size_t)p]));
+            for (int i = 0; i < np; ++i)
+                if (pg[(size_t)t * np + i] != pr[(size_t)i]) ++ndiff;
+        }
+        const double cms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - r0).count();
+        const double gtot = rep[3] + sms;
+        LOGI("spike qsaT: CPU %d score_pick = %.3f ms | GPU %.3f + sort %.3f = %.3f ms "
+            "| speedup %.2fx | per-token CPU %.4f GPU %.4f ms",
+            T, cms, rep[3], sms, gtot, cms / (gtot > 0 ? gtot : 1),
+            cms / T, gtot / T);
+        LOGI("spike qsaT: score max|diff|=%.6g | pick differing=%d/%d",
+            worst, ndiff, T * np);
+        if (ndiff == 0 && worst == 0.0) LOGI("spike qsaT: SELECTION IDENTICAL, SCORES EXACT");
+        cuda::qsa_score_free();
+        return true;
+    }
+
     // ---- P6c: prefill-only elastic lending --------------------------------
     // MEASURED: every prefill chunk logs "moe split: resident=0.0%
     // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on

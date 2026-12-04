@@ -5500,6 +5500,115 @@ namespace fnx {
             return true;
         }
 
+        // T-batched: one thread per (t,p). pooled is SHARED across queries, so
+        // it is uploaded once per call instead of T times. Per-(t,p) order is
+        // identical to qsa_score_kernel -> still bit-exact.
+        __global__ void qsa_score_T_kernel(const float* __restrict__ q,
+            const float* __restrict__ pooled, float* __restrict__ s,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale) {
+            const int64_t total = (int64_t)T * n_vis;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                i < total; i += stride) {
+                const int64_t t = i / n_vis;
+                const int64_t p = i - t * n_vis;
+                const float* qt = q + (size_t)t * (size_t)n_head * (size_t)dim;
+                const float* k = pooled + (size_t)p * (size_t)dim;
+                float acc = 0.0f;
+                for (uint32_t h = 0; h < n_head; ++h) {
+                    const float* qh = qt + (size_t)h * (size_t)dim;
+                    float d = 0.0f;
+                    for (uint32_t ii = 0; ii < dim; ++ii)
+                        d = __fadd_rn(d, __fmul_rn(qh[ii], k[ii]));
+                    const float r = d > 0.0f ? d : 0.0f;
+                    acc = __fadd_rn(acc, __fmul_rn(r, scale));
+                }
+                s[(size_t)i] = acc;
+            }
+        }
+
+        // rep[0..3] = upload, kernel, d2h, total ms. s_out = T*n_vis floats.
+        bool spike_qsa_score_T(const float* q, const float* pooled,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            float* s_out, double* rep) {
+            if (!q || !pooled || !s_out || !rep || T < 1 || n_vis < 1 ||
+                n_head < 1 || dim < 1) {
+                fprintf(stderr, "spike qsaT: bad args T=%d n_vis=%lld\n",
+                    T, (long long)n_vis);
+                return false;
+            }
+            if (!g_natS && cudaStreamCreate(&g_natS) != cudaSuccess) {
+                fprintf(stderr, "spike qsaT: stream create failed\n");
+                cudaGetLastError(); return false;
+            }
+            const size_t nq = (size_t)T * (size_t)n_head * (size_t)dim;
+            const size_t nk = (size_t)n_vis * (size_t)dim;
+            const size_t ns = (size_t)T * (size_t)n_vis;
+            if (!qs_buf(g_qsQ, g_qsQc, nq) || !qs_buf(g_qsK, g_qsKc, nk) ||
+                !qs_buf(g_qsS, g_qsSc, ns) || !qs_host(ns)) {
+                fprintf(stderr, "spike qsaT: buffer alloc failed (%zu/%zu/%zu)\n",
+                    nq, nk, ns);
+                return false;
+            }
+            const int64_t tot = (int64_t)T * n_vis;
+            const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+            cudaEvent_t ev[4];
+            for (int i = 0; i < 4; ++i) {
+                if (cudaEventCreate(&ev[i]) != cudaSuccess) {
+                    for (int j = 0; j < i; ++j) cudaEventDestroy(ev[j]);
+                    cudaGetLastError(); return false;
+                }
+            }
+            for (int pass = 0; pass < 2; ++pass) {
+                const bool tm = (pass == 1);
+                const auto w0 = std::chrono::steady_clock::now();
+                if (tm) cudaEventRecord(ev[0], g_natS);
+                if (cudaMemcpyAsync(g_qsQ, q, nq * sizeof(float),
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                    cudaMemcpyAsync(g_qsK, pooled, nk * sizeof(float),
+                        cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                    fprintf(stderr, "spike qsaT: H2D failed\n");
+                    cudaGetLastError();
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) cudaEventRecord(ev[1], g_natS);
+                qsa_score_T_kernel << <nb, 256, 0, g_natS >> >
+                    (g_qsQ, g_qsK, g_qsS, T, n_vis, n_head, dim, scale);
+                const cudaError_t le = cudaGetLastError();
+                if (le != cudaSuccess) {
+                    fprintf(stderr, "spike qsaT: launch failed: %s\n", cudaGetErrorString(le));
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) cudaEventRecord(ev[2], g_natS);
+                if (cudaMemcpyAsync(g_qsH, g_qsS, ns * sizeof(float),
+                    cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                    fprintf(stderr, "spike qsaT: D2H failed\n");
+                    cudaGetLastError();
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) cudaEventRecord(ev[3], g_natS);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                    fprintf(stderr, "spike qsaT: sync failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
+                    for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+                    return false;
+                }
+                if (tm) {
+                    const auto w1 = std::chrono::steady_clock::now();
+                    float ms[3] = { 0,0,0 };
+                    for (int i = 0; i < 3; ++i) cudaEventElapsedTime(&ms[i], ev[i], ev[i + 1]);
+                    for (int i = 0; i < 3; ++i) rep[i] = (double)ms[i];
+                    rep[3] = std::chrono::duration<double, std::milli>(w1 - w0).count();
+                }
+            }
+            for (int i = 0; i < 4; ++i) cudaEventDestroy(ev[i]);
+            memcpy(s_out, g_qsH, ns * sizeof(float));
+            return true;
+        }
+
         void qsa_score_free() {
             if (g_qsQ) { cudaFree(g_qsQ); g_qsQ = nullptr; g_qsQc = 0; }
             if (g_qsK) { cudaFree(g_qsK); g_qsK = nullptr; g_qsKc = 0; }

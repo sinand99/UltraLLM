@@ -7,6 +7,10 @@
 
 namespace fnx {
 
+    // T-batched QSA pool-scoring spike driver.
+    bool spike_qsa_score_T_report(const ModelSpec& m, int T, int n_vis, int np,
+        std::string& err);
+
     // QSA pool-scoring spike driver (forward.cpp, non-static).
     bool spike_qsa_score_report(const ModelSpec& m, int n_vis, int np,
         std::string& err);

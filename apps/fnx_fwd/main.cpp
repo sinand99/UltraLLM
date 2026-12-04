@@ -537,6 +537,7 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-qsa-t"))    ++i;
         else if (!strcmp(argv[i], "--spike-qsa"))      ++i;
         else if (!strcmp(argv[i], "--spike-qsa-np"))   ++i;
         else if (!strcmp(argv[i], "--spike-fa2"))      ++i;
@@ -672,6 +673,16 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             if (!strcmp(argv[i], "--spike-qsa") && i + 1 < argc) qv = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--spike-qsa-np") && i + 1 < argc) qnp = atoi(argv[++i]);
+        }
+        int qt = 0;
+        for (int i = 1; i < argc; ++i)
+            if (!strcmp(argv[i], "--spike-qsa-t") && i + 1 < argc) qt = atoi(argv[++i]);
+        if (qt > 0 && qv > 0) {
+            std::string serr;
+            if (!spike_qsa_score_T_report(m, qt, qv, qnp, serr)) {
+                LOGE("%s", serr.c_str()); Log::inst().close(); return 1;
+            }
+            Log::inst().close(); return 0;
         }
         if (qv > 0) {
             std::string serr;
