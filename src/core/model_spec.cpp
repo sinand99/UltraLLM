@@ -18,6 +18,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <list>
 #include <chrono>
 #include <cstdlib>
 
@@ -1298,6 +1299,69 @@ namespace fnx {
         CloseHandle(iocp);
         CloseHandle(h);
         return !bad;
+    }
+
+    // ---------------- P7a: sector-LRU hit rate (no IO) ---------------------
+    // Every row access queries the cache for each sector it touches. A row
+    // spans 1-2 sectors (170 B row, 512 B sector). Capacity is counted in
+    // SECTORS, which is what a real cache would hold.
+    bool ple_lru_probe(const ModelSpec& m, const std::vector<int32_t>& rows,
+        double cache_gib, std::string& err) {
+        const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
+        if (!pt) { err = "ple lru: table missing"; return false; }
+        if (pt->shard < 0 || (size_t)pt->shard >= m.shards.size()) {
+            err = "ple lru: bad shard"; return false;
+        }
+        const ModelSpec::Shard& s = m.shards[(size_t)pt->shard];
+        const uint64_t base = s.data_off + pt->offset;
+        const uint64_t rb = pt->row_bytes;
+        if (rows.empty() || rb == 0) { err = "ple lru: empty trace"; return false; }
+        const uint64_t sec = 512;                 // measured volume sector
+        const size_t cap = (size_t)(cache_gib * 1073741824.0 / (double)sec);
+        if (cap < 16) { err = "ple lru: capacity too small"; return false; }
+
+        // LRU: list front = most recent. map sector -> list iterator.
+        std::list<uint64_t> lru;
+        std::unordered_map<uint64_t, std::list<uint64_t>::iterator> map;
+        map.reserve(cap * 2);
+        uint64_t acc = 0, hit = 0, evict = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int32_t r : rows) {
+            if (r < 0 || (uint64_t)r >= (uint64_t)pt->ne[1]) continue;
+            const uint64_t a = base + (uint64_t)r * rb;
+            const uint64_t s0 = (a / sec) * sec;
+            const uint64_t s1 = ((a + rb - 1) / sec) * sec;
+            for (int j = 0; j < 2; ++j) {
+                const uint64_t key = j ? s1 : s0;
+                if (j && s1 == s0) break;
+                ++acc;
+                auto it = map.find(key);
+                if (it != map.end()) {
+                    ++hit;
+                    lru.splice(lru.begin(), lru, it->second);
+                    continue;
+                }
+                if (map.size() >= cap) {
+                    const uint64_t old = lru.back();
+                    lru.pop_back();
+                    map.erase(old);
+                    ++evict;
+                }
+                lru.push_front(key);
+                map[key] = lru.begin();
+            }
+        }
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        const double hr = acc ? (double)hit / (double)acc : 0.0;
+        LOGI("ple lru: cap %.2f GiB = %zu sectors | trace %zu rows, %llu sector refs",
+            cache_gib, cap, rows.size(), (unsigned long long)acc);
+        LOGI("ple lru: hits %llu (%.2f%%), misses %llu, evictions %llu, sim %.1f ms",
+            (unsigned long long)hit, 100.0 * hr,
+            (unsigned long long)(acc - hit), (unsigned long long)evict, ms);
+        LOGI("ple lru: 262K DERIVED %.1f s of IO at 107 us/miss (4.36M refs x %.4f miss)",
+            4.36e6 * (1.0 - hr) * 107e-6, 1.0 - hr);
+        return true;
     }
 
 } // namespace fnx

@@ -190,4 +190,8 @@ namespace fnx {
     bool ple_io_probe(const ModelSpec& m, const std::vector<int32_t>& rows,
         int qd, std::string& err);
 
+    // P7a: sector-LRU hit-rate simulation over the real trace. NO IO.
+    bool ple_lru_probe(const ModelSpec& m, const std::vector<int32_t>& rows,
+        double cache_gib, std::string& err);
+
 } // namespace fnx

@@ -7,6 +7,10 @@
 
 namespace fnx {
 
+    // P7a sector-LRU hit-rate driver (no IO).
+    bool ple_lru_probe_report(const ModelSpec& m, double gib, int64_t count,
+        std::string& err);
+
     // P7a PLE direct-IO probe driver.
     bool ple_io_probe_report(const ModelSpec& m, int qd, int64_t count,
         std::string& err);

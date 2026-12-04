@@ -1917,6 +1917,16 @@ namespace fnx {
     static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
         int64_t start, int64_t count, std::vector<int32_t>& rows);
 
+    bool ple_lru_probe_report(const ModelSpec& m, double gib, int64_t count,
+        std::string& err) {
+        const int64_t n = std::min<int64_t>(count, 65536);
+        std::vector<int32_t> tok((size_t)n);
+        for (int64_t i = 0; i < n; ++i) tok[(size_t)i] = (int32_t)(i % 200000);
+        std::vector<int32_t> rows;
+        ple_rows(m, tok, 0, n, rows);
+        return ple_lru_probe(m, rows, gib, err);
+    }
+
     bool ple_io_probe_report(const ModelSpec& m, int qd, int64_t count,
         std::string& err) {
         const ModelSpec::Tensor* pt = m.find("per_layer_token_embd.weight");
