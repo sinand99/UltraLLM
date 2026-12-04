@@ -2162,11 +2162,6 @@ namespace fnx {
                 // ~696 MB at prefill start, the ladder picks 1024; rungs
                 // 1536 and 2048 do not fit.
                 //
-                // EXPECTED BENEFIT: small. qsa att work is invariant to chunk
-                // size (integral T*n_kv over the prompt = L^2/2 regardless of
-                // partition). The original P6c motivation -- batching per-token
-                // dense GEMV -- is already done by native_gemm_t. Per-chunk
-                // dispatch overhead is the only lever left.
                 static int core_chunk_env = -1;
                 if (core_chunk_env < 0) {
                     const char* e = getenv("FNX_CORE_CHUNK");
@@ -2881,11 +2876,30 @@ namespace fnx {
                     const float inv_kp = 1.0f / (float)KP;
                     float* pooled = ctx->idx_pooled[(size_t)qi].data();
                     float* ring = ctx->idx_raw[(size_t)qi].data();
-                    for (int64_t t = 0; t < T; ++t) {
+                    // P5b: both indexer projections read cur, so batch them
+                    // over T. IQr/IKr are contiguous T-row Acts, so multi_t
+                    // writes them directly. BF16 now has the bit-exact T-loop
+                    // kernel. The pooling / norm / rope below stays per token
+                    // and in the same order -- only the projections move.
+                    static const bool idx_batch = [] {
+                        const char* e = getenv("FNX_IDX_T");
+                        return !(e && e[0] == '0');
+                        }();
+                    const bool idx_b = idx_batch && T > 1;
+                    if (idx_b) {
                         const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
                                                     L_name(L, "indexer.k_proj.weight") };
-                        float* iy[2] = { IQr.at(t), IKr.at(t) };
-                        gemv_gpu_group(m, in, 2, cur.at(t), iy, err);
+                        float* iy[2] = { IQr.at(0), IKr.at(0) };
+                        const int64_t iys[2] = { IH * ID, ID };
+                        gemv_gpu_multi_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
+                    }
+                    for (int64_t t = 0; t < T; ++t) {
+                        if (!idx_b) {
+                            const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
+                                                        L_name(L, "indexer.k_proj.weight") };
+                            float* iy[2] = { IQr.at(t), IKr.at(t) };
+                            gemv_gpu_group(m, in, 2, cur.at(t), iy, err);
+                        }
 
                         const int64_t c = pos_start + t;   // append-only: cell == position
                         const int64_t b = c / KP, j = c % KP;
