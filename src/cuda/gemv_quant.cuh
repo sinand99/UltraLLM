@@ -206,6 +206,10 @@ namespace fnx {
         bool spike_qsa_score_T(const float* q, const float* pooled,
             int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
             float* s_out, double* rep);
+        // Production T-batched scoring, per-query visibility masked on device.
+        bool qsa_score_T(const float* q, const float* pooled,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            int64_t pos_start, uint32_t kpool, float* s_out);
         void qsa_score_free();
 
         // P6f FA2 prefill, production. Fail-closed: false -> caller keeps CPU.

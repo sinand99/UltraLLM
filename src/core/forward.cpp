@@ -3231,6 +3231,42 @@ namespace fnx {
                         if (ipick.size() < np) ipick.resize(np);
                         const float* pooled = ctx->idx_pooled[(size_t)qi].data();
                         const bool f16 = idx_f16_wanted();
+                        // P9d: score all T queries in ONE GPU call. n_vis is the
+                        // chunk maximum; the kernel masks pools beyond each
+                        // query's own n_visible(rank) to -1e9f, which sorts below
+                        // every valid ReLU-sum score, so selection is unchanged.
+                        // Scores are bit-identical to score_pick (spike: max|diff|
+                        // 0, 0/262144 picks differing at T=512, n_vis 683 and 854).
+                        static const bool qs_want = [] {
+                            const char* e = getenv("FNX_QSA_GPU");
+                            return !(e && e[0] == '0');
+                            }();
+                        static Act qzbuf;
+                        static std::vector<float> sbuf;
+                        bool qs_done = false;
+                        uint32_t nvmax = 0;
+                        if (qs_want && T > 1 && !g_ref.on) {
+                            nvmax = igrp.n_visible(pos_start + T - 1);
+                            if (nvmax > np) {
+                                qzbuf.alloc_nz(T, IH * ID);
+                                for (int64_t t = 0; t < T; ++t) {
+                                    for (int64_t h = 0; h < IH; ++h)
+                                        rms_norm_w(IQr.at(t) + h * ID,
+                                            qzbuf.at(t) + h * ID, ID, eps, inq->data());
+                                    for (int64_t h = 0; h < IH; ++h)
+                                        rope(qzbuf.at(t) + h * ID, pos_start + t);
+                                }
+                                sbuf.resize((size_t)T * (size_t)nvmax);
+                                qs_done = cuda::qsa_score_T(qzbuf.at(0), pooled,
+                                    (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
+                                    1.0f / std::sqrt((float)ID), pos_start,
+                                    (uint32_t)KP, sbuf.data());
+                                if (!qs_done) {
+                                    static bool said = false;
+                                    if (!said) { said = true; LOGW("qsa score: GPU path failed, CPU"); }
+                                }
+                            }
+                        }
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t rank = pos_start + t;
                             // recompute this token's query (D2 left the last one)
@@ -3248,9 +3284,28 @@ namespace fnx {
                                         (size_t)(n_kv_total - rank - 1));
                             }
                             else {
-                                qsa::score_pick(iqz.data(), pooled,
-                                    igrp.n_visible(rank), (uint32_t)IH,
-                                    (uint32_t)ID, np, ipick.data(), iscr);
+                                if (qs_done) {
+                                    // Same total order as score_pick: score desc,
+                                    // index asc. Sorting the full nvmax with -1e9
+                                    // tails gives the identical top-np.
+                                    const float* sr = sbuf.data() + (size_t)t * nvmax;
+                                    iscr.idx.resize((size_t)nvmax);
+                                    for (uint32_t i = 0; i < nvmax; ++i) iscr.idx[i] = i;
+                                    std::partial_sort(iscr.idx.begin(),
+                                        iscr.idx.begin() + np, iscr.idx.begin() + nvmax,
+                                        [&](uint32_t a, uint32_t b) {
+                                            const float sa = sr[a], sb = sr[b];
+                                            if (sa != sb) return sa > sb;
+                                            return a < b;
+                                        });
+                                    for (uint32_t i = 0; i < np; ++i)
+                                        ipick[i] = iscr.idx[i];
+                                }
+                                else {
+                                    qsa::score_pick(iqz.data(), pooled,
+                                        igrp.n_visible(rank), (uint32_t)IH,
+                                        (uint32_t)ID, np, ipick.data(), iscr);
+                                }
                                 qsa::fill_mask(igrp, rank, ipick.data(), np, row);
                                 if (rank + 1 < n_kv_total)
                                     std::memset(row + rank + 1, 0,

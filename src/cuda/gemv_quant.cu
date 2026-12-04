@@ -5609,6 +5609,70 @@ namespace fnx {
             return true;
         }
 
+        // Production: n_vis is the CHUNK MAXIMUM, and each query only sees
+        // n_visible(rank) = (rank+1)/kpool pools. Pools beyond that are set to
+        // -1e9f, which sorts below every valid score (ReLU sums are >= 0), so
+        // the top-np selection is unchanged. Same per-(t,p) order as the spike.
+        __global__ void qsa_score_TM_kernel(const float* __restrict__ q,
+            const float* __restrict__ pooled, float* __restrict__ s,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            int64_t pos_start, uint32_t kpool) {
+            const int64_t total = (int64_t)T * n_vis;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                i < total; i += stride) {
+                const int64_t t = i / n_vis;
+                const int64_t p = i - t * n_vis;
+                const int64_t nvt = (pos_start + t + 1) / (int64_t)kpool;
+                if (p >= nvt) { s[(size_t)i] = -1e9f; continue; }
+                const float* qt = q + (size_t)t * (size_t)n_head * (size_t)dim;
+                const float* k = pooled + (size_t)p * (size_t)dim;
+                float acc = 0.0f;
+                for (uint32_t h = 0; h < n_head; ++h) {
+                    const float* qh = qt + (size_t)h * (size_t)dim;
+                    float d = 0.0f;
+                    for (uint32_t ii = 0; ii < dim; ++ii)
+                        d = __fadd_rn(d, __fmul_rn(qh[ii], k[ii]));
+                    const float r = d > 0.0f ? d : 0.0f;
+                    acc = __fadd_rn(acc, __fmul_rn(r, scale));
+                }
+                s[(size_t)i] = acc;
+            }
+        }
+
+        // Fail-closed. s_out = T*n_vis floats, n_vis = chunk maximum.
+        bool qsa_score_T(const float* q, const float* pooled,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            int64_t pos_start, uint32_t kpool, float* s_out) {
+            if (!q || !pooled || !s_out || T < 1 || n_vis < 1 || n_head < 1 ||
+                dim < 1 || kpool < 1 || !g_natS) return false;
+            const size_t nq = (size_t)T * (size_t)n_head * (size_t)dim;
+            const size_t nk = (size_t)n_vis * (size_t)dim;
+            const size_t ns = (size_t)T * (size_t)n_vis;
+            if (!qs_buf(g_qsQ, g_qsQc, nq) || !qs_buf(g_qsK, g_qsKc, nk) ||
+                !qs_buf(g_qsS, g_qsSc, ns) || !qs_host(ns)) return false;
+            const int64_t tot = (int64_t)T * n_vis;
+            const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+            if (cudaMemcpyAsync(g_qsQ, q, nq * sizeof(float),
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_qsK, pooled, nk * sizeof(float),
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            qsa_score_TM_kernel << <nb, 256, 0, g_natS >> >
+                (g_qsQ, g_qsK, g_qsS, T, n_vis, n_head, dim, scale, pos_start, kpool);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_qsH, g_qsS, ns * sizeof(float),
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(s_out, g_qsH, ns * sizeof(float));
+            return true;
+        }
+
         void qsa_score_free() {
             if (g_qsQ) { cudaFree(g_qsQ); g_qsQ = nullptr; g_qsQc = 0; }
             if (g_qsK) { cudaFree(g_qsK); g_qsK = nullptr; g_qsKc = 0; }
