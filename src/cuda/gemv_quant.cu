@@ -5157,6 +5157,19 @@ namespace fnx {
         static uint8_t* g_faM = nullptr; static size_t g_faMc = 0;
         static float* g_faO = nullptr; static size_t g_faOc = 0;
         static float* g_faH = nullptr; static size_t g_faHc = 0;
+        // MUST be cudaHostAlloc, not cudaMalloc: this buffer is memcpy'd on the
+        // HOST after the D2H. A device pointer here kills the process with a
+        // plain access violation -- no CUDA error, no log line, which is exactly
+        // how the first fa2 spike run ended.
+        static bool fa_host(size_t n) {
+            if (n <= g_faHc) return true;
+            if (g_faH) cudaFreeHost(g_faH);
+            g_faH = nullptr; g_faHc = 0;
+            if (cudaHostAlloc(&g_faH, n * 4, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            g_faHc = n; return true;
+        }
         template<typename T> static bool fa_buf(T*& p, size_t& cap, size_t n) {
             if (n <= cap) return true;
             if (p) cudaFree(p);
@@ -5183,7 +5196,7 @@ namespace fnx {
             const size_t nm = (size_t)T * n_kv;
             if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK, g_faKc, nk) ||
                 !fa_buf(g_faV, g_faVc, nk) || !fa_buf(g_faO, g_faOc, nq) ||
-                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_buf(g_faH, g_faHc, nq)) {
+                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) {
                 fprintf(stderr, "spike fa2: buffer alloc failed\n"); return false;
             }
             constexpr int GRP = 12, ST = 8;
