@@ -538,6 +538,7 @@ int main(int argc, char** argv) {
         // Values are re-read in the spike block below; here we only stop
         // them falling through to paths.push_back(), which would make
         // ModelSpec::load try to open "--spike-moe" as a GGUF shard.
+        else if (!strcmp(argv[i], "--spike-base"))     ++i;
         else if (!strcmp(argv[i], "--spike-convs"))    ++i;
         else if (!strcmp(argv[i], "--spike-conv-mib")) ++i;
         else if (!strcmp(argv[i], "--spike-prefix"))   ++i;
@@ -694,15 +695,20 @@ int main(int argc, char** argv) {
         }
         if (pn > 0) {
             if (pnew < 1) pnew = 1;
-            int nc = 1, cmib = 2048;
+            int nc = 1, cmib = 2048, nb = 0;
             for (int i = 1; i < argc; ++i) {
                 if (!strcmp(argv[i], "--spike-convs") && i + 1 < argc) nc = atoi(argv[++i]);
                 else if (!strcmp(argv[i], "--spike-conv-mib") && i + 1 < argc) cmib = atoi(argv[++i]);
+                else if (!strcmp(argv[i], "--spike-base") && i + 1 < argc) nb = atoi(argv[++i]);
             }
             if (nc < 1) nc = 1;
             if (nc > 16) nc = 16;
             const int64_t base = (int64_t)tok.size();
-            const int64_t worst = base + (int64_t)pn * pnew;
+            // A short base keeps the test fast: the park is dominated by the
+            // 113 MB recurrent GDN state at ANY context, so eviction arithmetic
+            // is exercised faithfully at 256 tokens instead of 3416.
+            const int64_t blen = (nb > 0 && nb < base) ? nb : base;
+            const int64_t worst = blen + (int64_t)pn * pnew;
             if (base + (int64_t)pn * pnew > max_ctx) {
                 LOGE("spike prefix: base %lld + %d turns x %d > max_ctx %lld",
                     (long long)base, pn, pnew, (long long)max_ctx);
@@ -734,7 +740,8 @@ int main(int argc, char** argv) {
             int nmiss = 0;
             for (int c = 0; c < nc; ++c) {
                 C.reset();
-                std::vector<int32_t> b(tok.begin() + (c % (int)tok.size()), tok.end());
+                const int64_t take = std::min<int64_t>(blen, base - c);
+                std::vector<int32_t> b(tok.begin() + c, tok.begin() + c + take);
                 FwdOutput fb;
                 const auto b0 = std::chrono::steady_clock::now();
                 if (!forward_run(m, b, cfg, fb, err, &C)) {
