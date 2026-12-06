@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdarg>
+#include <filesystem>
 
 namespace ultra {
 
@@ -18,8 +19,8 @@ namespace ultra {
         std::string model_id = "ultrallm-qwen3.8-flash-next";
         int context_window = 4096;
         int max_tokens_default = 2048;
-        std::string log_path = "ultrallm_api.log";
-        std::string dump_dir = "ultrallm_dump";
+        std::string log_path = "logs/ultrallm_api.log";
+        std::string dump_dir = "logs/ultrallm_dump";
         bool log_bodies = true;
         bool enable_thinking_default = true;
     };
@@ -187,8 +188,18 @@ namespace ultra {
     // ---------------- server ----------------
     int serve(const char* settings_path, Engine& eng) {
         const Settings s = load_settings(settings_path);
+        // Logs live under logs\ like every other engine log. Paths are relative
+        // to the working directory, so run from the repo root.
+        {
+            std::error_code ec;
+            const std::filesystem::path lp(s.log_path);
+            if (lp.has_parent_path()) std::filesystem::create_directories(lp.parent_path(), ec);
+        }
         fopen_s(&g_log, s.log_path.c_str(), "ab");
-        if (!g_log) { printf("cannot open log %s\n", s.log_path.c_str()); return 2; }
+        if (!g_log) {
+            printf("cannot open log %s (cwd-relative)\n", s.log_path.c_str());
+            return 2;
+        }
         alog(0, " ", "=== ultrallm start  model=%s ctx=%d port=%d ===",
             s.model_id.c_str(), s.context_window, s.port);
 
