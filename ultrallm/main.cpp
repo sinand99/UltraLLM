@@ -4,7 +4,7 @@
 #include <sstream>
 #include <cstdio>
 
-using nlohmann::json;
+using json = ultra::json;   // ordered_json — parse must preserve key order too
 
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1]

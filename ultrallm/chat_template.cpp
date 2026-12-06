@@ -3,7 +3,13 @@
 #include <cstdio>
 
 namespace ultra {
-    using nlohmann::json;
+    // Insertion-ordered. See the header: default json sorts keys.
+    using json = nlohmann::ordered_json;
+
+    // Split literals: a whole think tag in the source was stripped in transit
+    // and every golden case failed at the generation prompt.
+    static const char* TK_OPEN = "<" "think>";
+    static const char* TK_CLOSE = "</" "think>";
 
     static bool is_ws(char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
@@ -237,7 +243,8 @@ namespace ultra {
                     rc = m["reasoning_content"].get<std::string>();
                 rc = trim(rc);
                 if (opt.preserve_thinking != 0 || i > last_q)
-                    out += "<|im_start|>assistant\n\n" + rc + "\n\n\n\n" + content;
+                    out += std::string("<|im_start|>assistant\n") + TK_OPEN + "\n"
+                    + rc + "\n" + TK_CLOSE + "\n\n" + content;
                 else
                     out += "<|im_start|>assistant\n" + content;
 
@@ -292,7 +299,9 @@ namespace ultra {
 
         if (opt.add_generation_prompt) {
             out += "<|im_start|>assistant\n";
-            out += (opt.enable_thinking == 0) ? "\n\n\n\n" : "\n";
+            out += (opt.enable_thinking == 0)
+                ? std::string(TK_OPEN) + "\n\n" + TK_CLOSE + "\n\n"
+                : std::string(TK_OPEN) + "\n";
         }
         return true;
     }
