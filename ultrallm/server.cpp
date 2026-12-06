@@ -1,0 +1,362 @@
+#include "chat_template.h"
+#include "engine.h"
+#include <yhirose/httplib.h>
+#include <fstream>
+#include <sstream>
+#include <mutex>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdarg>
+
+namespace ultra {
+
+    // ---------------- settings ----------------
+    struct Settings {
+        std::string host = "127.0.0.1";
+        int port = 8080;                 // omp probes llama.cpp here first
+        std::string model_id = "ultrallm-qwen3.8-flash-next";
+        int context_window = 4096;
+        int max_tokens_default = 2048;
+        std::string log_path = "ultrallm_api.log";
+        std::string dump_dir = "ultrallm_dump";
+        bool log_bodies = true;
+        bool enable_thinking_default = true;
+    };
+
+    static Settings load_settings(const char* path) {
+        Settings s;
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return s;
+        std::stringstream ss; ss << f.rdbuf();
+        try {
+            const json j = json::parse(ss.str());
+            if (j.contains("host")) s.host = j["host"].get<std::string>();
+            if (j.contains("port")) s.port = j["port"].get<int>();
+            if (j.contains("model_id")) s.model_id = j["model_id"].get<std::string>();
+            if (j.contains("context_window")) s.context_window = j["context_window"].get<int>();
+            if (j.contains("max_tokens")) s.max_tokens_default = j["max_tokens"].get<int>();
+            if (j.contains("log_path")) s.log_path = j["log_path"].get<std::string>();
+            if (j.contains("dump_dir")) s.dump_dir = j["dump_dir"].get<std::string>();
+            if (j.contains("log_bodies")) s.log_bodies = j["log_bodies"].get<bool>();
+            if (j.contains("enable_thinking")) s.enable_thinking_default = j["enable_thinking"].get<bool>();
+        }
+        catch (...) { /* defaults on any parse error, logged by caller */ }
+        return s;
+    }
+
+    // ---------------- API log ----------------
+    static std::mutex g_logmu;
+    static FILE* g_log = nullptr;
+    static std::atomic<uint64_t> g_reqno{ 0 };
+
+    static uint64_t now_ms() {
+        return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    static void alog(uint64_t req, const char* dir, const char* fmt, ...) {
+        std::lock_guard<std::mutex> g(g_logmu);
+        if (!g_log) return;
+        fprintf(g_log, "[%llu][req %llu]%s ", (unsigned long long)now_ms(),
+            (unsigned long long)req, dir);
+        va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
+        fputc('\n', g_log); fflush(g_log);
+    }
+
+    // ---------------- think / content splitter ----------------
+    // The prompt ends inside the think block when thinking is on, so output
+    // starts as reasoning. Markers may straddle pieces, so hold back the tail.
+    struct Splitter {
+        static const char* close_tag() { static const std::string s = std::string("</") + "think>"; return s.c_str(); }
+        static const char* tool_tag() { return "<tool_call>"; }
+        std::string buf;
+        bool in_think;
+        bool in_tool = false;
+        std::string reason, content, toolxml;
+        explicit Splitter(bool thinking_on) : in_think(thinking_on) {}
+
+        // Emits via cb(field, text). field is "reasoning_content", "content",
+        // or "tool" (tool text is accumulated, not streamed, until P8b).
+        bool feed(const std::string& piece,
+            const std::function<bool(const char*, const std::string&)>& cb) {
+            buf += piece;
+            for (;;) {
+                if (in_think) {
+                    const std::string ct = close_tag();
+                    const size_t p = buf.find(ct);
+                    if (p == std::string::npos) {
+                        const size_t keep = ct.size() - 1;
+                        if (buf.size() > keep) {
+                            const std::string out = buf.substr(0, buf.size() - keep);
+                            buf.erase(0, buf.size() - keep);
+                            reason += out;
+                            if (!cb("reasoning_content", out)) return false;
+                        }
+                        return true;
+                    }
+                    const std::string out = buf.substr(0, p);
+                    if (!out.empty()) { reason += out; if (!cb("reasoning_content", out)) return false; }
+                    buf.erase(0, p + ct.size());
+                    in_think = false;
+                    // template emits "\n\n" after the close tag
+                    if (buf.rfind("\n\n", 0) == 0) buf.erase(0, 2);
+                    continue;
+                }
+                const std::string tt = tool_tag();
+                const size_t p = buf.find(tt);
+                if (p == std::string::npos) {
+                    const size_t keep = tt.size() - 1;
+                    if (buf.size() > keep) {
+                        const std::string out = buf.substr(0, buf.size() - keep);
+                        buf.erase(0, buf.size() - keep);
+                        content += out;
+                        if (!cb("content", out)) return false;
+                    }
+                    return true;
+                }
+                const std::string out = buf.substr(0, p);
+                if (!out.empty()) { content += out; if (!cb("content", out)) return false; }
+                buf.erase(0, p);
+                in_tool = true;
+                toolxml += buf; buf.clear();
+                return true;
+            }
+        }
+        bool flush(const std::function<bool(const char*, const std::string&)>& cb) {
+            if (buf.empty()) return true;
+            const char* f = in_think ? "reasoning_content" : (in_tool ? "tool" : "content");
+            if (in_tool) toolxml += buf; else if (in_think) reason += buf; else content += buf;
+            const std::string out = buf; buf.clear();
+            return cb(f, out);
+        }
+    };
+
+    // ---------------- request parsing ----------------
+    struct Parsed {
+        json messages = json::array();
+        json tools = json::array();
+        ChatOptions opt;
+        int max_tokens = 0;
+        bool stream = false;
+        bool include_usage = false;
+        std::string model;
+        std::vector<std::string> stop;
+    };
+
+    static bool parse_request(const json& b, const Settings& s, Parsed& p, std::string& err) {
+        if (!b.contains("messages") || !b["messages"].is_array()) {
+            err = "messages is required and must be an array"; return false;
+        }
+        p.messages = b["messages"];
+        if (b.contains("tools") && b["tools"].is_array()) p.tools = b["tools"];
+        p.model = b.value("model", s.model_id);
+        p.max_tokens = s.max_tokens_default;
+        // omp compat: accept BOTH names.
+        if (b.contains("max_completion_tokens") && b["max_completion_tokens"].is_number())
+            p.max_tokens = b["max_completion_tokens"].get<int>();
+        else if (b.contains("max_tokens") && b["max_tokens"].is_number())
+            p.max_tokens = b["max_tokens"].get<int>();
+        p.stream = b.value("stream", false);
+        if (b.contains("stream_options") && b["stream_options"].is_object())
+            p.include_usage = b["stream_options"].value("include_usage", false);
+        p.opt.add_generation_prompt = true;
+        p.opt.enable_thinking = s.enable_thinking_default ? 1 : 0;
+        if (b.contains("enable_thinking"))
+            p.opt.enable_thinking = b["enable_thinking"].get<bool>() ? 1 : 0;
+        if (b.contains("chat_template_kwargs") && b["chat_template_kwargs"].is_object()) {
+            const auto& k = b["chat_template_kwargs"];
+            if (k.contains("enable_thinking"))
+                p.opt.enable_thinking = k["enable_thinking"].get<bool>() ? 1 : 0;
+            if (k.contains("preserve_thinking"))
+                p.opt.preserve_thinking = k["preserve_thinking"].get<bool>() ? 1 : 0;
+        }
+        if (b.contains("reasoning_effort") && b["reasoning_effort"].is_string()) {
+            p.opt.has_reasoning_effort = true;
+            p.opt.reasoning_effort = b["reasoning_effort"].get<std::string>();
+        }
+        if (b.contains("stop")) {
+            if (b["stop"].is_string()) p.stop.push_back(b["stop"].get<std::string>());
+            else if (b["stop"].is_array())
+                for (const auto& v : b["stop"]) if (v.is_string()) p.stop.push_back(v.get<std::string>());
+        }
+        // Accepted and ignored: store, tool_choice, temperature, top_p, n, seed,
+        // penalties, logprobs, response_format. Rejecting any of them breaks omp.
+        return true;
+    }
+
+    // ---------------- server ----------------
+    int serve(const char* settings_path, Engine& eng) {
+        const Settings s = load_settings(settings_path);
+        fopen_s(&g_log, s.log_path.c_str(), "ab");
+        if (!g_log) { printf("cannot open log %s\n", s.log_path.c_str()); return 2; }
+        alog(0, " ", "=== ultrallm start  model=%s ctx=%d port=%d ===",
+            s.model_id.c_str(), s.context_window, s.port);
+
+        httplib::Server svr;
+        svr.set_payload_max_length(64ull * 1024 * 1024);
+        std::mutex engine_mu;                    // single-slot engine
+
+        svr.set_logger([s](const httplib::Request& r, const httplib::Response& res) {
+            alog(0, " ", "%s %s -> %d", r.method.c_str(), r.path.c_str(), res.status);
+        });
+
+        svr.Get("/health", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content("ok", "text/plain");
+        });
+
+        // omp discovery: openai-models-list
+        svr.Get("/v1/models", [&s, &eng](const httplib::Request&, httplib::Response& res) {
+            json m = json::object();
+            m["id"] = s.model_id;
+            m["object"] = "model";
+            m["created"] = (int64_t)(now_ms() / 1000);
+            m["owned_by"] = "ultrallm";
+            m["context_window"] = s.context_window;      // omp reads this
+            m["max_context_window"] = s.context_window;
+            json root = json::object();
+            root["object"] = "list";
+            root["data"] = json::array({ m });
+            const std::string body = root.dump();
+            alog(0, "<-", "models: %s", body.c_str());
+            res.set_content(body, "application/json");
+        });
+
+        svr.Post("/v1/chat/completions",
+            [&s, &eng, &engine_mu](const httplib::Request& req, httplib::Response& res) {
+            const uint64_t rq = ++g_reqno;
+            alog(rq, "->", "POST /v1/chat/completions  %zu bytes", req.body.size());
+            if (s.log_bodies) alog(rq, "->", "body: %s", req.body.c_str());
+
+            json b;
+            try { b = json::parse(req.body); }
+            catch (const std::exception& e) {
+                alog(rq, "!!", "json parse: %s", e.what());
+                json er = json::object();
+                er["error"] = { {"message", std::string("invalid JSON: ") + e.what()},
+                                {"type", "invalid_request_error"}, {"code", 400} };
+                res.status = 400; res.set_content(er.dump(), "application/json");
+                return;
+            }
+            Parsed p; std::string err;
+            if (!parse_request(b, s, p, err)) {
+                alog(rq, "!!", "parse: %s", err.c_str());
+                json er = json::object();
+                er["error"] = { {"message", err}, {"type", "invalid_request_error"}, {"code", 400} };
+                res.status = 400; res.set_content(er.dump(), "application/json");
+                return;
+            }
+            std::string prompt;
+            if (!apply_chat_template(p.messages, p.tools, p.opt, prompt, err)) {
+                alog(rq, "!!", "template: %s", err.c_str());
+                json er = json::object();
+                er["error"] = { {"message", err}, {"type", "invalid_request_error"}, {"code", 400} };
+                res.status = 400; res.set_content(er.dump(), "application/json");
+                return;
+            }
+            alog(rq, "  ", "prompt %zu bytes", prompt.size());
+            if (s.log_bodies) alog(rq, "  ", "prompt: %s", prompt.c_str());
+
+            const std::string id = "chatcmpl-" + std::to_string(rq) + "-" + std::to_string(now_ms());
+            const int64_t created = (int64_t)(now_ms() / 1000);
+            const bool thinking_on = p.opt.enable_thinking != 0;
+            const std::vector<int32_t> ids;      // stub: tokenization comes next round
+
+            auto mkchunk = [&](const json& delta, const char* finish) {
+                json ch = json::object();
+                ch["index"] = 0;
+                ch["delta"] = delta;
+                ch["finish_reason"] = finish ? json(finish) : json(nullptr);
+                json c = json::object();
+                c["id"] = id; c["object"] = "chat.completion.chunk";
+                c["created"] = created; c["model"] = p.model;
+                c["choices"] = json::array({ ch });
+                return c;
+            };
+
+            if (!p.stream) {
+                Splitter sp(thinking_on);
+                std::lock_guard<std::mutex> g(engine_mu);
+                auto sink = [&](const std::string& t) {
+                    sp.feed(t, [](const char*, const std::string&) { return true; });
+                    return true;
+                };
+                if (!eng.generate(ids, p.max_tokens, sink, err)) {
+                    alog(rq, "!!", "generate: %s", err.c_str());
+                    res.status = 500;
+                    res.set_content("{\"error\":{\"message\":\"generate failed\"}}", "application/json");
+                    return;
+                }
+                sp.flush([](const char*, const std::string&) { return true; });
+                json msg = json::object();
+                msg["role"] = "assistant";
+                msg["content"] = sp.content;
+                if (!sp.reason.empty()) msg["reasoning_content"] = sp.reason;
+                json ch = json::object();
+                ch["index"] = 0; ch["message"] = msg;
+                ch["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                json root = json::object();
+                root["id"] = id; root["object"] = "chat.completion";
+                root["created"] = created; root["model"] = p.model;
+                root["choices"] = json::array({ ch });
+                root["usage"] = { {"prompt_tokens", 0}, {"completion_tokens", 0}, {"total_tokens", 0} };
+                const std::string body = root.dump();
+                alog(rq, "<-", "200 %s", body.c_str());
+                res.set_content(body, "application/json");
+                return;
+            }
+
+            // ---- SSE ----
+            res.set_header("Cache-Control", "no-cache");
+            res.set_header("Connection", "keep-alive");
+            res.set_chunked_content_provider("text/event-stream",
+                [&, rq, id, created, p, thinking_on](size_t, httplib::DataSink& ds) {
+                Splitter sp(thinking_on);
+                bool first = true;
+                auto send = [&](const json& c) {
+                    const std::string line = "data: " + c.dump() + "\n\n";
+                    alog(rq, "<-", "sse: %s", c.dump().c_str());
+                    return ds.write(line.data(), line.size());
+                };
+                auto cb = [&](const char* field, const std::string& text) -> bool {
+                    if (text.empty()) return true;
+                    json d = json::object();
+                    if (first) { d["role"] = "assistant"; first = false; }
+                    if (strcmp(field, "tool") == 0) return true;   // P8b
+                    d[field] = text;
+                    return send(mkchunk(d, nullptr));
+                };
+                {
+                    std::lock_guard<std::mutex> g(engine_mu);
+                    auto sink = [&](const std::string& t) { return sp.feed(t, cb); };
+                    std::string gerr;
+                    eng.generate(ids, p.max_tokens, sink, gerr);
+                    if (!gerr.empty()) alog(rq, "!!", "generate: %s", gerr.c_str());
+                }
+                sp.flush(cb);
+                send(mkchunk(json::object(), sp.in_tool ? "tool_calls" : "stop"));
+                if (p.include_usage) {
+                    json c = json::object();
+                    c["id"] = id; c["object"] = "chat.completion.chunk";
+                    c["created"] = created; c["model"] = p.model;
+                    c["choices"] = json::array();
+                    c["usage"] = { {"prompt_tokens", 0}, {"completion_tokens", 0}, {"total_tokens", 0} };
+                    send(c);
+                }
+                const std::string done = "data: [DONE]\n\n";
+                alog(rq, "<-", "sse: [DONE]");
+                ds.write(done.data(), done.size());
+                ds.done();
+                return true;
+            });
+        });
+
+        printf("ultrallm listening on http://%s:%d  (log: %s)\n",
+            s.host.c_str(), s.port, s.log_path.c_str());
+        if (!svr.listen(s.host, s.port)) {
+            alog(0, "!!", "listen failed on %s:%d", s.host.c_str(), s.port);
+            printf("listen failed\n"); return 3;
+        }
+        return 0;
+    }
+
+} // namespace ultra
