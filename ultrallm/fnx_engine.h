@@ -30,6 +30,8 @@ namespace ultra {
         }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override;
+        uint64_t last_prompt_tokens() const override { return prompt_tokens; }
+        uint64_t last_completion_tokens() const override { return completion_tokens; }
     };
 
 } // namespace ultra

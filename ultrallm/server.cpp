@@ -51,6 +51,24 @@ namespace ultra {
     static FILE* g_log = nullptr;
     static std::atomic<uint64_t> g_reqno{ 0 };
 
+    // ---- conversation records: full history for correctness checks ----
+    static std::mutex g_recmu;
+    static std::vector<json> g_recs;
+    static std::string g_dumpdir;
+
+    static void rec_push(const json& r) {
+        {
+            std::lock_guard<std::mutex> g(g_recmu);
+            g_recs.push_back(r);
+            if (g_recs.size() > 512) g_recs.erase(g_recs.begin());
+        }
+        if (g_dumpdir.empty()) return;
+        const std::string p = g_dumpdir + "/req_" + r.value("id", std::string("x")) + ".json";
+        FILE* f = nullptr;
+        fopen_s(&f, p.c_str(), "wb");
+        if (f) { const std::string s = r.dump(2); fwrite(s.data(), 1, s.size(), f); fclose(f); }
+    }
+
     static uint64_t now_ms() {
         return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -195,7 +213,14 @@ namespace ultra {
             const std::filesystem::path lp(s.log_path);
             if (lp.has_parent_path()) std::filesystem::create_directories(lp.parent_path(), ec);
         }
-        fopen_s(&g_log, s.log_path.c_str(), "ab");
+        
+        {
+            std::error_code ec;
+            std::filesystem::create_directories(s.dump_dir, ec);
+            g_dumpdir = s.dump_dir;
+        }
+        // Truncate per run: an appending API log mixes runs and is unreadable.
+        fopen_s(&g_log, s.log_path.c_str(), "wb");
         if (!g_log) {
             printf("cannot open log %s (cwd-relative)\n", s.log_path.c_str());
             return 2;
@@ -231,6 +256,23 @@ namespace ultra {
             alog(0, "<-", "models: %s", body.c_str());
             res.set_content(body, "application/json");
         });
+
+        svr.Get("/v1/debug/export", [](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> g(g_recmu);
+            json a = json::array();
+            for (const auto& r : g_recs) a.push_back(r);
+            res.set_content(a.dump(2), "application/json");
+            });
+
+        svr.Get(R"(/v1/debug/request/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+            const std::string want = req.matches[1];
+            std::lock_guard<std::mutex> g(g_recmu);
+            for (const auto& r : g_recs)
+                if (r.value("id", std::string()) == want) {
+                    res.set_content(r.dump(2), "application/json"); return;
+                }
+            res.status = 404; res.set_content("{\"error\":\"no such request\"}", "application/json");
+            });
 
         svr.Post("/v1/chat/completions",
             [&s, &eng, &engine_mu](const httplib::Request& req, httplib::Response& res) {
@@ -296,12 +338,15 @@ namespace ultra {
 
             if (!p.stream) {
                 Splitter sp(thinking_on);
+                uint64_t pt = 0, ct = 0;
                 std::lock_guard<std::mutex> g(engine_mu);
                 auto sink = [&](const std::string& t) {
                     sp.feed(t, [](const char*, const std::string&) { return true; });
                     return true;
-                };
-                if (!eng.generate(ids, p.max_tokens, sink, err)) {
+                    };
+                const bool gok = eng.generate(ids, p.max_tokens, sink, err);
+                pt = eng.last_prompt_tokens(); ct = eng.last_completion_tokens();
+                if (!gok) {
                     alog(rq, "!!", "generate: %s", err.c_str());
                     json er = json::object();
                     er["error"] = { { "message", std::string("generate: ") + err },
@@ -322,9 +367,22 @@ namespace ultra {
                 root["id"] = id; root["object"] = "chat.completion";
                 root["created"] = created; root["model"] = p.model;
                 root["choices"] = json::array({ ch });
-                root["usage"] = { {"prompt_tokens", 0}, {"completion_tokens", 0}, {"total_tokens", 0} };
+                root["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
+                  { "total_tokens", pt + ct } };
                 const std::string body = root.dump();
                 alog(rq, "<-", "200 %s", body.c_str());
+                json rec = json::object();
+                rec["id"] = std::to_string(rq);
+                rec["created"] = created;
+                rec["request"] = b;
+                rec["prompt_text"] = prompt;
+                rec["prompt_ids"] = ids;
+                rec["reasoning_content"] = sp.reason;
+                rec["content"] = sp.content;
+                rec["tool_xml"] = sp.toolxml;
+                rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                rec["usage"] = root["usage"];
+                rec_push(rec);
                 res.set_content(body, "application/json");
                 return;
             }
@@ -333,7 +391,7 @@ namespace ultra {
             res.set_header("Cache-Control", "no-cache");
             res.set_header("Connection", "keep-alive");
             res.set_chunked_content_provider("text/event-stream",
-                [rq, id, created, p, thinking_on, mkchunk, ids, &s, &eng, &engine_mu]
+                [rq, id, created, p, thinking_on, mkchunk, ids, prompt, &s, &eng, &engine_mu]
                 (size_t, httplib::DataSink& ds) {
                     alog(rq, "  ", "sse provider: enter");
                     Splitter sp(thinking_on);
@@ -351,11 +409,13 @@ namespace ultra {
                     d[field] = text;
                     return send(mkchunk(d, nullptr));
                 };
+                uint64_t pt = 0, ct = 0;
                 {
                     std::lock_guard<std::mutex> g(engine_mu);
                     auto sink = [&](const std::string& t) { return sp.feed(t, cb); };
                     std::string gerr;
                     eng.generate(ids, p.max_tokens, sink, gerr);
+                    pt = eng.last_prompt_tokens(); ct = eng.last_completion_tokens();
                     if (!gerr.empty()) alog(rq, "!!", "generate: %s", gerr.c_str());
                 }
                 sp.flush(cb);
@@ -365,7 +425,8 @@ namespace ultra {
                     c["id"] = id; c["object"] = "chat.completion.chunk";
                     c["created"] = created; c["model"] = p.model;
                     c["choices"] = json::array();
-                    c["usage"] = { {"prompt_tokens", 0}, {"completion_tokens", 0}, {"total_tokens", 0} };
+                    c["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
+               { "total_tokens", pt + ct } };
                     send(c);
                 }
                 const std::string done = "data: [DONE]\n\n";
@@ -374,6 +435,18 @@ namespace ultra {
                 ds.done();
                 alog(rq, "  ", "sse provider: done  reason=%zu content=%zu tool=%d",
                     sp.reason.size(), sp.content.size(), (int)sp.in_tool);
+                json rec = json::object();
+                rec["id"] = std::to_string(rq);
+                rec["created"] = created;
+                rec["prompt_text"] = prompt;
+                rec["prompt_ids"] = ids;
+                rec["reasoning_content"] = sp.reason;
+                rec["content"] = sp.content;
+                rec["tool_xml"] = sp.toolxml;
+                rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                rec["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
+                                 { "total_tokens", pt + ct } };
+                rec_push(rec);
                 return true;
                 });
         });

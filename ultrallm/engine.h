@@ -14,6 +14,8 @@ namespace ultra {
         virtual std::string model_id() const = 0;
         virtual int context_window() const = 0;
         virtual std::vector<int32_t> encode(const std::string& text) const = 0;
+        virtual uint64_t last_prompt_tokens() const = 0;
+        virtual uint64_t last_completion_tokens() const = 0;
         virtual bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) = 0;
     };
@@ -26,6 +28,8 @@ namespace ultra {
         std::string model_id() const override { return id; }
         int context_window() const override { return ctx; }
         std::vector<int32_t> encode(const std::string&) const override { return { 1, 2, 3 }; }
+        uint64_t last_prompt_tokens() const override { return 0; }
+        uint64_t last_completion_tokens() const override { return 0; }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override {
             (void)prompt; (void)max_tokens; (void)err;
