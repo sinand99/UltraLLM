@@ -1,0 +1,810 @@
+20:53:52.964 [INFO ] [t4480] engine: step 1 m.load  s1=G:/AI/Text/Apps/Strata-data/models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf  s2=G:/AI/Text/Apps/Strata-data/models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
+20:53:52.964 [INFO ] [t4480] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+20:53:52.968 [INFO ] [t4480] spec: shard 0 data_off=11024384 (align 32)
+20:53:52.968 [INFO ] [t4480] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+20:53:52.968 [INFO ] [t4480] spec: shard 1 data_off=192 (align 32)
+20:53:52.970 [INFO ] [t4480] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+20:53:52.970 [INFO ] [t4480] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+20:53:52.970 [INFO ] [t4480] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+20:53:52.970 [INFO ] [t4480] engine: step 2 validate
+20:53:52.970 [INFO ] [t4480] engine: step 3 arena.init
+20:53:52.970 [INFO ] [t4480] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=62.15 GB faults=48306
+20:54:07.139 [INFO ] [t4480] spec: pinned 144 expert tensors (50.29 GB) in 14.2 s (3.55 GB/s, 4 readers)
+20:54:07.139 [INFO ] [t4480] ExpertArena: pinned: VirtualLock=0 MB (0 slices, 0 failed, err=0) cudaHostRegister=0 MB (0 slices, 0 failed, err=0) availPhys=11.60 GB
+20:54:07.139 [INFO ] [t4480] ExpertArena: finalize span=47962 MB slice=64 MB, availPhys 11.60 -> 11.60 GB, page faults +1
+20:54:07.139 [INFO ] [t4480] ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)
+20:54:07.139 [INFO ] [t4480] engine: step 4 tokenizer
+20:54:07.257 [INFO ] [t4480] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+20:54:07.259 [INFO ] [t4480] engine: step 5 context
+20:54:07.342 [INFO ] [t4480] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+20:54:07.342 [INFO ] [t4480]   GDN state: 36 x 786432 floats (113.2 MB)
+20:54:07.342 [INFO ] [t4480]   GDN conv:  36 x 30720 floats (4.4 MB)
+20:54:07.342 [INFO ] [t4480]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+20:54:07.342 [INFO ] [t4480]   PLE conv:  92160 floats (0.4 MB)
+20:54:07.342 [INFO ] [t4480]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+20:54:07.342 [INFO ] [t4480] ultrallm engine: ctx=4096 threads=11 stops=2
+20:54:07.360 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=21 parks=0
+20:54:07.376 [INFO ] [t4480] ultrallm: prompt ids (21): 248045,8678,198,2523,513,48834,13,248046,198,248045,846,198,44240,10092,248046,198,248045,74455,198,248068,198
+20:54:07.510 [INFO ] [t4480] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+20:54:07.510 [INFO ] [t4480] fwd: T=21 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+20:54:07.510 [INFO ] [t4480] cpu probe: 938 ns (entry)
+20:54:07.529 [INFO ] [t4480] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+20:54:07.531 [INFO ] [t4480] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
+20:54:07.545 [INFO ] [t4480] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
+20:54:07.545 [INFO ] [t4480] native: requant ... (rest suppressed; total in vram census)
+20:54:07.645 [INFO ] [t4480] gemm_t: warm-up done (rows=10240 cols=2560 T=21)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 232.7 GB/s
+20:54:07.706 [INFO ] [t4480] moe x4: bit-exact self-check OK (type=18)
+20:54:07.724 [INFO ] [t4480] moe dn4: bit-exact self-check OK (type=20)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 538.9 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 451.8 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+20:54:07.896 [INFO ] [t4480] moe x4: bit-exact self-check OK (type=22)
+20:54:07.912 [INFO ] [t4480] moe dn4: bit-exact self-check OK (type=42)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 119.3 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 92.7 GB/s
+pool: slow wake 2.30 ms (nth=11 spin=2000 region=10.33 ms)
+pool: slow wake 2.50 ms (nth=11 spin=2000 region=3.23 ms)
+20:54:09.798 [INFO ] [t4480] moe x4: bit-exact self-check OK (type=21)
+pool: slow wake 2.16 ms (nth=11 spin=2000 region=2.27 ms)
+pool: slow wake 104.79 ms (nth=11 spin=2000 region=112.52 ms)
+20:54:12.755 [INFO ] [t4480] moe cache: VRAM free 3.93 GB, reserve 0.81 GB, cap 3.22 GB -> budget 3.13 GB (VRAM reserve binds)
+moe slab: 12 segs x 256 MiB = 3221.23 MB (requested 3125.81 MB)
+20:54:12.755 [INFO ] [t4480] moe slab: host availPhys 7.41 -> 7.40 GB (delta 0.01 GB) for 3.13 GB of VRAM
+20:54:12.755 [INFO ] [t4480] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+20:54:13.182 [INFO ] [t4480] moe cache: 1559 experts resident (gate+up+down), 3.16 GB of 3.13 GB (3527 candidates)
+20:54:13.182 [INFO ] [t4480] moe cache fill: skipped 1875 on capacity, 0 on upload error | experts 3161.68 MB of 3125.81 MB budget (ring + 256 MiB segment rounding excluded)
+20:54:13.182 [INFO ] [t4480] moe cache: adaptive admission armed (interval=64, decay=0.97)
+20:54:13.182 [INFO ] [t4480] moe cache: self-check worst_abs=1.273e-11 OK
+20:54:13.182 [INFO ] [t4480] hot arena: physical available 7.40 GB, reserve 2.50 GB, cap 4.90 GB
+20:54:13.720 [INFO ] [t4480] hot arena: 1063 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.53 s
+20:54:13.720 [INFO ] [t4480] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+20:54:13.720 [INFO ] [t4480] hot arena: route coverage 60.4% of non-resident routes (1383/2288)
+20:54:13.798 [INFO ] [t4480] pcie tier: probed H2D 25.58 GB/s (2 MB x32) from hot arena
+gemv R table: kind=0 rows=248320 cols=2560 -> R=2 (cached) | 423.6 GB/s
+20:54:14.399 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:14.399 [INFO ] [t4480] fwd: step dense=434.9 moe=753.7 gdn=37.6 head=569.0 sum=1795.3 wall=6891.8 gap=5096.5 | ok=13905 gpu=0 str=0
+20:54:14.399 [INFO ] [t4480] fwd: GPU native: uploads=665 ok=13905 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:14.399 [INFO ] [t4480] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+20:54:14.399 [INFO ] [t4480] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+20:54:14.399 [INFO ] [t4480] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+20:54:14.399 [INFO ] [t4480] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
+20:54:14.399 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=10080 cpu=0 streamed=0 (0.0 MB)
+20:54:14.399 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 10080 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:14.399 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=7857 pinned=0
+20:54:14.399 [INFO ] [t4480] fwd: gemv multi: merged=21 launches_saved=21
+20:54:14.399 [INFO ] [t4480] fwd: sub ms: weights=22.02 hc_norm=0.0 hc_comb=0.0 hc_inj=2.7
+20:54:14.399 [INFO ] [t4480] fwd: sub ms: moe A=535.7 B=189.5 reduce=23.3 rest=5.2
+20:54:14.399 [INFO ] [t4480] fwd: sub ms: moe plan=2.02 submit=0.00 wait=0.00 shexp=124.74 | wall=6891.8 gap=5096.5
+20:54:14.399 [INFO ] [t4480] fwd: sub ms: gdn ab=11.9 conv=3.6 epi=10.2 | qsa att=75.7
+20:54:14.399 [INFO ] [t4480] fwd: sub ms: router=3.98 embed=0.09 ple=3.43 | NX=512 NU=10 FS=640
+20:54:14.399 [INFO ] [t4480] fwd: gap ms: alloc=8.3 copy=0.5 norm=4.4 rope=1.4 idxmask=0.0 kvwrite=0.1
+20:54:14.399 [INFO ] [t4480] fwd: moe cpu traffic=7269.6 MB, A+B=725.2 ms -> 10.0 GB/s effective
+20:54:14.399 [INFO ] [t4480] fwd: gemv ms/step: h2d=7.94 launch=94.64 d2h=90.17 sync=40.27 (over 1 passes, n=7857 groups=513)
+20:54:14.399 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:14.399 [INFO ] [t4480] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+20:54:14.399 [INFO ] [t4480] cpu probe: 753 ns (exit)
+20:54:14.399 [INFO ] [t4480] fwd: mem: faults=14096424 (+1619552) ws=57555 MB (+6557) peak=57555 MB availPhys=4.71 GB vramFree=0.16 GB cpu=12031.2 ms
+20:54:14.479 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.85032 max=27.542
+20:54:14.479 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=21
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 350.0 GB/s
+gemv R table: kind=0 rows=6144 cols=2560 -> R=4 (cached) | 328.7 GB/s
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 101.6 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 365.4 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+20:54:14.557 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:14.557 [INFO ] [t4480] fwd: step dense=41.2 moe=23.4 gdn=3.9 head=1.4 sum=69.9 wall=77.0 gap=7.1 | ok=665 gpu=321 str=34
+20:54:14.557 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.1533 max=30.2812
+20:54:14.557 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=22
+20:54:14.620 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:14.620 [INFO ] [t4480] fwd: step dense=25.4 moe=29.8 gdn=3.7 head=1.4 sum=60.2 wall=65.8 gap=5.6 | ok=665 gpu=227 str=39
+20:54:14.620 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-13.9104 max=28.4432
+20:54:14.636 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=23
+20:54:14.702 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:14.702 [INFO ] [t4480] fwd: step dense=25.4 moe=30.8 gdn=3.6 head=1.4 sum=61.3 wall=66.7 gap=5.5 | ok=665 gpu=209 str=59
+20:54:14.703 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=24
+20:54:14.761 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:14.761 [INFO ] [t4480] fwd: step dense=25.7 moe=28.0 gdn=3.8 head=1.4 sum=58.8 wall=64.3 gap=5.6 | ok=665 gpu=242 str=51
+20:54:14.761 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,728
+20:54:14.840 [INFO ] [t4480] ultrallm: conv cache 2 held, 651.41 MB, hits 0 misses 0 evict 0
+20:54:14.856 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=19 parks=2
+20:54:14.856 [INFO ] [t4480] ultrallm: prompt ids (19): 248045,8678,198,3320,9522,13,248046,198,248045,846,198,9419,248046,198,248045,74455,198,248068,198
+20:54:14.856 [INFO ] [t4480] fwd: T=19 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.88 ms (nth=11 spin=2000 region=6.12 ms)
+pool: slow wake 2.31 ms (nth=11 spin=2000 region=2.93 ms)
+pool: slow wake 16.95 ms (nth=11 spin=2000 region=19.55 ms)
+pool: slow wake 13.21 ms (nth=11 spin=2000 region=13.84 ms)
+pool: slow wake 3.56 ms (nth=11 spin=2000 region=6.34 ms)
+20:54:15.736 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:15.736 [INFO ] [t4480] fwd: step dense=272.3 moe=498.9 gdn=42.6 head=1.4 sum=815.2 wall=877.0 gap=61.8 | ok=12581 gpu=0 str=0
+20:54:15.805 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-8.55717 max=26.9863
+20:54:15.805 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=19
+20:54:15.867 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:15.867 [INFO ] [t4480] fwd: step dense=26.0 moe=22.9 gdn=4.2 head=1.4 sum=54.5 wall=61.2 gap=6.8 | ok=665 gpu=339 str=33
+20:54:15.867 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.7157 max=28.6172
+20:54:15.867 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=20
+pool: slow wake 2.86 ms (nth=11 spin=2000 region=2.93 ms)
+20:54:15.930 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:15.930 [INFO ] [t4480] pcie tier: autotune cpu=20.6 GB/s (median of 6) pcie=25.6 GB/s -> f=0.553
+20:54:15.930 [INFO ] [t4480] fwd: step dense=25.7 moe=33.0 gdn=3.9 head=1.4 sum=64.0 wall=70.9 gap=6.9 | ok=665 gpu=232 str=42
+20:54:15.930 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-10.7158 max=27.3349
+20:54:15.930 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=21
+20:54:16.009 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:16.009 [INFO ] [t4480] fwd: step dense=25.8 moe=32.8 gdn=4.0 head=1.9 sum=64.5 wall=71.1 gap=6.6 | ok=665 gpu=241 str=61
+20:54:16.009 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=22
+20:54:16.072 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:16.072 [INFO ] [t4480] fwd: step dense=25.5 moe=29.4 gdn=3.9 head=1.4 sum=60.2 wall=66.6 gap=6.4 | ok=665 gpu=278 str=37
+20:54:16.072 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,1018,328
+20:54:16.214 [INFO ] [t4480] ultrallm: conv cache 4 held, 1302.81 MB, hits 0 misses 0 evict 0
+20:54:16.276 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=27 parks=4
+20:54:16.276 [INFO ] [t4480] ultrallm: prompt ids (27): 248045,8678,198,2523,513,48834,13,198,15666,303,799,3299,13,248046,198,248045,846,198,44240,10092,248046,198,248045,74455,198,248068,198
+20:54:16.276 [INFO ] [t4480] fwd: T=27 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.89 ms (nth=11 spin=2000 region=3.80 ms)
+20:54:17.462 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:17.462 [INFO ] [t4480] fwd: step dense=365.3 moe=681.2 gdn=39.8 head=1.4 sum=1087.7 wall=1183.5 gap=95.8 | ok=17877 gpu=0 str=0
+20:54:17.462 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=17877 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:17.462 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=12960 cpu=0 streamed=0 (0.0 MB)
+20:54:17.462 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 12960 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:17.462 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:17.462 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=30387 pinned=0
+20:54:17.462 [INFO ] [t4480] fwd: gemv multi: merged=371 launches_saved=411
+20:54:17.462 [INFO ] [t4480] fwd: sub ms: weights=0.12 hc_norm=0.0 hc_comb=0.0 hc_inj=3.1
+20:54:17.462 [INFO ] [t4480] fwd: sub ms: moe A=454.3 B=199.4 reduce=24.9 rest=2.5
+20:54:17.462 [INFO ] [t4480] fwd: sub ms: moe plan=2.37 submit=0.00 wait=0.00 shexp=43.38 | wall=1183.5 gap=95.8
+20:54:17.462 [INFO ] [t4480] fwd: sub ms: gdn ab=8.2 conv=5.0 epi=13.4 | qsa att=17.2
+20:54:17.462 [INFO ] [t4480] fwd: sub ms: router=4.30 embed=0.72 ple=14.56 | NX=512 NU=10 FS=640
+20:54:17.462 [INFO ] [t4480] fwd: gap ms: alloc=3.7 copy=0.6 norm=5.8 rope=1.7 idxmask=0.0 kvwrite=0.1
+20:54:17.462 [INFO ] [t4480] fwd: moe cpu traffic=8957.0 MB, A+B=653.7 ms -> 13.7 GB/s effective
+20:54:17.462 [INFO ] [t4480] fwd: gemv ms/step: h2d=4.10 launch=9.76 d2h=24.90 sync=14.92 (over 10 passes, n=30387 groups=3327)
+20:54:17.462 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:17.462 [INFO ] [t4480] fwd: hc dev calls=768 graphs=96 (expect 96 prefixes) asub=64
+20:54:17.462 [INFO ] [t4480] cpu probe: 761 ns (exit)
+20:54:17.462 [INFO ] [t4480] fwd: mem: faults=14430478 (+334054) ws=58635 MB (+1081) peak=58740 MB availPhys=3.49 GB vramFree=0.15 GB cpu=16562.5 ms
+20:54:17.525 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.3519 max=28.5473
+20:54:17.525 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=27
+20:54:17.588 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:17.588 [INFO ] [t4480] fwd: step dense=25.4 moe=24.9 gdn=4.0 head=1.4 sum=55.7 wall=61.7 gap=6.1 | ok=665 gpu=314 str=36
+20:54:17.588 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-9.45189 max=29.8267
+20:54:17.588 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=28
+20:54:17.651 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:17.651 [INFO ] [t4480] fwd: step dense=25.5 moe=27.8 gdn=3.7 head=1.4 sum=58.3 wall=64.1 gap=5.7 | ok=665 gpu=232 str=43
+20:54:17.651 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-13.357 max=27.8488
+20:54:17.651 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=29
+20:54:17.729 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:17.729 [INFO ] [t4480] fwd: step dense=25.3 moe=29.8 gdn=3.6 head=1.4 sum=60.1 wall=65.9 gap=5.8 | ok=665 gpu=199 str=54
+20:54:17.729 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=30
+20:54:17.792 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:17.792 [INFO ] [t4480] fwd: step dense=25.2 moe=26.9 gdn=3.9 head=1.4 sum=57.4 wall=63.4 gap=5.9 | ok=665 gpu=242 str=51
+20:54:17.792 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,728
+20:54:17.887 [INFO ] [t4480] ultrallm: conv cache 6 held, 1954.22 MB, hits 4 misses 0 evict 0
+20:54:17.966 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=53 parks=6
+20:54:17.966 [INFO ] [t4480] ultrallm: prompt ids (53): 248045,8678,198,24342,286,4879,369,716,310,3238,13,13262,678,7047,9522,321,10419,11,6992,5774,310,279,16198,1973,24366,24150,362,13,271,2523,513,48834,13,198,15666,303,799,3299,13,248046,198,248045,846,198,44240,10092,248046,198,248045,74455,198,248068,198
+20:54:17.966 [INFO ] [t4480] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 9.81 ms (nth=11 spin=2000 region=10.05 ms)
+pool: slow wake 7.56 ms (nth=11 spin=2000 region=13.70 ms)
+20:54:20.140 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:20.140 [INFO ] [t4480] fwd: step dense=668.3 moe=1196.5 gdn=68.9 head=1.4 sum=1935.2 wall=2167.2 gap=232.0 | ok=35089 gpu=0 str=0
+20:54:20.219 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.74527 max=26.6821
+20:54:20.219 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+pool: slow wake 3.22 ms (nth=11 spin=2000 region=3.27 ms)
+pool: slow wake 3.77 ms (nth=11 spin=2000 region=4.04 ms)
+pool: slow wake 4.01 ms (nth=11 spin=2000 region=4.11 ms)
+20:54:20.282 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:20.282 [INFO ] [t4480] fwd: step dense=26.5 moe=34.4 gdn=7.1 head=1.4 sum=69.4 wall=76.4 gap=6.9 | ok=665 gpu=307 str=35
+20:54:20.282 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-9.66139 max=29.7809
+20:54:20.282 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+20:54:20.360 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:20.360 [INFO ] [t4480] fwd: step dense=26.4 moe=27.3 gdn=3.7 head=1.4 sum=58.7 wall=65.0 gap=6.3 | ok=665 gpu=231 str=44
+20:54:20.360 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-12.9881 max=26.7596
+20:54:20.360 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+20:54:20.423 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:20.423 [INFO ] [t4480] fwd: step dense=26.1 moe=29.0 gdn=3.6 head=1.4 sum=60.2 wall=66.4 gap=6.2 | ok=665 gpu=200 str=55
+20:54:20.423 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+pool: slow wake 2.75 ms (nth=11 spin=2000 region=2.84 ms)
+20:54:20.486 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:20.486 [INFO ] [t4480] fwd: step dense=26.1 moe=30.2 gdn=3.8 head=1.4 sum=61.6 wall=68.2 gap=6.6 | ok=665 gpu=242 str=50
+20:54:20.486 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,728
+20:54:20.565 [INFO ] [t4480] ultrallm: conv cache 8 held, 2605.63 MB, hits 10 misses 0 evict 0
+20:54:20.645 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=29 parks=8
+20:54:20.645 [INFO ] [t4480] ultrallm: prompt ids (29): 248045,8678,198,2523,513,264,10631,17313,13,248046,198,248045,846,198,814,20139,417,1679,303,799,11316,13,248046,198,248045,74455,198,248068,198
+20:54:20.645 [INFO ] [t4480] fwd: T=29 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 4.03 ms (nth=11 spin=2000 region=16.85 ms)
+pool: slow wake 19.47 ms (nth=11 spin=2000 region=24.11 ms)
+20:54:21.942 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:21.942 [INFO ] [t4480] fwd: step dense=408.9 moe=726.6 gdn=39.7 head=1.4 sum=1176.6 wall=1299.9 gap=123.4 | ok=19201 gpu=0 str=0
+20:54:21.942 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=19201 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:21.942 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=13920 cpu=0 streamed=0 (0.0 MB)
+20:54:21.942 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 13920 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:21.942 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:21.942 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=66381 pinned=0
+20:54:21.942 [INFO ] [t4480] fwd: gemv multi: merged=661 launches_saved=741
+20:54:21.942 [INFO ] [t4480] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=3.6
+20:54:21.942 [INFO ] [t4480] fwd: sub ms: moe A=470.1 B=225.5 reduce=29.4 rest=1.6
+20:54:21.942 [INFO ] [t4480] fwd: sub ms: moe plan=2.63 submit=0.00 wait=0.00 shexp=52.02 | wall=1299.9 gap=123.4
+20:54:21.942 [INFO ] [t4480] fwd: sub ms: gdn ab=8.5 conv=5.4 epi=14.9 | qsa att=19.0
+20:54:21.942 [INFO ] [t4480] fwd: sub ms: router=4.55 embed=2.00 ple=33.44 | NX=512 NU=10 FS=640
+20:54:21.942 [INFO ] [t4480] fwd: gap ms: alloc=2.6 copy=0.8 norm=6.1 rope=1.9 idxmask=0.0 kvwrite=0.1
+20:54:21.942 [INFO ] [t4480] fwd: moe cpu traffic=9607.0 MB, A+B=695.6 ms -> 13.8 GB/s effective
+20:54:21.942 [INFO ] [t4480] fwd: gemv ms/step: h2d=4.80 launch=11.77 d2h=40.29 sync=16.52 (over 10 passes, n=66381 groups=6753)
+20:54:21.942 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:21.942 [INFO ] [t4480] fwd: hc dev calls=1536 graphs=96 (expect 96 prefixes) asub=128
+20:54:21.942 [INFO ] [t4480] cpu probe: 774 ns (exit)
+20:54:21.942 [INFO ] [t4480] fwd: mem: faults=14777381 (+346903) ws=59853 MB (+1218) peak=59995 MB availPhys=2.18 GB vramFree=0.14 GB cpu=25203.1 ms
+20:54:22.018 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.25839 max=27.6474
+20:54:22.018 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=29
+20:54:22.081 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:22.081 [INFO ] [t4480] fwd: step dense=27.0 moe=23.3 gdn=4.1 head=1.4 sum=55.8 wall=63.6 gap=7.8 | ok=665 gpu=332 str=36
+20:54:22.081 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.4262 max=26.615
+20:54:22.081 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=30
+pool: slow wake 2.61 ms (nth=11 spin=2000 region=2.89 ms)
+pool: slow wake 3.46 ms (nth=11 spin=2000 region=4.13 ms)
+20:54:22.160 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:22.160 [INFO ] [t4480] fwd: step dense=28.1 moe=38.6 gdn=4.0 head=1.4 sum=72.1 wall=81.0 gap=8.9 | ok=665 gpu=247 str=37
+20:54:22.160 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.1893 max=26.8001
+20:54:22.160 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=31
+20:54:22.223 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:22.223 [INFO ] [t4480] fwd: step dense=26.5 moe=32.9 gdn=3.8 head=1.4 sum=64.6 wall=71.6 gap=7.0 | ok=665 gpu=187 str=54
+20:54:22.239 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=32
+20:54:22.302 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:22.302 [INFO ] [t4480] fwd: step dense=26.6 moe=33.4 gdn=3.9 head=1.4 sum=65.3 wall=75.6 gap=10.3 | ok=665 gpu=188 str=36
+20:54:22.302 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,264
+20:54:22.381 [INFO ] [t4480] ultrallm: conv cache 10 held, 3257.04 MB, hits 15 misses 0 evict 0
+20:54:22.491 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=48 parks=10
+20:54:22.491 [INFO ] [t4480] ultrallm: prompt ids (48): 248045,8678,198,2523,513,264,91893,53650,13,4109,1396,3591,13,248046,198,248045,846,198,8917,5437,1029,279,10814,314,279,220,17,15,15,23,5713,10924,303,2250,41228,11,1179,1103,4097,37846,13,248046,198,248045,74455,198,248068,198
+20:54:22.491 [INFO ] [t4480] fwd: T=48 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.10 ms (nth=11 spin=2000 region=15.01 ms)
+pool: slow wake 15.88 ms (nth=11 spin=2000 region=29.92 ms)
+pool: slow wake 5.80 ms (nth=11 spin=2000 region=12.39 ms)
+20:54:24.528 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:24.528 [INFO ] [t4480] fwd: step dense=614.5 moe=1142.8 gdn=61.8 head=1.4 sum=1820.6 wall=2035.4 gap=214.9 | ok=31779 gpu=0 str=0
+20:54:24.607 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.86143 max=25.5872
+20:54:24.607 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=48
+20:54:24.668 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:24.668 [INFO ] [t4480] fwd: step dense=26.2 moe=22.1 gdn=3.9 head=1.4 sum=53.6 wall=59.9 gap=6.3 | ok=665 gpu=337 str=40
+20:54:24.668 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-11.4514 max=25.8637
+20:54:24.668 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=49
+20:54:24.731 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:24.731 [INFO ] [t4480] fwd: step dense=26.2 moe=27.7 gdn=3.8 head=1.4 sum=59.2 wall=65.3 gap=6.2 | ok=665 gpu=231 str=39
+20:54:24.731 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.2853 max=25.0476
+20:54:24.731 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=50
+20:54:24.794 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:24.794 [INFO ] [t4480] fwd: step dense=26.1 moe=30.6 gdn=3.6 head=1.4 sum=61.7 wall=67.8 gap=6.1 | ok=665 gpu=180 str=56
+20:54:24.794 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=51
+20:54:24.872 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:24.872 [INFO ] [t4480] fwd: step dense=25.5 moe=29.9 gdn=3.6 head=1.4 sum=60.4 wall=66.7 gap=6.2 | ok=665 gpu=166 str=35
+20:54:24.872 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,264
+20:54:24.936 [INFO ] [t4480] ultrallm: conv cache 12 held, 3908.44 MB, hits 23 misses 0 evict 0
+20:54:25.047 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=38 parks=12
+20:54:25.047 [INFO ] [t4480] ultrallm: prompt ids (38): 248045,8678,198,2523,3165,351,992,16,22,13,248046,198,248045,846,198,7734,264,709,421,16915,287,264,19464,12,23,886,1973,42898,1970,7462,13,248046,198,248045,74455,198,248068,198
+20:54:25.047 [INFO ] [t4480] fwd: T=38 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 10.53 ms (nth=11 spin=2000 region=10.70 ms)
+pool: slow wake 13.34 ms (nth=11 spin=2000 region=18.53 ms)
+20:54:26.683 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:26.683 [INFO ] [t4480] fwd: step dense=498.9 moe=900.6 gdn=50.5 head=1.4 sum=1451.4 wall=1629.6 gap=178.2 | ok=25159 gpu=0 str=0
+20:54:26.683 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=25159 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:26.683 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=18240 cpu=0 streamed=0 (0.0 MB)
+20:54:26.683 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 18240 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:26.683 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:26.683 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=103871 pinned=0
+20:54:26.683 [INFO ] [t4480] fwd: gemv multi: merged=955 launches_saved=1075
+20:54:26.683 [INFO ] [t4480] fwd: sub ms: weights=0.14 hc_norm=0.0 hc_comb=0.0 hc_inj=4.9
+20:54:26.683 [INFO ] [t4480] fwd: sub ms: moe A=590.1 B=267.3 reduce=41.4 rest=1.7
+20:54:26.683 [INFO ] [t4480] fwd: sub ms: moe plan=2.93 submit=0.00 wait=0.00 shexp=59.15 | wall=1629.6 gap=178.2
+20:54:26.683 [INFO ] [t4480] fwd: sub ms: gdn ab=21.2 conv=5.6 epi=17.2 | qsa att=23.2
+20:54:26.683 [INFO ] [t4480] fwd: sub ms: router=5.88 embed=2.51 ple=59.89 | NX=512 NU=10 FS=640
+20:54:26.683 [INFO ] [t4480] fwd: gap ms: alloc=2.4 copy=1.0 norm=7.0 rope=2.6 idxmask=0.0 kvwrite=0.1
+20:54:26.683 [INFO ] [t4480] fwd: moe cpu traffic=10989.5 MB, A+B=857.4 ms -> 12.8 GB/s effective
+20:54:26.683 [INFO ] [t4480] fwd: gemv ms/step: h2d=5.15 launch=11.86 d2h=41.59 sync=16.08 (over 10 passes, n=103871 groups=10183)
+20:54:26.683 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:26.683 [INFO ] [t4480] fwd: hc dev calls=2304 graphs=96 (expect 96 prefixes) asub=192
+20:54:26.683 [INFO ] [t4480] cpu probe: 762 ns (exit)
+20:54:26.683 [INFO ] [t4480] fwd: mem: faults=15129818 (+352437) ws=61052 MB (+1199) peak=61241 MB availPhys=0.89 GB vramFree=0.14 GB cpu=26859.4 ms
+20:54:27.166 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.7367 max=27.8327
+20:54:27.166 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=38
+20:54:27.229 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:27.229 [INFO ] [t4480] fwd: step dense=26.2 moe=23.7 gdn=3.9 head=1.4 sum=55.2 wall=66.5 gap=11.3 | ok=665 gpu=321 str=39
+20:54:27.229 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-12.0227 max=29.0269
+20:54:27.229 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=39
+pool: slow wake 1268.88 ms (nth=11 spin=2000 region=1269.10 ms)
+20:54:28.559 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:28.559 [INFO ] [t4480] fwd: step dense=26.2 moe=1297.5 gdn=3.8 head=1.5 sum=1329.0 wall=1335.2 gap=6.2 | ok=665 gpu=243 str=41
+20:54:28.559 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.0093 max=29.7664
+20:54:28.559 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=40
+20:54:28.654 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:28.654 [INFO ] [t4480] fwd: step dense=24.8 moe=44.8 gdn=7.8 head=1.4 sum=78.8 wall=88.6 gap=9.8 | ok=665 gpu=163 str=50
+20:54:28.654 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=41
+20:54:28.748 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:28.748 [INFO ] [t4480] fwd: step dense=24.5 moe=53.6 gdn=6.5 head=1.4 sum=85.9 wall=95.9 gap=9.9 | ok=665 gpu=135 str=35
+20:54:28.748 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,264
+20:54:28.748 [INFO ] [t4480] conv cache: evict '842211678203948183:pre' (325.70 MB, n_ctx=53)
+20:54:28.842 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 31 misses 0 evict 1
+20:54:28.968 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=31 parks=13
+20:54:28.968 [INFO ] [t4480] ultrallm: prompt ids (31): 248045,8678,198,3320,61446,13,248046,198,248045,846,198,14370,310,411,25,10838,236,231,9008,248,222,169379,2725,30,248046,198,248045,74455,198,248068,198
+20:54:28.968 [INFO ] [t4480] fwd: T=31 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 6.61 ms (nth=11 spin=2000 region=11.50 ms)
+pool: slow wake 2.96 ms (nth=11 spin=2000 region=14.53 ms)
+20:54:30.701 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:30.701 [INFO ] [t4480] fwd: step dense=433.8 moe=1071.5 gdn=47.9 head=1.4 sum=1554.7 wall=1730.1 gap=175.4 | ok=20525 gpu=0 str=0
+20:54:30.701 [INFO ] [t4480] conv cache: evict '842211678203948183' (325.70 MB, n_ctx=57)
+20:54:30.763 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-8.66042 max=27.1864
+20:54:30.763 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=31
+20:54:30.844 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:30.844 [INFO ] [t4480] fwd: step dense=25.0 moe=28.1 gdn=6.4 head=1.4 sum=60.9 wall=69.7 gap=8.7 | ok=665 gpu=327 str=37
+20:54:30.844 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-12.0252 max=26.6461
+20:54:30.844 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=32
+pool: slow wake 3.10 ms (nth=11 spin=2000 region=3.48 ms)
+20:54:30.921 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:30.921 [INFO ] [t4480] fwd: step dense=24.9 moe=42.1 gdn=8.4 head=1.4 sum=76.8 wall=85.0 gap=8.2 | ok=665 gpu=215 str=43
+20:54:30.921 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-10.3811 max=23.3118
+20:54:30.921 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=33
+20:54:30.999 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:30.999 [INFO ] [t4480] fwd: step dense=24.1 moe=41.4 gdn=6.9 head=1.4 sum=73.8 wall=85.1 gap=11.3 | ok=665 gpu=185 str=59
+20:54:31.015 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=34
+20:54:31.094 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:31.094 [INFO ] [t4480] fwd: step dense=24.2 moe=44.1 gdn=6.8 head=1.4 sum=76.5 wall=87.5 gap=11.0 | ok=665 gpu=177 str=61
+20:54:31.094 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,369,70566
+20:54:31.094 [INFO ] [t4480] conv cache: evict '472972150646256714:pre' (325.70 MB, n_ctx=48)
+20:54:31.172 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 37 misses 0 evict 3
+20:54:31.172 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=19 parks=13
+20:54:31.172 [INFO ] [t4480] ultrallm: prompt ids (19): 248045,8678,198,99250,110257,1710,248046,198,248045,846,198,109266,248046,198,248045,74455,198,248068,198
+20:54:31.172 [INFO ] [t4480] fwd: T=19 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 3.77 ms (nth=11 spin=2000 region=9.88 ms)
+pool: slow wake 2.00 ms (nth=11 spin=2000 region=4.55 ms)
+20:54:32.113 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:32.113 [INFO ] [t4480] fwd: step dense=275.2 moe=546.0 gdn=31.0 head=1.4 sum=853.7 wall=929.4 gap=75.7 | ok=12581 gpu=0 str=0
+20:54:32.113 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=12581 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:32.113 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=9120 cpu=0 streamed=0 (0.0 MB)
+20:54:32.113 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 9120 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:32.113 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:32.113 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=127897 pinned=0
+20:54:32.113 [INFO ] [t4480] fwd: gemv multi: merged=1213 launches_saved=1373
+20:54:32.113 [INFO ] [t4480] fwd: sub ms: weights=0.12 hc_norm=0.0 hc_comb=0.0 hc_inj=2.1
+20:54:32.113 [INFO ] [t4480] fwd: sub ms: moe A=365.7 B=160.8 reduce=18.4 rest=1.2
+20:54:32.113 [INFO ] [t4480] fwd: sub ms: moe plan=1.79 submit=0.00 wait=0.00 shexp=31.78 | wall=929.4 gap=75.7
+20:54:32.113 [INFO ] [t4480] fwd: sub ms: gdn ab=8.0 conv=2.8 epi=8.1 | qsa att=13.6
+20:54:32.113 [INFO ] [t4480] fwd: sub ms: router=3.04 embed=0.72 ple=18.87 | NX=512 NU=10 FS=640
+20:54:32.113 [INFO ] [t4480] fwd: gap ms: alloc=1.5 copy=0.5 norm=3.6 rope=1.1 idxmask=0.0 kvwrite=0.1
+20:54:32.113 [INFO ] [t4480] fwd: moe cpu traffic=6232.3 MB, A+B=526.5 ms -> 11.8 GB/s effective
+20:54:32.113 [INFO ] [t4480] fwd: gemv ms/step: h2d=3.91 launch=9.66 d2h=28.10 sync=14.91 (over 10 passes, n=127897 groups=13001)
+20:54:32.113 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:32.113 [INFO ] [t4480] fwd: hc dev calls=3072 graphs=96 (expect 96 prefixes) asub=256
+20:54:32.113 [INFO ] [t4480] cpu probe: 762 ns (exit)
+20:54:32.113 [INFO ] [t4480] fwd: mem: faults=15609286 (+479468) ws=53687 MB (-7366) peak=61241 MB availPhys=0.76 GB vramFree=0.14 GB cpu=20265.6 ms
+20:54:32.113 [INFO ] [t4480] conv cache: evict '472972150646256714' (325.70 MB, n_ctx=52)
+20:54:32.184 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.0643 max=25.0655
+20:54:32.184 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=19
+pool: slow wake 2.30 ms (nth=11 spin=2000 region=2.51 ms)
+20:54:32.276 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:32.276 [INFO ] [t4480] fwd: step dense=24.1 moe=41.4 gdn=7.1 head=1.4 sum=74.0 wall=87.4 gap=13.4 | ok=665 gpu=266 str=30
+20:54:32.276 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-12.4692 max=23.8048
+20:54:32.276 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=20
+pool: slow wake 14.36 ms (nth=11 spin=2000 region=14.59 ms)
+20:54:32.370 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:32.370 [INFO ] [t4480] fwd: step dense=23.3 moe=62.6 gdn=7.7 head=1.4 sum=95.0 wall=105.5 gap=10.5 | ok=665 gpu=166 str=31
+20:54:32.370 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-9.70134 max=27.6529
+20:54:32.370 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=21
+20:54:32.465 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:32.465 [INFO ] [t4480] fwd: step dense=23.3 moe=43.0 gdn=5.8 head=1.4 sum=73.4 wall=84.8 gap=11.4 | ok=665 gpu=174 str=27
+20:54:32.465 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=22
+20:54:32.543 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:32.543 [INFO ] [t4480] fwd: step dense=23.9 moe=42.7 gdn=6.3 head=1.4 sum=74.2 wall=84.5 gap=10.3 | ok=665 gpu=183 str=43
+20:54:32.543 [INFO ] [t4480] ultrallm: greedy ids (4): 97237,95826,99986,101918
+20:54:32.543 [INFO ] [t4480] conv cache: evict '1697566474664216646' (325.70 MB, n_ctx=33)
+20:54:32.624 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 37 misses 0 evict 5
+20:54:32.700 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=25 parks=13
+20:54:32.700 [INFO ] [t4480] ultrallm: prompt ids (25): 248045,8678,198,95826,99986,97913,1710,248046,198,248045,846,198,96220,98682,108829,113264,102112,1710,248046,198,248045,74455,198,248068,198
+20:54:32.700 [INFO ] [t4480] fwd: T=25 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 6.74 ms (nth=11 spin=2000 region=9.36 ms)
+pool: slow wake 5.42 ms (nth=11 spin=2000 region=12.94 ms)
+20:54:33.966 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:33.966 [INFO ] [t4480] fwd: step dense=361.6 moe=753.2 gdn=39.2 head=1.4 sum=1155.5 wall=1260.0 gap=104.5 | ok=16553 gpu=0 str=0
+20:54:33.966 [INFO ] [t4480] conv cache: evict '2494820605274453164' (325.70 MB, n_ctx=31)
+20:54:34.041 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.32417 max=27.0421
+20:54:34.041 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=25
+pool: slow wake 3.08 ms (nth=11 spin=2000 region=3.35 ms)
+20:54:34.113 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:34.113 [INFO ] [t4480] fwd: step dense=26.0 moe=37.5 gdn=8.0 head=1.4 sum=72.9 wall=81.3 gap=8.4 | ok=665 gpu=277 str=32
+20:54:34.113 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.1831 max=30.4495
+20:54:34.113 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=26
+pool: slow wake 2.25 ms (nth=11 spin=2000 region=2.64 ms)
+20:54:34.208 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:34.208 [INFO ] [t4480] fwd: step dense=26.9 moe=43.3 gdn=5.9 head=1.4 sum=77.5 wall=89.4 gap=12.0 | ok=665 gpu=186 str=39
+20:54:34.208 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-15.0356 max=26.9913
+20:54:34.208 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=27
+20:54:34.302 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:34.302 [INFO ] [t4480] fwd: step dense=24.4 moe=50.9 gdn=7.0 head=1.4 sum=83.6 wall=96.3 gap=12.7 | ok=665 gpu=167 str=30
+20:54:34.302 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=28
+pool: slow wake 5.27 ms (nth=11 spin=2000 region=5.49 ms)
+pool: slow wake 2.08 ms (nth=11 spin=2000 region=2.19 ms)
+20:54:34.397 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:34.397 [INFO ] [t4480] fwd: step dense=25.1 moe=51.2 gdn=5.9 head=1.4 sum=83.6 wall=93.7 gap=10.1 | ok=665 gpu=148 str=29
+20:54:34.397 [INFO ] [t4480] ultrallm: greedy ids (4): 97237,109044,1,108829
+20:54:34.397 [INFO ] [t4480] conv cache: evict '16157991608294987110:pre' (325.70 MB, n_ctx=38)
+20:54:34.476 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 42 misses 0 evict 7
+20:54:34.634 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=35 parks=13
+20:54:34.634 [INFO ] [t4480] ultrallm: prompt ids (35): 248045,8678,198,133653,110490,95726,146328,96043,1710,248046,198,248045,846,198,139054,129971,96434,98645,113672,97792,100751,100043,3709,96172,115992,109250,125402,1710,248046,198,248045,74455,198,248068,198
+20:54:34.634 [INFO ] [t4480] fwd: T=35 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.88 ms (nth=11 spin=2000 region=7.97 ms)
+pool: slow wake 3.83 ms (nth=11 spin=2000 region=9.84 ms)
+pool: slow wake 16.16 ms (nth=11 spin=2000 region=16.31 ms)
+pool: slow wake 179.97 ms (nth=11 spin=2000 region=184.79 ms)
+20:54:36.566 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:36.566 [INFO ] [t4480] fwd: step dense=478.7 moe=1218.5 gdn=50.6 head=1.4 sum=1749.2 wall=1921.7 gap=172.5 | ok=23173 gpu=0 str=0
+20:54:36.566 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=23173 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:36.566 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=16800 cpu=0 streamed=0 (0.0 MB)
+20:54:36.566 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 16800 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:36.566 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:36.566 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=155663 pinned=0
+20:54:36.566 [INFO ] [t4480] fwd: gemv multi: merged=1481 launches_saved=1681
+20:54:36.566 [INFO ] [t4480] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=4.6
+20:54:36.566 [INFO ] [t4480] fwd: sub ms: moe A=712.7 B=475.0 reduce=29.0 rest=1.8
+20:54:36.566 [INFO ] [t4480] fwd: sub ms: moe plan=2.93 submit=0.00 wait=0.00 shexp=57.46 | wall=1921.7 gap=172.5
+20:54:36.566 [INFO ] [t4480] fwd: sub ms: gdn ab=26.9 conv=5.3 epi=14.8 | qsa att=22.2
+20:54:36.566 [INFO ] [t4480] fwd: sub ms: router=5.55 embed=3.20 ple=54.23 | NX=512 NU=10 FS=640
+20:54:36.566 [INFO ] [t4480] fwd: gap ms: alloc=3.2 copy=0.9 norm=6.5 rope=2.4 idxmask=0.0 kvwrite=0.1
+20:54:36.566 [INFO ] [t4480] fwd: moe cpu traffic=10949.8 MB, A+B=1187.7 ms -> 9.2 GB/s effective
+20:54:36.566 [INFO ] [t4480] fwd: gemv ms/step: h2d=4.23 launch=10.13 d2h=32.55 sync=14.81 (over 10 passes, n=155663 groups=16117)
+20:54:36.566 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:36.566 [INFO ] [t4480] fwd: hc dev calls=3840 graphs=96 (expect 96 prefixes) asub=320
+20:54:36.566 [INFO ] [t4480] cpu probe: 761 ns (exit)
+20:54:36.566 [INFO ] [t4480] fwd: mem: faults=16112751 (+503465) ws=54184 MB (+498) peak=61241 MB availPhys=1.36 GB vramFree=0.14 GB cpu=20281.2 ms
+20:54:36.566 [INFO ] [t4480] conv cache: evict '16157991608294987110' (325.70 MB, n_ctx=42)
+20:54:36.640 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.9408 max=27.3247
+20:54:36.640 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=35
+20:54:36.703 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:36.703 [INFO ] [t4480] fwd: step dense=27.2 moe=29.1 gdn=4.1 head=1.4 sum=61.8 wall=69.1 gap=7.3 | ok=665 gpu=282 str=37
+20:54:36.703 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-9.10882 max=28.934
+20:54:36.703 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=36
+20:54:36.782 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:36.782 [INFO ] [t4480] fwd: step dense=26.7 moe=39.5 gdn=4.3 head=1.4 sum=71.9 wall=82.6 gap=10.7 | ok=665 gpu=165 str=39
+20:54:36.782 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-9.31126 max=26.699
+20:54:36.782 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=37
+20:54:36.877 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:36.877 [INFO ] [t4480] fwd: step dense=26.7 moe=41.6 gdn=4.4 head=1.4 sum=74.2 wall=84.8 gap=10.6 | ok=665 gpu=150 str=36
+20:54:36.877 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=38
+20:54:36.971 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:36.971 [INFO ] [t4480] fwd: step dense=27.2 moe=46.7 gdn=4.7 head=1.5 sum=80.0 wall=90.5 gap=10.4 | ok=665 gpu=95 str=20
+20:54:36.971 [INFO ] [t4480] ultrallm: greedy ids (4): 97237,96719,115483,129971
+20:54:36.971 [INFO ] [t4480] conv cache: evict '2631681020944919387' (325.70 MB, n_ctx=35)
+20:54:37.046 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 53 misses 0 evict 9
+20:54:37.128 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=24 parks=13
+20:54:37.130 [INFO ] [t4480] ultrallm: prompt ids (24): 248045,8678,198,42,3649,8808,234824,2652,13,248046,198,248045,846,198,25863,10259,64,248046,198,248045,74455,198,248068,198
+20:54:37.130 [INFO ] [t4480] fwd: T=24 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+20:54:38.212 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:38.212 [INFO ] [t4480] fwd: step dense=348.0 moe=582.1 gdn=33.7 head=1.5 sum=965.4 wall=1087.0 gap=121.6 | ok=15891 gpu=0 str=0
+20:54:38.212 [INFO ] [t4480] conv cache: evict '2631681020944919387:pre' (325.70 MB, n_ctx=31)
+20:54:38.299 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.42345 max=27.4145
+20:54:38.299 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=24
+20:54:38.361 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:38.361 [INFO ] [t4480] fwd: step dense=26.9 moe=24.0 gdn=4.1 head=1.4 sum=56.4 wall=63.1 gap=6.8 | ok=665 gpu=334 str=30
+20:54:38.361 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.6219 max=29.5921
+20:54:38.361 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=25
+20:54:38.424 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:38.424 [INFO ] [t4480] fwd: step dense=26.7 moe=33.2 gdn=4.4 head=1.4 sum=65.7 wall=72.9 gap=7.1 | ok=665 gpu=221 str=38
+20:54:38.440 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-10.3809 max=29.7521
+20:54:38.440 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=26
+20:54:38.503 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:38.503 [INFO ] [t4480] fwd: step dense=27.9 moe=34.1 gdn=4.2 head=1.4 sum=67.7 wall=74.7 gap=7.1 | ok=665 gpu=227 str=57
+20:54:38.503 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=27
+20:54:38.581 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:38.581 [INFO ] [t4480] fwd: step dense=26.5 moe=33.8 gdn=4.1 head=1.4 sum=65.8 wall=71.9 gap=6.2 | ok=665 gpu=233 str=35
+20:54:38.581 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,1018,328
+20:54:38.581 [INFO ] [t4480] conv cache: evict '1697566474664216646:pre' (325.70 MB, n_ctx=29)
+20:54:38.649 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 58 misses 0 evict 11
+20:54:38.819 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=37 parks=13
+20:54:38.819 [INFO ] [t4480] ultrallm: prompt ids (37): 248045,8678,198,51,199719,175903,234824,2652,13,248046,198,248045,846,198,40,6996,39541,11,220,86336,5043,29200,75,689,235870,161990,3649,192592,4120,13,248046,198,248045,74455,198,248068,198
+20:54:38.819 [INFO ] [t4480] fwd: T=37 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 9.35 ms (nth=11 spin=2000 region=18.32 ms)
+pool: slow wake 2.66 ms (nth=11 spin=2000 region=2.84 ms)
+20:54:40.421 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:40.421 [INFO ] [t4480] fwd: step dense=478.4 moe=903.8 gdn=53.6 head=1.4 sum=1437.3 wall=1603.1 gap=165.8 | ok=24497 gpu=0 str=0
+20:54:40.421 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=24497 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:40.421 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=17760 cpu=0 streamed=0 (0.0 MB)
+20:54:40.421 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 17760 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:40.421 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:40.421 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=183803 pinned=0
+20:54:40.421 [INFO ] [t4480] fwd: gemv multi: merged=1750 launches_saved=1990
+20:54:40.421 [INFO ] [t4480] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=4.5
+20:54:40.421 [INFO ] [t4480] fwd: sub ms: moe A=592.8 B=273.9 reduce=35.5 rest=1.7
+20:54:40.421 [INFO ] [t4480] fwd: sub ms: moe plan=3.06 submit=0.00 wait=0.00 shexp=59.75 | wall=1603.1 gap=165.8
+20:54:40.421 [INFO ] [t4480] fwd: sub ms: gdn ab=11.6 conv=5.4 epi=19.1 | qsa att=23.4
+20:54:40.421 [INFO ] [t4480] fwd: sub ms: router=5.92 embed=3.00 ple=54.78 | NX=512 NU=10 FS=640
+20:54:40.421 [INFO ] [t4480] fwd: gap ms: alloc=2.9 copy=1.0 norm=6.8 rope=2.6 idxmask=0.0 kvwrite=0.1
+20:54:40.421 [INFO ] [t4480] fwd: moe cpu traffic=10348.7 MB, A+B=866.7 ms -> 11.9 GB/s effective
+20:54:40.421 [INFO ] [t4480] fwd: gemv ms/step: h2d=5.14 launch=11.02 d2h=31.74 sync=14.94 (over 10 passes, n=183803 groups=19090)
+20:54:40.421 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:40.421 [INFO ] [t4480] fwd: hc dev calls=4608 graphs=96 (expect 96 prefixes) asub=384
+20:54:40.421 [INFO ] [t4480] cpu probe: 761 ns (exit)
+20:54:40.421 [INFO ] [t4480] fwd: mem: faults=16596963 (+484212) ws=54836 MB (+651) peak=61241 MB availPhys=7.20 GB vramFree=0.14 GB cpu=20234.4 ms
+20:54:40.421 [INFO ] [t4480] conv cache: evict '2667179955229293066' (325.70 MB, n_ctx=39)
+20:54:40.494 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.6102 max=28.7429
+20:54:40.494 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=37
+20:54:40.557 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:40.557 [INFO ] [t4480] fwd: step dense=26.2 moe=21.9 gdn=3.9 head=1.4 sum=53.3 wall=59.3 gap=6.0 | ok=665 gpu=333 str=34
+20:54:40.557 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-11.838 max=30.6778
+20:54:40.557 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=38
+20:54:40.620 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:40.620 [INFO ] [t4480] fwd: step dense=26.2 moe=28.0 gdn=3.7 head=1.4 sum=59.3 wall=65.4 gap=6.1 | ok=665 gpu=237 str=36
+20:54:40.620 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.1999 max=31.1949
+20:54:40.620 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=39
+20:54:40.682 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:40.682 [INFO ] [t4480] fwd: step dense=26.7 moe=28.6 gdn=3.8 head=1.4 sum=60.5 wall=66.4 gap=5.9 | ok=665 gpu=246 str=65
+20:54:40.682 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=40
+20:54:40.761 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:40.761 [INFO ] [t4480] fwd: step dense=26.4 moe=28.7 gdn=3.9 head=1.4 sum=60.4 wall=69.9 gap=9.5 | ok=665 gpu=217 str=53
+20:54:40.761 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,369,9859
+20:54:40.761 [INFO ] [t4480] conv cache: evict '2667179955229293066:pre' (325.70 MB, n_ctx=35)
+20:54:40.824 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 70 misses 0 evict 13
+20:54:40.983 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=77 parks=13
+20:54:40.983 [INFO ] [t4480] ultrallm: prompt ids (77): 248045,8678,198,19017,293,28910,266,719,14804,430,375,581,15642,13,629,1506,159601,980,64860,195178,5432,5043,186763,45215,206846,13,248046,198,248045,846,198,51,199719,3031,290,76061,10176,15184,2314,79074,367,60156,160478,180731,2850,64,192592,4120,11,191705,381,6996,231401,2652,13,76125,84,9551,253,2314,16445,3031,220,3649,46186,87631,173414,401,55109,13,248046,198,248045,74455,198,248068,198
+20:54:40.983 [INFO ] [t4480] fwd: T=77 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 9.77 ms (nth=11 spin=2000 region=30.20 ms)
+20:54:43.928 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:43.928 [INFO ] [t4480] fwd: step dense=931.1 moe=1531.3 gdn=101.4 head=1.4 sum=2565.2 wall=2937.0 gap=371.8 | ok=50977 gpu=0 str=0
+20:54:43.928 [INFO ] [t4480] conv cache: evict '11047388250732696498' (325.70 MB, n_ctx=41)
+20:54:44.017 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.1289 max=29.1816
+20:54:44.017 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=77
+20:54:44.079 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:44.079 [INFO ] [t4480] fwd: step dense=29.6 moe=26.2 gdn=4.5 head=1.4 sum=61.7 wall=72.3 gap=10.7 | ok=665 gpu=325 str=32
+20:54:44.079 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-11.4105 max=29.9084
+20:54:44.079 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=78
+pool: slow wake 3.64 ms (nth=11 spin=2000 region=4.53 ms)
+pool: slow wake 18.75 ms (nth=11 spin=2000 region=18.77 ms)
+20:54:44.190 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:44.190 [INFO ] [t4480] fwd: step dense=29.7 moe=40.6 gdn=4.8 head=1.5 sum=76.5 wall=106.6 gap=30.0 | ok=665 gpu=236 str=38
+20:54:44.190 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.7378 max=27.4679
+20:54:44.190 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=79
+20:54:44.269 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:44.269 [INFO ] [t4480] fwd: step dense=27.0 moe=31.1 gdn=4.1 head=1.4 sum=63.6 wall=71.6 gap=8.1 | ok=665 gpu=219 str=67
+20:54:44.269 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=80
+20:54:44.331 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:44.331 [INFO ] [t4480] fwd: step dense=26.4 moe=29.1 gdn=3.9 head=1.4 sum=60.8 wall=67.7 gap=6.9 | ok=665 gpu=202 str=47
+20:54:44.331 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,369,9859
+20:54:44.331 [INFO ] [t4480] conv cache: evict '11047388250732696498:pre' (325.70 MB, n_ctx=37)
+20:54:44.395 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 83 misses 0 evict 15
+20:54:44.537 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=30 parks=13
+20:54:44.537 [INFO ] [t4480] ultrallm: prompt ids (30): 248045,8678,198,15666,303,279,1156,579,3992,13,248046,198,248045,846,198,109266,23066,4552,10259,64,10838,234,235,248046,198,248045,74455,198,248068,198
+20:54:44.537 [INFO ] [t4480] fwd: T=30 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 11.45 ms (nth=11 spin=2000 region=19.42 ms)
+20:54:45.848 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:45.848 [INFO ] [t4480] fwd: step dense=416.4 moe=722.2 gdn=39.6 head=1.4 sum=1179.6 wall=1299.5 gap=120.0 | ok=19863 gpu=0 str=0
+20:54:45.848 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=19863 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:45.848 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=14400 cpu=0 streamed=0 (0.0 MB)
+20:54:45.848 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 14400 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:45.848 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:45.848 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=229147 pinned=0
+20:54:45.848 [INFO ] [t4480] fwd: gemv multi: merged=2065 launches_saved=2345
+20:54:45.848 [INFO ] [t4480] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=3.8
+20:54:45.848 [INFO ] [t4480] fwd: sub ms: moe A=476.6 B=210.3 reduce=33.6 rest=1.7
+20:54:45.848 [INFO ] [t4480] fwd: sub ms: moe plan=2.47 submit=0.00 wait=0.00 shexp=46.96 | wall=1299.5 gap=120.0
+20:54:45.848 [INFO ] [t4480] fwd: sub ms: gdn ab=7.8 conv=4.5 epi=13.2 | qsa att=19.2
+20:54:45.848 [INFO ] [t4480] fwd: sub ms: router=4.67 embed=1.34 ple=35.89 | NX=512 NU=10 FS=640
+20:54:45.848 [INFO ] [t4480] fwd: gap ms: alloc=1.7 copy=0.8 norm=5.7 rope=2.1 idxmask=0.0 kvwrite=0.1
+20:54:45.848 [INFO ] [t4480] fwd: moe cpu traffic=9630.6 MB, A+B=686.9 ms -> 14.0 GB/s effective
+20:54:45.848 [INFO ] [t4480] fwd: gemv ms/step: h2d=5.76 launch=12.66 d2h=49.73 sync=16.64 (over 10 passes, n=229147 groups=22973)
+20:54:45.848 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:45.848 [INFO ] [t4480] fwd: hc dev calls=5376 graphs=96 (expect 96 prefixes) asub=448
+20:54:45.848 [INFO ] [t4480] cpu probe: 760 ns (exit)
+20:54:45.848 [INFO ] [t4480] fwd: mem: faults=17080246 (+483283) ws=55460 MB (+624) peak=61241 MB availPhys=6.55 GB vramFree=0.14 GB cpu=28375.0 ms
+20:54:45.848 [INFO ] [t4480] conv cache: evict '16901982625925252890:pre' (325.70 MB, n_ctx=77)
+20:54:45.895 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-10.0839 max=26.0505
+20:54:45.911 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=30
+20:54:45.958 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:45.958 [INFO ] [t4480] fwd: step dense=26.1 moe=21.5 gdn=3.8 head=1.4 sum=52.9 wall=58.7 gap=5.9 | ok=665 gpu=330 str=27
+20:54:45.958 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.3818 max=28.35
+20:54:45.958 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=31
+20:54:46.036 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:46.036 [INFO ] [t4480] fwd: step dense=27.1 moe=31.2 gdn=3.7 head=1.4 sum=63.4 wall=69.2 gap=5.8 | ok=665 gpu=219 str=42
+20:54:46.036 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-10.9075 max=25.7239
+20:54:46.036 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=32
+20:54:46.099 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:46.099 [INFO ] [t4480] fwd: step dense=26.2 moe=32.4 gdn=3.8 head=1.4 sum=63.9 wall=70.5 gap=6.6 | ok=665 gpu=181 str=58
+20:54:46.099 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=33
+pool: slow wake 2.38 ms (nth=11 spin=2000 region=2.58 ms)
+20:54:46.178 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:46.178 [INFO ] [t4480] fwd: step dense=26.5 moe=36.4 gdn=3.8 head=1.8 sum=68.5 wall=78.0 gap=9.5 | ok=665 gpu=190 str=60
+20:54:46.178 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,369,40719
+20:54:46.178 [INFO ] [t4480] conv cache: evict '16901982625925252890' (325.70 MB, n_ctx=81)
+20:54:46.241 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 94 misses 0 evict 17
+20:54:46.384 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=30 parks=13
+20:54:46.384 [INFO ] [t4480] ultrallm: prompt ids (30): 248045,8678,198,3320,48834,13,248046,198,248045,846,198,11726,49591,2423,12091,7201,11267,95531,45165,2205,4891,46309,94524,248046,198,248045,74455,198,248068,198
+20:54:46.384 [INFO ] [t4480] fwd: T=30 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.47 ms (nth=11 spin=2000 region=16.94 ms)
+20:54:47.666 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:47.666 [INFO ] [t4480] fwd: step dense=396.1 moe=712.8 gdn=39.8 head=1.4 sum=1150.1 wall=1273.2 gap=123.1 | ok=19863 gpu=0 str=0
+20:54:47.666 [INFO ] [t4480] conv cache: evict '12557487425357764741:pre' (325.70 MB, n_ctx=30)
+20:54:47.727 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-8.84424 max=25.9236
+20:54:47.727 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=30
+20:54:47.774 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:47.774 [INFO ] [t4480] fwd: step dense=25.5 moe=23.1 gdn=3.8 head=1.4 sum=53.8 wall=59.5 gap=5.7 | ok=665 gpu=309 str=34
+20:54:47.774 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.6869 max=26.1184
+20:54:47.774 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=31
+20:54:47.837 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:47.837 [INFO ] [t4480] fwd: step dense=25.3 moe=27.7 gdn=3.7 head=1.4 sum=58.0 wall=63.7 gap=5.7 | ok=665 gpu=221 str=40
+20:54:47.837 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.743 max=24.8411
+20:54:47.837 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=32
+20:54:47.916 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:47.916 [INFO ] [t4480] fwd: step dense=25.6 moe=34.1 gdn=3.7 head=1.4 sum=64.8 wall=74.1 gap=9.4 | ok=665 gpu=176 str=59
+20:54:47.916 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=33
+20:54:47.994 [INFO ] [t4480] moe adapt: 64 swaps / 64 tries, 7 classes, 0 unclassed, cache size 1559 (interval=64)
+20:54:47.994 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:47.994 [INFO ] [t4480] fwd: step dense=26.0 moe=31.2 gdn=3.7 head=1.4 sum=62.2 wall=81.2 gap=18.9 | ok=665 gpu=180 str=51
+20:54:47.994 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,682,3106
+20:54:47.994 [INFO ] [t4480] conv cache: evict '12557487425357764741' (325.70 MB, n_ctx=34)
+20:54:48.058 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 105 misses 0 evict 19
+20:54:48.232 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=59 parks=13
+20:54:48.232 [INFO ] [t4480] ultrallm: prompt ids (59): 248045,8678,198,3320,48834,13,248046,198,248045,846,198,15,16,17,18,19,20,21,22,23,24,220,18,13,16,19,16,20,24,220,17,13,22,16,23,17,23,220,16,68,12,18,15,220,16,68,18,15,471,15,13,15,248046,198,248045,74455,198,248068,198
+20:54:48.232 [INFO ] [t4480] fwd: T=59 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+20:54:50.501 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:50.501 [INFO ] [t4480] fwd: step dense=720.7 moe=1208.4 gdn=80.3 head=1.4 sum=2010.8 wall=2270.4 gap=259.6 | ok=39061 gpu=0 str=0
+20:54:50.501 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=39061 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:50.501 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=28320 cpu=0 streamed=0 (0.0 MB)
+20:54:50.501 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 28320 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:50.501 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:50.501 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=267759 pinned=0
+20:54:50.501 [INFO ] [t4480] fwd: gemv multi: merged=2362 launches_saved=2682
+20:54:50.501 [INFO ] [t4480] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=6.5
+20:54:50.501 [INFO ] [t4480] fwd: sub ms: moe A=796.4 B=356.7 reduce=53.2 rest=2.1
+20:54:50.501 [INFO ] [t4480] fwd: sub ms: moe plan=3.80 submit=0.00 wait=0.00 shexp=86.84 | wall=2270.4 gap=259.6
+20:54:50.501 [INFO ] [t4480] fwd: sub ms: gdn ab=14.1 conv=8.6 epi=28.4 | qsa att=32.5
+20:54:50.501 [INFO ] [t4480] fwd: sub ms: router=8.95 embed=1.37 ple=101.51 | NX=512 NU=10 FS=640
+20:54:50.501 [INFO ] [t4480] fwd: gap ms: alloc=3.6 copy=1.5 norm=10.8 rope=3.9 idxmask=0.0 kvwrite=0.1
+20:54:50.501 [INFO ] [t4480] fwd: moe cpu traffic=11139.6 MB, A+B=1153.1 ms -> 9.7 GB/s effective
+20:54:50.501 [INFO ] [t4480] fwd: gemv ms/step: h2d=4.81 launch=10.99 d2h=41.86 sync=16.73 (over 10 passes, n=267759 groups=26550)
+20:54:50.501 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:50.501 [INFO ] [t4480] fwd: hc dev calls=6144 graphs=96 (expect 96 prefixes) asub=512
+20:54:50.501 [INFO ] [t4480] cpu probe: 760 ns (exit)
+20:54:50.501 [INFO ] [t4480] fwd: mem: faults=17586172 (+505926) ws=56191 MB (+731) peak=61241 MB availPhys=5.78 GB vramFree=0.14 GB cpu=25687.5 ms
+20:54:50.501 [INFO ] [t4480] conv cache: evict '17781969067790501034' (325.70 MB, n_ctx=34)
+20:54:50.555 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-8.7031 max=24.5831
+20:54:50.555 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+20:54:50.618 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:50.618 [INFO ] [t4480] fwd: step dense=26.3 moe=21.6 gdn=3.8 head=1.4 sum=53.2 wall=59.7 gap=6.6 | ok=665 gpu=316 str=18
+20:54:50.618 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-9.92721 max=26.1139
+20:54:50.618 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+20:54:50.680 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:50.680 [INFO ] [t4480] fwd: step dense=26.4 moe=26.3 gdn=3.7 head=1.4 sum=57.8 wall=64.2 gap=6.5 | ok=665 gpu=233 str=12
+20:54:50.680 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.3093 max=23.6938
+20:54:50.680 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+20:54:50.743 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:50.743 [INFO ] [t4480] fwd: step dense=26.4 moe=29.0 gdn=3.6 head=1.4 sum=60.4 wall=66.8 gap=6.3 | ok=665 gpu=195 str=33
+20:54:50.743 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+20:54:50.822 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:50.822 [INFO ] [t4480] fwd: step dense=25.7 moe=30.4 gdn=3.7 head=1.4 sum=61.2 wall=71.5 gap=10.3 | ok=665 gpu=165 str=24
+20:54:50.822 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,682,3766
+20:54:50.822 [INFO ] [t4480] conv cache: evict '17781969067790501034:pre' (325.70 MB, n_ctx=30)
+20:54:50.870 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 118 misses 0 evict 21
+20:54:50.997 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=28 parks=13
+20:54:50.997 [INFO ] [t4480] ultrallm: prompt ids (28): 248045,8678,198,3320,48834,13,248046,198,248045,846,198,1021,16,198,256,1021,17,1358,400,297,5999,248046,198,248045,74455,198,248068,198
+20:54:50.997 [INFO ] [t4480] fwd: T=28 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 3.39 ms (nth=11 spin=2000 region=3.51 ms)
+20:54:52.211 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:52.211 [INFO ] [t4480] fwd: step dense=375.0 moe=679.3 gdn=39.6 head=1.4 sum=1095.2 wall=1208.5 gap=113.3 | ok=18539 gpu=0 str=0
+20:54:52.211 [INFO ] [t4480] conv cache: evict '13743498985290013363' (325.70 MB, n_ctx=29)
+20:54:52.275 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.2359 max=26.1925
+20:54:52.275 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=28
+20:54:52.353 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:52.353 [INFO ] [t4480] fwd: step dense=28.8 moe=26.0 gdn=4.5 head=1.4 sum=60.6 wall=69.4 gap=8.8 | ok=665 gpu=320 str=20
+20:54:52.353 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.1509 max=26.2672
+20:54:52.353 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=29
+pool: slow wake 5.49 ms (nth=11 spin=2000 region=5.51 ms)
+20:54:52.432 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:52.432 [INFO ] [t4480] fwd: step dense=29.0 moe=33.5 gdn=4.4 head=1.4 sum=68.4 wall=83.0 gap=14.7 | ok=665 gpu=233 str=13
+20:54:52.432 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.0771 max=24.858
+20:54:52.432 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=30
+20:54:52.527 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:52.527 [INFO ] [t4480] fwd: step dense=29.1 moe=41.3 gdn=4.4 head=1.5 sum=76.3 wall=89.7 gap=13.5 | ok=665 gpu=173 str=24
+20:54:52.527 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=31
+pool: slow wake 3.05 ms (nth=11 spin=2000 region=3.41 ms)
+20:54:52.605 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:52.605 [INFO ] [t4480] fwd: step dense=28.6 moe=32.7 gdn=4.4 head=1.4 sum=67.1 wall=78.7 gap=11.6 | ok=665 gpu=301 str=25
+20:54:52.605 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,4816,310
+20:54:52.605 [INFO ] [t4480] conv cache: evict '11256513565817499417' (325.70 MB, n_ctx=28)
+20:54:52.653 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 127 misses 0 evict 23
+20:54:52.827 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=71 parks=13
+20:54:52.827 [INFO ] [t4480] ultrallm: prompt ids (71): 248045,8678,198,2523,513,264,16097,17695,13,22558,30800,321,2814,25605,1518,34579,13,248046,198,248045,846,198,7734,264,11346,11960,314,417,1679,11,9045,30187,321,1188,47478,3817,7673,11,17661,4706,10018,11,33761,7832,11,680,8404,8015,42088,11256,11,321,279,2376,383,49625,2658,48148,3983,13,28763,13769,9989,13,248046,198,248045,74455,198,248068,198
+20:54:52.827 [INFO ] [t4480] fwd: T=71 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 2.13 ms (nth=11 spin=2000 region=11.16 ms)
+pool: slow wake 7.07 ms (nth=11 spin=2000 region=27.58 ms)
+pool: slow wake 3.03 ms (nth=11 spin=2000 region=25.85 ms)
+20:54:55.594 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:55.594 [INFO ] [t4480] fwd: step dense=883.0 moe=1454.6 gdn=93.3 head=1.4 sum=2432.4 wall=2757.9 gap=325.6 | ok=47005 gpu=0 str=0
+20:54:55.594 [INFO ] [t4480] fwd: GPU native: uploads=0 ok=47005 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
+20:54:55.594 [INFO ] [t4480] fwd: MoE down: uploads=0 gpu=0 fused=34080 cpu=0 streamed=0 (0.0 MB)
+20:54:55.594 [INFO ] [t4480] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 34080 rows | cpu_now=0.0 GB/s (n/a, T>1)
+20:54:55.594 [INFO ] [t4480] fwd: pcie tier: f=0.553 (tuned) pcie_bw=25.6 GB/s
+20:54:55.594 [INFO ] [t4480] fwd: graph: builds=0 replays=0 direct=310111 pinned=0
+20:54:55.594 [INFO ] [t4480] fwd: gemv multi: merged=2669 launches_saved=3029
+20:54:55.594 [INFO ] [t4480] fwd: sub ms: weights=0.13 hc_norm=0.0 hc_comb=0.0 hc_inj=7.4
+20:54:55.594 [INFO ] [t4480] fwd: sub ms: moe A=998.2 B=445.0 reduce=9.1 rest=2.4
+20:54:55.594 [INFO ] [t4480] fwd: sub ms: moe plan=4.44 submit=0.00 wait=0.00 shexp=110.98 | wall=2757.9 gap=325.6
+20:54:55.594 [INFO ] [t4480] fwd: sub ms: gdn ab=15.5 conv=10.2 epi=33.8 | qsa att=38.5
+20:54:55.594 [INFO ] [t4480] fwd: sub ms: router=10.82 embed=5.19 ple=131.43 | NX=512 NU=10 FS=640
+20:54:55.594 [INFO ] [t4480] fwd: gap ms: alloc=3.9 copy=1.9 norm=13.0 rope=4.5 idxmask=0.0 kvwrite=0.2
+20:54:55.594 [INFO ] [t4480] fwd: moe cpu traffic=16158.7 MB, A+B=1443.2 ms -> 11.2 GB/s effective
+20:54:55.594 [INFO ] [t4480] fwd: gemv ms/step: h2d=5.92 launch=13.07 d2h=46.80 sync=15.55 (over 10 passes, n=310111 groups=30281)
+20:54:55.594 [INFO ] [t4480] fwd: hc fused calls=0
+20:54:55.594 [INFO ] [t4480] fwd: hc dev calls=6912 graphs=96 (expect 96 prefixes) asub=576
+20:54:55.595 [INFO ] [t4480] cpu probe: 814 ns (exit)
+20:54:55.595 [INFO ] [t4480] fwd: mem: faults=18045529 (+459357) ws=56730 MB (+539) peak=61241 MB availPhys=5.20 GB vramFree=0.14 GB cpu=28328.1 ms
+20:54:55.595 [INFO ] [t4480] conv cache: evict '6135671644344352052' (325.70 MB, n_ctx=63)
+20:54:55.641 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.589 max=26.7055
+20:54:55.641 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=71
+20:54:55.704 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:55.704 [INFO ] [t4480] fwd: step dense=26.4 moe=21.3 gdn=3.8 head=1.4 sum=53.0 wall=59.8 gap=6.9 | ok=665 gpu=341 str=28
+20:54:55.704 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-11.4224 max=30.7243
+20:54:55.704 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=72
+20:54:55.767 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:55.767 [INFO ] [t4480] fwd: step dense=26.3 moe=24.6 gdn=3.8 head=1.4 sum=56.1 wall=62.8 gap=6.7 | ok=665 gpu=251 str=13
+20:54:55.767 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-12.0647 max=28.6074
+20:54:55.767 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=73
+20:54:55.830 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:55.830 [INFO ] [t4480] fwd: step dense=26.4 moe=28.8 gdn=3.7 head=1.4 sum=60.2 wall=66.9 gap=6.7 | ok=665 gpu=179 str=23
+20:54:55.830 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=74
+20:54:55.909 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:55.909 [INFO ] [t4480] fwd: step dense=26.2 moe=28.6 gdn=3.6 head=1.4 sum=59.9 wall=66.5 gap=6.7 | ok=665 gpu=178 str=24
+20:54:55.909 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,264
+20:54:55.909 [INFO ] [t4480] conv cache: evict '6135671644344352052:pre' (325.70 MB, n_ctx=59)
+20:54:55.972 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 140 misses 0 evict 25
+20:54:56.164 [INFO ] [t4480] ultrallm: prefix MISS  held=0 reuse=0 fresh=59 parks=13
+20:54:56.164 [INFO ] [t4480] ultrallm: prompt ids (59): 248045,8678,198,2523,513,264,16097,17695,13,248046,198,248045,846,198,826,279,1118,220,17,15,15,9944,4947,11,799,791,1500,11,321,1179,10033,279,71808,314,9450,266,522,11689,287,2923,539,2923,440,264,6237,3010,364,307,28,18,15,13,248046,198,248045,74455,198,248068,198
+20:54:56.164 [INFO ] [t4480] fwd: T=59 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+pool: slow wake 15.83 ms (nth=11 spin=2000 region=30.56 ms)
+pool: slow wake 12.30 ms (nth=11 spin=2000 region=30.47 ms)
+pool: slow wake 6.11 ms (nth=11 spin=2000 region=14.20 ms)
+20:54:58.589 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:58.589 [INFO ] [t4480] fwd: step dense=746.0 moe=1347.1 gdn=76.3 head=1.5 sum=2170.9 wall=2423.7 gap=252.8 | ok=39061 gpu=0 str=0
+20:54:58.589 [INFO ] [t4480] conv cache: evict '5608060879496644839:pre' (325.70 MB, n_ctx=71)
+20:54:58.652 [INFO ] [t4480] ultrallm: step 0 logits n=248320 nonfinite=0 min=-9.27646 max=26.6424
+20:54:58.652 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+20:54:58.716 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:58.716 [INFO ] [t4480] fwd: step dense=26.2 moe=22.1 gdn=3.9 head=1.5 sum=53.7 wall=60.4 gap=6.7 | ok=665 gpu=333 str=23
+20:54:58.716 [INFO ] [t4480] ultrallm: step 1 logits n=248320 nonfinite=0 min=-10.4584 max=27.6161
+20:54:58.716 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+20:54:58.779 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:58.779 [INFO ] [t4480] fwd: step dense=26.2 moe=25.9 gdn=3.6 head=1.5 sum=57.2 wall=63.6 gap=6.4 | ok=665 gpu=238 str=12
+20:54:58.779 [INFO ] [t4480] ultrallm: step 2 logits n=248320 nonfinite=0 min=-11.7189 max=27.0995
+20:54:58.779 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=61
+20:54:58.843 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:58.843 [INFO ] [t4480] fwd: step dense=26.4 moe=29.3 gdn=3.6 head=1.5 sum=60.8 wall=67.1 gap=6.3 | ok=665 gpu=179 str=22
+20:54:58.843 [INFO ] [t4480] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=62
+20:54:58.921 [INFO ] [t4480] fwd: logits computed for last position (248320 vocab)
+20:54:58.921 [INFO ] [t4480] fwd: step dense=26.8 moe=33.8 gdn=3.5 head=1.5 sum=65.5 wall=75.8 gap=10.3 | ok=665 gpu=112 str=14
+20:54:58.921 [INFO ] [t4480] ultrallm: greedy ids (4): 760,1156,6587,1330
+20:54:58.921 [INFO ] [t4480] conv cache: evict '5608060879496644839' (325.70 MB, n_ctx=75)
+20:54:58.985 [INFO ] [t4480] ultrallm: conv cache 13 held, 4234.15 MB, hits 151 misses 0 evict 27
+
+=== ultrallm replay (20 files) ===
+file                               T      gen  first ids / error
+sweep_00_en_short.ids             21        4  760 1156 6587 728 
+sweep_01_en_13.ids                19        4  760 1156 1018 328 
+sweep_02_en_27.ids                27        4  760 1156 6587 728 
+sweep_03_en_53.ids                53        4  760 1156 6587 728 
+sweep_04_en_mid.ids               29        4  760 1156 6587 264 
+sweep_05_en_long.ids              48        4  760 1156 6587 264 
+sweep_06_en_code.ids              38        4  760 1156 6587 264 
+sweep_07_en_emoji.ids             31        4  760 1156 369 70566 
+sweep_08_zh_short.ids             19        4  97237 95826 99986 101918 
+sweep_09_zh_mid.ids               25        4  97237 109044 1 108829 
+sweep_10_zh_long.ids              35        4  97237 96719 115483 129971 
+sweep_11_tr_short.ids             24        4  760 1156 1018 328 
+sweep_12_tr_mid.ids               37        4  760 1156 369 9859 
+sweep_13_tr_long.ids              77        4  760 1156 369 9859 
+sweep_14_mixed.ids                30        4  760 1156 369 40719 
+sweep_15_punct.ids                30        4  760 1156 682 3106 
+sweep_16_digits.ids               59        4  760 1156 682 3766 
+sweep_17_newlines.ids             28        4  760 1156 4816 310 
+sweep_18_en_verylong.ids          71        4  760 1156 6587 264 
+sweep_19_en_200primes.ids         59        4  760 1156 6587 1330 
+
+replay: 20/20 clean

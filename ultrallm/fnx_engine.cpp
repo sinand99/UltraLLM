@@ -155,9 +155,10 @@ namespace ultra {
         fnx::FwdOutput fo;
         const std::vector<int32_t> suffix(prompt.begin() + skip, prompt.end());
         if (!fnx::forward_run(m, suffix, cfg, fo, err, ctx.get())) return false;
-        // Park at the prompt boundary: this is the resume point when the client
-        // strips the reply's reasoning and diverges at the assistant header.
-        cc.put(pre, *ctx, ctx_max);
+        // Size for THIS request, not ctx_max: a 21-token conversation does not
+        // need a 4096-token buffer. At ctx_max every park was 325.7 MB; 13 of
+        // them drove availPhys to 0.76 GB and cost a 1.3 s paged MoE step.
+        cc.put(pre, *ctx, (int64_t)prompt.size());
         live_key = pre;
 
         std::vector<int32_t> gen;
@@ -227,7 +228,7 @@ namespace ultra {
         }
         // Park at the generation end: append-only resume when the client sends
         // the reply back verbatim.
-        cc.put(key, *ctx, ctx_max);
+        cc.put(key, *ctx, (int64_t)(prompt.size() + gen.size()));
         live_key = key;
         LOGI("ultrallm: conv cache %zu held, %.2f MB, hits %llu misses %llu evict %llu",
             cc.count(), (double)cc.bytes() / 1e6,
