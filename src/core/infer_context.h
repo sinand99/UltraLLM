@@ -47,6 +47,21 @@ struct InferContext {
     bool allocate(const ModelSpec& m, int64_t max_ctx);
     void reset();
 
+    // One descriptor per block type. Fixed array so the header stays a
+    // constant size and the payload can start on a 4 KiB boundary, which
+    // FILE_FLAG_NO_BUFFERING requires.
+    struct ParkRegion {
+        uint64_t off;          // bytes from payload start
+        uint64_t bytes;
+        uint32_t crc;          // crc32 of this region's bytes
+        uint32_t pad;
+    };
+    enum {
+        R_GDN_STATE = 0, R_GDN_CONV, R_QSA_K, R_QSA_V,
+        R_IDX_POOLED, R_IDX_RAW, R_PLE_CONV, R_TOK_HIST, R_COUNT
+    };
+    static constexpr size_t HDR_BYTES = 4096;   // payload starts here
+
     // ---- P7b: gathered state park -------------------------------------
     // Strata's measured split (DETAILS.md): checkpoint 104->34 ms with FRESH
     // destination vectors but 71.4->0.9 ms with REUSED ones. The cost was
@@ -55,15 +70,22 @@ struct InferContext {
     // src=0 host today; src=1 reserved for P9c's device-resident KV tail.
     struct ParkHeader {
         uint32_t magic;        // 'FNXP'
-        uint32_t version;      // 2: adds model_fp
+        uint32_t version;      // 3: regions + crc + seal + rng + tail
         int64_t  n_ctx;
         int64_t  n_max_ctx;
-        uint64_t geom;         // fingerprint of every block's geometry
-        uint64_t payload;      // bytes following the header
+        uint64_t geom;
+        uint64_t payload;      // bytes following HDR_BYTES
         uint32_t n_gdn, n_qsa;
-        uint32_t flags;        // bit0: device blocks present (P9c)
-        uint8_t  model_fp[32]; // SHA256(path,size,mtime,quant) per shard
+        uint32_t flags;        // bit0 device blocks, bit1 SEALED
+        uint8_t  model_fp[32];
+        uint64_t rng_state;    // sampler RNG, so a restore resumes the stream
+        int32_t  last_tokens[3];  // PLE n-gram predecessors
+        uint32_t n_regions;
+        uint32_t hdr_crc;      // crc32 of the header with this field zeroed
+        ParkRegion regions[12];
     };
+    // Set by the caller before gathering; carried through the park.
+    uint64_t rng_state = 0;
     // Set once at load. A park from a different quant of the same shape must
     // be refused, which the FNV-over-sizes geom could not detect.
     uint8_t model_fp[32] = { 0 };
@@ -75,8 +97,8 @@ struct InferContext {
     // process with no diagnostic.
     size_t   park_payload_for(int64_t n) const;
     size_t   park_payload() const { return park_payload_for(n_ctx); }
-    size_t   park_bytes_for(int64_t n) const { return sizeof(ParkHeader) + park_payload_for(n); }
-    size_t   park_bytes() const { return sizeof(ParkHeader) + park_payload(); }
+    size_t   park_bytes_for(int64_t n) const { return HDR_BYTES + park_payload_for(n); }
+    size_t   park_bytes() const { return HDR_BYTES + park_payload(); }
     // BOUNDS-CHECKED: refuses if dst_bytes < park_bytes(). Never overruns.
     bool park_gather(uint8_t* dst, size_t dst_bytes) const;
     // Validates magic/version/geom/n_max_ctx, then scatters and zeroes the
@@ -124,6 +146,8 @@ private:
 
 // SHA256, one-shot. Input is small (paths + sizes + quant).
 std::string sha256_hex(const std::string& in);
+uint32_t crc32_buf(const void* p, size_t n, uint32_t seed = 0);
+bool crc32_selftest();   // crc32("123456789") == 0xCBF43926
 // Known-answer test: sha256("abc"). A wrong implementation must fail here,
 // not silently produce a fingerprint that never matches anything.
 bool sha256_selftest();

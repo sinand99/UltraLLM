@@ -1,15 +1,12 @@
-[1796681032469][req 0]  === ultrallm start  model=ultrallm-qwen3.8-flash-next ctx=4096 port=8080 ===
-[1796681088085][req 1]-> POST /v1/chat/completions  185 bytes
-[1796681088085][req 1]-> body: {
+[1796683049730][req 0]  === ultrallm start  model=ultrallm-qwen3.8-flash-next ctx=4096 port=8080 ===
+[1796683071398][req 1]-> POST /v1/chat/completions  163 bytes
+[1796683071398][req 1]-> body: {
   "model": "ultrallm-qwen3.8-flash-next",
-  "stream": false,
-  "enable_thinking": false,
-  "max_tokens": 32,
-  "stop": "help",
+  "stream": false, "enable_thinking": false, "max_tokens": 32,
   "messages": [{ "role": "user", "content": "Hello" }]
 }
-[1796681088085][req 1]   prompt 74 bytes
-[1796681088085][req 1]   prompt: <|im_start|>user
+[1796683071398][req 1]   prompt 74 bytes
+[1796683071398][req 1]   prompt: <|im_start|>user
 Hello<|im_end|>
 <|im_start|>assistant
 <think>
@@ -17,71 +14,78 @@ Hello<|im_end|>
 </think>
 
 
-[1796681088085][req 1]   prompt tokens: 13
-[1796681088104][req 1]   prefix MISS  held=0 reuse=0 fresh=13 parks=0
-[1796681093969][req 1]   greedy ids (6): 9419,0,2500,628,353,1438
-[1796681094000][req 1]   prefix reuse=0 fresh=13 gen=6
-[1796681094000][req 1]<- 200 {"id":"chatcmpl-1-1796681088085","object":"chat.completion","created":1796681088,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"Hello! How can I "},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":6,"total_tokens":19,"prompt_tokens_details":{"cached_tokens":0}}}
-[1796681094000][req 1]   gen ids: 9419,0,2500,628,353,1438
-[1796681094001][req 0]  POST /v1/chat/completions -> 200
-[1796681120646][req 2]-> POST /v1/chat/completions  196 bytes
-[1796681120646][req 2]-> body: {
+[1796683071398][req 1]   prompt tokens: 13
+[1796683071417][req 1]   prefix MISS  held=0 reuse=0 fresh=13 parks=0
+[1796683077706][req 1]   greedy ids (9): 9419,0,2500,628,353,1438,488,3242,30
+[1796683077739][req 1]   prefix reuse=0 fresh=13 gen=9
+[1796683077739][req 1]<- 200 {"id":"chatcmpl-1-1796683071398","object":"chat.completion","created":1796683071,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"Hello! How can I help you today?"},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":9,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":0}}}
+[1796683077739][req 1]   gen ids: 9419,0,2500,628,353,1438,488,3242,30
+[1796683077740][req 0]  POST /v1/chat/completions -> 200
+[1796683114954][req 2]-> POST /v1/chat/completions  298 bytes
+[1796683114954][req 2]-> body: {
   "model": "ultrallm-qwen3.8-flash-next",
-  "stream": false,
-  "enable_thinking": false,
-  "max_tokens": 32,
-  "stop": ["today", "help"],
-  "messages": [{ "role": "user", "content": "Hello" }]
+  "stream": false, "enable_thinking": false, "max_tokens": 32,
+  "messages": [
+    { "role": "user", "content": "Hello" },
+    { "role": "assistant", "content": "Hello! How can I help you today?" },
+    { "role": "user", "content": "What is 2+2?" }
+  ]
 }
-[1796681120646][req 2]   prompt 74 bytes
-[1796681120646][req 2]   prompt: <|im_start|>user
+[1796683114954][req 2]   prompt 198 bytes
+[1796683114954][req 2]   prompt: <|im_start|>user
 Hello<|im_end|>
 <|im_start|>assistant
 <think>
 
 </think>
 
-
-[1796681120646][req 2]   prompt tokens: 13
-[1796681120659][req 2]   prefix HIT  held=13 reuse=13 fresh=0 parks=2
-[1796681120660][req 2]   exact resume: 13 tokens, 0 prefilled
-[1796681121113][req 2]   greedy ids (6): 9419,0,2500,628,353,1438
-[1796681121119][req 2]   prefix reuse=13 fresh=0 gen=6
-[1796681121119][req 2]<- 200 {"id":"chatcmpl-2-1796681120646","object":"chat.completion","created":1796681120,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"Hello! How can I "},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":6,"total_tokens":19,"prompt_tokens_details":{"cached_tokens":13}}}
-[1796681121119][req 2]   gen ids: 9419,0,2500,628,353,1438
-[1796681121119][req 0]  POST /v1/chat/completions -> 200
-[1796681151901][req 3]-> POST /v1/chat/completions  191 bytes
-[1796681151901][req 3]-> body: {
-  "model": "ultrallm-qwen3.8-flash-next",
-  "stream": true,
-  "enable_thinking": false,
-  "max_tokens": 32,
-  "stop": ["ZZZ_NEVER"],
-  "messages": [{ "role": "user", "content": "Hello" }]
-}
-[1796681151901][req 3]   prompt 74 bytes
-[1796681151901][req 3]   prompt: <|im_start|>user
-Hello<|im_end|>
+Hello! How can I help you today?<|im_end|>
+<|im_start|>user
+What is 2+2?<|im_end|>
 <|im_start|>assistant
 <think>
 
 </think>
 
 
-[1796681151901][req 3]   prompt tokens: 13
-[1796681151901][req 0]  POST /v1/chat/completions -> 200
-[1796681151901][req 3]   sse provider: enter
-[1796681151914][req 3]   prefix HIT  held=13 reuse=13 fresh=0 parks=2
-[1796681151915][req 3]   exact resume: 13 tokens, 0 prefilled
-[1796681152149][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"role":"assistant","content":"Hell"},"finish_reason":null}]}
-[1796681152280][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":"o!"},"finish_reason":null}]}
-[1796681152390][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":" How "},"finish_reason":null}]}
-[1796681152517][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":"can "},"finish_reason":null}]}
-[1796681152637][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":"I help"},"finish_reason":null}]}
-[1796681152751][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null}]}
-[1796681152821][req 3]   greedy ids (9): 9419,0,2500,628,353,1438,488,3242,30
-[1796681152876][req 3]   prefix reuse=13 fresh=0 gen=9
-[1796681152876][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"content":"you today?"},"finish_reason":null}]}
-[1796681152876][req 3]<- sse: {"id":"chatcmpl-3-1796681151901","object":"chat.completion.chunk","created":1796681151,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
-[1796681152876][req 3]<- sse: [DONE]
-[1796681152876][req 3]   sse provider: done  reason=0 content=32 tool=0
+[1796683114954][req 2]   prompt tokens: 43
+[1796683114954][req 2]   prefix HIT  held=22 reuse=22 fresh=21 parks=2
+[1796683116625][req 2]   greedy ids (7): 17,478,220,17,283,220,19
+[1796683116655][req 2]   prefix reuse=22 fresh=21 gen=7
+[1796683116655][req 2]<- 200 {"id":"chatcmpl-2-1796683114954","object":"chat.completion","created":1796683114,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"2 + 2 = 4"},"finish_reason":"stop"}],"usage":{"prompt_tokens":43,"completion_tokens":7,"total_tokens":50,"prompt_tokens_details":{"cached_tokens":22}}}
+[1796683116655][req 2]   gen ids: 17,478,220,17,283,220,19
+[1796683116656][req 0]  POST /v1/chat/completions -> 200
+[1796683133297][req 3]-> POST /v1/chat/completions  314 bytes
+[1796683133297][req 3]-> body: {
+  "model": "ultrallm-qwen3.8-flash-next",
+  "stream": false, "enable_thinking": false, "max_tokens": 32,
+  "messages": [
+    { "role": "user", "content": "Hello" },
+    { "role": "assistant", "content": "COMPACTED: user greeted, assistant greeted back." },
+    { "role": "user", "content": "What is 2+2?" }
+  ]
+}
+[1796683133297][req 3]   prompt 214 bytes
+[1796683133297][req 3]   prompt: <|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+COMPACTED: user greeted, assistant greeted back.<|im_end|>
+<|im_start|>user
+What is 2+2?<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+
+[1796683133297][req 3]   prompt tokens: 45
+[1796683133340][req 3]   prefix HIT  held=13 reuse=13 fresh=32 parks=4
+[1796683135332][req 3]   greedy ids (7): 17,478,220,17,283,220,19
+[1796683135367][req 3]   prefix reuse=13 fresh=32 gen=7
+[1796683135367][req 3]<- 200 {"id":"chatcmpl-3-1796683133297","object":"chat.completion","created":1796683133,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"2 + 2 = 4"},"finish_reason":"stop"}],"usage":{"prompt_tokens":45,"completion_tokens":7,"total_tokens":52,"prompt_tokens_details":{"cached_tokens":13}}}
+[1796683135367][req 3]   gen ids: 17,478,220,17,283,220,19
+[1796683135368][req 0]  POST /v1/chat/completions -> 200

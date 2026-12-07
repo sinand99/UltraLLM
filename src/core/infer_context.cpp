@@ -80,6 +80,30 @@ namespace fnx {
         return s;
     }
 
+    uint32_t crc32_buf(const void* p, size_t n, uint32_t seed) {
+        static uint32_t T[256];
+        static bool init = false;
+        if (!init) {
+            for (uint32_t i = 0; i < 256; ++i) {
+                uint32_t c = i;
+                for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                T[i] = c;
+            }
+            init = true;
+        }
+        const uint8_t* b = (const uint8_t*)p;
+        uint32_t c = ~seed;
+        for (size_t i = 0; i < n; ++i) c = T[(c ^ b[i]) & 0xFF] ^ (c >> 8);
+        return ~c;
+    }
+
+    bool crc32_selftest() {
+        const uint32_t v = crc32_buf("123456789", 9);
+        const bool ok = (v == 0xCBF43926u);
+        LOGI("crc32 selftest: 123456789=%08X %s", v, ok ? "PASS" : "FAIL");
+        return ok;
+    }
+
     bool sha256_selftest() {
         const std::string a = sha256_hex("abc");
         const std::string b = sha256_hex("");
@@ -263,38 +287,91 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
     }
     ParkHeader hdr{};
     hdr.magic = 0x50584E46u;            // 'FNXP' little-endian
-    hdr.version = 2;
+    hdr.version = 3;
     hdr.n_ctx = n_ctx;
     hdr.n_max_ctx = n_max_ctx;
     hdr.geom = park_geom();
     hdr.payload = (uint64_t)park_payload();
     hdr.n_gdn = (uint32_t)gdn_state.size();
     hdr.n_qsa = (uint32_t)qsa_k.size();
-    hdr.flags = 0;                      // no device blocks until P9c
+    hdr.flags = 0;                      // bit0 device blocks: none until P9c
     memcpy(hdr.model_fp, model_fp, 32);
-    memcpy(dst, &hdr, sizeof hdr);
-    uint8_t* p = dst + sizeof hdr;
-    auto put = [&p](const void* s, size_t b) {
-        if (b) { memcpy(p, s, b); p += b; }
+    hdr.rng_state = rng_state;
+    hdr.n_regions = (uint32_t)R_COUNT;
+    for (int i = 0; i < 3; ++i) {
+        const size_t k = tok_hist.size();
+        hdr.last_tokens[i] = (k >= (size_t)(3 - i)) ? tok_hist[k - (size_t)(3 - i)] : -1;
+    }
+    memset(dst, 0, HDR_BYTES);          // deterministic header padding
+    uint8_t* p = dst + HDR_BYTES;
+    uint32_t ri = 0;
+
+    // One region per block TYPE, so a crc failure names the block.
+    auto put_raw = [&](const void* s, size_t b) {
+        hdr.regions[ri].off = (uint64_t)(p - (dst + HDR_BYTES));
+        hdr.regions[ri].bytes = (uint64_t)b;
+        hdr.regions[ri].crc = (b && s) ? crc32_buf(s, b) : 0u;
+        hdr.regions[ri].pad = 0u;
+        ++ri;
+        if (b && s) { memcpy(p, s, b); p += b; }
         };
-    for (const auto& v : gdn_state) put(v.data(), v.size() * 4);
-    for (const auto& v : gdn_conv)  put(v.data(), v.size() * 4);
-    const size_t kvdim = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
+    auto put_vec = [&](const std::vector<std::vector<float>>& vv, size_t each) {
+        hdr.regions[ri].off = (uint64_t)(p - (dst + HDR_BYTES));
+        hdr.regions[ri].bytes = (uint64_t)(vv.size() * each * 4);
+        hdr.regions[ri].pad = 0u;
+        const uint8_t* base = p;
+        for (size_t i = 0; i < vv.size(); ++i) {
+            if (each) { memcpy(p, vv[i].data(), each * 4); p += each * 4; }
+        }
+        hdr.regions[ri].crc = (p > base) ? crc32_buf(base, (size_t)(p - base)) : 0u;
+        ++ri;
+        };
+
+    const size_t kvdim = qsa_k.empty() ? 0
+        : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
     const size_t kvlive = (size_t)n_ctx * kvdim;
-    for (const auto& v : qsa_k) put(v.data(), kvlive * 4);
-    for (const auto& v : qsa_v) put(v.data(), kvlive * 4);
-    for (const auto& v : idx_pooled) put(v.data(), v.size() * 4);
-    for (const auto& v : idx_raw)    put(v.data(), v.size() * 4);
-    put(ple_conv.data(), ple_conv.size() * 4);
-    put(tok_hist.data(), tok_hist.size() * 4);
-    return (size_t)(p - dst) == sizeof hdr + hdr.payload;
+
+    put_vec(gdn_state, gdn_state.empty() ? 0 : gdn_state[0].size());
+    put_vec(gdn_conv, gdn_conv.empty() ? 0 : gdn_conv[0].size());
+    put_vec(qsa_k, kvlive);
+    put_vec(qsa_v, kvlive);
+    put_vec(idx_pooled, idx_pooled.empty() ? 0 : idx_pooled[0].size());
+    put_vec(idx_raw, idx_raw.empty() ? 0 : idx_raw[0].size());
+    put_raw(ple_conv.data(), ple_conv.size() * 4);
+    put_raw(tok_hist.data(), tok_hist.size() * 4);
+
+    if (ri != (uint32_t)R_COUNT) return false;
+    if ((size_t)(p - dst) != HDR_BYTES + hdr.payload) return false;
+
+    hdr.flags |= 2u;                    // SEALED: payload and crcs complete
+    hdr.hdr_crc = 0u;
+    hdr.hdr_crc = crc32_buf(&hdr, sizeof hdr);
+    memcpy(dst, &hdr, sizeof hdr);
+    return true;
 }
 
 bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     if (!src || bytes < sizeof(ParkHeader)) return false;
     ParkHeader hdr{};
     memcpy(&hdr, src, sizeof hdr);
-    if (hdr.magic != 0x50584E46u || hdr.version != 2) return false;
+    if (hdr.magic != 0x50584E46u || hdr.version != 3) return false;
+    if (!(hdr.flags & 2u)) { LOGE("park_scatter: not SEALED -- refused"); return false; }
+    {
+        uint32_t save = hdr.hdr_crc; hdr.hdr_crc = 0;
+        if (crc32_buf(&hdr, sizeof hdr) != save) {
+            LOGE("park_scatter: header crc MISMATCH -- refused"); return false;
+        }
+        hdr.hdr_crc = save;
+    }
+    if (hdr.n_regions != R_COUNT) return false;
+    for (uint32_t i = 0; i < hdr.n_regions; ++i) {
+        const auto& r = hdr.regions[i];
+        if (r.off + r.bytes > hdr.payload) return false;
+        if (crc32_buf(src + HDR_BYTES + r.off, (size_t)r.bytes) != r.crc) {
+            LOGE("park_scatter: region %u crc MISMATCH -- refused", i);
+            return false;
+        }
+    }
     if (memcmp(hdr.model_fp, model_fp, 32) != 0) {
         LOGE("park_scatter: model fingerprint MISMATCH -- refused");
         return false;
@@ -302,9 +379,9 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     if (hdr.n_max_ctx != n_max_ctx) return false;
     if (hdr.geom != park_geom()) return false;
     if (hdr.n_gdn != gdn_state.size() || hdr.n_qsa != qsa_k.size()) return false;
-    if (bytes < sizeof hdr + hdr.payload) return false;
+    if (bytes < HDR_BYTES + hdr.payload) return false;
     if (hdr.flags & 1u) return false;   // P9c device blocks: not yet supported
-    const uint8_t* p = src + sizeof hdr;
+    const uint8_t* p = src + HDR_BYTES;
     auto get = [&p](void* d, size_t b) {
         if (b) { memcpy(d, p, b); p += b; }
         };
@@ -326,7 +403,8 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     tok_hist.resize((size_t)hdr.n_ctx);
     get(tok_hist.data(), tok_hist.size() * 4);
     n_ctx = hdr.n_ctx;
-    return (size_t)(p - src) == sizeof hdr + hdr.payload;
+    rng_state = hdr.rng_state;
+    return (size_t)(p - src) == HDR_BYTES + hdr.payload;
 }
 
 // ---------------- P7b spike ---------------------------------------------
