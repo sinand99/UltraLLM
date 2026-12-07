@@ -212,8 +212,13 @@ namespace ultra {
                 p.opt.preserve_thinking = k["preserve_thinking"].get<bool>() ? 1 : 0;
         }
         if (b.contains("reasoning_effort") && b["reasoning_effort"].is_string()) {
+            std::string re = b["reasoning_effort"].get<std::string>();
+            // OpenAI's enum is minimal|low|medium|high. The model's template
+            // accepts xhigh|medium|low and maps high->xhigh itself, but RAISES
+            // on anything else. Map minimal->low here rather than 400.
+            if (re == "minimal") re = "low";
             p.opt.has_reasoning_effort = true;
-            p.opt.reasoning_effort = b["reasoning_effort"].get<std::string>();
+            p.opt.reasoning_effort = re;
         }
         if (b.contains("stop")) {
             if (b["stop"].is_string()) p.stop.push_back(b["stop"].get<std::string>());
