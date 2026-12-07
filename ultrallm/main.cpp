@@ -1,6 +1,7 @@
 #include "chat_template.h"
 #include "engine.h"
 #include "fnx_engine.h"
+#include "tool_parse.h"
 #include "core/log.h"
 #include <fstream>
 #include <sstream>
@@ -96,11 +97,45 @@ static int replay_sweep(ultra::FnxEngine& eng) {
     return bad ? 1 : 0;
 }
 
+static int selftest_tools(const char* path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { printf("cannot open %s\n", path); return 2; }
+    std::stringstream ss; ss << f.rdbuf();
+    json cases;
+    try { cases = json::parse(ss.str()); }
+    catch (const std::exception& e) { printf("parse: %s\n", e.what()); return 2; }
+    int pass = 0, fail = 0;
+    for (const auto& c : cases) {
+        ultra::ToolParse r;
+        ultra::parse_tool_calls(c["text"].get<std::string>(),
+            c.contains("tools") ? c["tools"] : json::array(), r);
+        json got = json::array();
+        for (const auto& tc : r.calls) got.push_back({ { "name", tc.name },{ "args", tc.args } });
+        const json want = c["calls"];
+        const std::string wc = c.value("content", std::string());
+        const json wr = c.contains("rejected") ? c["rejected"] : json::array();
+        json gr = json::array();
+        for (const auto& s : r.rejected) gr.push_back(s);
+        const bool ok = (got == want) && (r.content == wc) && (gr == wr);
+        if (ok) { ++pass; printf("PASS %-26s%s\n", c.value("name", "?").c_str(), r.repaired ? " (repaired)" : ""); }
+        else {
+            ++fail;
+            printf("FAIL %-26s\n  want calls %s\n  got  calls %s\n",
+                c.value("name", "?").c_str(), want.dump().c_str(), got.dump().c_str());
+            if (r.content != wc) printf("  want content %s\n  got  content %s\n", wc.c_str(), r.content.c_str());
+            if (gr != wr) printf("  want rejected %s\n  got  rejected %s\n", wr.dump().c_str(), gr.dump().c_str());
+        }
+    }
+    printf("\ntool parse: %d/%d pass\n", pass, pass + fail);
+    return fail ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     fnx::Log::inst().open("ultrallm");
     const char* settings = "ultrallm.json";
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--selftest") && i + 1 < argc) return selftest(argv[++i]);
+        else if (!strcmp(argv[i], "--selftest-tools") && i + 1 < argc) return selftest_tools(argv[++i]);
         else if (!strcmp(argv[i], "--config") && i + 1 < argc) settings = argv[++i];
     }
     // Engine selection: shard1 in the config -> real engine, else stub.

@@ -1,0 +1,61 @@
+[
+  { "name": "well_formed",
+    "tools": [{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}],
+    "text": "<tool_call>\n<function=get_weather>\n<parameter=city>\nOslo\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"get_weather","args":{"city":"Oslo"}}], "content": "", "rejected": [] },
+
+  { "name": "two_calls",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=a>\n1\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=f>\n<parameter=b>\n2\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"a":"1"}},{"name":"f","args":{"b":"2"}}], "content": "", "rejected": [] },
+
+  { "name": "missing_tool_close",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=a>\nx\n</parameter>\n</function>",
+    "calls": [{"name":"f","args":{"a":"x"}}], "content": "", "rejected": [] },
+
+  { "name": "missing_param_close",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=a>\nx\n<parameter=b>\ny\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"a":"x","b":"y"}}], "content": "", "rejected": [] },
+
+  { "name": "prose_around",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"a":{"type":"string"}}}}}],
+    "text": "Let me check.\n<tool_call>\n<function=f>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call>\nDone.",
+    "calls": [{"name":"f","args":{"a":"x"}}], "content": "Let me check.\n\nDone.", "rejected": [] },
+
+  { "name": "undeclared_rejected",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}],
+    "text": "<tool_call>\n<function=rm_rf>\n<parameter=path>\n/\n</parameter>\n</function>\n</tool_call>",
+    "calls": [], "content": "", "rejected": ["rm_rf"] },
+
+  { "name": "integer_coercion",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"n":{"type":"integer"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=n>\n3\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"n":3}}], "content": "", "rejected": [] },
+
+  { "name": "boolean_coercion",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"b":{"type":"boolean"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=b>\ntrue\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"b":true}}], "content": "", "rejected": [] },
+
+  { "name": "object_value",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"o":{"type":"object"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=o>\n{\"k\": 1}\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"o":{"k":1}}}], "content": "", "rejected": [] },
+
+  { "name": "multiline_value",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"s":{"type":"string"}}}}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=s>\nline1\nline2\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"s":"line1\nline2"}}], "content": "", "rejected": [] },
+
+  { "name": "no_args",
+    "tools": [{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{}}}}],
+    "text": "<tool_call>\n<function=f>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{}}], "content": "", "rejected": [] },
+
+  { "name": "no_schema_keeps_string",
+    "tools": [{"type":"function","function":{"name":"f"}}],
+    "text": "<tool_call>\n<function=f>\n<parameter=n>\n3\n</parameter>\n</function>\n</tool_call>",
+    "calls": [{"name":"f","args":{"n":"3"}}], "content": "", "rejected": [] }
+]
