@@ -197,6 +197,21 @@ namespace ultra {
         };
 
         hit_length = false;
+        // Client gone: restore the prompt-boundary park so the next turn
+        // appends instead of re-prefilling. The post-generation park is NOT
+        // written on this path, so no partial output is ever parked.
+        auto abort_now = [&]() {
+            if (cc.has(pre) && cc.get(pre, *ctx)) {
+                live_key = pre;
+                note("abort: rolled back to n_ctx=%lld", (long long)ctx->n_ctx);
+            }
+            else {
+                ctx->reset();
+                live_key.clear();
+                note("abort: no pre-park, context reset");
+            }
+            return true;
+            };
         int step = 0;
         for (; step < max_tokens; ++step) {
             if (!fo.finished || fo.logits.empty()) { err = "no logits"; return false; }
@@ -238,7 +253,7 @@ namespace ultra {
             if (safe > sent) {
                 const std::string piece = full.substr(sent, safe - sent);
                 sent = safe;
-                if (!sink(piece)) return true;      // client aborted
+                if (!sink(piece)) return abort_now();
             }
             // Thinking budget: when spent, force the think block closed by
             // injecting its closing tokens, then continue into content. The
@@ -251,7 +266,7 @@ namespace ultra {
                     const std::vector<int32_t> inj(fi.begin(), fi.end());
                     if (!inj.empty()) {
                         for (int32_t t : inj) { gen.push_back(t); gen_ids.push_back(t); ++completion_tokens; }
-                        if (!sink(forced)) return true;
+                        if (!sink(forced)) return abort_now();
                         sent = tk.decode(std::vector<int>(gen.begin(), gen.end())).size();
                         think_closed = true;
                         ++forced_closes;
@@ -271,7 +286,9 @@ namespace ultra {
         hit_length = (step >= max_tokens);
         // Flush any held-back tail (only reachable if generation ended mid-char).
         const std::string full = tk.decode(std::vector<int>(gen.begin(), gen.end()));
-        if (full.size() > sent) sink(full.substr(sent));
+        if (full.size() > sent) {
+            if (!sink(full.substr(sent))) return abort_now();
+        }
         {
             std::string s;
             for (size_t i = 0; i < gen.size(); ++i) {
