@@ -55,14 +55,19 @@ struct InferContext {
     // src=0 host today; src=1 reserved for P9c's device-resident KV tail.
     struct ParkHeader {
         uint32_t magic;        // 'FNXP'
-        uint32_t version;      // 1
+        uint32_t version;      // 2: adds model_fp
         int64_t  n_ctx;
         int64_t  n_max_ctx;
         uint64_t geom;         // fingerprint of every block's geometry
         uint64_t payload;      // bytes following the header
         uint32_t n_gdn, n_qsa;
         uint32_t flags;        // bit0: device blocks present (P9c)
+        uint8_t  model_fp[32]; // SHA256(path,size,mtime,quant) per shard
     };
+    // Set once at load. A park from a different quant of the same shape must
+    // be refused, which the FNV-over-sizes geom could not detect.
+    uint8_t model_fp[32] = { 0 };
+    void set_model_fp(const std::vector<std::string>& paths, const std::string& quant);
     uint64_t park_geom() const;
     // Payload for an ARBITRARY n_ctx, so a caller can size a buffer for the
     // largest position it will ever hold. Sizing at the current n_ctx and then
@@ -116,6 +121,12 @@ private:
     size_t budget = 0;
     uint64_t tick = 0;
 };
+
+// SHA256, one-shot. Input is small (paths + sizes + quant).
+std::string sha256_hex(const std::string& in);
+// Known-answer test: sha256("abc"). A wrong implementation must fail here,
+// not silently produce a fingerprint that never matches anything.
+bool sha256_selftest();
 
 // P7b spike: gather/scatter rate + byte-for-byte restore parity.
 bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
