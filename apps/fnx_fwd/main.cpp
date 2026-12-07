@@ -469,6 +469,82 @@ static void usage() {
         "  --spike-name NAME   tensor for the spike (default blk.0.attn_qkv.weight)\n");
 }
 
+// ---- NaN sweep: 20 prompts, varied length and script, templated shape ----
+static int nan_sweep(fnx::ModelSpec& m, fnx::Tokenizer& tk, int threads) {
+    struct C { const char* name; const char* sys; const char* user; };
+    const C cases[] = {
+        { "en_short",    "You are terse.",            "Say OK" },
+        { "en_13",       "Be brief.",                 "Hello" },
+        { "en_27",       "You are terse.\nAnswer in one word.", "Say OK" },
+        { "en_53",       "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.\n\nYou are terse.\nAnswer in one word.", "Say OK" },
+        { "en_mid",      "You are a helpful assistant.", "Explain BPE in one sentence." },
+        { "en_long",     "You are a meticulous reviewer. Check every claim.", "Summarise the causes of the 2008 financial crisis in three paragraphs, then list five regulators." },
+        { "en_code",     "You write C++17.",          "Write a function that reverses a UTF-8 string without splitting codepoints." },
+        { "en_emoji",    "Be concise.",               "React to this: 🎉🚀✨ done?" },
+        { "zh_short",    "你是助手。",                 "你好" },
+        { "zh_mid",      "用中文回答。",               "请解释什么是字节编码。" },
+        { "zh_long",     "你是一个严谨的审阅者。",     "请用三段话总结量子计算的基本原理，并列出五个应用场景。" },
+        { "tr_short",    "Kısa cevap ver.",           "Merhaba" },
+        { "tr_mid",      "Türkçe cevap ver.",         "Işık, ısı ve gölge arasındaki farkı açıkla." },
+        { "tr_long",     "Sen dikkatli bir asistansın. Varsayımları doğrula ve alternatifleri değerlendir.", "Türkçedeki ünlü uyumunu üç paragrafta açıkla, ardından beş örnek ver. Şu ğü öç ıİ karakterlerini de kullan." },
+        { "mixed",       "Answer in the user's language.", "你好 hello merhaba 🌍" },
+        { "punct",       "Be terse.",                 "!!! ??? ... --- ___ ((( ))) [[[ ]]] {{{ }}}" },
+        { "digits",      "Be terse.",                 "0123456789 3.14159 2.71828 1e-30 1e30 -0.0" },
+        { "newlines",    "Be terse.",                 "line1\n  line2\n\n\nend\t\ttab" },
+        { "en_verylong", "You are a careful analyst. Validate assumptions and consider alternatives before answering.", "Write a detailed comparison of BPE, WordPiece and Unigram tokenisation, covering training procedure, vocabulary construction, out-of-vocabulary handling, and the effect on downstream multilingual models. Include concrete examples." },
+        { "en_200primes","You are a careful analyst.", "List the first 200 prime numbers, one per line, and then explain the sieve of Eratosthenes step by step with a worked example for n=30." },
+    };
+    const int N = (int)(sizeof(cases) / sizeof(cases[0]));
+    fnx::InferContext ctx;
+    if (!ctx.allocate(m, 4096)) { printf("sweep: ctx alloc failed\n"); return 2; }
+    fnx::FwdConfig cfg;
+    cfg.gdn_tiled = false; cfg.threads = threads; cfg.verbose = false; cfg.need_logits = true;
+    int bad = 0;
+    printf("\n=== NaN sweep (FA2 %s) ===\n", getenv("FNX_FA2") ? getenv("FNX_FA2") : "on");
+    printf("%-14s %5s %8s %8s  %s\n", "case", "T", "nan", "inf", "first ids");
+    for (int i = 0; i < N; ++i) {
+        const std::string open = std::string("<") + "think>";
+        std::string p = std::string("<|im_start|>system\n") + cases[i].sys + "<|im_end|>\n"
+            + "<|im_start|>user\n" + cases[i].user + "<|im_end|>\n"
+            + "<|im_start|>assistant\n" + open + "\n";
+        const std::vector<int> e = tk.encode(p);
+        std::vector<int32_t> ids(e.begin(), e.end());
+        if ((int64_t)ids.size() + 4 > 4096) { printf("%-14s SKIP too long\n", cases[i].name); continue; }
+        ctx.reset();
+        fnx::FwdOutput fo; std::string err;
+        if (!fnx::forward_run(m, ids, cfg, fo, err, &ctx)) {
+            printf("%-14s %5zu  FORWARD FAILED: %s\n", cases[i].name, ids.size(), err.c_str());
+            ++bad; continue;
+        }
+        size_t nn = 0, ni = 0;
+        for (float v : fo.logits) { if (std::isnan(v)) ++nn; else if (std::isinf(v)) ++ni; }
+        std::string got;
+        for (int s = 0; s < 4; ++s) {
+            if (fo.logits.empty()) break;
+            int32_t best = 0; float bv = fo.logits[0];
+            for (size_t k = 1; k < fo.logits.size(); ++k)
+                if (fo.logits[k] > bv) { bv = fo.logits[k]; best = (int32_t)k; }
+            got += std::to_string(best); got += " ";
+            std::vector<int32_t> one = { best };
+            fo.logits.clear();
+            if (!fnx::forward_run(m, one, cfg, fo, err, &ctx)) break;
+        }
+        printf("%-14s %5zu %8zu %8zu  %s%s\n", cases[i].name, ids.size(), nn, ni,
+            got.c_str(), (nn || ni) ? "  <== FAIL" : "");
+        if (nn || ni) ++bad;
+        // Save the ids so the same sequence can be replayed through ultrallm.
+        char nm[128]; snprintf(nm, sizeof nm, "logs/sweep_%02d_%s.ids", i, cases[i].name);
+        FILE* f = nullptr; fopen_s(&f, nm, "wb");
+        if (f) {
+            for (size_t k = 0; k < ids.size(); ++k)
+                fprintf(f, "%d%s", ids[k], k + 1 < ids.size() ? "," : "");
+            fclose(f);
+        }
+    }
+    printf("\nsweep: %d/%d clean\n", N - bad, N);
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     Log::inst().open("fwd");
     if (argc < 3) { usage(); Log::inst().close(); return 1; }
@@ -532,6 +608,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--tf-file"))        tf_file = argv[++i];
         else if (!strcmp(argv[i], "--dump-logits"))    dump_path = argv[++i];
         else if (!strcmp(argv[i], "--compare-logits")) cmp_path = argv[++i];
+        else if (!strcmp(argv[i], "--nan-sweep")) { /* handled below */ }
         else if (!strcmp(argv[i], "--spike-gemm"))     spike_gemm = true;
         else if (!strcmp(argv[i], "--spike-t"))        spike_T = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--spike-name"))     spike_name = argv[++i];
@@ -867,6 +944,10 @@ int main(int argc, char** argv) {
             Log::inst().close(); return 0;
         }
     }
+
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--nan-sweep"))
+            return nan_sweep(m, tk, cfg.threads > 0 ? cfg.threads : 11);
 
     // P7b gathered park probe.
     {

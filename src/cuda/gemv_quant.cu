@@ -5259,10 +5259,16 @@ namespace fnx {
                         s_l[warp] = s_l[warp] * scl + ps;
                         s_m[warp] = mn;
                     }
+                    // Bound by ns, NOT ST. s_V[ns*DH .. ST*DH) is never written
+                    // on a tail tile; p[i] is 0 there, but 0 * uninitialized is
+                    // NaN when those shared bytes hold a NaN pattern. That
+                    // poisoned 2 of 53 query rows at T=53 and spread through
+                    // attention to the whole residual by layer 4.
+                    // ns is block-uniform, so no divergence, and tail tiles now
+                    // do LESS work than before.
                     for (int d = lane; d < DH; d += 32) {
                         float o = Ow[d] * scl;
-#pragma unroll
-                        for (int i = 0; i < ST; ++i) o += p[i] * s_V[i * DH + d];
+                        for (int i = 0; i < ns; ++i) o += p[i] * s_V[i * DH + d];
                         Ow[d] = o;
                     }
                 }
