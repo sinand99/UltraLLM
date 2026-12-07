@@ -1,5 +1,6 @@
 #include "chat_template.h"
 #include "engine.h"
+#include "fnx_engine.h"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
@@ -51,6 +52,28 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--selftest") && i + 1 < argc) return selftest(argv[++i]);
         else if (!strcmp(argv[i], "--config") && i + 1 < argc) settings = argv[++i];
+    }
+    // Engine selection: shard1 in the config -> real engine, else stub.
+    {
+        std::ifstream cf(settings, std::ios::binary);
+        std::stringstream cs; cs << cf.rdbuf();
+        std::string s1, s2; int mc = 4096, th = 11;
+        try {
+            const json j = json::parse(cs.str());
+            s1 = j.value("shard1", std::string());
+            s2 = j.value("shard2", std::string());
+            mc = j.value("context_window", 4096);
+            th = j.value("threads", 11);
+        }
+        catch (...) {}
+        if (!s1.empty() && !s2.empty()) {
+            static ultra::FnxEngine real;
+            std::string err;
+            if (!real.load(s1, s2, mc, th, err)) {
+                printf("engine load failed: %s\n", err.c_str()); return 4;
+            }
+            return ultra::serve(settings, real);
+        }
     }
     ultra::StubEngine eng;
     return ultra::serve(settings, eng);

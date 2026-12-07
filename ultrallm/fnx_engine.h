@@ -1,0 +1,31 @@
+#pragma once
+#include "engine.h"
+#include "core/model_spec.h"
+#include "core/expert_arena.h"
+#include "core/tokenizer.h"
+#include "core/infer_context.h"
+#include <memory>
+
+namespace ultra {
+
+    struct FnxEngine : Engine {
+        fnx::ModelSpec m;
+        fnx::ExpertArena arena;
+        fnx::Tokenizer tk;
+        std::unique_ptr<fnx::InferContext> ctx;
+        std::string id = "ultrallm-qwen3.8-flash-next";
+        int ctx_max = 4096;
+        int threads = 11;
+        std::vector<int32_t> stop_ids;
+        uint64_t prompt_tokens = 0, completion_tokens = 0;
+
+        bool load(const std::string& shard1, const std::string& shard2,
+            int max_ctx, int nthreads, std::string& err);
+
+        std::string model_id() const override { return id; }
+        int context_window() const override { return ctx_max; }
+        bool generate(const std::vector<int32_t>& prompt, int max_tokens,
+            const TextSink& sink, std::string& err) override;
+    };
+
+} // namespace ultra

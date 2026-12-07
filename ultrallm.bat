@@ -1,0 +1,1 @@
+x64\Release\ultrallm.exe --config ultrallm\ultrallm.json
