@@ -1,6 +1,7 @@
 #include "chat_template.h"
 #include "engine.h"
 #include "fnx_engine.h"
+#include "core/log.h"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
@@ -48,6 +49,7 @@ static int selftest(const char* path) {
 }
 
 int main(int argc, char** argv) {
+    fnx::Log::inst().open("ultrallm");
     const char* settings = "ultrallm.json";
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--selftest") && i + 1 < argc) return selftest(argv[++i]);
@@ -70,7 +72,10 @@ int main(int argc, char** argv) {
             static ultra::FnxEngine real;
             std::string err;
             if (!real.load(s1, s2, mc, th, err)) {
-                printf("engine load failed: %s\n", err.c_str()); return 4;
+                printf("engine load failed: %s\n", err.c_str());
+                fflush(stdout);
+                fnx::Log::inst().close();
+                return 4;
             }
             return ultra::serve(settings, real);
         }

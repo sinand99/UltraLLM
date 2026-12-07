@@ -28,13 +28,16 @@ namespace ultra {
     bool FnxEngine::load(const std::string& s1, const std::string& s2,
         int max_ctx, int nthreads, std::string& err) {
         ctx_max = max_ctx; threads = nthreads;
-        if (!m.load({ s1, s2 }, err)) return false;
+        LOGI("engine: step 1 m.load  s1=%s  s2=%s", s1.c_str(), s2.c_str());
+        if (!m.load({ s1, s2 }, err)) { LOGE("engine: m.load FAILED: %s", err.c_str()); return false; }
+        LOGI("engine: step 2 validate");
         std::vector<std::string> probs, notes;
         if (!m.validate(probs, notes)) {
             err = "spec validate failed";
             for (const auto& p : probs) LOGE("spec: %s", p.c_str());
             return false;
         }
+        LOGI("engine: step 3 arena.init");
         if (!arena.init((size_t)48 * 1024 * 1024 * 1024))
             LOGW("arena: 48 GiB unavailable, continuing without pinning");
         else {
@@ -42,7 +45,9 @@ namespace ultra {
             if (!m.pin_experts(arena, aerr)) LOGW("pin_experts: %s", aerr.c_str());
             arena.finalize();
         }
-        if (!tk.load_gguf_tokenizer(s1, err)) return false;
+        LOGI("engine: step 4 tokenizer");
+        if (!tk.load_gguf_tokenizer(s1, err)) { LOGE("engine: tokenizer FAILED: %s", err.c_str()); return false; }
+        LOGI("engine: step 5 context");
 
         // Same stop set as fnx_fwd: GGUF eos + <|endoftext|> + <|im_end|>.
         stop_ids.clear();
