@@ -284,6 +284,41 @@ namespace ultra {
             res.set_content(body, "application/json");
         });
 
+        // Replay exact token ids over HTTP: bypasses the template so a
+        // fwd-vs-server comparison is on identical input.
+        svr.Post("/v1/debug/generate",
+            [&eng, &engine_mu](const httplib::Request& req, httplib::Response& res) {
+                const uint64_t rq = ++g_reqno;
+                json b;
+                try { b = json::parse(req.body); }
+                catch (const std::exception& e) {
+                    res.status = 400;
+                    res.set_content(std::string("{\"error\":\"") + e.what() + "\"}", "application/json");
+                    return;
+                }
+                std::vector<int32_t> ids;
+                if (b.contains("prompt_ids") && b["prompt_ids"].is_array())
+                    for (const auto& v : b["prompt_ids"]) ids.push_back(v.get<int32_t>());
+                const int mt = b.value("max_tokens", 4);
+                std::string out, err;
+                bool ok;
+                {
+                    std::lock_guard<std::mutex> g(engine_mu);
+                    eng.set_stop_strings({});
+                    ok = eng.generate(ids, mt, [&](const std::string& t) { out += t; return true; }, err);
+                }
+                json r = json::object();
+                r["ok"] = ok;
+                r["text"] = out;
+                r["gen_ids"] = eng.last_gen_ids();
+                r["prompt_tokens"] = eng.last_prompt_tokens();
+                r["cached_tokens"] = eng.last_cached_tokens();
+                if (!ok) r["error"] = err;
+                alog(rq, "<-", "debug/generate T=%zu ok=%d %s", ids.size(), (int)ok,
+                    ok ? "" : err.c_str());
+                res.set_content(r.dump(), "application/json");
+            });
+
         svr.Get("/v1/debug/export", [](const httplib::Request&, httplib::Response& res) {
             std::lock_guard<std::mutex> g(g_recmu);
             json a = json::array();

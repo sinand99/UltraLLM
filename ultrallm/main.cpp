@@ -6,6 +6,8 @@
 #include <sstream>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <algorithm>
 
 using json = ultra::json;
 
@@ -48,6 +50,52 @@ static int selftest(const char* path) {
     return fail ? 1 : 0;
 }
 
+// Replay the exact id sequences the fwd sweep saved, through the server's own
+// engine path. Same input, same detector, so a difference is the server's.
+static int replay_sweep(ultra::FnxEngine& eng) {
+    namespace fs = std::filesystem;
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("logs", ec))
+        if (e.is_regular_file() && e.path().extension() == ".ids")
+            files.push_back(e.path());
+    if (files.empty()) { printf("replay: no logs\\*.ids found -- run fwd --nan-sweep first\n"); return 2; }
+    std::sort(files.begin(), files.end());
+    int bad = 0;
+    printf("\n=== ultrallm replay (%zu files) ===\n", files.size());
+    printf("%-30s %5s %8s  %s\n", "file", "T", "gen", "first ids / error");
+    for (const auto& p : files) {
+        std::ifstream f(p, std::ios::binary);
+        std::stringstream ss; ss << f.rdbuf();
+        std::vector<int32_t> ids;
+        {
+            std::string s = ss.str();
+            size_t i = 0;
+            while (i < s.size()) {
+                while (i < s.size() && (s[i] == ',' || s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
+                if (i >= s.size()) break;
+                size_t j = i;
+                while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+                if (j == i) break;
+                ids.push_back((int32_t)std::stol(s.substr(i, j - i)));
+                i = j;
+            }
+        }
+        if (ids.empty()) { printf("%-30s EMPTY\n", p.filename().string().c_str()); ++bad; continue; }
+        std::string out, err;
+        eng.set_stop_strings({});
+        const bool ok = eng.generate(ids, 4, [&](const std::string& t) { out += t; return true; }, err);
+        const auto g = eng.last_gen_ids();
+        std::string gs;
+        for (size_t k = 0; k < g.size() && k < 4; ++k) { gs += std::to_string(g[k]); gs += " "; }
+        printf("%-30s %5zu %8zu  %s%s\n", p.filename().string().c_str(), ids.size(), g.size(),
+            ok ? gs.c_str() : err.c_str(), ok ? "" : "  <== FAIL");
+        if (!ok) ++bad;
+    }
+    printf("\nreplay: %zu/%zu clean\n", files.size() - bad, files.size());
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     fnx::Log::inst().open("ultrallm");
     const char* settings = "ultrallm.json";
@@ -77,6 +125,8 @@ int main(int argc, char** argv) {
                 fnx::Log::inst().close();
                 return 4;
             }
+            for (int i = 1; i < argc; ++i)
+                if (!strcmp(argv[i], "--replay-sweep")) return replay_sweep(real);
             return ultra::serve(settings, real);
         }
     }
