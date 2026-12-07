@@ -91,37 +91,48 @@ namespace ultra {
             size_t i = 0; while (i < n && held[i] == prompt[i]) ++i;
             return i;
             };
-        auto key_of = [&]() {
+        // Key is a STORAGE LABEL, not an identity test. Hashing the first
+        // min(64,n) tokens made it length-dependent: a 13-token prompt and a
+        // 43-token prompt got different keys and every turn reset. Match by
+        // CONTENT instead, longest park first.
+        auto hash_all = [&]() {
             uint64_t h = 1469598103934665603ull;
-            const size_t n = std::min<size_t>(64, prompt.size());
-            for (size_t i = 0; i < n; ++i) { h ^= (uint32_t)prompt[i]; h *= 1099511628211ull; }
+            for (int32_t t : prompt) { h ^= (uint32_t)t; h *= 1099511628211ull; }
             return std::to_string(h);
             };
-        const std::string key = key_of();
+        const std::string key = hash_all();
         const std::string pre = key + ":pre";
+
         bool resumed = false;
-        if (live_key == key && ctx->n_ctx > 0 &&
+        // 1. the live context, if its history is a strict prefix of the prompt
+        if (ctx->n_ctx > 0 && (size_t)ctx->n_ctx < prompt.size() &&
             cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
-        if (!resumed && cc.has(key) && cc.get(key, *ctx)) {
-            live_key = key;
-            if (cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
-        }
-        if (!resumed && cc.has(pre) && cc.get(pre, *ctx)) {
-            live_key = pre;
-            if (cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
+        // 2. otherwise scan parks, longest first
+        if (!resumed) {
+            std::vector<std::pair<int64_t, std::string>> cand;
+            for (const auto& k : cc.keys()) {
+                const int64_t n = cc.parked_n_ctx(k);
+                if (n > 0 && (size_t)n < prompt.size()) cand.push_back({ n, k });
+            }
+            std::sort(cand.begin(), cand.end(),
+                [](const std::pair<int64_t, std::string>& a,
+                    const std::pair<int64_t, std::string>& b) { return a.first > b.first; });
+            for (const auto& c : cand) {
+                if (!cc.get(c.second, *ctx)) continue;
+                live_key = c.second;
+                if ((size_t)ctx->n_ctx < prompt.size() &&
+                    cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) {
+                    resumed = true; break;
+                }
+            }
         }
         size_t skip = 0;
-        if (resumed && (size_t)ctx->n_ctx < prompt.size()) {
-            skip = (size_t)ctx->n_ctx;
-        }
-        else {
-            ctx->reset();
-            live_key.clear();
-            skip = 0;
-        }
+        if (resumed) skip = (size_t)ctx->n_ctx;
+        else { ctx->reset(); live_key.clear(); }
         cached_tokens = skip;
-        LOGI("ultrallm: prefix %s  held=%lld reuse=%zu fresh=%zu",
-            resumed ? "HIT" : "MISS", (long long)ctx->n_ctx, skip, prompt.size() - skip);
+        LOGI("ultrallm: prefix %s  held=%lld reuse=%zu fresh=%zu parks=%zu",
+            resumed ? "HIT" : "MISS", (long long)ctx->n_ctx, skip,
+            prompt.size() - skip, cc.count());
 
         // Dump the exact prompt ids
         {

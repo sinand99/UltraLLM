@@ -101,6 +101,9 @@ public:
     bool put(const std::string& id, const InferContext& ctx, int64_t worst_n);
     bool get(const std::string& id, InferContext& ctx);
     bool has(const std::string& id) const;
+    // Content-addressed resume needs to enumerate and rank parks.
+    std::vector<std::string> keys() const;
+    int64_t parked_n_ctx(const std::string& id) const;
     void pin(const std::string& id);
     size_t bytes() const;
     size_t count() const { return m.size(); }

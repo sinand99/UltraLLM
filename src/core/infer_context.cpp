@@ -332,6 +332,18 @@ bool ConvCache::has(const std::string& id) const {
     return m.find(id) != m.end();
 }
 
+std::vector<std::string> ConvCache::keys() const {
+    std::vector<std::string> v;
+    v.reserve(m.size());
+    for (const auto& kv : m) v.push_back(kv.first);
+    return v;
+}
+
+int64_t ConvCache::parked_n_ctx(const std::string& id) const {
+    auto it = m.find(id);
+    return it == m.end() ? -1 : it->second.n_ctx;
+}
+
 void ConvCache::pin(const std::string& id) {
     auto it = m.find(id);
     if (it != m.end()) it->second.pinned = true;
