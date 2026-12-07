@@ -23,6 +23,10 @@ using namespace fnx;
 
 // ------------------------------------------------------------------ reader
 static bool g_ok = true;
+// Raw chat template, captured before any escaping or truncation. Jinja
+// indentation is semantic, so the display path must never be the source.
+static std::string g_chat_template;
+static std::string g_tpl_out, g_tpl_cmp;
 
 static uint8_t  rd_u8 (FILE* f){ uint8_t  v=0; if(fread(&v,1,1,f)!=1) g_ok=false; return v; }
 static uint16_t rd_u16(FILE* f){ uint16_t v=0; if(fread(&v,2,1,f)!=1) g_ok=false; return v; }
@@ -272,8 +276,9 @@ static bool dump_file(const std::string& path, bool all_tensors){
                 }
             }
         } else {
-            std::string v = scalar_str(f,vt);
-            if(vt==8) LOGI("  %-50s : str  = \"%s\"", key.c_str(), trunc(esc(v),200).c_str());
+            std::string v = scalar_str(f, vt);
+            if (key == "tokenizer.chat_template" && vt == 8) g_chat_template = v;
+            if (vt == 8) LOGI("  %-50s : str  = \"%s\"", key.c_str(), trunc(esc(v), 200).c_str());
             else      LOGI("  %-50s : %-4s = %s", key.c_str(), kv_type_name(vt), v.c_str());
             if(key=="general.alignment" && vt!=8) alignment = (uint32_t)strtoul(v.c_str(),nullptr,10);
         }
@@ -404,18 +409,56 @@ static bool dump_file(const std::string& path, bool all_tensors){
 int main(int argc, char** argv){
     Log::inst().open("meta");
     if(argc<2){
-        printf("usage: fnx_meta <shard1.gguf> [shard2.gguf] [--all-tensors]\n");
+        printf("usage: fnx_meta <shard1.gguf> [shard2.gguf] [--all-tensors]\n"
+            "                [--chat-template OUT] [--compare-template FILE]\n");
         Log::inst().close();
         return 1;
     }
-    bool all=false;
+    bool all = false;
     std::vector<std::string> files;
-    for(int i=1;i<argc;i++){
-        if(strcmp(argv[i],"--all-tensors")==0) all=true;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--all-tensors") == 0) all = true;
+        else if (strcmp(argv[i], "--chat-template") == 0 && i + 1 < argc) g_tpl_out = argv[++i];
+        else if (strcmp(argv[i], "--compare-template") == 0 && i + 1 < argc) g_tpl_cmp = argv[++i];
         else files.push_back(argv[i]);
     }
-    int rc=0;
-    for(const auto& p : files) if(!dump_file(p,all)) rc=2;
+    int rc = 0;
+    for (const auto& p : files) if (!dump_file(p, all)) rc = 2;
+
+    if (!g_tpl_out.empty()) {
+        if (g_chat_template.empty()) { LOGE("no tokenizer.chat_template found"); rc = 3; }
+        else {
+            FILE* o = nullptr; fopen_s(&o, g_tpl_out.c_str(), "wb");
+            if (!o) { LOGE("cannot write %s", g_tpl_out.c_str()); rc = 3; }
+            else {
+                fwrite(g_chat_template.data(), 1, g_chat_template.size(), o);
+                fclose(o);
+                LOGI("chat_template: %zu bytes -> %s (raw, unmodified)",
+                    g_chat_template.size(), g_tpl_out.c_str());
+            }
+        }
+    }
+    if (!g_tpl_cmp.empty()) {
+        FILE* c = nullptr; fopen_s(&c, g_tpl_cmp.c_str(), "rb");
+        if (!c) { LOGE("cannot open %s", g_tpl_cmp.c_str()); rc = 3; }
+        else {
+            std::string have; char b[8192]; size_t n;
+            while ((n = fread(b, 1, sizeof b, c)) > 0) have.append(b, n);
+            fclose(c);
+            if (have == g_chat_template) {
+                LOGI("chat_template COMPARE: IDENTICAL (%zu bytes)", have.size());
+            }
+            else {
+                size_t i = 0; while (i < have.size() && i < g_chat_template.size() && have[i] == g_chat_template[i]) ++i;
+                LOGE("chat_template COMPARE: DIFFER  model=%zu file=%zu  first diff at byte %zu",
+                    g_chat_template.size(), have.size(), i);
+                const size_t a = i > 40 ? i - 40 : 0;
+                LOGE("  model: ...%s...", esc(g_chat_template.substr(a, 120)).c_str());
+                LOGE("  file : ...%s...", esc(have.substr(a, 120)).c_str());
+                rc = 4;
+            }
+        }
+    }
     LOGI("exit code %d", rc);
     Log::inst().close();
     return rc;
