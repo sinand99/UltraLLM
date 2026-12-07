@@ -3,6 +3,7 @@
 #include "core/log.h"
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 namespace ultra {
 
@@ -169,6 +170,31 @@ namespace ultra {
 
         for (int step = 0; step < max_tokens; ++step) {
             if (!fo.finished || fo.logits.empty()) { err = "no logits"; return false; }
+            // A NaN logits[0] makes every '>' false, so argmax silently returns
+            // token 0 ('!'). Detect it rather than stream garbage.
+            {
+                size_t nbad = 0; float mx = -INFINITY, mn = INFINITY;
+                for (float v : fo.logits) {
+                    if (!std::isfinite(v)) { ++nbad; continue; }
+                    if (v > mx) mx = v;
+                    if (v < mn) mn = v;
+                }
+                if (step < 3 || nbad)
+                    LOGI("ultrallm: step %d logits n=%zu nonfinite=%zu min=%.6g max=%.6g",
+                        step, fo.logits.size(), nbad, (double)mn, (double)mx);
+                if (nbad) {
+                    err = "non-finite logits: " + std::to_string(nbad) + " of "
+                        + std::to_string(fo.logits.size()) + " at step " + std::to_string(step);
+                    LOGE("ultrallm: %s", err.c_str());
+                    return false;
+                }
+                if (mx == mn) {
+                    err = "degenerate logits: all equal (" + std::to_string((double)mx)
+                        + ") at step " + std::to_string(step);
+                    LOGE("ultrallm: %s", err.c_str());
+                    return false;
+                }
+            }
             int32_t best = 0; float bv = fo.logits[0];
             for (size_t i = 1; i < fo.logits.size(); ++i)
                 if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
