@@ -469,7 +469,11 @@ namespace ultra {
                 }
                 // Trim the template's "\n\n" separator; a tool-only turn has no
                 // content, and OpenAI's schema allows null.
-                {
+                // Trim ONLY the template's "\n\n" separator on a tool turn.
+                // Trimming unconditionally stripped the trailing space a stop
+                // string legitimately leaves, and would eat leading newlines
+                // from code blocks.
+                if (!tp.calls.empty()) {
                     size_t a = 0, b = content.size();
                     auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
                     while (a < b && ws(content[a])) ++a;
