@@ -96,6 +96,9 @@ public:
         bool     pinned = false;
     };
     bool init(size_t budget_bytes);
+    // Shrink (or grow) the cap and evict down to it. A fixed cap is wrong
+    // when free RAM depends on what else is resident.
+    void set_budget(size_t budget_bytes);
     // Park ctx under id. worst_n is the largest n_ctx this id will reach;
     // sizing at the current n_ctx overran the buffer and killed the process.
     bool put(const std::string& id, const InferContext& ctx, int64_t worst_n);

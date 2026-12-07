@@ -1,9 +1,18 @@
+// windows.h defines min/max macros that break std::min. Must be defined before
+// ANY include, since a core header may pull windows.h in first.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include "fnx_engine.h"
 #include "core/forward.h"
 #include "core/log.h"
 #include <algorithm>
 #include <cstring>
 #include <cmath>
+#include <windows.h>
 
 namespace ultra {
 
@@ -155,6 +164,20 @@ namespace ultra {
         fnx::FwdOutput fo;
         const std::vector<int32_t> suffix(prompt.begin() + skip, prompt.end());
         if (!fnx::forward_run(m, suffix, cfg, fo, err, ctx.get())) return false;
+
+        // The cache fills whatever cap it is given. Derive the cap from LIVE
+        // free RAM minus a reserve, so it can never drive the box into paging.
+        auto fit_budget = [&]() {
+            MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
+            if (!GlobalMemoryStatusEx(&ms)) return;
+            const uint64_t avail = (uint64_t)ms.ullAvailPhys;
+            const uint64_t reserve = 3ull << 30;          // 3 GiB headroom
+            const uint64_t room = avail > reserve ? avail - reserve : 0;
+            const uint64_t cap = (uint64_t)cc.bytes() + room;
+            cc.set_budget((size_t)std::min<uint64_t>(cap, (uint64_t)4096 << 20));
+            };
+        fit_budget();
+
         // Size for THIS request, not ctx_max: a 21-token conversation does not
         // need a 4096-token buffer. At ctx_max every park was 325.7 MB; 13 of
         // them drove availPhys to 0.76 GB and cost a 1.3 s paged MoE step.
@@ -226,6 +249,8 @@ namespace ultra {
             }
             LOGI("ultrallm: greedy ids (%zu): %s", gen.size(), s.c_str());
         }
+
+        fit_budget();
         // Park at the generation end: append-only resume when the client sends
         // the reply back verbatim.
         cc.put(key, *ctx, (int64_t)(prompt.size() + gen.size()));

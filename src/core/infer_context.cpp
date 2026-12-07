@@ -322,6 +322,23 @@ bool ConvCache::init(size_t budget_bytes) {
     return budget > 0;
 }
 
+void ConvCache::set_budget(size_t b) {
+    budget = b;
+    while (bytes() > budget) {
+        auto victim = m.end();
+        uint64_t best = UINT64_MAX;
+        for (auto v = m.begin(); v != m.end(); ++v) {
+            if (v->second.pinned) continue;
+            if (v->second.use < best) { best = v->second.use; victim = v; }
+        }
+        if (victim == m.end()) break;
+        LOGI("conv cache: budget evict '%s' (%.2f MB)",
+            victim->first.c_str(), (double)victim->second.buf.size() / 1e6);
+        m.erase(victim);
+        ++evictions;
+    }
+}
+
 size_t ConvCache::bytes() const {
     size_t n = 0;
     for (const auto& kv : m) n += kv.second.buf.size();
