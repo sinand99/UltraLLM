@@ -370,6 +370,11 @@ namespace ultra {
                     };
                 const bool gok = eng.generate(ids, p.max_tokens, sink, err);
                 pt = eng.last_prompt_tokens(); ct = eng.last_completion_tokens();
+                const uint64_t cached = eng.last_cached_tokens();
+                alog(rq, "  ", "prefix reuse=%llu fresh=%llu gen=%llu",
+                    (unsigned long long)cached,
+                    (unsigned long long)(pt > cached ? pt - cached : 0),
+                    (unsigned long long)ct);
                 if (!gok) {
                     alog(rq, "!!", "generate: %s", err.c_str());
                     json er = json::object();
@@ -392,7 +397,8 @@ namespace ultra {
                 root["created"] = created; root["model"] = p.model;
                 root["choices"] = json::array({ ch });
                 root["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
-                  { "total_tokens", pt + ct } };
+                                  { "total_tokens", pt + ct },
+                                  { "prompt_tokens_details",{ { "cached_tokens", cached } } } };
                 const std::string body = root.dump();
                 alog(rq, "<-", "200 %s", body.c_str());
                 json rec = json::object();
@@ -406,6 +412,7 @@ namespace ultra {
                 rec["tool_xml"] = sp.toolxml;
                 rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
                 rec["usage"] = root["usage"];
+                rec["cached_tokens"] = cached;
                 rec_push(rec);
                 res.set_content(body, "application/json");
                 return;
@@ -434,13 +441,18 @@ namespace ultra {
                     d[field] = text;
                     return send(mkchunk(d, nullptr));
                 };
-                uint64_t pt = 0, ct = 0;
+                uint64_t pt = 0, ct = 0, cached = 0;
                 {
                     std::lock_guard<std::mutex> g(engine_mu);
                     auto sink = [&](const std::string& t) { return sp.feed(t, cb); };
                     std::string gerr;
                     eng.generate(ids, p.max_tokens, sink, gerr);
                     pt = eng.last_prompt_tokens(); ct = eng.last_completion_tokens();
+                    cached = eng.last_cached_tokens();
+                    alog(rq, "  ", "prefix reuse=%llu fresh=%llu gen=%llu",
+                        (unsigned long long)cached,
+                        (unsigned long long)(pt > cached ? pt - cached : 0),
+                        (unsigned long long)ct);
                     if (!gerr.empty()) alog(rq, "!!", "generate: %s", gerr.c_str());
                 }
                 sp.flush(cb);
@@ -451,7 +463,8 @@ namespace ultra {
                     c["created"] = created; c["model"] = p.model;
                     c["choices"] = json::array();
                     c["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
-               { "total_tokens", pt + ct } };
+                                   { "total_tokens", pt + ct },
+                                   { "prompt_tokens_details",{ { "cached_tokens", cached } } } };
                     send(c);
                 }
                 const std::string done = "data: [DONE]\n\n";
