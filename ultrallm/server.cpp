@@ -270,7 +270,15 @@ namespace ultra {
             const std::string id = "chatcmpl-" + std::to_string(rq) + "-" + std::to_string(now_ms());
             const int64_t created = (int64_t)(now_ms() / 1000);
             const bool thinking_on = p.opt.enable_thinking != 0;
-            const std::vector<int32_t> ids;      // stub: tokenization comes next round
+            const std::vector<int32_t> ids = eng.encode(prompt);
+            alog(rq, "  ", "prompt tokens: %zu", ids.size());
+            if (ids.empty()) {
+                alog(rq, "!!", "encode produced 0 tokens");
+                res.status = 400;
+                res.set_content("{\"error\":{\"message\":\"encode produced 0 tokens\"}}",
+                    "application/json");
+                return;
+            }
 
             // BY VALUE: httplib runs the content provider AFTER this handler
             // returns, so every captured local must be owned by the lambda.
@@ -295,8 +303,11 @@ namespace ultra {
                 };
                 if (!eng.generate(ids, p.max_tokens, sink, err)) {
                     alog(rq, "!!", "generate: %s", err.c_str());
+                    json er = json::object();
+                    er["error"] = { { "message", std::string("generate: ") + err },
+                                    { "type", "server_error" },{ "code", 500 } };
                     res.status = 500;
-                    res.set_content("{\"error\":{\"message\":\"generate failed\"}}", "application/json");
+                    res.set_content(er.dump(), "application/json");
                     return;
                 }
                 sp.flush([](const char*, const std::string&) { return true; });

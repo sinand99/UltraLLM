@@ -24,6 +24,10 @@ namespace ultra {
 
         std::string model_id() const override { return id; }
         int context_window() const override { return ctx_max; }
+        std::vector<int32_t> encode(const std::string& text) const override {
+            const std::vector<int> v = tk.encode(text);
+            return std::vector<int32_t>(v.begin(), v.end());
+        }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override;
     };
