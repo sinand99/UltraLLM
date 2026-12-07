@@ -6,6 +6,7 @@
 #include "core/infer_context.h"
 #include "core/log.h"
 #include <memory>
+#include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
 
@@ -29,6 +30,11 @@ namespace ultra {
         int  thinking_budget = 0;
         int  forced_closes = 0;
         bool hit_length = false;
+        // Final logits per park key. An exact-length resume has nothing to
+        // prefill but still needs the last position's logits; 993 KB per park
+        // is under 1% of the state, and it turns a retry after abort from a
+        // full re-prefill into a restore.
+        std::unordered_map<std::string, std::vector<float>> logits_map;
         DiagFn diag;
         void set_diag(DiagFn f) override { diag = std::move(f); }
         bool last_hit_length() const override { return hit_length; }

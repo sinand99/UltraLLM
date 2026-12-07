@@ -136,6 +136,27 @@ namespace ultra {
                 }
             }
         }
+        // Exact-length match: the held state IS the whole prompt. Nothing to
+        // prefill, so reuse the parked logits instead of re-running the model.
+        std::string exact_key;
+        if (!resumed) {
+            if (ctx->n_ctx > 0 && (size_t)ctx->n_ctx == prompt.size() &&
+                cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx &&
+                logits_map.count(live_key)) {
+                exact_key = live_key; resumed = true;
+            }
+            else {
+                for (const auto& k : cc.keys()) {
+                    if (cc.parked_n_ctx(k) != (int64_t)prompt.size()) continue;
+                    if (!logits_map.count(k)) continue;
+                    if (!cc.get(k, *ctx)) continue;
+                    live_key = k;
+                    if (cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) {
+                        exact_key = k; resumed = true; break;
+                    }
+                }
+            }
+        }
         size_t skip = 0;
         if (resumed) skip = (size_t)ctx->n_ctx;
         else { ctx->reset(); live_key.clear(); }
@@ -162,8 +183,15 @@ namespace ultra {
         }
 
         fnx::FwdOutput fo;
-        const std::vector<int32_t> suffix(prompt.begin() + skip, prompt.end());
-        if (!fnx::forward_run(m, suffix, cfg, fo, err, ctx.get())) return false;
+        if (!exact_key.empty()) {
+            fo.logits = logits_map[exact_key];
+            fo.finished = true;
+            note("exact resume: %zu tokens, 0 prefilled", prompt.size());
+        }
+        else {
+            const std::vector<int32_t> suffix(prompt.begin() + skip, prompt.end());
+            if (!fnx::forward_run(m, suffix, cfg, fo, err, ctx.get())) return false;
+        }
 
         // The cache fills whatever cap it is given. Derive the cap from LIVE
         // free RAM minus a reserve, so it can never drive the box into paging.
@@ -183,6 +211,12 @@ namespace ultra {
         // them drove availPhys to 0.76 GB and cost a 1.3 s paged MoE step.
         cc.put(pre, *ctx, (int64_t)prompt.size());
         live_key = pre;
+        if (exact_key.empty()) logits_map[pre] = fo.logits;
+        // Drop logits whose park was evicted, so the map cannot grow unbounded.
+        for (auto it = logits_map.begin(); it != logits_map.end(); ) {
+            if (cc.has(it->first)) ++it;
+            else it = logits_map.erase(it);
+        }
 
         std::vector<int32_t> gen;
         gen_ids.clear();
