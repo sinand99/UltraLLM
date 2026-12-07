@@ -79,6 +79,23 @@ namespace ultra {
         // ConvCache lands in step 4, which is what makes omp turns fast.
         ctx->reset();
 
+        // Dump the exact prompt ids so fnx_fwd can be run on the same sequence.
+        {
+            FILE* f = nullptr;
+            fopen_s(&f, "logs/last_prompt_ids.txt", "wb");
+            if (f) {
+                for (size_t i = 0; i < prompt.size(); ++i)
+                    fprintf(f, "%d%s", prompt[i], i + 1 < prompt.size() ? "," : "");
+                fclose(f);
+            }
+            std::string s;
+            for (size_t i = 0; i < prompt.size(); ++i) {
+                s += std::to_string(prompt[i]);
+                if (i + 1 < prompt.size()) s += ",";
+            }
+            LOGI("ultrallm: prompt ids (%zu): %s", prompt.size(), s.c_str());
+        }
+
         fnx::FwdOutput fo;
         if (!fnx::forward_run(m, prompt, cfg, fo, err, ctx.get())) return false;
 
@@ -112,6 +129,14 @@ namespace ultra {
         // Flush any held-back tail (only reachable if generation ended mid-char).
         const std::string full = tk.decode(std::vector<int>(gen.begin(), gen.end()));
         if (full.size() > sent) sink(full.substr(sent));
+        {
+            std::string s;
+            for (size_t i = 0; i < gen.size(); ++i) {
+                s += std::to_string(gen[i]);
+                if (i + 1 < gen.size()) s += ",";
+            }
+            LOGI("ultrallm: greedy ids (%zu): %s", gen.size(), s.c_str());
+        }
         return true;
     }
 
