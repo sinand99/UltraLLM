@@ -4,7 +4,10 @@
 #include "core/expert_arena.h"
 #include "core/tokenizer.h"
 #include "core/infer_context.h"
+#include "core/log.h"
 #include <memory>
+#include <cstdarg>
+#include <cstdio>
 
 namespace ultra {
 
@@ -25,6 +28,18 @@ namespace ultra {
         bool thinking_on = true;
         int  thinking_budget = 0;
         int  forced_closes = 0;
+        bool hit_length = false;
+        DiagFn diag;
+        void set_diag(DiagFn f) override { diag = std::move(f); }
+        bool last_hit_length() const override { return hit_length; }
+        // One line, two destinations: the engine log AND the API log. Splitting
+        // them has cost four debugging round trips.
+        void note(const char* fmt, ...) {
+            char b[1024];
+            va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+            LOGI("ultrallm: %s", b);
+            if (diag) diag(std::string(b));
+        }
         void set_thinking(bool on, int budget) override { thinking_on = on; thinking_budget = budget; }
         std::vector<int32_t> last_gen_ids() const override { return gen_ids; }
 

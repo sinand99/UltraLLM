@@ -381,6 +381,7 @@ namespace ultra {
             const int64_t created = (int64_t)(now_ms() / 1000);
             const bool thinking_on = p.opt.enable_thinking != 0;
             eng.set_stop_strings(p.stop);
+            eng.set_diag([rq](const std::string& s) { alog(rq, "  ", "%s", s.c_str()); });
             {
                 int tb = 0;
                 if (b.contains("thinking_token_budget") && b["thinking_token_budget"].is_number())
@@ -486,7 +487,8 @@ namespace ultra {
                 }
                 json ch = json::object();
                 ch["index"] = 0; ch["message"] = msg;
-                ch["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
+                ch["finish_reason"] = !tp.calls.empty() ? "tool_calls"
+                    : (eng.last_hit_length() ? "length" : "stop");
                 json root = json::object();
                 root["id"] = id; root["object"] = "chat.completion";
                 root["created"] = created; root["model"] = p.model;
@@ -507,7 +509,7 @@ namespace ultra {
                 rec["tool_xml"] = sp.toolxml;
                 rec["tool_calls"] = msg.contains("tool_calls") ? msg["tool_calls"] : json::array();
                 rec["tool_rejected"] = tp.rejected;
-                rec["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
+                rec["finish_reason"] = ch["finish_reason"];
                 rec["usage"] = root["usage"];
                 rec["cached_tokens"] = cached;
                 rec["gen_ids"] = eng.last_gen_ids();
@@ -588,7 +590,8 @@ namespace ultra {
                         { "function",{ { "arguments", c.args.dump() } } } } });
                     send(mkchunk(d2, nullptr));
                 }
-                send(mkchunk(json::object(), tp.calls.empty() ? "stop" : "tool_calls"));
+                send(mkchunk(json::object(), !tp.calls.empty() ? "tool_calls"
+                    : (eng.last_hit_length() ? "length" : "stop")));
                 if (p.include_usage) {
                     json c = json::object();
                     c["id"] = id; c["object"] = "chat.completion.chunk";
@@ -614,7 +617,8 @@ namespace ultra {
                 rec["content"] = sp.content;
                 rec["tool_xml"] = sp.toolxml;
                 rec["tool_rejected"] = tp.rejected;
-                rec["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
+                rec["finish_reason"] = !tp.calls.empty() ? "tool_calls"
+                    : (eng.last_hit_length() ? "length" : "stop");
                 rec["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
                                  { "total_tokens", pt + ct } };
                 rec_push(rec);

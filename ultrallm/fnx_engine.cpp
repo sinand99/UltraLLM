@@ -140,7 +140,7 @@ namespace ultra {
         if (resumed) skip = (size_t)ctx->n_ctx;
         else { ctx->reset(); live_key.clear(); }
         cached_tokens = skip;
-        LOGI("ultrallm: prefix %s  held=%lld reuse=%zu fresh=%zu parks=%zu",
+        note("prefix %s  held=%lld reuse=%zu fresh=%zu parks=%zu",
             resumed ? "HIT" : "MISS", (long long)ctx->n_ctx, skip,
             prompt.size() - skip, cc.count());
 
@@ -196,7 +196,9 @@ namespace ultra {
             return std::binary_search(stop_ids.begin(), stop_ids.end(), t);
         };
 
-        for (int step = 0; step < max_tokens; ++step) {
+        hit_length = false;
+        int step = 0;
+        for (; step < max_tokens; ++step) {
             if (!fo.finished || fo.logits.empty()) { err = "no logits"; return false; }
             // A NaN logits[0] makes every '>' false, so argmax silently returns
             // token 0 ('!'). Detect it rather than stream garbage.
@@ -253,7 +255,7 @@ namespace ultra {
                         sent = tk.decode(std::vector<int>(gen.begin(), gen.end())).size();
                         think_closed = true;
                         ++forced_closes;
-                        LOGI("ultrallm: thinking budget %d spent, forced close (%zu tokens injected)",
+                        note("thinking budget %d spent, forced close (%zu tokens injected)",
                             thinking_budget, inj.size());
                         fo.logits.clear();
                         if (!fnx::forward_run(m, inj, cfg, fo, err, ctx.get())) return false;
@@ -266,6 +268,7 @@ namespace ultra {
             fo.logits.clear();
             if (!fnx::forward_run(m, one, cfg, fo, err, ctx.get())) return false;
         }
+        hit_length = (step >= max_tokens);
         // Flush any held-back tail (only reachable if generation ended mid-char).
         const std::string full = tk.decode(std::vector<int>(gen.begin(), gen.end()));
         if (full.size() > sent) sink(full.substr(sent));
@@ -275,7 +278,7 @@ namespace ultra {
                 s += std::to_string(gen[i]);
                 if (i + 1 < gen.size()) s += ",";
             }
-            LOGI("ultrallm: greedy ids (%zu): %s", gen.size(), s.c_str());
+            note("greedy ids (%zu): %s", gen.size(), s.c_str());
         }
 
         fit_budget();
