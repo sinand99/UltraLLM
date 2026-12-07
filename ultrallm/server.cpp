@@ -1,5 +1,6 @@
 #include "chat_template.h"
 #include "engine.h"
+#include "tool_parse.h"
 #include <yhirose/httplib.h>
 #include <fstream>
 #include <sstream>
@@ -106,6 +107,10 @@ namespace ultra {
         // or "tool" (tool text is accumulated, not streamed, until P8b).
         bool feed(const std::string& piece,
             const std::function<bool(const char*, const std::string&)>& cb) {
+            // Once inside a tool block everything is tool XML. Without this the
+            // next piece fell through to the content path and leaked raw XML
+            // into the assistant's message.
+            if (in_tool) { toolxml += piece; return true; }
             buf += piece;
             for (;;) {
                 if (in_think) {
@@ -435,13 +440,30 @@ namespace ultra {
                     return;
                 }
                 sp.flush([](const char*, const std::string&) { return true; });
+                ToolParse tp;
+                parse_tool_calls(sp.toolxml, p.tools, tp);
+                for (const auto& rj : tp.rejected)
+                    alog(rq, "!!", "tool REJECTED (not declared): %s", rj.c_str());
+                if (tp.repaired) alog(rq, "  ", "tool xml repaired");
+                std::string content = sp.content;
+                if (!tp.content.empty()) {
+                    if (!content.empty()) content += "\n\n";
+                    content += tp.content;
+                }
                 json msg = json::object();
                 msg["role"] = "assistant";
-                msg["content"] = sp.content;
+                msg["content"] = content;
                 if (!sp.reason.empty()) msg["reasoning_content"] = sp.reason;
+                if (!tp.calls.empty()) {
+                    json tcs = json::array();
+                    for (const auto& c : tp.calls)
+                        tcs.push_back({ { "id", c.id },{ "type", "function" },
+                            { "function",{ { "name", c.name },{ "arguments", c.args.dump() } } } });
+                    msg["tool_calls"] = tcs;
+                }
                 json ch = json::object();
                 ch["index"] = 0; ch["message"] = msg;
-                ch["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                ch["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
                 json root = json::object();
                 root["id"] = id; root["object"] = "chat.completion";
                 root["created"] = created; root["model"] = p.model;
@@ -460,7 +482,9 @@ namespace ultra {
                 rec["reasoning_content"] = sp.reason;
                 rec["content"] = sp.content;
                 rec["tool_xml"] = sp.toolxml;
-                rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                rec["tool_calls"] = msg.contains("tool_calls") ? msg["tool_calls"] : json::array();
+                rec["tool_rejected"] = tp.rejected;
+                rec["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
                 rec["usage"] = root["usage"];
                 rec["cached_tokens"] = cached;
                 rec["gen_ids"] = eng.last_gen_ids();
@@ -515,7 +539,33 @@ namespace ultra {
                     if (!gerr.empty()) alog(rq, "!!", "generate: %s", gerr.c_str());
                 }
                 sp.flush(cb);
-                send(mkchunk(json::object(), sp.in_tool ? "tool_calls" : "stop"));
+                ToolParse tp;
+                parse_tool_calls(sp.toolxml, p.tools, tp);
+                for (const auto& rj : tp.rejected)
+                    alog(rq, "!!", "tool REJECTED (not declared): %s", rj.c_str());
+                if (!tp.content.empty()) {
+                    json d = json::object();
+                    if (first) { d["role"] = "assistant"; first = false; }
+                    d["content"] = tp.content;
+                    send(mkchunk(d, nullptr));
+                }
+                // One name delta then one arguments delta per call: the shape
+                // OpenAI clients assemble, without fragmenting mid-JSON.
+                for (size_t i = 0; i < tp.calls.size(); ++i) {
+                    const auto& c = tp.calls[i];
+                    json d1 = json::object();
+                    if (first) { d1["role"] = "assistant"; first = false; }
+                    d1["tool_calls"] = json::array({ {
+                        { "index", (int)i },{ "id", c.id },{ "type", "function" },
+                        { "function",{ { "name", c.name },{ "arguments", "" } } } } });
+                    send(mkchunk(d1, nullptr));
+                    json d2 = json::object();
+                    d2["tool_calls"] = json::array({ {
+                        { "index", (int)i },
+                        { "function",{ { "arguments", c.args.dump() } } } } });
+                    send(mkchunk(d2, nullptr));
+                }
+                send(mkchunk(json::object(), tp.calls.empty() ? "stop" : "tool_calls"));
                 if (p.include_usage) {
                     json c = json::object();
                     c["id"] = id; c["object"] = "chat.completion.chunk";
@@ -540,7 +590,8 @@ namespace ultra {
                 rec["reasoning_content"] = sp.reason;
                 rec["content"] = sp.content;
                 rec["tool_xml"] = sp.toolxml;
-                rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
+                rec["tool_rejected"] = tp.rejected;
+                rec["finish_reason"] = tp.calls.empty() ? "stop" : "tool_calls";
                 rec["usage"] = { { "prompt_tokens", pt },{ "completion_tokens", ct },
                                  { "total_tokens", pt + ct } };
                 rec_push(rec);
