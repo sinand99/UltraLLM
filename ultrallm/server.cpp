@@ -272,14 +272,16 @@ namespace ultra {
             const bool thinking_on = p.opt.enable_thinking != 0;
             const std::vector<int32_t> ids;      // stub: tokenization comes next round
 
-            auto mkchunk = [&](const json& delta, const char* finish) {
+            // BY VALUE: httplib runs the content provider AFTER this handler
+            // returns, so every captured local must be owned by the lambda.
+            auto mkchunk = [id, created, model = p.model](const json& delta, const char* finish) {
                 json ch = json::object();
                 ch["index"] = 0;
                 ch["delta"] = delta;
                 ch["finish_reason"] = finish ? json(finish) : json(nullptr);
                 json c = json::object();
                 c["id"] = id; c["object"] = "chat.completion.chunk";
-                c["created"] = created; c["model"] = p.model;
+                c["created"] = created; c["model"] = model;
                 c["choices"] = json::array({ ch });
                 return c;
             };
@@ -320,9 +322,11 @@ namespace ultra {
             res.set_header("Cache-Control", "no-cache");
             res.set_header("Connection", "keep-alive");
             res.set_chunked_content_provider("text/event-stream",
-                [&, rq, id, created, p, thinking_on](size_t, httplib::DataSink& ds) {
-                Splitter sp(thinking_on);
-                bool first = true;
+                [rq, id, created, p, thinking_on, mkchunk, ids, &s, &eng, &engine_mu]
+                (size_t, httplib::DataSink& ds) {
+                    alog(rq, "  ", "sse provider: enter");
+                    Splitter sp(thinking_on);
+                    bool first = true;
                 auto send = [&](const json& c) {
                     const std::string line = "data: " + c.dump() + "\n\n";
                     alog(rq, "<-", "sse: %s", c.dump().c_str());
@@ -357,8 +361,10 @@ namespace ultra {
                 alog(rq, "<-", "sse: [DONE]");
                 ds.write(done.data(), done.size());
                 ds.done();
+                alog(rq, "  ", "sse provider: done  reason=%zu content=%zu tool=%d",
+                    sp.reason.size(), sp.content.size(), (int)sp.in_tool);
                 return true;
-            });
+                });
         });
 
         printf("ultrallm listening on http://%s:%d  (log: %s)\n",
