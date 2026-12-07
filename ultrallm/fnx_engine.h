@@ -22,6 +22,10 @@ namespace ultra {
         std::string live_key;
         std::vector<std::string> stop_strings;   // set per request by the server
         std::vector<int32_t> gen_ids;            // last generation, for the export
+        bool thinking_on = true;
+        int  thinking_budget = 0;
+        int  forced_closes = 0;
+        void set_thinking(bool on, int budget) override { thinking_on = on; thinking_budget = budget; }
         std::vector<int32_t> last_gen_ids() const override { return gen_ids; }
 
         bool load(const std::string& shard1, const std::string& shard2,

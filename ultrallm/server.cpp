@@ -310,6 +310,7 @@ namespace ultra {
                 {
                     std::lock_guard<std::mutex> g(engine_mu);
                     eng.set_stop_strings({});
+                    eng.set_thinking(true, 0);
                     ok = eng.generate(ids, mt, [&](const std::string& t) { out += t; return true; }, err);
                 }
                 json r = json::object();
@@ -380,6 +381,18 @@ namespace ultra {
             const int64_t created = (int64_t)(now_ms() / 1000);
             const bool thinking_on = p.opt.enable_thinking != 0;
             eng.set_stop_strings(p.stop);
+            {
+                int tb = 0;
+                if (b.contains("thinking_token_budget") && b["thinking_token_budget"].is_number())
+                    tb = b["thinking_token_budget"].get<int>();
+                if (b.contains("chat_template_kwargs") && b["chat_template_kwargs"].is_object()) {
+                    const auto& k = b["chat_template_kwargs"];
+                    if (k.contains("thinking_token_budget") && k["thinking_token_budget"].is_number())
+                        tb = k["thinking_token_budget"].get<int>();
+                }
+                eng.set_thinking(p.opt.enable_thinking != 0, tb);
+                if (tb > 0) alog(rq, "  ", "thinking_token_budget=%d", tb);
+            }
             const std::vector<int32_t> ids = eng.encode(prompt);
             alog(rq, "  ", "prompt tokens: %zu", ids.size());
             if (ids.empty()) {
@@ -450,9 +463,19 @@ namespace ultra {
                     if (!content.empty()) content += "\n\n";
                     content += tp.content;
                 }
+                // Trim the template's "\n\n" separator; a tool-only turn has no
+                // content, and OpenAI's schema allows null.
+                {
+                    size_t a = 0, b = content.size();
+                    auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+                    while (a < b && ws(content[a])) ++a;
+                    while (b > a && ws(content[b - 1])) --b;
+                    content = content.substr(a, b - a);
+                }
                 json msg = json::object();
                 msg["role"] = "assistant";
-                msg["content"] = content;
+                if (content.empty() && !tp.calls.empty()) msg["content"] = nullptr;
+                else msg["content"] = content;
                 if (!sp.reason.empty()) msg["reasoning_content"] = sp.reason;
                 if (!tp.calls.empty()) {
                     json tcs = json::array();

@@ -18,6 +18,9 @@ namespace ultra {
         virtual uint64_t last_completion_tokens() const = 0;
         virtual uint64_t last_cached_tokens() const = 0;
         virtual void set_stop_strings(const std::vector<std::string>&) = 0;
+        // 0 = unlimited. thinking_on tells the engine whether the prompt opened
+        // a think block, so it does not force a close on a thinking-off turn.
+        virtual void set_thinking(bool on, int budget) = 0;
         virtual std::vector<int32_t> last_gen_ids() const = 0;
         virtual bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) = 0;
@@ -35,6 +38,7 @@ namespace ultra {
         uint64_t last_completion_tokens() const override { return 0; }
         uint64_t last_cached_tokens() const override { return 0; }
         void set_stop_strings(const std::vector<std::string>&) override {}
+        void set_thinking(bool, int) override {}
         std::vector<int32_t> last_gen_ids() const override { return {}; }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override {

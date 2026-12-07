@@ -188,6 +188,10 @@ namespace ultra {
         gen_ids.clear();
         std::string emitted;
         size_t sent = 0;
+        const std::string TCLOSE = std::string("</") + "think>";
+        bool think_closed = !thinking_on;
+        int  think_tokens = 0;
+        forced_closes = 0;
         auto is_stop = [&](int32_t t) {
             return std::binary_search(stop_ids.begin(), stop_ids.end(), t);
         };
@@ -233,6 +237,30 @@ namespace ultra {
                 const std::string piece = full.substr(sent, safe - sent);
                 sent = safe;
                 if (!sink(piece)) return true;      // client aborted
+            }
+            // Thinking budget: when spent, force the think block closed by
+            // injecting its closing tokens, then continue into content. The
+            // injected text goes to the sink so the splitter switches too.
+            if (thinking_budget > 0 && thinking_on && !think_closed) {
+                if (full.find(TCLOSE) != std::string::npos) think_closed = true;
+                else if (++think_tokens >= thinking_budget) {
+                    const std::string forced = "\n" + TCLOSE + "\n\n";
+                    const std::vector<int> fi = tk.encode(forced);
+                    const std::vector<int32_t> inj(fi.begin(), fi.end());
+                    if (!inj.empty()) {
+                        for (int32_t t : inj) { gen.push_back(t); gen_ids.push_back(t); ++completion_tokens; }
+                        if (!sink(forced)) return true;
+                        sent = tk.decode(std::vector<int>(gen.begin(), gen.end())).size();
+                        think_closed = true;
+                        ++forced_closes;
+                        LOGI("ultrallm: thinking budget %d spent, forced close (%zu tokens injected)",
+                            thinking_budget, inj.size());
+                        fo.logits.clear();
+                        if (!fnx::forward_run(m, inj, cfg, fo, err, ctx.get())) return false;
+                        continue;
+                    }
+                    think_closed = true;
+                }
             }
             std::vector<int32_t> one = { best };
             fo.logits.clear();
