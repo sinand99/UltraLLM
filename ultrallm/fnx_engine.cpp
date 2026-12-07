@@ -61,6 +61,7 @@ namespace ultra {
 
         ctx.reset(new fnx::InferContext());
         if (!ctx->allocate(m, ctx_max)) { err = "InferContext allocate failed"; return false; }
+        cc.init((size_t)4096 * 1024 * 1024);
         LOGI("ultrallm engine: ctx=%d threads=%d stops=%zu", ctx_max, threads, stop_ids.size());
         return true;
     }
@@ -82,9 +83,47 @@ namespace ultra {
 
         // P8a step 3: one context, reset per request. No prefix reuse yet --
         // ConvCache lands in step 4, which is what makes omp turns fast.
-        ctx->reset();
+        // ---- prefix reuse ----
+        // GDN is recurrent: n_ctx cannot be rewound. Reuse is valid ONLY when
+        // the held token history is a PREFIX of the new prompt.
+        auto cprefix = [&](const std::vector<int32_t>& held) {
+            const size_t n = std::min(held.size(), prompt.size());
+            size_t i = 0; while (i < n && held[i] == prompt[i]) ++i;
+            return i;
+            };
+        auto key_of = [&]() {
+            uint64_t h = 1469598103934665603ull;
+            const size_t n = std::min<size_t>(64, prompt.size());
+            for (size_t i = 0; i < n; ++i) { h ^= (uint32_t)prompt[i]; h *= 1099511628211ull; }
+            return std::to_string(h);
+            };
+        const std::string key = key_of();
+        const std::string pre = key + ":pre";
+        bool resumed = false;
+        if (live_key == key && ctx->n_ctx > 0 &&
+            cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
+        if (!resumed && cc.has(key) && cc.get(key, *ctx)) {
+            live_key = key;
+            if (cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
+        }
+        if (!resumed && cc.has(pre) && cc.get(pre, *ctx)) {
+            live_key = pre;
+            if (cprefix(ctx->tok_hist) == (size_t)ctx->n_ctx) resumed = true;
+        }
+        size_t skip = 0;
+        if (resumed && (size_t)ctx->n_ctx < prompt.size()) {
+            skip = (size_t)ctx->n_ctx;
+        }
+        else {
+            ctx->reset();
+            live_key.clear();
+            skip = 0;
+        }
+        cached_tokens = skip;
+        LOGI("ultrallm: prefix %s  held=%lld reuse=%zu fresh=%zu",
+            resumed ? "HIT" : "MISS", (long long)ctx->n_ctx, skip, prompt.size() - skip);
 
-        // Dump the exact prompt ids so fnx_fwd can be run on the same sequence.
+        // Dump the exact prompt ids
         {
             FILE* f = nullptr;
             fopen_s(&f, "logs/last_prompt_ids.txt", "wb");
@@ -102,7 +141,12 @@ namespace ultra {
         }
 
         fnx::FwdOutput fo;
-        if (!fnx::forward_run(m, prompt, cfg, fo, err, ctx.get())) return false;
+        const std::vector<int32_t> suffix(prompt.begin() + skip, prompt.end());
+        if (!fnx::forward_run(m, suffix, cfg, fo, err, ctx.get())) return false;
+        // Park at the prompt boundary: this is the resume point when the client
+        // strips the reply's reasoning and diverges at the assistant header.
+        cc.put(pre, *ctx, ctx_max);
+        live_key = pre;
 
         std::vector<int32_t> gen;
         std::string emitted;
@@ -142,6 +186,14 @@ namespace ultra {
             }
             LOGI("ultrallm: greedy ids (%zu): %s", gen.size(), s.c_str());
         }
+        // Park at the generation end: append-only resume when the client sends
+        // the reply back verbatim.
+        cc.put(key, *ctx, ctx_max);
+        live_key = key;
+        LOGI("ultrallm: conv cache %zu held, %.2f MB, hits %llu misses %llu evict %llu",
+            cc.count(), (double)cc.bytes() / 1e6,
+            (unsigned long long)cc.hits, (unsigned long long)cc.misses,
+            (unsigned long long)cc.evictions);
         return true;
     }
 

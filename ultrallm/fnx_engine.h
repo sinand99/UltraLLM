@@ -17,10 +17,14 @@ namespace ultra {
         int ctx_max = 4096;
         int threads = 11;
         std::vector<int32_t> stop_ids;
-        uint64_t prompt_tokens = 0, completion_tokens = 0;
+        uint64_t prompt_tokens = 0, completion_tokens = 0, cached_tokens = 0;
+        fnx::ConvCache cc;
+        std::string live_key;
+        std::vector<std::string> stop_strings;   // set per request by the server
 
         bool load(const std::string& shard1, const std::string& shard2,
             int max_ctx, int nthreads, std::string& err);
+        void set_stop_strings(const std::vector<std::string>& s) override { stop_strings = s; }
 
         std::string model_id() const override { return id; }
         int context_window() const override { return ctx_max; }
@@ -32,6 +36,7 @@ namespace ultra {
             const TextSink& sink, std::string& err) override;
         uint64_t last_prompt_tokens() const override { return prompt_tokens; }
         uint64_t last_completion_tokens() const override { return completion_tokens; }
+        uint64_t last_cached_tokens() const override { return cached_tokens; }
     };
 
 } // namespace ultra

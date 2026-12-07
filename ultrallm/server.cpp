@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <filesystem>
+#include <algorithm>
 
 namespace ultra {
 
@@ -91,6 +92,13 @@ namespace ultra {
         std::string buf;
         bool in_think;
         bool in_tool = false;
+        bool stopped = false;
+        std::vector<std::string> stops;
+        size_t stop_keep() const {
+            size_t k = 0;
+            for (const auto& s : stops) if (s.size() > k) k = s.size();
+            return k ? k - 1 : 0;
+        }
         std::string reason, content, toolxml;
         explicit Splitter(bool thinking_on) : in_think(thinking_on) {}
 
@@ -121,10 +129,24 @@ namespace ultra {
                     if (buf.rfind("\n\n", 0) == 0) buf.erase(0, 2);
                     continue;
                 }
+                // A stop string ends generation at its first occurrence; the
+                // marker itself is never emitted.
+                size_t hit = std::string::npos;
+                for (const auto& s : stops) {
+                    if (s.empty()) continue;
+                    const size_t q = buf.find(s);
+                    if (q != std::string::npos && q < hit) hit = q;
+                }
+                if (hit != std::string::npos) {
+                    const std::string out = buf.substr(0, hit);
+                    buf.clear(); stopped = true;
+                    if (!out.empty()) { content += out; if (!cb("content", out)) return false; }
+                    return false;
+                }
                 const std::string tt = tool_tag();
                 const size_t p = buf.find(tt);
                 if (p == std::string::npos) {
-                    const size_t keep = tt.size() - 1;
+                    const size_t keep = std::max(tt.size() - 1, stop_keep());
                     if (buf.size() > keep) {
                         const std::string out = buf.substr(0, buf.size() - keep);
                         buf.erase(0, buf.size() - keep);
@@ -312,6 +334,7 @@ namespace ultra {
             const std::string id = "chatcmpl-" + std::to_string(rq) + "-" + std::to_string(now_ms());
             const int64_t created = (int64_t)(now_ms() / 1000);
             const bool thinking_on = p.opt.enable_thinking != 0;
+            eng.set_stop_strings(p.stop);
             const std::vector<int32_t> ids = eng.encode(prompt);
             alog(rq, "  ", "prompt tokens: %zu", ids.size());
             if (ids.empty()) {
@@ -338,6 +361,7 @@ namespace ultra {
 
             if (!p.stream) {
                 Splitter sp(thinking_on);
+                sp.stops = p.stop;
                 uint64_t pt = 0, ct = 0;
                 std::lock_guard<std::mutex> g(engine_mu);
                 auto sink = [&](const std::string& t) {
@@ -395,6 +419,7 @@ namespace ultra {
                 (size_t, httplib::DataSink& ds) {
                     alog(rq, "  ", "sse provider: enter");
                     Splitter sp(thinking_on);
+                    sp.stops = p.stop;
                     bool first = true;
                 auto send = [&](const json& c) {
                     const std::string line = "data: " + c.dump() + "\n\n";
