@@ -152,6 +152,14 @@ bool crc32_selftest();   // crc32("123456789") == 0xCBF43926
 // not silently produce a fingerprint that never matches anything.
 bool sha256_selftest();
 
+// Durable park file. FILE_FLAG_NO_BUFFERING + WRITE_THROUGH, so a completed
+// write is on the platter and not in the OS cache. Header occupies the first
+// 4 KiB; the payload is padded up to a sector multiple, which NO_BUFFERING
+// requires. Written to path+".tmp" then atomically renamed, so a crash mid-
+// write leaves the previous file intact rather than a truncated one.
+bool park_save_file(const InferContext& ctx, const std::string& path, std::string& err);
+bool park_load_file(InferContext& ctx, const std::string& path, std::string& err);
+
 // P7b spike: gather/scatter rate + byte-for-byte restore parity.
 bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     std::string& err);

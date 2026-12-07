@@ -407,6 +407,88 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     return (size_t)(p - src) == HDR_BYTES + hdr.payload;
 }
 
+// ---------------- P7d piece 6: durable park file -------------------------
+static size_t park_round4k(size_t n) { return (n + 4095) / 4096 * 4096; }
+
+bool park_save_file(const InferContext& ctx, const std::string& path, std::string& err) {
+    const size_t need = ctx.park_bytes();
+    const size_t fsz = park_round4k(need);
+    // VirtualAlloc is page-aligned, which NO_BUFFERING requires for the buffer.
+    uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, fsz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!buf) { err = "park_save: VirtualAlloc failed"; return false; }
+    memset(buf, 0, fsz);
+    if (!ctx.park_gather(buf, fsz)) {
+        VirtualFree(buf, 0, MEM_RELEASE);
+        err = "park_save: gather refused"; return false;
+    }
+    const std::string tmp = path + ".tmp";
+    HANDLE h = CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        VirtualFree(buf, 0, MEM_RELEASE);
+        err = "park_save: cannot create " + tmp; return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    size_t off = 0;
+    bool ok = true;
+    while (off < fsz) {
+        const DWORD chunk = (DWORD)((fsz - off) > (16u << 20) ? (16u << 20) : (fsz - off));
+        DWORD wrote = 0;
+        if (!WriteFile(h, buf + off, chunk, &wrote, nullptr) || wrote != chunk) { ok = false; break; }
+        off += wrote;
+    }
+    if (ok) FlushFileBuffers(h);
+    CloseHandle(h);
+    VirtualFree(buf, 0, MEM_RELEASE);
+    if (!ok) { DeleteFileA(tmp.c_str()); err = "park_save: WriteFile failed"; return false; }
+    if (!MoveFileExA(tmp.c_str(), path.c_str(),
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(tmp.c_str());
+        err = "park_save: rename failed"; return false;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    LOGI("park_save: %.2f MB -> %s in %.1f ms (%.2f GB/s), n_ctx=%lld",
+        (double)fsz / 1e6, path.c_str(), ms, ms > 0 ? (double)fsz / 1e6 / ms : 0.0,
+        (long long)ctx.n_ctx);
+    return true;
+}
+
+bool park_load_file(InferContext& ctx, const std::string& path, std::string& err) {
+    HANDLE h = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { err = "park_load: cannot open " + path; return false; }
+    LARGE_INTEGER li{};
+    if (!GetFileSizeEx(h, &li) || li.QuadPart < (LONGLONG)InferContext::HDR_BYTES ||
+        (li.QuadPart % 4096) != 0) {
+        CloseHandle(h); err = "park_load: bad file size"; return false;
+    }
+    const size_t fsz = (size_t)li.QuadPart;
+    uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, fsz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!buf) { CloseHandle(h); err = "park_load: VirtualAlloc failed"; return false; }
+    const auto t0 = std::chrono::steady_clock::now();
+    size_t off = 0; bool ok = true;
+    while (off < fsz) {
+        const DWORD chunk = (DWORD)((fsz - off) > (16u << 20) ? (16u << 20) : (fsz - off));
+        DWORD got = 0;
+        if (!ReadFile(h, buf + off, chunk, &got, nullptr) || got != chunk) { ok = false; break; }
+        off += got;
+    }
+    CloseHandle(h);
+    if (!ok) { VirtualFree(buf, 0, MEM_RELEASE); err = "park_load: ReadFile failed"; return false; }
+    // scatter validates magic, version, SEAL, header crc, every region crc,
+    // model fingerprint, geometry and n_max_ctx before touching the context.
+    const bool sc = ctx.park_scatter(buf, fsz);
+    VirtualFree(buf, 0, MEM_RELEASE);
+    if (!sc) { err = "park_load: scatter refused (see log)"; return false; }
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    LOGI("park_load: %s %.2f MB in %.1f ms (%.2f GB/s), n_ctx=%lld",
+        path.c_str(), (double)fsz / 1e6, ms, ms > 0 ? (double)fsz / 1e6 / ms : 0.0,
+        (long long)ctx.n_ctx);
+    return true;
+}
+
 // ---------------- P7b spike ---------------------------------------------
 bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     std::string& err) {
@@ -486,6 +568,37 @@ bool park_probe(const ModelSpec& m, int64_t max_ctx, int64_t n_ctx,
     LOGI("park probe: gates gather<35 %s, scatter<30 %s | parity %s (%d diffs)",
         gms < 35.0 ? "PASS" : "FAIL", sms < 30.0 ? "PASS" : "FAIL",
         bad == 0 ? "IDENTICAL" : "DIFFER", bad);
+
+    // ---- P7d piece 6: durable file round-trip, A -> file -> B ----
+    {
+        char tp[MAX_PATH] = { 0 };
+        GetTempPathA(MAX_PATH, tp);
+        const std::string fp = std::string(tp) + "fnx_park_probe.bin";
+        std::string ferr;
+        if (!park_save_file(A, fp, ferr)) { LOGE("park file: save FAILED: %s", ferr.c_str()); ++bad; }
+        else if (!park_load_file(B, fp, ferr)) { LOGE("park file: load FAILED: %s", ferr.c_str()); ++bad; }
+        else {
+            int fbad = 0;
+            for (size_t i = 0; i < A.gdn_state.size(); ++i)
+                if (A.gdn_state[i] != B.gdn_state[i]) { LOGW("park file: DIFFER gdn_state[%zu]", i); ++fbad; }
+            for (size_t i = 0; i < A.gdn_conv.size(); ++i)
+                if (A.gdn_conv[i] != B.gdn_conv[i]) { LOGW("park file: DIFFER gdn_conv[%zu]", i); ++fbad; }
+            for (size_t i = 0; i < A.qsa_k.size(); ++i) {
+                if (A.qsa_k[i] != B.qsa_k[i]) { LOGW("park file: DIFFER qsa_k[%zu]", i); ++fbad; }
+                if (A.qsa_v[i] != B.qsa_v[i]) { LOGW("park file: DIFFER qsa_v[%zu]", i); ++fbad; }
+            }
+            for (size_t i = 0; i < A.idx_pooled.size(); ++i)
+                if (A.idx_pooled[i] != B.idx_pooled[i]) { LOGW("park file: DIFFER idx_pooled[%zu]", i); ++fbad; }
+            for (size_t i = 0; i < A.idx_raw.size(); ++i)
+                if (A.idx_raw[i] != B.idx_raw[i]) { LOGW("park file: DIFFER idx_raw[%zu]", i); ++fbad; }
+            if (A.ple_conv != B.ple_conv) { LOGW("park file: DIFFER ple_conv"); ++fbad; }
+            if (A.tok_hist != B.tok_hist) { LOGW("park file: DIFFER tok_hist"); ++fbad; }
+            if (A.n_ctx != B.n_ctx) { LOGW("park file: DIFFER n_ctx"); ++fbad; }
+            LOGI("park file: round-trip %s (%d diffs)", fbad ? "DIFFER" : "IDENTICAL", fbad);
+            bad += fbad;
+            DeleteFileA(fp.c_str());
+        }
+    }
     return bad == 0;
 }
 
