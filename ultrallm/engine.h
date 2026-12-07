@@ -24,6 +24,9 @@ namespace ultra {
         virtual void set_thinking(bool on, int budget) = 0;
         virtual void set_diag(DiagFn) = 0;
         virtual bool last_hit_length() const = 0;
+        // Only a real disconnect may roll back. A stop string also returns
+        // false from the sink, and rolling back a completed turn would be wrong.
+        virtual void mark_client_gone() = 0;
         virtual std::vector<int32_t> last_gen_ids() const = 0;
         virtual bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) = 0;
@@ -44,6 +47,7 @@ namespace ultra {
         void set_thinking(bool, int) override {}
         void set_diag(DiagFn) override {}
         bool last_hit_length() const override { return false; }
+        void mark_client_gone() override {}
         std::vector<int32_t> last_gen_ids() const override { return {}; }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override {

@@ -111,6 +111,7 @@ namespace ultra {
             // next piece fell through to the content path and leaked raw XML
             // into the assistant's message.
             if (in_tool) { toolxml += piece; return true; }
+            if (stopped) return false;   // a stop already fired; emit nothing more
             buf += piece;
             for (;;) {
                 if (in_think) {
@@ -424,8 +425,10 @@ namespace ultra {
                 uint64_t pt = 0, ct = 0;
                 std::lock_guard<std::mutex> g(engine_mu);
                 auto sink = [&](const std::string& t) {
-                    sp.feed(t, [](const char*, const std::string&) { return true; });
-                    return true;
+                    // Must propagate: a stop string returns false here, and
+                    // swallowing it ran generation to the cap while only the
+                    // text was cut.
+                    return sp.feed(t, [](const char*, const std::string&) { return true; });
                     };
                 const bool gok = eng.generate(ids, p.max_tokens, sink, err);
                 pt = eng.last_prompt_tokens(); ct = eng.last_completion_tokens();
@@ -536,11 +539,15 @@ namespace ultra {
                     Splitter sp(thinking_on);
                     sp.stops = p.stop;
                     bool first = true;
-                auto send = [&](const json& c) {
-                    const std::string line = "data: " + c.dump() + "\n\n";
-                    alog(rq, "<-", "sse: %s", c.dump().c_str());
-                    return ds.write(line.data(), line.size());
-                };
+                    auto send = [&](const json& c) {
+                        const std::string line = "data: " + c.dump() + "\n\n";
+                        alog(rq, "<-", "sse: %s", c.dump().c_str());
+                        if (!ds.write(line.data(), line.size())) {
+                            eng.mark_client_gone();
+                            return false;
+                        }
+                        return true;
+                        };
                 auto cb = [&](const char* field, const std::string& text) -> bool {
                     if (text.empty()) return true;
                     json d = json::object();

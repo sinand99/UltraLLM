@@ -231,7 +231,8 @@ namespace ultra {
         };
 
         hit_length = false;
-        // Client gone: restore the prompt-boundary park so the next turn
+        client_gone = false;
+        // Client gone: restore the prompt-boundary park
         // appends instead of re-prefilling. The post-generation park is NOT
         // written on this path, so no partial output is ever parked.
         auto abort_now = [&]() {
@@ -287,7 +288,7 @@ namespace ultra {
             if (safe > sent) {
                 const std::string piece = full.substr(sent, safe - sent);
                 sent = safe;
-                if (!sink(piece)) return abort_now();
+                if (!sink(piece)) { if (client_gone) return abort_now(); break; }
             }
             // Thinking budget: when spent, force the think block closed by
             // injecting its closing tokens, then continue into content. The
@@ -300,7 +301,7 @@ namespace ultra {
                     const std::vector<int32_t> inj(fi.begin(), fi.end());
                     if (!inj.empty()) {
                         for (int32_t t : inj) { gen.push_back(t); gen_ids.push_back(t); ++completion_tokens; }
-                        if (!sink(forced)) return abort_now();
+                        if (!sink(forced)) { if (client_gone) return abort_now(); break; }
                         sent = tk.decode(std::vector<int>(gen.begin(), gen.end())).size();
                         think_closed = true;
                         ++forced_closes;
@@ -321,7 +322,7 @@ namespace ultra {
         // Flush any held-back tail (only reachable if generation ended mid-char).
         const std::string full = tk.decode(std::vector<int>(gen.begin(), gen.end()));
         if (full.size() > sent) {
-            if (!sink(full.substr(sent))) return abort_now();
+            if (!sink(full.substr(sent)) && client_gone) return abort_now();
         }
         {
             std::string s;

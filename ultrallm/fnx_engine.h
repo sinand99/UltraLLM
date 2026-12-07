@@ -30,6 +30,8 @@ namespace ultra {
         int  thinking_budget = 0;
         int  forced_closes = 0;
         bool hit_length = false;
+        bool client_gone = false;
+        void mark_client_gone() override { client_gone = true; }
         // Final logits per park key. An exact-length resume has nothing to
         // prefill but still needs the last position's logits; 993 KB per park
         // is under 1% of the state, and it turns a retry after abort from a

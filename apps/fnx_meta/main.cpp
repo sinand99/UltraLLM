@@ -445,8 +445,19 @@ int main(int argc, char** argv){
             std::string have; char b[8192]; size_t n;
             while ((n = fread(b, 1, sizeof b, c)) > 0) have.append(b, n);
             fclose(c);
+            auto strip_cr = [](const std::string& s) {
+                std::string o; o.reserve(s.size());
+                for (char c : s) if (c != '\r') o += c;
+                return o;
+                };
             if (have == g_chat_template) {
                 LOGI("chat_template COMPARE: IDENTICAL (%zu bytes)", have.size());
+            }
+            else if (strip_cr(have) == strip_cr(g_chat_template)) {
+                LOGI("chat_template COMPARE: IDENTICAL after CR strip "
+                    "(model=%zu file=%zu, %zu CR bytes -- CRLF checkout)",
+                    g_chat_template.size(), have.size(),
+                    have.size() - g_chat_template.size());
             }
             else {
                 size_t i = 0; while (i < have.size() && i < g_chat_template.size() && have[i] == g_chat_template[i]) ++i;
