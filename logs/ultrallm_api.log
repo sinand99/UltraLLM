@@ -1,57 +1,105 @@
-[1796610308671][req 0]  === ultrallm start  model=ultrallm-qwen3.8-flash-next ctx=4096 port=8080 ===
-[1796610321611][req 1]-> POST /v1/chat/completions  175 bytes
-[1796610321611][req 1]-> body: {
+[1796610812324][req 0]  === ultrallm start  model=ultrallm-qwen3.8-flash-next ctx=4096 port=8080 ===
+[1796610829669][req 1]-> POST /v1/chat/completions  857 bytes
+[1796610829669][req 1]-> body: {
   "model": "ultrallm-qwen3.8-flash-next",
-  "stream": false,
-  "enable_thinking": false,
-  "max_tokens": 32,
+  "stream": true,
+  "stream_options": { "include_usage": true },
+  "max_completion_tokens": 24,
+  "reasoning_effort": "minimal",
+  "store": true,
+  "tool_choice": "auto",
+  "temperature": 0.7,
+  "top_p": 0.9,
+  "n": 1,
+  "seed": 42,
+  "presence_penalty": 0.1,
+  "logprobs": false,
+  "response_format": { "type": "text" },
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get the weather",
+        "parameters": {
+          "type": "object",
+          "properties": { "city": { "type": "string" } },
+          "required": ["city"]
+        }
+      }
+    }
+  ],
   "messages": [
-    { "role": "user", "content": "Hello" }
+    { "role": "developer", "content": "You are terse." },
+    { "role": "system", "content": "Answer in one word." },
+    { "role": "user", "content": "Say OK" }
   ]
 }
-[1796610321611][req 1]   prompt 74 bytes
-[1796610321611][req 1]   prompt: <|im_start|>user
-Hello<|im_end|>
-<|im_start|>assistant
-<think>
+[1796610829669][req 1]   prompt 1347 bytes
+[1796610829669][req 1]   prompt: <|im_start|>system
+Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.
 
-</think>
+# Tools
 
+You have access to the following functions:
 
-[1796610321611][req 1]   prompt tokens: 13
-[1796610328467][req 1]   prefix reuse=0 fresh=13 gen=9
-[1796610328467][req 1]<- 200 {"id":"chatcmpl-1-1796610321611","object":"chat.completion","created":1796610321,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"Hello! How can I help you today?"},"finish_reason":"stop"}],"usage":{"prompt_tokens":13,"completion_tokens":9,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":0}}}
-[1796610328467][req 0]  POST /v1/chat/completions -> 200
-[1796610340772][req 2]-> POST /v1/chat/completions  302 bytes
-[1796610340772][req 2]-> body: {
-  "model": "ultrallm-qwen3.8-flash-next",
-  "stream": false,
-  "enable_thinking": false,
-  "max_tokens": 32,
-  "messages": [
-    { "role": "user", "content": "Hello" },
-    { "role": "assistant", "content": "Hello! How can I help you today?" },
-    { "role": "user", "content": "What is 2+2?" }
-  ]
-}
-[1796610340772][req 2]   prompt 198 bytes
-[1796610340772][req 2]   prompt: <|im_start|>user
-Hello<|im_end|>
-<|im_start|>assistant
-<think>
+<tools>
+{"type": "function", "function": {"name": "get_weather", "description": "Get the weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
+</tools>
 
-</think>
+If you choose to call a function ONLY reply in the following format with NO suffix:
 
-Hello! How can I help you today?<|im_end|>
+<tool_call>
+<function=example_function_name>
+<parameter=example_parameter_1>
+value_1
+</parameter>
+<parameter=example_parameter_2>
+This is the value for the second parameter
+that can span
+multiple lines
+</parameter>
+</function>
+</tool_call>
+
+<IMPORTANT>
+Reminder:
+- Function calls MUST follow the specified format: an inner <function=...></function> block must be nested within <tool_call></tool_call> XML tags
+- Required parameters MUST be specified
+- You may provide optional reasoning for your function call in natural language BEFORE the function call, but NOT after
+- If there is no function call available, answer the question like normal with your current knowledge and do not tell the user about function calls
+</IMPORTANT>
+
+You are terse.
+Answer in one word.<|im_end|>
 <|im_start|>user
-What is 2+2?<|im_end|>
+Say OK<|im_end|>
 <|im_start|>assistant
 <think>
 
-</think>
-
-
-[1796610340772][req 2]   prompt tokens: 43
-[1796610342555][req 2]   prefix reuse=22 fresh=21 gen=7
-[1796610342555][req 2]<- 200 {"id":"chatcmpl-2-1796610340772","object":"chat.completion","created":1796610340,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"2 + 2 = 4"},"finish_reason":"stop"}],"usage":{"prompt_tokens":43,"completion_tokens":7,"total_tokens":50,"prompt_tokens_details":{"cached_tokens":22}}}
-[1796610342555][req 0]  POST /v1/chat/completions -> 200
+[1796610829677][req 1]   prompt tokens: 304
+[1796610829677][req 0]  POST /v1/chat/completions -> 200
+[1796610829677][req 1]   sse provider: enter
+[1796610845153][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"!"},"finish_reason":null}]}
+[1796610845226][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845301][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845379][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845451][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845525][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845599][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845674][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845751][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845842][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845916][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610845988][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846064][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846137][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846211][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846284][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846355][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!"},"finish_reason":null}]}
+[1796610846501][req 1]   prefix reuse=0 fresh=304 gen=24
+[1796610846501][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{"reasoning_content":"!!!!!!!"},"finish_reason":null}]}
+[1796610846501][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+[1796610846501][req 1]<- sse: {"id":"chatcmpl-1-1796610829669","object":"chat.completion.chunk","created":1796610829,"model":"ultrallm-qwen3.8-flash-next","choices":[],"usage":{"prompt_tokens":304,"completion_tokens":24,"total_tokens":328,"prompt_tokens_details":{"cached_tokens":0}}}
+[1796610846502][req 1]<- sse: [DONE]
+[1796610846502][req 1]   sse provider: done  reason=24 content=0 tool=0

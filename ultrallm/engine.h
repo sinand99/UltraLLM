@@ -18,6 +18,7 @@ namespace ultra {
         virtual uint64_t last_completion_tokens() const = 0;
         virtual uint64_t last_cached_tokens() const = 0;
         virtual void set_stop_strings(const std::vector<std::string>&) = 0;
+        virtual std::vector<int32_t> last_gen_ids() const = 0;
         virtual bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) = 0;
     };
@@ -34,6 +35,7 @@ namespace ultra {
         uint64_t last_completion_tokens() const override { return 0; }
         uint64_t last_cached_tokens() const override { return 0; }
         void set_stop_strings(const std::vector<std::string>&) override {}
+        std::vector<int32_t> last_gen_ids() const override { return {}; }
         bool generate(const std::vector<int32_t>& prompt, int max_tokens,
             const TextSink& sink, std::string& err) override {
             (void)prompt; (void)max_tokens; (void)err;

@@ -418,6 +418,15 @@ namespace ultra {
                 rec["finish_reason"] = sp.in_tool ? "tool_calls" : "stop";
                 rec["usage"] = root["usage"];
                 rec["cached_tokens"] = cached;
+                rec["gen_ids"] = eng.last_gen_ids();
+                {
+                    std::string s;
+                    for (int32_t t : eng.last_gen_ids()) {
+                        if (!s.empty()) s += ",";
+                        s += std::to_string(t);
+                    }
+                    alog(rq, "  ", "gen ids: %s", s.c_str());
+                }
                 rec_push(rec);
                 res.set_content(body, "application/json");
                 return;

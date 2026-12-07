@@ -160,6 +160,7 @@ namespace ultra {
         live_key = pre;
 
         std::vector<int32_t> gen;
+        gen_ids.clear();
         std::string emitted;
         size_t sent = 0;
         auto is_stop = [&](int32_t t) {
@@ -173,6 +174,7 @@ namespace ultra {
                 if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
             if (is_stop(best)) break;
             gen.push_back(best);
+            gen_ids.push_back(best);
             ++completion_tokens;
 
             const std::string full = tk.decode(std::vector<int>(gen.begin(), gen.end()));

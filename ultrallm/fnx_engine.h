@@ -21,6 +21,8 @@ namespace ultra {
         fnx::ConvCache cc;
         std::string live_key;
         std::vector<std::string> stop_strings;   // set per request by the server
+        std::vector<int32_t> gen_ids;            // last generation, for the export
+        std::vector<int32_t> last_gen_ids() const override { return gen_ids; }
 
         bool load(const std::string& shard1, const std::string& shard2,
             int max_ctx, int nthreads, std::string& err);
