@@ -385,6 +385,16 @@ namespace ultra {
                     json er = json::object();
                     er["error"] = { { "message", std::string("generate: ") + err },
                                     { "type", "server_error" },{ "code", 500 } };
+                    // Record failures too: an empty export on the run that
+                    // matters most is useless for diagnosis.
+                    json rec = json::object();
+                    rec["id"] = std::to_string(rq);
+                    rec["request"] = b;
+                    rec["prompt_text"] = prompt;
+                    rec["prompt_ids"] = ids;
+                    rec["error"] = err;
+                    rec["cached_tokens"] = cached;
+                    rec_push(rec);
                     res.status = 500;
                     res.set_content(er.dump(), "application/json");
                     return;
