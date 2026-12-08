@@ -396,6 +396,14 @@ namespace ultra {
                 if (tb > 0) alog(rq, "  ", "thinking_token_budget=%d", tb);
             }
             const std::vector<int32_t> ids = eng.encode(prompt);
+            {
+                const int room = eng.context_window() - (int)ids.size();
+                if (room > 0 && p.max_tokens > room) {
+                    alog(rq, "  ", "max_tokens clamped %d -> %d (prompt %zu, ctx %d)",
+                        p.max_tokens, room, ids.size(), eng.context_window());
+                    p.max_tokens = room;
+                }
+            }
             alog(rq, "  ", "prompt tokens: %zu", ids.size());
             if (ids.empty()) {
                 alog(rq, "!!", "encode produced 0 tokens");
@@ -572,7 +580,21 @@ namespace ultra {
                         (unsigned long long)cached,
                         (unsigned long long)(pt > cached ? pt - cached : 0),
                         (unsigned long long)ct);
-                    if (!gerr.empty()) alog(rq, "!!", "generate: %s", gerr.c_str());
+                    if (!gerr.empty()) {
+                        alog(rq, "!!", "generate: %s", gerr.c_str());
+                        // An empty 200 with finish_reason "stop" is indistinguishable
+                        // from a model that said nothing, so the client retries
+                        // forever. Send a real error and stop.
+                        json ej = json::object();
+                        ej["error"] = { { "message", gerr },
+                                        { "type", "invalid_request_error" },
+                                        { "code", "context_length_exceeded" } };
+                        const std::string line = "data: " + ej.dump() + "\n\n";
+                        alog(rq, "<-", "sse error: %s", ej.dump().c_str());
+                        ds.write(line.data(), line.size());
+                        ds.write("data: [DONE]\n\n", 14);
+                        return false;
+                    }
                 }
                 sp.flush(cb);
                 ToolParse tp;
