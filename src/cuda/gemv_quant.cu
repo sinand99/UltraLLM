@@ -5116,8 +5116,9 @@ namespace fnx {
                     const cudaError_t c1 = cudaMemcpyAsync(G + (size_t)q * eb_g,
                         gbase + (size_t)e * gstride, eb_g, cudaMemcpyHostToDevice, g_natS);
                     if (c1 != cudaSuccess)
-                        fprintf(stderr, "moe grp: copy G err=%s e=%d off=%zu bytes=%zu\n",
-                            cudaGetErrorString(c1), e, (size_t)e * gstride, eb_g);
+                        fprintf(stderr, "moe grp: copy G err=%s e=%d off=%zu bytes=%zu host=%p base=%p\n",
+                            cudaGetErrorString(c1), e, (size_t)e * gstride, eb_g,
+                            (const void*)(gbase + (size_t)e * gstride), (const void*)gbase);
                     const cudaError_t c2 = cudaMemcpyAsync(U + (size_t)q * eb_g,
                         ubase + (size_t)e * ustride, eb_g, cudaMemcpyHostToDevice, g_natS);
                     if (c2 != cudaSuccess)
