@@ -516,7 +516,14 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
 
     put_vec(gdn_state, gdn_state.empty() ? 0 : gdn_state[0].size());
     put_vec(gdn_conv, gdn_conv.empty() ? 0 : gdn_conv[0].size());
-    if (kv_q8) { put_vec8(qsa_k8, krb); put_vec8(qsa_v8, krb); }
+    // `each` is BYTES PER LAYER: the whole live prefix, not one row. Passing
+    // krb wrote 544 B/layer against a payload claiming n_ctx*544, so the
+    // length check failed, gather returned false, and every park was left
+    // with n_ctx=0 -- invisible to the candidate scan.
+    if (kv_q8) {
+        put_vec8(qsa_k8, (size_t)n_ctx * krb);
+        put_vec8(qsa_v8, (size_t)n_ctx * krb);
+    }
     else { put_vec(qsa_k, kvlive); put_vec(qsa_v, kvlive); }
     put_vec(idx_pooled, idx_pooled.empty() ? 0 : idx_pooled[0].size());
     put_vec(idx_raw, idx_raw.empty() ? 0 : idx_raw[0].size());
