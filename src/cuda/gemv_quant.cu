@@ -4847,9 +4847,8 @@ namespace fnx {
                 (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
             const cudaError_t le = cudaGetLastError();
             if (le != cudaSuccess)
-                fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d mt=%d grid=(%u,%u) smem=%zu\n",
-                    cudaGetErrorString(le), ty, n_experts, mt,
-                    grid.x, grid.y, wg_smem_bytes(q20 || nl ? 128 : 256));
+                fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d maxr=%d n_out=%d K=%d ldx=%d ldy=%d\n",
+                    cudaGetErrorString(le), ty, n_experts, max_rows, n_out, K, ldx, ldy);
             return le == cudaSuccess;
         }
 
@@ -5114,10 +5113,16 @@ namespace fnx {
                 const int nx = std::min(NG, n_experts - j0);
                 for (int q = 0; q < nx; ++q) {
                     const int32_t e = experts[j0 + q];
-                    cudaMemcpyAsync(G + (size_t)q * eb_g, gbase + (size_t)e * gstride,
-                        eb_g, cudaMemcpyHostToDevice, g_natS);
-                    cudaMemcpyAsync(U + (size_t)q * eb_g, ubase + (size_t)e * ustride,
-                        eb_g, cudaMemcpyHostToDevice, g_natS);
+                    const cudaError_t c1 = cudaMemcpyAsync(G + (size_t)q * eb_g,
+                        gbase + (size_t)e * gstride, eb_g, cudaMemcpyHostToDevice, g_natS);
+                    if (c1 != cudaSuccess)
+                        fprintf(stderr, "moe grp: copy G err=%s e=%d off=%zu bytes=%zu\n",
+                            cudaGetErrorString(c1), e, (size_t)e * gstride, eb_g);
+                    const cudaError_t c2 = cudaMemcpyAsync(U + (size_t)q * eb_g,
+                        ubase + (size_t)e * ustride, eb_g, cudaMemcpyHostToDevice, g_natS);
+                    if (c2 != cudaSuccess)
+                        fprintf(stderr, "moe grp: copy U err=%s e=%d off=%zu bytes=%zu\n",
+                            cudaGetErrorString(c2), e, (size_t)e * ustride, eb_g);
                     const cudaError_t c3 = cudaMemcpyAsync(D + (size_t)q * eb_d,
                         dbase + (size_t)e * dstride, eb_d, cudaMemcpyHostToDevice, g_natS);
                     if (c3 != cudaSuccess)
