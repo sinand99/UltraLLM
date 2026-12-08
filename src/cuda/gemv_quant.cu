@@ -4845,7 +4845,12 @@ namespace fnx {
             else
                 moe_grouped_kernel<256, false> << <grid, WG_THREADS, wg_smem_bytes(256), s >> >
                 (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
-            return cudaGetLastError() == cudaSuccess;
+            const cudaError_t le = cudaGetLastError();
+            if (le != cudaSuccess)
+                fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d mt=%d grid=(%u,%u) smem=%zu\n",
+                    cudaGetErrorString(le), ty, n_experts, mt,
+                    grid.x, grid.y, wg_smem_bytes(q20 || nl ? 128 : 256));
+            return le == cudaSuccess;
         }
 
         // ---- P6e grouped spike: NG experts x K tokens, gate+up+swiglu+down ----
@@ -5113,12 +5118,17 @@ namespace fnx {
                         eb_g, cudaMemcpyHostToDevice, g_natS);
                     cudaMemcpyAsync(U + (size_t)q * eb_g, ubase + (size_t)e * ustride,
                         eb_g, cudaMemcpyHostToDevice, g_natS);
-                    cudaMemcpyAsync(D + (size_t)q * eb_d, dbase + (size_t)e * dstride,
-                        eb_d, cudaMemcpyHostToDevice, g_natS);
+                    const cudaError_t c3 = cudaMemcpyAsync(D + (size_t)q * eb_d,
+                        dbase + (size_t)e * dstride, eb_d, cudaMemcpyHostToDevice, g_natS);
+                    if (c3 != cudaSuccess)
+                        fprintf(stderr, "moe grp: copy D err=%s e=%d off=%zu bytes=%zu\n",
+                            cudaGetErrorString(c3), e, (size_t)e * dstride, eb_d);
                 }
                 for (int i = 0; i <= nx; ++i) bh[(size_t)i] = cstart[j0 + i];
-                cudaMemcpyAsync(B, bh.data(), ((size_t)nx + 1) * 4,
+                const cudaError_t cb = cudaMemcpyAsync(B, bh.data(), ((size_t)nx + 1) * 4,
                     cudaMemcpyHostToDevice, g_natS);
+                if (cb != cudaSuccess)
+                    fprintf(stderr, "moe grp: copy B err=%s nx=%d\n", cudaGetErrorString(cb), nx);
                 const int r0 = cstart[j0], nr = cstart[j0 + nx] - r0;
                 int maxr = 0;
                 for (int i = 0; i < nx; ++i)
