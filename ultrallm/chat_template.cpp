@@ -262,26 +262,47 @@ namespace ultra {
                         out += "<tool_call>\n<function=" + nm + ">\n";
                         if (tc->contains("arguments")) {
                             const auto& a = (*tc)["arguments"];
-                            if (a.is_object()) {
-                                for (auto it = a.begin(); it != a.end(); ++it) {
-                                    out += "<parameter=" + it.key() + ">\n";
-                                    out += it.value().is_string()
-                                        ? it.value().get<std::string>() : py_dumps(it.value());
-                                    out += "\n</parameter>\n";
-                                }
-                            }
+                            // OpenAI mandates `arguments` as a JSON STRING and
+                            // that is what we emit, so a tool turn we generated
+                            // ourselves came back as a 400. Parse at the API
+                            // boundary, as llama.cpp's server does. ordered_json
+                            // keeps the client's key order, which is part of the
+                            // prompt bytes. The raise survives for content that
+                            // is genuinely not a JSON object.
+                            json ao = json::object();
+                            bool have = false;
+                            if (a.is_object()) { ao = a; have = true; }
                             else if (a.is_string()) {
-                                if (!trim(a.get<std::string>()).empty()) {
-                                    err = "Tool call arguments for function \"" + nm
-                                        + "\" were passed as a JSON string. Parse them into an "
-                                          "object before calling apply_chat_template.";
-                                    return false;
+                                const std::string as = a.get<std::string>();
+                                if (!trim(as).empty()) {
+                                    json p;
+                                    try { p = json::parse(as); }
+                                    catch (...) {
+                                        err = "Tool call arguments for function \"" + nm
+                                            + "\" were passed as a JSON string that is not "
+                                            "parseable JSON.";
+                                        return false;
+                                    }
+                                    if (!p.is_object()) {
+                                        err = "Tool call arguments for function \"" + nm
+                                            + "\" must decode to a JSON object.";
+                                        return false;
+                                    }
+                                    ao = std::move(p); have = true;
                                 }
                             }
                             else if (!a.is_null()) {
                                 err = "Tool call arguments for function \"" + nm
                                     + "\" must be an object/mapping or a JSON string.";
                                 return false;
+                            }
+                            if (have) {
+                                for (auto it = ao.begin(); it != ao.end(); ++it) {
+                                    out += "<parameter=" + it.key() + ">\n";
+                                    out += it.value().is_string()
+                                        ? it.value().get<std::string>() : py_dumps(it.value());
+                                    out += "\n</parameter>\n";
+                                }
                             }
                         }
                         out += "</function>\n</tool_call>";
