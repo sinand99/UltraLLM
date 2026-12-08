@@ -3680,22 +3680,21 @@ namespace fnx {
                         const char* e = getenv("FNX_FA2");
                         return !(e && e[0] == '0');
                         }();
-                    if (ctx->kv_q8) {
-                        static bool said8 = false;
-                        if (!said8) {
-                            said8 = true;
-                            LOGI("fa2: OFF under Q8 KV -- staging wants F32; "
-                                "native Q8 kernel pending. CPU attention.");
-                        }
-                    }
-                    if (fa2_want && !ctx->kv_q8 && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
+                    if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
                         Dh == 256 && Hq == Hkv * 12 &&
                         n_kv_total <= ctx->n_max_ctx) {
-                        fa2_done = cuda::fa2_prefill(q.at(0),
-                            ctx->qsa_k[(size_t)qi].data(),
-                            ctx->qsa_v[(size_t)qi].data(),
-                            mk, (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
-                            pos_start, kqsc, ao.at(0));
+                        fa2_done = ctx->kv_q8
+                            ? cuda::fa2_prefill_q8(q.at(0),
+                                ctx->qsa_k8[(size_t)qi].data(),
+                                ctx->qsa_v8[(size_t)qi].data(),
+                                (int)ctx->kv_row_bytes(),
+                                mk, (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
+                                pos_start, kqsc, ao.at(0))
+                            : cuda::fa2_prefill(q.at(0),
+                                ctx->qsa_k[(size_t)qi].data(),
+                                ctx->qsa_v[(size_t)qi].data(),
+                                mk, (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
+                                pos_start, kqsc, ao.at(0));
                         if (!fa2_done) {
                             static bool said = false;
                             if (!said) { said = true; LOGW("fa2: fell back to CPU attention"); }

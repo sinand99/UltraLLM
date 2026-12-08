@@ -221,6 +221,10 @@ namespace fnx {
             int64_t pos_start, uint32_t kpool, float* s_out);
         void qsa_score_free();
 
+        bool fa2_prefill_q8(const float* q, const uint8_t* K8, const uint8_t* V8,
+            int row_bytes, const uint8_t* mk, int T, int n_kv, int Hq, int Hkv,
+            int DH, int64_t pos_start, float kqsc, float* ao_out);
+
         // P6f FA2 prefill, production. Fail-closed: false -> caller keeps CPU.
         bool fa2_prefill(const float* q, const float* K, const float* V,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,

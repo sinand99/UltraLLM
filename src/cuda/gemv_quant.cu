@@ -5182,12 +5182,14 @@ namespace fnx {
         // A FULLY-MASKED TILE IS SKIPPED: the first tile can be entirely masked
         // when the indexer drops pool 0, and seeding m=-1e9 there would give
         // exp(0)=1 for every masked entry and poison l and O.
-        template<int DH, int GRP, int ST>
+        template<int DH, int GRP, int ST, bool Q8>
         __global__ void fa2_prefill_kernel(
             const float* __restrict__ q, const float* __restrict__ K,
             const float* __restrict__ V, const uint8_t* __restrict__ mk,
             int n_kv, int Hkv, int Hq, int64_t pos_start, float kqsc,
-            float* __restrict__ ao) {
+            float* __restrict__ ao,
+            const uint8_t* __restrict__ K8, const uint8_t* __restrict__ V8,
+            int row_bytes) {
             const int hk = blockIdx.x, t = blockIdx.y;
             const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
             const int h = hk * GRP + warp;
@@ -5220,9 +5222,24 @@ namespace fnx {
                 const int ns = (int)min((int64_t)ST, nv - s0);
                 for (int i = tid; i < ns * DH; i += nth) {
                     const int r = i / DH, d = i - r * DH;
-                    const size_t off = (size_t)(s0 + r) * kv_dim + hk * DH + d;
-                    s_K[i] = K[off];
-                    s_V[i] = V[off];
+                    if (Q8) {
+                        // One head slice is DH/32 blocks of 34 B. Block b of
+                        // head hk starts at row*row_bytes + hk*(DH/32)*34 + b*34.
+                        // The 32 threads sharing a block read the SAME 2 scale
+                        // bytes -> one broadcast transaction, not 32.
+                        const size_t base = (size_t)(s0 + r) * (size_t)row_bytes
+                            + (size_t)hk * (DH / 32) * 34;
+                        const size_t bo = base + (size_t)(d >> 5) * 34;
+                        const uint16_t sh = (uint16_t)((uint32_t)K8[bo] | ((uint32_t)K8[bo + 1] << 8));
+                        const uint16_t sv = (uint16_t)((uint32_t)V8[bo] | ((uint32_t)V8[bo + 1] << 8));
+                        s_K[i] = (float)(int8_t)K8[bo + 2 + (d & 31)] * __half2float(__ushort_as_half(sh));
+                        s_V[i] = (float)(int8_t)V8[bo + 2 + (d & 31)] * __half2float(__ushort_as_half(sv));
+                    }
+                    else {
+                        const size_t off = (size_t)(s0 + r) * kv_dim + hk * DH + d;
+                        s_K[i] = K[off];
+                        s_V[i] = V[off];
+                    }
                 }
                 __syncthreads();
 
@@ -5283,6 +5300,9 @@ namespace fnx {
         static float* g_faQ = nullptr; static size_t g_faQc = 0;
         static float* g_faK = nullptr; static size_t g_faKc = 0;
         static float* g_faV = nullptr; static size_t g_faVc = 0;
+        // Q8 KV staging: 544 B/row against 2048 B F32 at kv_dim 512.
+        static uint8_t* g_faK8 = nullptr; static size_t g_faK8c = 0;
+        static uint8_t* g_faV8 = nullptr; static size_t g_faV8c = 0;
         static uint8_t* g_faM = nullptr; static size_t g_faMc = 0;
         static float* g_faO = nullptr; static size_t g_faOc = 0;
         static float* g_faH = nullptr; static size_t g_faHc = 0;
@@ -5342,9 +5362,9 @@ namespace fnx {
                 cudaMemcpyAsync(g_faV, V, nk * 4, cudaMemcpyHostToDevice, g_natS);
                 if (mk) cudaMemcpyAsync(g_faM, mk, nm, cudaMemcpyHostToDevice, g_natS);
                 if (tm) cudaEventRecord(ev[1], g_natS);
-                fa2_prefill_kernel<256, GRP, ST> << <grid, blk, smem, g_natS >> >
+                fa2_prefill_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
                     (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
-                        n_kv, Hkv, Hq, pos_start, kqsc, g_faO);
+                        n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0);
                 if (cudaGetLastError() != cudaSuccess) {
                     fprintf(stderr, "spike fa2: launch failed: %s\n",
                         cudaGetErrorString(cudaGetLastError()));
@@ -5400,9 +5420,52 @@ namespace fnx {
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
-            fa2_prefill_kernel<256, GRP, ST> << <grid, blk, smem, g_natS >> >
+            fa2_prefill_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
                 (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
-                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO);
+                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(ao_out, g_faH, nq * 4);
+            return true;
+        }
+
+        // Q8 KV entry. Same kernel, same shared layout, same online softmax;
+        // only the staging reads 34-byte blocks. Uploads n_kv*row_bytes instead
+        // of n_kv*Hkv*DH*4 -- 3.76x less PCIe at kv_dim 512.
+        bool fa2_prefill_q8(const float* q, const uint8_t* K8, const uint8_t* V8,
+            int row_bytes, const uint8_t* mk, int T, int n_kv, int Hq, int Hkv,
+            int DH, int64_t pos_start, float kqsc, float* ao_out) {
+            if (!q || !K8 || !V8 || !ao_out || T < 1 || n_kv < 1) return false;
+            if (DH != 256 || Hkv < 1 || Hq != Hkv * 12) return false;
+            if (row_bytes != (Hkv * DH / 32) * 34) return false;
+            if (!g_natS) return false;
+            const size_t nq = (size_t)T * Hq * DH;
+            const size_t nk8 = (size_t)n_kv * (size_t)row_bytes;
+            const size_t nm = (size_t)T * n_kv;
+            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK8, g_faK8c, nk8) ||
+                !fa_buf(g_faV8, g_faV8c, nk8) || !fa_buf(g_faO, g_faOc, nq) ||
+                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) return false;
+            constexpr int GRP = 12, ST = 8;
+            const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
+            const dim3 grid((unsigned)Hkv, (unsigned)T), blk(GRP * 32);
+            if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faK8, K8, nk8, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faV8, V8, nk8, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (mk && cudaMemcpyAsync(g_faM, mk, nm,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fa2_prefill_kernel<256, GRP, ST, true> << <grid, blk, smem, g_natS >> >
+                (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr,
+                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, g_faK8, g_faV8, row_bytes);
             if (cudaGetLastError() != cudaSuccess) return false;
             if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
@@ -5421,6 +5484,8 @@ namespace fnx {
             if (g_faQ) { cudaFree(g_faQ); g_faQ = nullptr; g_faQc = 0; }
             if (g_faK) { cudaFree(g_faK); g_faK = nullptr; g_faKc = 0; }
             if (g_faV) { cudaFree(g_faV); g_faV = nullptr; g_faVc = 0; }
+            if (g_faK8) { cudaFree(g_faK8); g_faK8 = nullptr; g_faK8c = 0; }
+            if (g_faV8) { cudaFree(g_faV8); g_faV8 = nullptr; g_faV8c = 0; }
             if (g_faM) { cudaFree(g_faM); g_faM = nullptr; g_faMc = 0; }
             if (g_faO) { cudaFree(g_faO); g_faO = nullptr; g_faOc = 0; }
             if (g_faH) { cudaFreeHost(g_faH); g_faH = nullptr; g_faHc = 0; }
