@@ -199,6 +199,28 @@ namespace fnx {
     };
     static RefSel g_ref;
 
+    // ---- P9a: one KV row slice as F32 -----------------------------------
+    // F32 storage: return the cache pointer, no copy (path unchanged).
+    // Q8 storage: dequantize ONLY the requested head slice. off is hk*Dh and
+    // Dh=256, a multiple of the 32-value block, so the boundary is exact and
+    // we touch Dh/32 blocks rather than kv_dim/32 -- half the work.
+    // Separate K and V scratch so a caller may hold one of each.
+    static const float* kv_row_f32(const fnx::InferContext* c, int qidx, bool is_v,
+        int64_t pos, int64_t kv_dim, int64_t off, int64_t n) {
+        if (!c->kv_q8) {
+            const auto& vv = is_v ? c->qsa_v : c->qsa_k;
+            return vv[(size_t)qidx].data() + (size_t)(pos * kv_dim) + off;
+        }
+        static thread_local std::vector<float> sk, sv;
+        std::vector<float>& sc = is_v ? sv : sk;
+        if (sc.size() < (size_t)n) sc.resize((size_t)n);
+        const auto& vv = is_v ? c->qsa_v8 : c->qsa_k8;
+        fnx::q8_dequant_row(vv[(size_t)qidx].data()
+            + (size_t)pos * c->kv_row_bytes() + (size_t)(off / 32) * 34,
+            sc.data(), n);
+        return sc.data();
+    }
+
     static int ref_env(const char* k, int def) {
         const char* e = getenv(k);
         return (e && *e) ? atoi(e) : def;
@@ -3339,13 +3361,26 @@ namespace fnx {
                     const int qidx = ctx->qsa_layer_idx[L];
                     if (qidx >= 0) {
                         SubNs _w(P_KVWRITE);
+                        const size_t krb = ctx->kv_row_bytes();
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t cp = ctx->n_ctx + t;
                             if (cp < ctx->n_max_ctx) {
-                                std::copy(k.at(t), k.at(t) + kv_dim,
-                                    ctx->qsa_k[qidx].begin() + (size_t)(cp * kv_dim));
-                                std::copy(v.at(t), v.at(t) + kv_dim,
-                                    ctx->qsa_v[qidx].begin() + (size_t)(cp * kv_dim));
+                                if (ctx->kv_q8) {
+                                    // Quantize ONCE here, before both the cache
+                                    // read and the attention read, so prefill and
+                                    // decode see identical values (same discipline
+                                    // as the kv_f16 hook above).
+                                    fnx::q8_quant_row(k.at(t),
+                                        ctx->qsa_k8[qidx].data() + (size_t)cp * krb, kv_dim);
+                                    fnx::q8_quant_row(v.at(t),
+                                        ctx->qsa_v8[qidx].data() + (size_t)cp * krb, kv_dim);
+                                }
+                                else {
+                                    std::copy(k.at(t), k.at(t) + kv_dim,
+                                        ctx->qsa_k[qidx].begin() + (size_t)(cp * kv_dim));
+                                    std::copy(v.at(t), v.at(t) + kv_dim,
+                                        ctx->qsa_v[qidx].begin() + (size_t)(cp * kv_dim));
+                                }
                             }
                         }
                         n_kv_total = ctx->n_ctx + T;
@@ -3493,7 +3528,7 @@ namespace fnx {
                                 const float* ks;
                                 if (use_cache && s < ctx->n_ctx) {
                                     const int qidx = ctx->qsa_layer_idx[L];
-                                    ks = ctx->qsa_k[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
+                                    ks = kv_row_f32(ctx, qidx, false, s, kv_dim, hk * Dh, Dh);
                                 }
                                 else ks = k.at(s - pos_start) + hk * Dh;
                                 sc[s] = (float)qsa_dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
@@ -3511,7 +3546,7 @@ namespace fnx {
                             const float* vv;
                             if (use_cache && s < ctx->n_ctx) {
                                 const int qidx = ctx->qsa_layer_idx[L];
-                                vv = ctx->qsa_v[qidx].data() + (size_t)(s * kv_dim) + hk * Dh;
+                                vv = kv_row_f32(ctx, qidx, true, s, kv_dim, hk * Dh, Dh);
                             }
                             else vv = v.at(s - pos_start) + hk * Dh;
                             // Explicit AVX2, mul THEN add -- not FMA. MSVC does not contract
@@ -3552,8 +3587,9 @@ namespace fnx {
                     const size_t need = (size_t)grp * (size_t)n_kv_total;
                     if (scb.size() < need) scb.resize(need);
                     const int qidx = use_cache ? ctx->qsa_layer_idx[L] : -1;
-                    const float* kbase = (qidx >= 0) ? ctx->qsa_k[qidx].data() : nullptr;
-                    const float* vbase = (qidx >= 0) ? ctx->qsa_v[qidx].data() : nullptr;
+                    // No cached base pointer: Q8 rows are not contiguous F32.
+                    // Each row goes through kv_row_f32, which for F32 storage
+                    // still returns the cache pointer with no copy.
                     for (int task = tid; task < ntask; task += nth) {
                         const int hk = task / ntb;
                         const int tb = task % ntb;
@@ -3570,7 +3606,7 @@ namespace fnx {
                                     continue;
                                 }
                                 const float* ks = (use_cache && s < ctx->n_ctx)
-                                    ? (kbase + (size_t)(s * kv_dim) + hk * Dh)
+                                    ? kv_row_f32(ctx, qidx, false, s, kv_dim, hk * Dh, Dh)
                                     : (k.at(s - pos_start) + hk * Dh);
                                 for (int64_t j = 0; j < grp; ++j) {
                                     const float* qp = q.at(t) + (h0 + j) * Dh;
@@ -3594,7 +3630,7 @@ namespace fnx {
                                 }
                                 if (!any) continue;   // all heads masked -> no V read
                                 const float* vv = (use_cache && s < ctx->n_ctx)
-                                    ? (vbase + (size_t)(s * kv_dim) + hk * Dh)
+                                    ? kv_row_f32(ctx, qidx, true, s, kv_dim, hk * Dh, Dh)
                                     : (v.at(s - pos_start) + hk * Dh);
                                 for (int64_t j = 0; j < grp; ++j) {
                                     // per-head zero skip preserved: o starts +0.0f and
@@ -3644,7 +3680,15 @@ namespace fnx {
                         const char* e = getenv("FNX_FA2");
                         return !(e && e[0] == '0');
                         }();
-                    if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
+                    if (ctx->kv_q8) {
+                        static bool said8 = false;
+                        if (!said8) {
+                            said8 = true;
+                            LOGI("fa2: OFF under Q8 KV -- staging wants F32; "
+                                "native Q8 kernel pending. CPU attention.");
+                        }
+                    }
+                    if (fa2_want && !ctx->kv_q8 && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
                         Dh == 256 && Hq == Hkv * 12 &&
                         n_kv_total <= ctx->n_max_ctx) {
                         fa2_done = cuda::fa2_prefill(q.at(0),

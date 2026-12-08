@@ -436,6 +436,13 @@ size_t InferContext::park_payload_for(int64_t nc) const {
 
 bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) const {
     if (!dst) return false;
+    // qsa_k is EMPTY under Q8, so park_payload_for would compute a zero KV
+    // term and silently park a context with no KV. Refuse until the format
+    // carries kv_row_bytes (flags bit3).
+    if (kv_q8) {
+        LOGE("park_gather: Q8 KV not yet in the park format -- REFUSED");
+        return false;
+    }
     const size_t need = park_bytes();
     if (dst_bytes < need) {
         LOGE("park_gather: buffer %.2f MB < needed %.2f MB (n_ctx=%lld) -- REFUSED",
