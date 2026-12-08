@@ -75,6 +75,22 @@ namespace ultra {
         if (!fnx::crc32_selftest()) { err = "crc32 selftest failed"; return false; }
         if (!fnx::kv_q8_selftest()) { err = "kv_q8 selftest failed"; return false; }
         ctx->set_model_fp({ s1, s2 }, "IQ3_S");
+        {   // Per-layer expert types: decides which layers can take the fused
+            // staged kernels (sw_on: IQ3_XXS/IQ3_S/IQ4_XS) and which keep MMQ.
+            int nf = 0, nm = 0;
+            for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
+                const auto* tg = m.blk(L, "ffn_gate_exps.weight");
+                const auto* td = m.blk(L, "ffn_down_exps.weight");
+                if (!tg || !td) continue;
+                const uint32_t g = tg->type, d = td->type;
+                const bool staged = (g == 18 || g == 21 || g == 23);
+                const bool dok = (d == 20 || d == 42);
+                if (staged && dok) ++nf; else ++nm;
+                note("expert L%02u gu=%u down=%u -> %s",
+                    L, g, d, (staged && dok) ? "FUSED-staged" : "MMQ");
+            }
+            note("expert split: %d fused-staged, %d MMQ (sm_86, 48 SMs)", nf, nm);
+        }
         cc.init((size_t)4096 * 1024 * 1024);
         LOGI("ultrallm engine: ctx=%d threads=%d stops=%zu", ctx_max, threads, stop_ids.size());
         return true;
