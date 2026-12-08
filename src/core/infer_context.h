@@ -100,7 +100,10 @@ struct InferContext {
     size_t   park_bytes_for(int64_t n) const { return HDR_BYTES + park_payload_for(n); }
     size_t   park_bytes() const { return HDR_BYTES + park_payload(); }
     // BOUNDS-CHECKED: refuses if dst_bytes < park_bytes(). Never overruns.
-    bool park_gather(uint8_t* dst, size_t dst_bytes) const;
+    // with_crc: compute per-region crc32. OFF for in-memory parks (byte-wise
+    // crc runs at 0.6 GB/s and turned a 14 ms park into 454 ms); ON for a
+    // durable file, where corruption is the actual threat.
+    bool park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc = false) const;
     // Validates magic/version/geom/n_max_ctx, then scatters and zeroes the
     // untouched KV/pool tails so the result equals a freshly-built context.
     bool park_scatter(const uint8_t* src, size_t bytes);

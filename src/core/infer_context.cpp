@@ -277,7 +277,7 @@ size_t InferContext::park_payload_for(int64_t nc) const {
     return n;
 }
 
-bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
+bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) const {
     if (!dst) return false;
     const size_t need = park_bytes();
     if (dst_bytes < need) {
@@ -310,7 +310,7 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
     auto put_raw = [&](const void* s, size_t b) {
         hdr.regions[ri].off = (uint64_t)(p - (dst + HDR_BYTES));
         hdr.regions[ri].bytes = (uint64_t)b;
-        hdr.regions[ri].crc = (b && s) ? crc32_buf(s, b) : 0u;
+        hdr.regions[ri].crc = (with_crc && b && s) ? crc32_buf(s, b) : 0u;
         hdr.regions[ri].pad = 0u;
         ++ri;
         if (b && s) { memcpy(p, s, b); p += b; }
@@ -323,7 +323,7 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
         for (size_t i = 0; i < vv.size(); ++i) {
             if (each) { memcpy(p, vv[i].data(), each * 4); p += each * 4; }
         }
-        hdr.regions[ri].crc = (p > base) ? crc32_buf(base, (size_t)(p - base)) : 0u;
+        hdr.regions[ri].crc = (with_crc && p > base) ? crc32_buf(base, (size_t)(p - base)) : 0u;
         ++ri;
         };
 
@@ -343,7 +343,8 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes) const {
     if (ri != (uint32_t)R_COUNT) return false;
     if ((size_t)(p - dst) != HDR_BYTES + hdr.payload) return false;
 
-    hdr.flags |= 2u;                    // SEALED: payload and crcs complete
+    hdr.flags |= 2u;                    // SEALED: payload complete
+    if (with_crc) hdr.flags |= 4u;      // bit2: per-region crcs present
     hdr.hdr_crc = 0u;
     hdr.hdr_crc = crc32_buf(&hdr, sizeof hdr);
     memcpy(dst, &hdr, sizeof hdr);
@@ -367,7 +368,8 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     for (uint32_t i = 0; i < hdr.n_regions; ++i) {
         const auto& r = hdr.regions[i];
         if (r.off + r.bytes > hdr.payload) return false;
-        if (crc32_buf(src + HDR_BYTES + r.off, (size_t)r.bytes) != r.crc) {
+        if ((hdr.flags & 4u) &&
+            crc32_buf(src + HDR_BYTES + r.off, (size_t)r.bytes) != r.crc) {
             LOGE("park_scatter: region %u crc MISMATCH -- refused", i);
             return false;
         }
@@ -417,7 +419,7 @@ bool park_save_file(const InferContext& ctx, const std::string& path, std::strin
     uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, fsz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!buf) { err = "park_save: VirtualAlloc failed"; return false; }
     memset(buf, 0, fsz);
-    if (!ctx.park_gather(buf, fsz)) {
+    if (!ctx.park_gather(buf, fsz, true)) {
         VirtualFree(buf, 0, MEM_RELEASE);
         err = "park_save: gather refused"; return false;
     }
