@@ -5,6 +5,8 @@
 #include <vector>
 #include <cstdlib>
 #include <cstdio>
+#include <cmath>
+#include <algorithm>
 #include <string>
 #include <sys/stat.h>
 #ifndef NOMINMAX
@@ -133,6 +135,133 @@ namespace fnx {
         LOGI("model_fp: %s", sha256_hex(acc).c_str());
     }
 
+    // ---------------- P9a: Q8_0 KV codec -----------------------------------
+    // fp32 -> fp16, round-to-nearest-even. Written out rather than pulled from
+    // an intrinsic so the storage format is identical on every build.
+    static uint16_t kv_f32_to_f16(float f) {
+        uint32_t x; memcpy(&x, &f, 4);
+        const uint32_t sign = (x >> 16) & 0x8000u;
+        const uint32_t be = (x >> 23) & 0xFFu;
+        uint32_t mant = x & 0x7FFFFFu;
+        if (be == 0xFFu) return (uint16_t)(sign | 0x7C00u | (mant ? 0x200u : 0u));
+        const int32_t exp = (int32_t)be - 127 + 15;
+        if (be != 0 && exp >= 0x1F) return (uint16_t)(sign | 0x7C00u);
+        if (exp <= 0) {
+            if (exp < -10) return (uint16_t)sign;
+            mant |= 0x800000u;
+            const uint32_t shift = (uint32_t)(14 - exp);   // 14..24, never 32
+            uint32_t half = mant >> shift;
+            const uint32_t rem = mant & ((1u << shift) - 1u);
+            const uint32_t tie = 1u << (shift - 1);
+            if (rem > tie || (rem == tie && (half & 1u))) ++half;
+            return (uint16_t)(sign | half);
+        }
+        uint32_t half = mant >> 13;
+        const uint32_t rem = mant & 0x1FFFu;
+        int32_t e2 = exp;
+        if (rem > 0x1000u || (rem == 0x1000u && (half & 1u))) {
+            ++half;
+            if (half == 0x400u) { half = 0; ++e2; if (e2 >= 0x1F) return (uint16_t)(sign | 0x7C00u); }
+        }
+        return (uint16_t)(sign | ((uint32_t)e2 << 10) | half);
+    }
+
+    static float kv_f16_to_f32(uint16_t h) {
+        const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+        uint32_t exp = (h >> 10) & 0x1Fu;
+        uint32_t mant = h & 0x3FFu;
+        uint32_t out;
+        if (exp == 0) {
+            if (mant == 0) out = sign;
+            else {
+                exp = 127 - 15 + 1;
+                while ((mant & 0x400u) == 0) { mant <<= 1; --exp; }
+                mant &= 0x3FFu;
+                out = sign | (exp << 23) | (mant << 13);
+            }
+        }
+        else if (exp == 0x1Fu) out = sign | 0x7F800000u | (mant << 13);
+        else out = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+        float f; memcpy(&f, &out, 4); return f;
+    }
+
+    size_t q8_row_bytes(int64_t n) { return (size_t)(n / 32) * 34; }
+
+    void q8_quant_row(const float* src, uint8_t* dst, int64_t n) {
+        for (int64_t b = 0; b < n / 32; ++b) {
+            const float* x = src + b * 32;
+            float amax = 0.0f, max = 0.0f;
+            for (int j = 0; j < 32; ++j) {
+                const float a = fabsf(x[j]);
+                if (a > amax) { amax = a; max = x[j]; }
+            }
+            // ggml's sign convention: the largest-magnitude element maps to -127.
+            const float d = max / -127.0f;
+            const uint16_t dh = kv_f32_to_f16(d);
+            uint8_t* p = dst + b * 34;
+            p[0] = (uint8_t)(dh & 0xFFu);
+            p[1] = (uint8_t)(dh >> 8);
+            // Quantize against the STORED fp16 scale, not the fp32 one: the
+            // reader only ever sees the stored scale, so this is strictly
+            // closer than ggml's own ref, which uses the pre-rounding d.
+            const float ds = kv_f16_to_f32(dh);
+            const float id = (ds != 0.0f) ? 1.0f / ds : 0.0f;
+            for (int j = 0; j < 32; ++j) {
+                int q = (int)roundf(x[j] * id);
+                if (q > 127) q = 127;
+                if (q < -128) q = -128;
+                p[2 + j] = (uint8_t)(int8_t)q;
+            }
+        }
+    }
+
+    void q8_dequant_row(const uint8_t* src, float* dst, int64_t n) {
+        for (int64_t b = 0; b < n / 32; ++b) {
+            const uint8_t* p = src + b * 34;
+            const uint16_t dh = (uint16_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8));
+            const float d = kv_f16_to_f32(dh);
+            for (int j = 0; j < 32; ++j)
+                dst[b * 32 + j] = (float)(int8_t)p[2 + j] * d;
+        }
+    }
+
+    bool kv_q8_selftest() {
+        int bad = 0;
+        struct F { float f; uint16_t h; };
+        const F cases[] = {
+            { 1.0f, 0x3C00u },{ -2.0f, 0xC000u },{ 0.0f, 0x0000u },
+            { 0.5f, 0x3800u },{ 65504.0f, 0x7BFFu },{ 6.103515625e-5f, 0x0400u },
+        };
+        for (const auto& c : cases) {
+            const uint16_t g = kv_f32_to_f16(c.f);
+            if (g != c.h) { LOGE("kv_q8: f16(%g)=%04X want %04X", c.f, g, c.h); ++bad; }
+            const float r = kv_f16_to_f32(g);
+            if (r != c.f) { LOGE("kv_q8: f16 roundtrip %g -> %g", c.f, r); ++bad; }
+        }
+        // 512-value row: a ramp plus a zero block plus a sign flip.
+        float src[512], dec[512];
+        for (int i = 0; i < 512; ++i) src[i] = (i < 32) ? 0.0f : (float)((i % 64) - 32) * 0.03125f;
+        uint8_t enc[544];
+        q8_quant_row(src, enc, 512);
+        q8_dequant_row(enc, dec, 512);
+        double worst = 0.0;
+        for (int b = 0; b < 16; ++b) {
+            float amax = 0.0f;
+            for (int j = 0; j < 32; ++j) amax = std::max(amax, fabsf(src[b * 32 + j]));
+            for (int j = 0; j < 32; ++j) {
+                const double e = fabs((double)dec[b * 32 + j] - src[b * 32 + j]);
+                // half a quantization step, plus fp16 scale rounding slack
+                const double bound = (double)amax / 127.0 * 0.5 + (double)amax * 1e-3;
+                if (e > bound) { LOGE("kv_q8: block %d lane %d err %.6g > %.6g", b, j, e, bound); ++bad; }
+                if (e > worst) worst = e;
+            }
+        }
+        for (int j = 0; j < 32; ++j) if (dec[j] != 0.0f) { LOGE("kv_q8: zero block nonzero"); ++bad; break; }
+        LOGI("kv_q8 selftest: worst_abs=%.6g row_bytes=%zu %s",
+            worst, q8_row_bytes(512), bad ? "FAIL" : "PASS");
+        return bad == 0;
+    }
+
     bool InferContext::allocate(const ModelSpec& m, int64_t max_ctx) {
     n_max_ctx = max_ctx;
     n_ctx = 0;
@@ -167,12 +296,33 @@ namespace fnx {
         gdn_conv[i].assign((size_t)((kern - 1) * qkv_dim), 0.0f);
     }
     
-    // Allocate QSA caches
-    qsa_k.resize(qsa_count);
-    qsa_v.resize(qsa_count);
-    for (int i = 0; i < qsa_count; ++i) {
-        qsa_k[i].assign((size_t)(max_ctx * kv_dim), 0.0f);
-        qsa_v[i].assign((size_t)(max_ctx * kv_dim), 0.0f);
+    // Allocate QSA caches. Q8_0 stores 544 B/row against 2048 B F32 at
+    // kv_dim 512; kv_dim must be a multiple of the 32-value block.
+    kv_dim_ = kv_dim;
+    {
+        const char* e = getenv("FNX_KV_Q8");
+        kv_q8 = (e && e[0] == '1' && (kv_dim % 32) == 0);
+        if (e && e[0] == '1' && (kv_dim % 32) != 0)
+            LOGW("kv_q8: kv_dim=%lld not a multiple of 32 -- staying F32", (long long)kv_dim);
+    }
+    if (kv_q8) {
+        qsa_k.clear(); qsa_v.clear();
+        qsa_k8.resize(qsa_count);
+        qsa_v8.resize(qsa_count);
+        const size_t rb = q8_row_bytes(kv_dim);
+        for (int i = 0; i < qsa_count; ++i) {
+            qsa_k8[i].assign((size_t)max_ctx * rb, 0);
+            qsa_v8[i].assign((size_t)max_ctx * rb, 0);
+        }
+    }
+    else {
+        qsa_k8.clear(); qsa_v8.clear();
+        qsa_k.resize(qsa_count);
+        qsa_v.resize(qsa_count);
+        for (int i = 0; i < qsa_count; ++i) {
+            qsa_k[i].assign((size_t)(max_ctx * kv_dim), 0.0f);
+            qsa_v[i].assign((size_t)(max_ctx * kv_dim), 0.0f);
+        }
     }
     
     // P6a: QSA indexer k-pool storage. Block b covers cells [b*kpool,
@@ -206,8 +356,13 @@ namespace fnx {
          gdn_count, (long long)(Hv*Sk*Sk), gdn_count * Hv * Sk * Sk * 4.0 / 1e6);
     LOGI("  GDN conv:  %d x %lld floats (%.1f MB)",
          gdn_count, (long long)((kern-1)*qkv_dim), gdn_count * (kern-1) * qkv_dim * 4.0 / 1e6);
-    LOGI("  QSA KV:    %d x 2 x %lld floats (%.1f MB)",
-         qsa_count, (long long)(max_ctx * kv_dim), qsa_count * 2 * max_ctx * kv_dim * 4.0 / 1e6);
+    if (kv_q8)
+        LOGI("  QSA KV:    %d x 2 x %lld rows x %zu B Q8_0 (%.1f MB)",
+            qsa_count, (long long)max_ctx, q8_row_bytes(kv_dim),
+            qsa_count * 2.0 * max_ctx * q8_row_bytes(kv_dim) / 1e6);
+    else
+        LOGI("  QSA KV:    %d x 2 x %lld floats (%.1f MB)",
+            qsa_count, (long long)(max_ctx * kv_dim), qsa_count * 2 * max_ctx * kv_dim * 4.0 / 1e6);
     LOGI("  PLE conv:  %lld floats (%.1f MB)",
         (long long)ple_conv.size(), ple_conv.size() * 4.0 / 1e6);
     if (n_pool_cap > 0) {
@@ -235,6 +390,8 @@ void InferContext::reset() {
     for (auto& v : gdn_conv) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : qsa_k) std::fill(v.begin(), v.end(), 0.0f);
     for (auto& v : qsa_v) std::fill(v.begin(), v.end(), 0.0f);
+    for (auto& v : qsa_k8) std::fill(v.begin(), v.end(), (uint8_t)0);
+    for (auto& v : qsa_v8) std::fill(v.begin(), v.end(), (uint8_t)0);
     std::fill(ple_conv.begin(), ple_conv.end(), 0.0f);
 }
 

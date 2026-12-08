@@ -23,6 +23,19 @@ struct InferContext {
     // qsa_v[i]: [n_max_ctx * kv_dim] = [n_max_ctx * 512] floats
     std::vector<std::vector<float>> qsa_k;
     std::vector<std::vector<float>> qsa_v;
+
+    // ---- P9a: Q8_0 KV --------------------------------------------------
+    // 34 bytes per 32 values: FP16 scale + 32 int8 (NOT 36 - the scale is
+    // uint16, see correction #14). kv_dim 512 -> 16 blocks -> 544 B/row
+    // against 2048 B F32. Allocated INSTEAD of qsa_k/qsa_v when kv_q8.
+    bool kv_q8 = false;
+    std::vector<std::vector<uint8_t>> qsa_k8;
+    std::vector<std::vector<uint8_t>> qsa_v8;
+    int64_t kv_dim_ = 0;          // Hkv*Dh, set at allocate
+    // Bytes one KV row occupies in whichever format is live.
+    size_t kv_row_bytes() const {
+        return kv_q8 ? (size_t)(kv_dim_ / 32) * 34 : (size_t)kv_dim_ * 4;
+    }
     
     // PLE conv history: [(kern-1)*ngram * hc_dim] = [6 * 10240] floats
     std::vector<float> ple_conv;
@@ -149,6 +162,14 @@ private:
 
 // SHA256, one-shot. Input is small (paths + sizes + quant).
 std::string sha256_hex(const std::string& in);
+
+// Q8_0 row codec. n must be a multiple of 32. Layout matches ggml
+// block_q8_0 so the existing native Q8 kernels can read it later.
+size_t q8_row_bytes(int64_t n);
+void   q8_quant_row(const float* src, uint8_t* dst, int64_t n);
+void   q8_dequant_row(const uint8_t* src, float* dst, int64_t n);
+// Known-answer gate: fp16 encode vectors + a quant/dequant error bound.
+bool   kv_q8_selftest();
 uint32_t crc32_buf(const void* p, size_t n, uint32_t seed = 0);
 bool crc32_selftest();   // crc32("123456789") == 0xCBF43926
 // Known-answer test: sha256("abc"). A wrong implementation must fail here,

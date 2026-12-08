@@ -73,6 +73,7 @@ namespace ultra {
         if (!ctx->allocate(m, ctx_max)) { err = "InferContext allocate failed"; return false; }
         if (!fnx::sha256_selftest()) { err = "sha256 selftest failed"; return false; }
         if (!fnx::crc32_selftest()) { err = "crc32 selftest failed"; return false; }
+        if (!fnx::kv_q8_selftest()) { err = "kv_q8 selftest failed"; return false; }
         ctx->set_model_fp({ s1, s2 }, "IQ3_S");
         cc.init((size_t)4096 * 1024 * 1024);
         LOGI("ultrallm engine: ctx=%d threads=%d stops=%zu", ctx_max, threads, stop_ids.size());
