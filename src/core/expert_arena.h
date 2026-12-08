@@ -71,6 +71,11 @@ namespace fnx {
 
     private:
         struct Slice { void* p; size_t n; bool reg; };
+        // One entry per alloc(): a single expert tensor's offset and size.
+        // Each cudaHostRegister range is a separate driver memobj, so a
+        // registration must never split a tensor -- a DMA copy of an expert
+        // blob spanning two memobjs is rejected with invalid argument.
+        struct Span { size_t off; size_t n; };
 
         void* m_data = nullptr;
         size_t m_capacity = 0;
@@ -79,6 +84,7 @@ namespace fnx {
         bool   m_final = false;
         HostPinStats        m_pin;
         std::vector<Slice>  m_slices;
+        std::vector<Span>   m_spans;
     };
 
 } // namespace fnx

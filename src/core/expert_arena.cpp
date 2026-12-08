@@ -332,9 +332,15 @@ namespace fnx {
 
     uint8_t* ExpertArena::alloc(size_t bytes) {
         if (!m_data) return nullptr;
-        const size_t aligned = (bytes + 63) & ~(size_t)63;
+        // Page-align, not 64-byte-align: every tensor becomes its own
+        // registration range in finalize(), and those ranges must start on a
+        // page boundary. 4 KB pages, 2 MB when large pages took. Costs under
+        // one page per tensor (144 tensors) and still satisfies AVX2.
+        const size_t align = m_large ? (size_t)2 * 1024 * 1024 : (size_t)4096;
+        const size_t aligned = (bytes + align - 1) & ~(align - 1);
         if (m_used + aligned > m_capacity) return nullptr;
         uint8_t* p = (uint8_t*)m_data + m_used;
+        m_spans.push_back(Span{ m_used, aligned });
         m_used += aligned;
         return p;
     }
@@ -389,10 +395,26 @@ namespace fnx {
         // A refused page-lock is never retried.
         bool reg_stopped = false;
 
-        for (size_t off = 0; off < span; off += slice) {
-            const size_t n = (std::min)(slice, span - off);
+        // si walks m_spans; bend is the end of the tensor `off` sits in.
+        // A slice never crosses bend, so no registration splits a blob.
+        // `step` is declared outside the loop because the body has `continue`
+        // paths -- the for-increment must still see the assigned stride.
+        size_t si = 0;
+        size_t step = 0;
+        for (size_t off = 0; off < span; off += step) {
+            while (si < m_spans.size() && m_spans[si].off + m_spans[si].n <= off) ++si;
+            const bool have_span = si < m_spans.size();
+            const size_t bend = have_span
+                ? (std::min)(m_spans[si].off + m_spans[si].n, span) : span;
+            step = (std::min)(slice, bend - off);
+            const size_t n = step;
             void* p = base + off;
-            const bool want_cuda = !reg_stopped && (off < reg_budget);
+            // Whole-tensor budget test: registering only part of a tensor
+            // would leave a blob straddling the registered/pageable edge.
+            const bool fits = have_span
+                ? (m_spans[si].off + m_spans[si].n <= reg_budget)
+                : (off + n <= reg_budget);
+            const bool want_cuda = !reg_stopped && fits;
 
             if (m_large) {
                 // Large pages are non-pageable already; only register.
@@ -450,9 +472,9 @@ namespace fnx {
         if (m_large) m_pin.lock_bytes = span;   // resident by construction
 
         log_host_pin_stats("ExpertArena: pinned", m_pin);
-        LOGI("ExpertArena: finalize span=%zu MB slice=%zu MB, availPhys %.2f -> %.2f GB, "
-            "page faults +%lu",
-            span >> 20, slice >> 20, phys0, avail_phys_gb(),
+        LOGI("ExpertArena: finalize span=%zu MB slice<=%zu MB tensors=%zu (blob-aligned), "
+            "availPhys %.2f -> %.2f GB, page faults +%lu",
+            span >> 20, slice >> 20, m_spans.size(), phys0, avail_phys_gb(),
             proc_page_faults() - pf0);
         if (m_pin.reg_bytes == 0 && arena_reg_budget() == 0)
             LOGI("ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)");
@@ -472,6 +494,7 @@ namespace fnx {
             }
         }
         m_slices.clear();
+        m_spans.clear();
         VirtualFree(m_data, 0, MEM_RELEASE);
         m_data = nullptr;
         m_capacity = 0;
