@@ -142,7 +142,7 @@ namespace fnx {
     const int64_t Sk = hp.ssm_state;       // 128
     const int64_t qkv_dim = hp.gdn_qkv();  // 10240
     const int64_t kern = hp.ssm_conv;      // 4
-    const int64_t kv_dim = hp.n_head_kv * hp.head_dim;  // 512
+    const int64_t kv_dim = (int64_t)hp.n_head_kv * (int64_t)hp.head_dim;  // 512
     const int64_t hc_dim = hp.hc_width();  // 10240
     const int64_t ple_kern = hp.ple_conv;  // 4
     const int64_t ple_ngram = hp.ple_ngram; // 3
@@ -432,7 +432,10 @@ bool park_save_file(const InferContext& ctx, const std::string& path, std::strin
     size_t off = 0;
     bool ok = true;
     while (off < fsz) {
-        const DWORD chunk = (DWORD)((fsz - off) > (16u << 20) ? (16u << 20) : (fsz - off));
+        const size_t remain = fsz - off;
+        const size_t want = remain < (size_t)(16u << 20) ? remain : (size_t)(16u << 20);
+        const DWORD chunk = (DWORD)want;
+        if ((size_t)chunk > fsz - off) { ok = false; break; }   // unreachable; proves the bound
         DWORD wrote = 0;
         if (!WriteFile(h, buf + off, chunk, &wrote, nullptr) || wrote != chunk) { ok = false; break; }
         off += wrote;
@@ -469,7 +472,9 @@ bool park_load_file(InferContext& ctx, const std::string& path, std::string& err
     const auto t0 = std::chrono::steady_clock::now();
     size_t off = 0; bool ok = true;
     while (off < fsz) {
-        const DWORD chunk = (DWORD)((fsz - off) > (16u << 20) ? (16u << 20) : (fsz - off));
+        const size_t remain = fsz - off;
+        const size_t want = remain < (size_t)(16u << 20) ? remain : (size_t)(16u << 20);
+        const DWORD chunk = (DWORD)want;
         DWORD got = 0;
         if (!ReadFile(h, buf + off, chunk, &got, nullptr) || got != chunk) { ok = false; break; }
         off += got;
