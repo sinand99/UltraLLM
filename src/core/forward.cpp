@@ -4027,14 +4027,17 @@ namespace fnx {
                 // per-pair-x kernel is the follow-up if round-trip overhead
                 // dominates.
                 //
-                // Requires the lent window: g_moe_res is empty there, so
-                // active_cpu == active and rowmap covers every router slot.
-                // DEFAULT OFF. Not bit-exact vs the CPU path (fp32 order
-                // differs, same class as the decode GPU path, self-check
-                // tol 2e-5). Gate on 32/32 ids + KL.
+                // DEFAULT ON. Gated on the frozen 53-token parity, both arms:
+                //   off  top1 MATCH  18/20  KL 0.051815  mass 99.9440%  PASS
+                //   on   top1 MATCH  18/20  KL 0.052471  mass 99.9440%  PASS
+                // KL +0.000656 (+1.3%), gate 0.060. NOT bit-exact -- fp32
+                // order differs from the CPU path, so this ships on the KL
+                // yardstick, never on a bit-identity claim.
+                // The lent-window precondition was dropped 2026-12-04: the
+                // grouped driver owns its pool. FNX_MOE_PF_GPU=0 restores CPU.
                 static const bool pf_want = [] {
                     const char* e = getenv("FNX_MOE_PF_GPU");
-                    return (e && e[0] == '1');
+                    return !(e && e[0] == '0');
                     }();
                 bool pf_done = false;
                 // g_moe_lent dropped 2026-12-04: the grouped driver owns its
