@@ -5124,9 +5124,17 @@ namespace fnx {
                 for (int i = 0; i < nx; ++i)
                     maxr = std::max(maxr, cstart[j0 + i + 1] - cstart[j0 + i]);
                 if (!moe_grouped_gemm(gu_ty, G, eb_g, rbg, (int)FE, (int)E,
-                    X, (int)E, B, nx, maxr, Yg, (int)FE, g_natS)) return false;
+                    X, (int)E, B, nx, maxr, Yg, (int)FE, g_natS)) {
+                    fprintf(stderr, "moe grp: GEMM gate failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
+                        gu_ty, j0, nx, maxr, rbg);
+                    return false;
+                }
                 if (!moe_grouped_gemm(gu_ty, U, eb_g, rbg, (int)FE, (int)E,
-                    X, (int)E, B, nx, maxr, Yu, (int)FE, g_natS)) return false;
+                    X, (int)E, B, nx, maxr, Yu, (int)FE, g_natS)) {
+                    fprintf(stderr, "moe grp: GEMM up failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
+                        gu_ty, j0, nx, maxr, rbg);
+                    return false;
+                }
                 {
                     const size_t n = (size_t)nr * (size_t)FE;
                     const int nb = (int)((n + 255) / 256);
@@ -5134,7 +5142,11 @@ namespace fnx {
                         (Yg + (size_t)r0 * FE, Yu + (size_t)r0 * FE, H + (size_t)r0 * FE, n);
                 }
                 if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,
-                    H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) return false;
+                    H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) {
+                    fprintf(stderr, "moe grp: GEMM down failed dn=%d j0=%d nx=%d maxr=%d rbd=%zu\n",
+                        dn_ty, j0, nx, maxr, rbd);
+                    return false;
+                }
             }
             if (acc_io && rowmap && sw && NU > 0) {
                 const size_t na = (size_t)T * (size_t)E;
@@ -5151,7 +5163,11 @@ namespace fnx {
                 const int nb = (int)std::min<size_t>((na + 255) / 256, 65535);
                 moe_reduce_kernel << <nb, 256, 0, g_natS >> >
                     (Yd, g_rdR, g_rdW, g_rdA, (int64_t)T, E, NU);
-                if (cudaGetLastError() != cudaSuccess) return false;
+                if (cudaGetLastError() != cudaSuccess) {
+                    fprintf(stderr, "moe grp: reduce launch failed: %s\n",
+                        cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
                 cudaMemcpyAsync(g_rdH, g_rdA, na * 4, cudaMemcpyDeviceToHost, g_natS);
                 if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
                     fprintf(stderr, "moe grp: reduce sync failed: %s\n",

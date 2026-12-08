@@ -150,7 +150,12 @@ namespace fnx {
                 (double)budget / 1e9, (double)usage / 1e9);
         }
         (void)cudaGetLastError();
-        LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
+        if (why.empty()) {
+            LOGI("arena pin: WDDM budget is informational only; capping by physical RAM");
+        }
+        else {
+            LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
+        }
 #endif
         MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
         uint64_t ram = 0;
