@@ -199,16 +199,23 @@ namespace ultra {
 
         // The cache fills whatever cap it is given. Derive the cap from LIVE
         // free RAM minus a reserve, so it can never drive the box into paging.
-        auto fit_budget = [&]() {
+        // `need` is the bytes THIS turn's park requires. The cap must never
+        // fall below bytes()+need: a zero cap makes every put fail, so no
+        // park is ever stored and every request re-prefills the whole prompt.
+        // The reserve still bounds growth; the floor only guarantees the
+        // current conversation fits, with LRU evicting older parks to make room.
+        auto fit_budget = [&](size_t need) {
             MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
-            if (!GlobalMemoryStatusEx(&ms)) return;
-            const uint64_t avail = (uint64_t)ms.ullAvailPhys;
+            uint64_t avail = 0;
+            if (GlobalMemoryStatusEx(&ms)) avail = (uint64_t)ms.ullAvailPhys;
             const uint64_t reserve = 3ull << 30;          // 3 GiB headroom
             const uint64_t room = avail > reserve ? avail - reserve : 0;
-            const uint64_t cap = (uint64_t)cc.bytes() + room;
+            uint64_t cap = (uint64_t)cc.bytes() + room;
+            const uint64_t floor_ = (uint64_t)cc.bytes() + (uint64_t)need;
+            if (cap < floor_) cap = floor_;
             cc.set_budget((size_t)std::min<uint64_t>(cap, (uint64_t)4096 << 20));
             };
-        fit_budget();
+        fit_budget(ctx->park_bytes_for((int64_t)prompt.size()));
         if (!cc.put(pre, *ctx, (int64_t)prompt.size()))
             note("park PRE refused for n_ctx=%lld -- prefix reuse will miss",
                 (long long)ctx->n_ctx);
@@ -335,7 +342,7 @@ namespace ultra {
             note("greedy ids (%zu): %s", gen.size(), s.c_str());
         }
 
-        fit_budget();
+        fit_budget(ctx->park_bytes_for((int64_t)(prompt.size() + gen.size())));
         if (!cc.put(key, *ctx, (int64_t)(prompt.size() + gen.size())))
             note("park POST refused for n_ctx=%lld", (long long)ctx->n_ctx);
         live_key = key;
