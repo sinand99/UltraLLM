@@ -408,6 +408,11 @@ uint64_t InferContext::park_geom() const {
     mix((uint64_t)gdn_state.size());
     mix(gdn_state.empty() ? 0 : (uint64_t)gdn_state[0].size());
     mix(gdn_conv.empty() ? 0 : (uint64_t)gdn_conv[0].size());
+    // Under Q8 qsa_k is EMPTY, so the pair below hashes (0,0) for every Q8
+    // geometry and cannot tell 544 B/row from 2048 B/row. Mix what is live.
+    mix((uint64_t)(kv_q8 ? 1 : 0));
+    mix((uint64_t)kv_row_bytes());
+    mix((uint64_t)(kv_q8 ? qsa_k8.size() : qsa_k.size()));
     mix((uint64_t)qsa_k.size());
     mix(qsa_k.empty() ? 0 : (uint64_t)qsa_k[0].size());
     mix((uint64_t)idx_pooled.size());
@@ -421,9 +426,11 @@ size_t InferContext::park_payload_for(int64_t nc) const {
     size_t n = 0;
     for (const auto& v : gdn_state) n += v.size() * 4;
     for (const auto& v : gdn_conv)  n += v.size() * 4;
-    const size_t kvdim0 = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
-    const size_t kvlive = (size_t)nc * kvdim0;
-    n += 2 * qsa_k.size() * kvlive * 4;
+    // One row is kv_row_bytes() in whichever format is live: 2048 B F32,
+    // 544 B Q8_0 at kv_dim 512. Arithmetically identical to the old term
+    // for F32, so existing F32 park sizes do not move.
+    const size_t nq = kv_q8 ? qsa_k8.size() : qsa_k.size();
+    n += 2 * nq * (size_t)nc * kv_row_bytes();
     // idx_pooled is saved IN FULL, not just its live prefix. kpool and idim
     // cannot be recovered from the vectors without hp, and a restore must not
     // depend on a guessed stride. Costs 1.1 MB of 292 (0.9 ms) at ctx 4096.
@@ -439,10 +446,7 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
     // qsa_k is EMPTY under Q8, so park_payload_for would compute a zero KV
     // term and silently park a context with no KV. Refuse until the format
     // carries kv_row_bytes (flags bit3).
-    if (kv_q8) {
-        LOGE("park_gather: Q8 KV not yet in the park format -- REFUSED");
-        return false;
-    }
+    // Q8 KV is carried natively as of header v4 (flags bit3).
     const size_t need = park_bytes();
     if (dst_bytes < need) {
         LOGE("park_gather: buffer %.2f MB < needed %.2f MB (n_ctx=%lld) -- REFUSED",
@@ -451,13 +455,13 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
     }
     ParkHeader hdr{};
     hdr.magic = 0x50584E46u;            // 'FNXP' little-endian
-    hdr.version = 3;
+    hdr.version = 4;
     hdr.n_ctx = n_ctx;
     hdr.n_max_ctx = n_max_ctx;
     hdr.geom = park_geom();
     hdr.payload = (uint64_t)park_payload();
     hdr.n_gdn = (uint32_t)gdn_state.size();
-    hdr.n_qsa = (uint32_t)qsa_k.size();
+    hdr.n_qsa = (uint32_t)(kv_q8 ? qsa_k8.size() : qsa_k.size());
     hdr.flags = 0;                      // bit0 device blocks: none until P9c
     memcpy(hdr.model_fp, model_fp, 32);
     hdr.rng_state = rng_state;
@@ -491,14 +495,29 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
         ++ri;
         };
 
+    // Byte-vector writer: `each` is BYTES, not floats. Q8 rows are opaque
+    // 34-byte blocks, so they move as bytes and are never reinterpreted.
+    auto put_vec8 = [&](const std::vector<std::vector<uint8_t>>& vv, size_t each) {
+        hdr.regions[ri].off = (uint64_t)(p - (dst + HDR_BYTES));
+        hdr.regions[ri].bytes = (uint64_t)(vv.size() * each);
+        hdr.regions[ri].pad = 0u;
+        const uint8_t* base = p;
+        for (size_t i = 0; i < vv.size(); ++i) {
+            if (each) { memcpy(p, vv[i].data(), each); p += each; }
+        }
+        hdr.regions[ri].crc = (with_crc && p > base) ? crc32_buf(base, (size_t)(p - base)) : 0u;
+        ++ri;
+        };
+
     const size_t kvdim = qsa_k.empty() ? 0
         : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
     const size_t kvlive = (size_t)n_ctx * kvdim;
+    const size_t krb = kv_row_bytes();
 
     put_vec(gdn_state, gdn_state.empty() ? 0 : gdn_state[0].size());
     put_vec(gdn_conv, gdn_conv.empty() ? 0 : gdn_conv[0].size());
-    put_vec(qsa_k, kvlive);
-    put_vec(qsa_v, kvlive);
+    if (kv_q8) { put_vec8(qsa_k8, krb); put_vec8(qsa_v8, krb); }
+    else { put_vec(qsa_k, kvlive); put_vec(qsa_v, kvlive); }
     put_vec(idx_pooled, idx_pooled.empty() ? 0 : idx_pooled[0].size());
     put_vec(idx_raw, idx_raw.empty() ? 0 : idx_raw[0].size());
     put_raw(ple_conv.data(), ple_conv.size() * 4);
@@ -509,6 +528,7 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
 
     hdr.flags |= 2u;                    // SEALED: payload complete
     if (with_crc) hdr.flags |= 4u;      // bit2: per-region crcs present
+    if (kv_q8) hdr.flags |= 8u;         // bit3: KV rows are Q8_0 blocks
     hdr.hdr_crc = 0u;
     hdr.hdr_crc = crc32_buf(&hdr, sizeof hdr);
     memcpy(dst, &hdr, sizeof hdr);
@@ -519,7 +539,7 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     if (!src || bytes < sizeof(ParkHeader)) return false;
     ParkHeader hdr{};
     memcpy(&hdr, src, sizeof hdr);
-    if (hdr.magic != 0x50584E46u || hdr.version != 3) return false;
+    if (hdr.magic != 0x50584E46u || hdr.version != 4) return false;
     if (!(hdr.flags & 2u)) { LOGE("park_scatter: not SEALED -- refused"); return false; }
     {
         uint32_t save = hdr.hdr_crc; hdr.hdr_crc = 0;
@@ -544,7 +564,13 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     }
     if (hdr.n_max_ctx != n_max_ctx) return false;
     if (hdr.geom != park_geom()) return false;
-    if (hdr.n_gdn != gdn_state.size() || hdr.n_qsa != qsa_k.size()) return false;
+    if (hdr.n_gdn != gdn_state.size()) return false;
+    if (hdr.n_qsa != (kv_q8 ? qsa_k8.size() : qsa_k.size())) return false;
+    if (((hdr.flags & 8u) != 0) != kv_q8) {
+        LOGE("park_scatter: KV format MISMATCH (park q8=%d, live q8=%d) -- refused",
+            (int)((hdr.flags & 8u) != 0), (int)kv_q8);
+        return false;
+    }
     if (bytes < HDR_BYTES + hdr.payload) return false;
     if (hdr.flags & 1u) return false;   // P9c device blocks: not yet supported
     const uint8_t* p = src + HDR_BYTES;
@@ -555,13 +581,29 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
     for (auto& v : gdn_conv)  get(v.data(), v.size() * 4);
     const size_t kvdim = qsa_k.empty() ? 0 : qsa_k[0].size() / (size_t)(n_max_ctx ? n_max_ctx : 1);
     const size_t kvlive = (size_t)hdr.n_ctx * kvdim;
-    for (auto& v : qsa_k) {
-        get(v.data(), kvlive * 4);
-        if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+    if (kv_q8) {
+        // Zero the untouched tail so a restore equals a freshly built context,
+        // exactly as the F32 path does.
+        const size_t live = (size_t)hdr.n_ctx * kv_row_bytes();
+        auto get8 = [&p, live](std::vector<std::vector<uint8_t>>& vv) {
+            for (size_t i = 0; i < vv.size(); ++i) {
+                if (live) { memcpy(vv[i].data(), p, live); p += live; }
+                if (vv[i].size() > live)
+                    std::fill(vv[i].begin() + live, vv[i].end(), (uint8_t)0);
+            }
+            };
+        get8(qsa_k8);
+        get8(qsa_v8);
     }
-    for (auto& v : qsa_v) {
-        get(v.data(), kvlive * 4);
-        if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+    else {
+        for (auto& v : qsa_k) {
+            get(v.data(), kvlive * 4);
+            if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+        }
+        for (auto& v : qsa_v) {
+            get(v.data(), kvlive * 4);
+            if (v.size() > kvlive) std::fill(v.begin() + kvlive, v.end(), 0.0f);
+        }
     }
     for (auto& v : idx_pooled) get(v.data(), v.size() * 4);
     for (auto& v : idx_raw)    get(v.data(), v.size() * 4);
