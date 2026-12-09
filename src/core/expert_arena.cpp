@@ -175,7 +175,12 @@ namespace fnx {
         // Removing this clamp caused that. Default 4 GiB reproduces the
         // known-good cap; step it down with FNX_PIN_HEADROOM_GIB to find the
         // real ceiling by measurement rather than by assertion.
-        uint64_t head = 4 * GiB;
+        // MEASURED ladder, same binary: 5650/6356/8412/9856/10818 MB all give
+        // resident=3.51 GB and KL 0.052471 (identical to unpinned). 16187 MB
+        // loses dedicated VRAM entirely -- resident= absent, tables_init
+        // failed on all 48 layers. Ceiling is between 10.8 and 16.2 GB.
+        // 1 GiB headroom pins 9856 MB vs 10818 at 0: 9% less for an OS margin.
+        uint64_t head = 1 * GiB;
         if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
             const long v = atol(h);
             if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
