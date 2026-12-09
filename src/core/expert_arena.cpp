@@ -424,6 +424,11 @@ namespace fnx {
         // (dedicated VRAM 0, tables_init failed on all 48 layers).
         if (!m_reg_set) {
             m_reg_set = true;
+            // runtime.cpp:544-547 releases the shard mappings and trims the
+            // working set BEFORE its pinning phase; this path did neither and
+            // registered while spec: held 101.71 GiB of GGUF file views live.
+            // Trim first so the file views' resident pages are given back.
+            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 #if FNX_HAVE_CUDA
             // Device memory BEFORE any host registration. nat_xy allocates
             // ~1 MB with cudaMalloc (gemv_quant.cu:812,819). MEASURED: after
