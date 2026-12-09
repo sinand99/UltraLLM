@@ -406,7 +406,13 @@ namespace fnx {
             const bool have_span = si < m_spans.size();
             const size_t bend = have_span
                 ? (std::min)(m_spans[si].off + m_spans[si].n, span) : span;
-            step = (std::min)(slice, bend - off);
+            // ONE registration per whole tensor. A tensor holds 512 expert
+            // blobs; sub-slicing it at 64 MiB puts a driver memobj boundary
+            // inside the tensor, and any blob straddling that line is rejected
+            // with invalid argument. MEASURED: all 5 failing copies crossed
+            // 67,108,864 or 134,217,728 exactly. Tensors here are 225-450 MB,
+            // below Strata's ~980 MB slices, so one call each is within range.
+            step = have_span ? (bend - off) : (std::min)(slice, span - off);
             const size_t n = step;
             void* p = base + off;
             // Whole-tensor budget test: registering only part of a tensor
