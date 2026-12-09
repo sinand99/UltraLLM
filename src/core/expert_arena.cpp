@@ -169,16 +169,28 @@ namespace fnx {
             if (v >= 0 && v <= 16384) reserve = (uint64_t)v << 20;
         }
         uint64_t lim = span > reserve ? (uint64_t)span - reserve : 0;
-        // Refuse only into a genuinely starving box; this is a floor, not a cap.
-        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
-        if (GlobalMemoryStatusEx(&ma) && (uint64_t)ma.ullAvailPhys < 2 * GiB) {
-            LOGW("arena pin: availPhys %.2f GB < 2 GiB -- refusing",
-                (double)ma.ullAvailPhys / 1e9);
-            lim = 0;
+        // Physical headroom IS a cap, not a floor. MEASURED on this box:
+        // 5.5 GB pinned -> dense resident 3.51 GB, OK. 16.2 GB pinned ->
+        // 0 GB dedicated VRAM, every cudaMalloc failed, all 48 layers on CPU.
+        // Removing this clamp caused that. Default 4 GiB reproduces the
+        // known-good cap; step it down with FNX_PIN_HEADROOM_GIB to find the
+        // real ceiling by measurement rather than by assertion.
+        uint64_t head = 4 * GiB;
+        if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
+            const long v = atol(h);
+            if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
         }
-        LOGI("arena pin: cap %.2f GB (span %.2f GB - %llu MiB reserve)",
+        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
+        if (GlobalMemoryStatusEx(&ma)) {
+            const uint64_t av = (uint64_t)ma.ullAvailPhys;
+            const uint64_t phys_lim = av > head ? av - head : 0;
+            if (lim > phys_lim) lim = phys_lim;
+        }
+        LOGI("arena pin: cap %.2f GB (span %.2f GB - %llu MiB reserve, "
+            "availPhys - %llu GiB headroom)",
             (double)lim / 1e9, (double)span / 1e9,
-            (unsigned long long)(reserve >> 20));
+            (unsigned long long)(reserve >> 20),
+            (unsigned long long)(head / GiB));
         return (size_t)lim;
     }
 
