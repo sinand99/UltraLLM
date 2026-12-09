@@ -73,7 +73,17 @@ namespace fnx {
         return (size_t)mib * 1024 * 1024;
     }
     static size_t arena_reg_budget() {
-        int gib = env_int("FNX_ARENA_PIN_GIB", 0);
+        // DEFAULT 9 GiB. MEASURED ladder, same binary: 6356 / 8412 / 9856 /
+        // 10818 MB all give resident=3.51 GB and KL 0.052471 (identical to
+        // unpinned). Every run with reg_fails=1 lost ALL later device
+        // allocation -- one refused registration poisons WDDM (Strata #243).
+        // 9 GiB stays under the observed 11.6-14 GiB refusal point.
+        // getenv, not env_int: an explicit =0 must still disable.
+        int gib = 9;
+        if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
+            const int v = atoi(e);
+            if (v >= 0 && v <= 64) gib = v;
+        }
         if (gib <= 0) return 0;
         return (size_t)gib * 1024 * 1024 * 1024;
     }
@@ -460,7 +470,14 @@ namespace fnx {
                 if (live_cap > phys) live_cap = (size_t)phys;
             }
         }
-        if (!m_large && m_pin.reg_fails == 0 &&
+        // OFF by default. model_spec.cpp:809 records that pinning BEFORE the
+        // dense upload starved WDDM: 2026-11-21 22:45, resident=0.00 GB,
+        // fallback=33816, 6.5 s/token. register_pinned_arena() runs AFTER the
+        // 641 dense tensors are resident for exactly that reason. This
+        // alloc-time path violates that order; keep it only as an A/B.
+        const char* areg = getenv("FNX_ARENA_REG_AT_ALLOC");
+        const bool alloc_reg = areg && areg[0] == '1';
+        if (alloc_reg && !m_large && m_pin.reg_fails == 0 &&
             m_pin.reg_bytes + aligned <= live_cap) {
             ++m_pin.reg_calls;
 
