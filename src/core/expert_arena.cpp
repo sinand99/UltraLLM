@@ -502,9 +502,11 @@ namespace fnx {
             }
         }
 #endif
-        // alloc() owns the Slice entries for what it registered; finalize()
-        // must not push them again or shutdown() double-unregisters.
-        m_slices.push_back(Slice{ p, aligned, reg });
+        // Own the Slice ONLY when we actually registered. Pushing unregistered
+        // slices made finalize() believe alloc had done the pinning and skip
+        // its own registration -- measured: cudaHostRegister=0 MB in both arms
+        // of an A/B that was supposed to compare 9 GiB against 0.
+        if (reg) m_slices.push_back(Slice{ p, aligned, reg });
         m_spans.push_back(Span{ m_used, aligned });
         m_used += aligned;
         return p;
@@ -528,7 +530,8 @@ namespace fnx {
 
         // alloc() already registered each tensor before the loader touched it,
         // and owns those Slice entries. Do not register or push again.
-        const bool alloc_owned = !m_slices.empty();
+        // Ownership is "did alloc REGISTER anything", not "did it push slices".
+        const bool alloc_owned = m_pin.reg_bytes > 0;
         size_t reg_budget = alloc_owned ? 0 : arena_reg_budget();
         if (reg_budget > span) reg_budget = span;
         if (reg_budget) {
