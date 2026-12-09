@@ -4703,8 +4703,13 @@ namespace fnx {
                 // 43%-hit figure could not be checked against the plan.
                 const int64_t ng = g_moe_gpu_count.load();
                 const int64_t ns = g_moe_stream_count.load();
+                // g_moe_fused_count is the ROUTED TOTAL, not a CPU-only count:
+                // it is 25440 (= 53*10*48) in every run while gpu varies
+                // 0 -> 22260 -> 25440. Adding ng double-counted, printing
+                // "of 50880 rows / cpu=50.0%" while MoE down said cpu=0.
                 const int64_t nc = g_moe_fused_count.load() + g_moe_cpu_count.load();
-                const int64_t tot = ng + nc;
+                const int64_t tot = nc;
+                const int64_t ncpu = nc > ng ? nc - ng : 0;
                 const double hit = tot ? 100.0 * (double)(ng - ns) / (double)tot : 0.0;
                 const double str = tot ? 100.0 * (double)ns / (double)tot : 0.0;
                 // T==1 only: at T>1 the byte counter counts distinct
@@ -4714,13 +4719,13 @@ namespace fnx {
                 const double ns_ab = (double)(g_ns_sub[P_MOE_A].load() + g_ns_sub[P_MOE_B].load());
                 const double cpu_now = (T == 1 && ns_ab > 0.0) ? by / ns_ab : 0.0;
                 LOGI("fwd: moe split: resident=%.1f%% streamed=%.1f%% cpu=%.1f%% of %lld rows | cpu_now=%.1f GB/s%s",
-                    hit, str, tot ? 100.0 * (double)nc / (double)tot : 0.0,
+                    hit, str, tot ? 100.0 * (double)ncpu / (double)tot : 0.0,
                     (long long)tot, cpu_now, T == 1 ? "" : " (n/a, T>1)");
                 if (ng > 0) {
                     // f_eff = streamed / misses. If this sits far below g_pcie_f,
                     // the hot arena (not f) is the binding constraint and every
                     // f sweep above ~0.15 was measuring pool-wake noise.
-                    const int64_t miss = ns + nc;
+                    const int64_t miss = ns + ncpu;
                     const double f_eff = miss > 0 ? (double)ns / (double)miss : 0.0;
                     LOGI("fwd: pcie f_eff=%.3f of %lld misses vs f=%.3f%s",
                         f_eff, (long long)miss, g_pcie_f,
@@ -4773,8 +4778,16 @@ namespace fnx {
                     sm(P_ALLOC), sm(P_COPY), sm(P_NORM), sm(P_ROPE),
                     sm(P_IDXMASK), sm(P_KVWRITE));
                 const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
-                LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
-                    traf, ma + mb, traf / std::max(0.001, ma + mb));
+                const double ab_ms = ma + mb;
+                // Clamping the divisor to 0.001 ms reported 13,615,800 GB/s when
+                // the GPU did every row and A+B was legitimately zero. No CPU
+                // time means no rate, not an infinite one.
+                if (ab_ms >= 0.05)
+                    LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> %.1f GB/s effective",
+                        traf, ab_ms, traf / ab_ms);
+                else
+                    LOGI("fwd: moe cpu traffic=%.1f MB, A+B=%.1f ms -> n/a (no CPU MoE time)",
+                        traf, ab_ms);
 
                 // native_stage_take RESETS the counters, so under sampling they
                 // accumulate over `stage_passes` forwards. Divide, so these are
