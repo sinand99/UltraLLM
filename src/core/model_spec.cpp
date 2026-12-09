@@ -797,6 +797,32 @@ namespace fnx {
         for (const auto& j : jobs) tensors[(size_t)j.tensor_index].pinned_ptr = j.dst;
         arena_ptr = &arena;
 
+        // Release any shard whose EVERY tensor now reads from the arena.
+        // row() prefers pinned_ptr (model_spec.cpp:414, model_spec.h:32), so
+        // such a view is dead address space. runtime.cpp:544 does exactly this
+        // before its own pinning phase; this path held 101.71 GiB of views live
+        // through registration. Self-verifying: a shard with even one unpinned
+        // tensor is KEPT, so no pointer can dangle.
+        for (size_t si = 0; si < shards.size(); ++si) {
+            if (!shards[si].base) continue;
+            size_t n = 0; bool all_pinned = true;
+            for (const auto& t : tensors) {
+                if (t.shard < 0 || (size_t)t.shard != si) continue;
+                ++n;
+                if (!t.pinned_ptr) { all_pinned = false; break; }
+            }
+            if (!n || !all_pinned) continue;
+            const double gb = (double)shards[si].file_size / 1e9;
+            UnmapViewOfFile(shards[si].base);
+            if (shards[si].hmap)  CloseHandle(shards[si].hmap);
+            if (shards[si].hfile) CloseHandle(shards[si].hfile);
+            shards[si].base = nullptr;
+            shards[si].hmap = nullptr;
+            shards[si].hfile = nullptr;
+            LOGI("spec: shard %zu released (%.2f GB, %zu tensors all arena-backed)",
+                si, gb, n);
+        }
+
         const double ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
         LOGI("spec: pinned %zu expert tensors (%.2f GB) in %.1f s (%.2f GB/s, %d readers)",
