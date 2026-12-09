@@ -206,7 +206,13 @@ namespace fnx {
         // 1839.6/1728.4/1689.3 with every tail lock err=0 and total coverage
         // constant at 47.9 GB. availPhys at finalize is 10.9-11.0 GB, so a
         // 1 GiB headroom was leaving ~750 MB of proven-good pinning unused.
-        uint64_t head = 0;
+        // 1 GiB. MEASURED cliff, 3 runs per arm: at 9375 MB registered the tail
+        // locks 38528 MiB (err=0) and wall median is 7063. At 10112 MB the lock
+        // collapses to 1920-4096 MiB with err=1450, leaving ~34 GB pageable,
+        // and wall rises to 7554 (+7%) with moe also worse. The extra 737 MB of
+        // pinning costs ~35 GB of lock quota: registered+locked is constant
+        // only BELOW the cliff. Do not raise this to chase pinned bytes.
+        uint64_t head = 1 * GiB;
         if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
             const long v = atol(h);
             if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
