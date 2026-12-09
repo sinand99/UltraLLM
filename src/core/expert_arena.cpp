@@ -439,8 +439,24 @@ namespace fnx {
         }
         bool reg = false;
 #if FNX_HAVE_CUDA
+        // Re-check physical headroom EVERY tensor. Caching the cap at first
+        // alloc (availPhys 60.9 GB) authorised 50.7 GB and drove the pin into a
+        // refusal. After ONE refusal this WDDM refuses every later device
+        // allocation -- Strata #243, and measured here: reg_fails=0 always
+        // works, reg_fails=1 always loses all device memory. Stop before the
+        // refusal, never after it.
+        size_t live_cap = m_reg_budget;
+        {
+            MEMORYSTATUSEX ml{}; ml.dwLength = sizeof ml;
+            if (GlobalMemoryStatusEx(&ml)) {
+                const uint64_t av = (uint64_t)ml.ullAvailPhys;
+                const uint64_t head = 1ull << 30;
+                const uint64_t phys = av > head ? av - head : 0;
+                if (live_cap > phys) live_cap = (size_t)phys;
+            }
+        }
         if (!m_large && m_pin.reg_fails == 0 &&
-            m_pin.reg_bytes + aligned <= m_reg_budget) {
+            m_pin.reg_bytes + aligned <= live_cap) {
             ++m_pin.reg_calls;
 
             cudaError_t e = cudaHostRegister(p, aligned,
