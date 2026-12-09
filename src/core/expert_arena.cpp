@@ -201,7 +201,12 @@ namespace fnx {
         // loses dedicated VRAM entirely -- resident= absent, tables_init
         // failed on all 48 layers. Ceiling is between 10.8 and 16.2 GB.
         // 1 GiB headroom pins 9856 MB vs 10818 at 0: 9% less for an OS margin.
-        uint64_t head = 1 * GiB;
+        // 0: the measured_ceiling above is the governor, not availPhys.
+        // MEASURED 3 runs/arm: registered 8156/9118/9375 MB gave moe medians
+        // 1839.6/1728.4/1689.3 with every tail lock err=0 and total coverage
+        // constant at 47.9 GB. availPhys at finalize is 10.9-11.0 GB, so a
+        // 1 GiB headroom was leaving ~750 MB of proven-good pinning unused.
+        uint64_t head = 0;
         if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
             const long v = atol(h);
             if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
@@ -463,9 +468,16 @@ namespace fnx {
             (void)cuda::native_available();
 #endif
             pin_reserve_take();
-            const size_t b = arena_reg_budget();
-            const size_t cap = arena_pin_cap_bytes(m_capacity);
-            m_reg_budget = b < cap ? b : cap;
+            // Only compute (and LOG) a budget when alloc-time registration is
+            // enabled. With it off this was dead work that printed a second,
+            // misleading "arena pin: cap" from m_capacity instead of the used
+            // span -- three duplicated lines per run.
+            const char* areg0 = getenv("FNX_ARENA_REG_AT_ALLOC");
+            if (areg0 && areg0[0] == '1') {
+                const size_t b = arena_reg_budget();
+                const size_t cap = arena_pin_cap_bytes(m_capacity);
+                m_reg_budget = b < cap ? b : cap;
+            }
         }
         bool reg = false;
 #if FNX_HAVE_CUDA
