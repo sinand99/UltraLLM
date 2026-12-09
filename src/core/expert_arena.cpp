@@ -629,6 +629,27 @@ namespace fnx {
 
         if (m_large) m_pin.lock_bytes = span;   // resident by construction
 
+        // Lock the UNREGISTERED tail resident, as Strata does after its sliced
+        // loop: lock_resident(base + registered_bytes, bytes - registered_bytes).
+        // Ours reported VirtualLock=0 MB on every run, so Windows could trim the
+        // ~36 GiB the driver refused to register. init() already raised the
+        // working-set minimum to capacity + 2 GiB, so there is quota for this.
+        // Partial success is normal -- Strata's own log locks 2365 MiB of a
+        // 46.84 GiB arena -- so stop at the first refusal, never retry.
+        if (!m_large && m_pin.reg_bytes < span) {
+            uint8_t* tail = (uint8_t*)m_data + m_pin.reg_bytes;
+            const size_t tn = span - m_pin.reg_bytes;
+            const size_t CH = 64ull << 20;
+            size_t got = 0;
+            for (size_t o = 0; o + CH <= tn; o += CH) {
+                if (!VirtualLock(tail + o, CH)) break;
+                got += CH;
+            }
+            m_pin.lock_bytes += got;
+            LOGI("ExpertArena: tail locked %zu MiB of %zu MiB unregistered (err=%lu)",
+                got >> 20, tn >> 20, got < tn ? GetLastError() : 0UL);
+        }
+
         log_host_pin_stats("ExpertArena: pinned", m_pin);
         LOGI("ExpertArena: finalize span=%zu MB slice<=%zu MB tensors=%zu (blob-aligned), "
             "availPhys %.2f -> %.2f GB, page faults +%lu",
