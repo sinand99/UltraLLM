@@ -2720,6 +2720,23 @@ namespace fnx {
         Act inj; inj.alloc(T, HC);
         Act blk; blk.alloc(T, E);
 
+        // FAIL FAST. nat_init's g_nat_tried and moe_tables_init's g_moe_tab_ok
+        // both latch on first failure, so one CUDA OOM makes all 48 layers fall
+        // back to CPU: MEASURED 11-13 s/layer at T=53, ~9 minutes of apparent
+        // hang before anything actionable is printed. Probe once here instead.
+        // The CPU path remains available for unsupported geometry; this only
+        // rejects a CUDA context that cannot initialise at all.
+        if (!cuda::native_selftest()) {
+            const char* slow = getenv("FNX_ALLOW_CPU_FALLBACK");
+            if (!(slow && slow[0] == '1')) {
+                err = "CUDA init failed (native stream or MoE constant tables: out of memory). "
+                    "Lower FNX_ARENA_PIN_GIB or set it to 0. "
+                    "FNX_ALLOW_CPU_FALLBACK=1 runs the ~9-minute CPU path instead.";
+                return false;
+            }
+            LOGW("fwd: CUDA init failed; FNX_ALLOW_CPU_FALLBACK=1 -- running CPU path");
+        }
+
         // ---- layer loop ----
         for (uint32_t L = 0; L < (uint32_t)NL; ++L) {
             const bool full = hp.is_full_attn(L);

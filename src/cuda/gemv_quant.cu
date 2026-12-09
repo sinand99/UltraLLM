@@ -747,6 +747,7 @@ namespace fnx {
         }
 
         static bool nat_xy(int64_t rows, int64_t cols);   // defined below; needed for pre-size
+        static bool moe_tables_init();                   // defined below; needed for native_selftest
         static bool nat_init() {
             if (g_nat_tried) return g_nat_ok;
             g_nat_tried = true;
@@ -761,6 +762,10 @@ namespace fnx {
             g_nat_ok = true; return true;
         }
         bool native_available() { return nat_init(); }
+        // Probes BOTH latched inits: nat_init (stream + nat_xy cudaMalloc) and
+        // the MoE constant-table upload. Either failing is permanent for the
+        // process, so the caller can abort instead of running 48 CPU layers.
+        bool native_selftest() { return moe_tables_init(); }
 
         static int64_t g_pinned_calls = 0;
         static int64_t g_group_calls = 0;

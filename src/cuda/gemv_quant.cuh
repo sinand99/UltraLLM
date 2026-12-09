@@ -21,6 +21,7 @@ namespace fnx {
         // path in forward_run is main-thread only).
         static constexpr int NATIVE_MAX_SLOTS = 700;
         bool native_available();
+        bool native_selftest();
 
         // Stride helpers so callers never hardcode block sizes. -1 if invalid.
         int64_t q6k_row_bytes(int64_t cols);    // (cols/256)*210
