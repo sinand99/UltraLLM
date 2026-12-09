@@ -25,6 +25,10 @@
 #endif
 #if FNX_HAVE_CUDA
 #include <cuda_runtime.h>
+// Declares fnx::cuda::native_available() (gemv_quant.cuh:23). The header uses
+// cudaStream_t but includes only cstdint/cstddef/mma.h, so it must follow
+// cuda_runtime.h. Same relative spelling as forward.cpp:8.
+#include "../cuda/gemv_quant.cuh"
 #endif
 
 // MUST be after the #ifndef FNX_HAVE_CUDA block above: an undefined macro in
@@ -420,6 +424,14 @@ namespace fnx {
         // (dedicated VRAM 0, tables_init failed on all 48 layers).
         if (!m_reg_set) {
             m_reg_set = true;
+#if FNX_HAVE_CUDA
+            // Device memory BEFORE any host registration. nat_xy allocates
+            // ~1 MB with cudaMalloc (gemv_quant.cu:812,819). MEASURED: after
+            // 13.4 GB of mapped registration that 1 MB fails, and nat_init's
+            // one-shot g_nat_tried latch then fails all 48 layers. Warming it
+            // here spends the WDDM budget while it is still free.
+            (void)cuda::native_available();
+#endif
             pin_reserve_take();
             const size_t b = arena_reg_budget();
             const size_t cap = arena_pin_cap_bytes(m_capacity);
