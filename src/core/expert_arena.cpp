@@ -289,6 +289,52 @@ namespace fnx {
         return err == ERROR_SUCCESS;   // ERROR_NOT_ALL_ASSIGNED => policy not granted
     }
 
+    // ---------------- pinned-memory headroom ----------------
+    // WDDM page-locking is a budget. The arena pins until the driver refuses,
+    // which leaves nothing for what allocates AFTER it -- measured here as
+    // nat_init OOM with 47.63 GB of RAM free. Hold a reserve before the first
+    // registration and hand it back once the arena is placed.
+    static void* g_pin_soft = nullptr; static size_t g_pin_soft_n = 0;
+    static void* g_pin_hard = nullptr; static size_t g_pin_hard_n = 0;
+    static bool     g_pin_taken = false;
+
+    static void pin_reserve_take() {
+        if (g_pin_taken) return;
+        g_pin_taken = true;
+        size_t soft_mib = 640;
+        if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
+            const long v = atol(e);
+            if (v >= 0 && v <= 8192) soft_mib = (size_t)v;
+        }
+        if (soft_mib == 0) return;
+        const size_t hard_mib = soft_mib / 4 > 64 ? soft_mib / 4 : 64;
+#if FNX_HAVE_CUDA
+        auto take = [](void*& p, size_t& got, size_t mib) {
+            for (; mib >= 16; mib /= 2) {          // shrink, never fail a start
+                void* q = nullptr;
+                if (cudaHostAlloc(&q, mib << 20, cudaHostAllocPortable) == cudaSuccess) {
+                    p = q; got = mib << 20; return;
+                }
+                (void)cudaGetLastError();
+            }
+            };
+        take(g_pin_hard, g_pin_hard_n, hard_mib);   // hard first: its absence ends a load
+        take(g_pin_soft, g_pin_soft_n, soft_mib);
+#endif
+        LOGI("arena pin: headroom holding %zu MiB (soft %zu, hard %zu)",
+            (g_pin_soft_n + g_pin_hard_n) >> 20, g_pin_soft_n >> 20, g_pin_hard_n >> 20);
+    }
+    static void arena_pin_release_soft() {
+#if FNX_HAVE_CUDA
+        if (g_pin_soft) { cudaFreeHost(g_pin_soft); g_pin_soft = nullptr; g_pin_soft_n = 0; }
+#endif
+    }
+    static void arena_pin_release_hard() {
+#if FNX_HAVE_CUDA
+        if (g_pin_hard) { cudaFreeHost(g_pin_hard); g_pin_hard = nullptr; g_pin_hard_n = 0; }
+#endif
+    }
+
     // ---------------- ExpertArena ----------------
     ExpertArena::~ExpertArena() { shutdown(); }
 
@@ -374,6 +420,7 @@ namespace fnx {
         // (dedicated VRAM 0, tables_init failed on all 48 layers).
         if (!m_reg_set) {
             m_reg_set = true;
+            pin_reserve_take();
             const size_t b = arena_reg_budget();
             const size_t cap = arena_pin_cap_bytes(m_capacity);
             m_reg_budget = b < cap ? b : cap;
@@ -552,11 +599,13 @@ namespace fnx {
             "availPhys %.2f -> %.2f GB, page faults +%lu",
             span >> 20, slice >> 20, m_spans.size(), phys0, avail_phys_gb(),
             proc_page_faults() - pf0);
+        arena_pin_release_soft();        // arena placed: hand the soft reserve back
         if (m_pin.reg_bytes == 0 && arena_reg_budget() == 0)
             LOGI("ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)");
     }
 
     void ExpertArena::shutdown() {
+        arena_pin_release_hard();
         if (!m_data) return;
         for (size_t i = m_slices.size(); i-- > 0; ) {
             const Slice& s = m_slices[i];
