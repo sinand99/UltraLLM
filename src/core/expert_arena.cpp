@@ -365,6 +365,40 @@ namespace fnx {
         const size_t aligned = (bytes + align - 1) & ~(align - 1);
         if (m_used + aligned > m_capacity) return nullptr;
         uint8_t* p = (uint8_t*)m_data + m_used;
+
+        // Register BEFORE the caller writes. cudaHostRegister pins what is
+        // resident NOW (Strata pinned.cu:795), so an untouched range costs
+        // almost nothing and its pages lock as the loader fills them.
+        // MEASURED: registering after the load faced ~10.7 GB availPhys
+        // against a 50 GB arena; a 16 GB pin then starved every cudaMalloc
+        // (dedicated VRAM 0, tables_init failed on all 48 layers).
+        if (!m_reg_set) {
+            m_reg_set = true;
+            const size_t b = arena_reg_budget();
+            const size_t cap = arena_pin_cap_bytes(m_capacity);
+            m_reg_budget = b < cap ? b : cap;
+        }
+        bool reg = false;
+#if FNX_HAVE_CUDA
+        if (!m_large && m_pin.reg_fails == 0 &&
+            m_pin.reg_bytes + aligned <= m_reg_budget) {
+            ++m_pin.reg_calls;
+            cudaError_t e = cudaHostRegister(p, aligned,
+                cudaHostRegisterPortable | cudaHostRegisterMapped);
+            if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered) {
+                m_pin.reg_bytes += aligned;
+                reg = true;
+            }
+            else {
+                ++m_pin.reg_fails;
+                if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                cudaGetLastError();   // never retry a refused page-lock
+            }
+        }
+#endif
+        // alloc() owns the Slice entries for what it registered; finalize()
+        // must not push them again or shutdown() double-unregisters.
+        m_slices.push_back(Slice{ p, aligned, reg });
         m_spans.push_back(Span{ m_used, aligned });
         m_used += aligned;
         return p;
@@ -386,8 +420,10 @@ namespace fnx {
             return;
         }
 
-        // Budget the CUDA registration by what physical RAM can actually take.
-        size_t reg_budget = arena_reg_budget();
+        // alloc() already registered each tensor before the loader touched it,
+        // and owns those Slice entries. Do not register or push again.
+        const bool alloc_owned = !m_slices.empty();
+        size_t reg_budget = alloc_owned ? 0 : arena_reg_budget();
         if (reg_budget > span) reg_budget = span;
         if (reg_budget) {
             const size_t cap_b = arena_pin_cap_bytes(span);
@@ -466,7 +502,8 @@ namespace fnx {
                     }
 #endif
                 }
-                m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
+                if (!alloc_owned)
+                    m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
                 continue;
             }
 
@@ -495,8 +532,9 @@ namespace fnx {
                 }
 #endif
             }
-            m_slices.push_back(Slice{
-                p, n, m_pin.reg_bytes > before_reg });
+            if (!alloc_owned)
+                m_slices.push_back(Slice{
+                    p, n, m_pin.reg_bytes > before_reg });
             (void)before_lock;
         }
 

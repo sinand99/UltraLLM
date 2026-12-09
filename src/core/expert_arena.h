@@ -85,6 +85,11 @@ namespace fnx {
         HostPinStats        m_pin;
         std::vector<Slice>  m_slices;
         std::vector<Span>   m_spans;
+        // Budget fixed on the FIRST alloc, while the arena is still untouched
+        // and RAM is free. Recomputing per alloc would shrink it as the load
+        // fills RAM and stop registration early.
+        size_t              m_reg_budget = 0;
+        bool                m_reg_set = false;
     };
 
 } // namespace fnx
