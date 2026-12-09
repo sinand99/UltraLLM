@@ -188,8 +188,17 @@ namespace fnx {
         // CUDA init with 0 failed on the registration itself. Cap below the
         // failure point with margin, independent of availPhys -- a quieter box
         // reports more free RAM and would otherwise authorise a fatal budget.
-        const uint64_t measured_ceiling = 10500ull << 20;   // 10.25 GiB
-        if (lim > measured_ceiling) lim = measured_ceiling;
+        // FNX_PIN_CEILING_MIB overrides the measured ceiling for experiments;
+        // 0 = no ceiling. The 10500 MB default is the proven-good point, but it
+        // also MASKS any test of whether a change raises the driver's own limit:
+        // the ple44 run released 101.71 GiB of views and still stopped at
+        // 10112 MB because THIS cap bound first, not the driver.
+        uint64_t measured_ceiling = 10500ull << 20;   // 10.25 GiB
+        if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
+            const long v = atol(c);
+            if (v >= 0) measured_ceiling = (uint64_t)v << 20;
+        }
+        if (measured_ceiling && lim > measured_ceiling) lim = measured_ceiling;
         // Physical headroom IS a cap, not a floor. MEASURED on this box:
         // 5.5 GB pinned -> dense resident 3.51 GB, OK. 16.2 GB pinned ->
         // 0 GB dedicated VRAM, every cudaMalloc failed, all 48 layers on CPU.
