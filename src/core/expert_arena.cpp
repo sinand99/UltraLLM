@@ -392,6 +392,13 @@ namespace fnx {
             else {
                 ++m_pin.reg_fails;
                 if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                MEMORYSTATUSEX mc{}; mc.dwLength = sizeof mc;
+                if (GlobalMemoryStatusEx(&mc))
+                    LOGW("arena pin: refused at %.2f GiB (%s) -- commit %.2f of %.2f GiB left, "
+                        "phys %.2f GiB, tensor %zu of %zu",
+                        (double)m_pin.reg_bytes / 1e9, cudaGetErrorString(e),
+                        (double)mc.ullAvailPageFile / 1e9, (double)mc.ullTotalPageFile / 1e9,
+                        (double)mc.ullAvailPhys / 1e9, m_spans.size(), (size_t)144);
                 cudaGetLastError();   // never retry a refused page-lock
             }
         }
