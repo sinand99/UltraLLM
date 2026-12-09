@@ -442,18 +442,10 @@ namespace fnx {
         if (!m_large && m_pin.reg_fails == 0 &&
             m_pin.reg_bytes + aligned <= m_reg_budget) {
             ++m_pin.reg_calls;
-            // Mapped builds a GPU alias with its own page tables. MEASURED in
-            // runtime.cpp:552: registering the 46.84 GiB arena costs ~2.4 GiB of
-            // VRAM, deferred and revealed on the next CUDA op -- which is why a
-            // successful pin was followed by nat_init and a 1 KB
-            // cudaMemcpyToSymbol both reporting out of memory.
-            // The arena is a DMA source only; kv_stage is the zero-copy user and
-            // keeps its own Mapped registration in runtime.cpp.
-            const char* mp = getenv("FNX_ARENA_MAPPED");
-            const unsigned mflags = (mp && mp[0] == '1')
-                ? (cudaHostRegisterPortable | cudaHostRegisterMapped)
-                : cudaHostRegisterPortable;
-            cudaError_t e = cudaHostRegister(p, aligned, mflags);
+
+            cudaError_t e = cudaHostRegister(p, aligned,
+                cudaHostRegisterPortable | cudaHostRegisterMapped);
+
             if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered) {
                 m_pin.reg_bytes += aligned;
                 reg = true;
