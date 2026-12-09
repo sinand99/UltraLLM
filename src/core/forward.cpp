@@ -1143,6 +1143,47 @@ namespace fnx {
         return true;
     }
 
+    // The head is a FIXED requirement: weights fixed, head fixed, cache maximal,
+    // everything after it shrinkable. Upload it BEFORE the MoE slab so it gets
+    // one contiguous block while VRAM is unfragmented, and do NOT let the soft
+    // GPU_BUDGET_BYTES accounting veto it -- that check silently rejected the
+    // 521 MB head and cost 5.4 s/token on the CPU fallback. Every failure names
+    // itself and the VRAM state.
+    static bool head_preload(const ModelSpec& m, std::string& err) {
+        if (g_native_cache.count("output.weight")) return true;
+        const ModelSpec::Tensor* t = m.find("output.weight");
+        if (!t || t->n_dims != 2 || t->type != 14) {
+            err = "head_preload: output.weight missing, not 2D, or not Q6_K"; return false;
+        }
+        const int64_t rows = t->ne[1], cols = t->ne[0];
+        if (rows <= 0 || cols <= 0 ||
+            cuda::q6k_row_bytes(cols) != (int64_t)t->row_bytes) {
+            err = "head_preload: bad head geometry or Q6_K row_bytes"; return false;
+        }
+        if (!cuda::native_available()) { err = "head_preload: CUDA unavailable"; return false; }
+        if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS) {
+            err = "head_preload: no free native slot"; return false;
+        }
+        const uint8_t* raw = m.row(*t, 0, 0);
+        if (!raw) { err = "head_preload: no source rows"; return false; }
+        const size_t bytes = (size_t)rows * (size_t)t->row_bytes;
+        size_t fb = 0, tb = 0;
+        cuda::native_mem_info(fb, tb);
+        const int slot = g_native_next_slot;
+        if (!cuda::q6k_upload(slot, raw, rows, cols)) {
+            err = "head_preload: q6k_upload failed (" + std::to_string(bytes >> 20) +
+                " MiB needed, " + std::to_string(fb >> 20) + " MiB VRAM free)";
+            return false;
+        }
+        g_gpu_bytes += bytes;
+        ++g_native_next_slot;
+        g_native_cache.emplace("output.weight", NativeEntry{ slot, 0, rows, cols });
+        g_native_upload_count.fetch_add(1);
+        LOGI("head: resident %zu MiB in VRAM (slot %d), %zu MiB free before upload",
+            bytes >> 20, slot, fb >> 20);
+        return true;
+    }
+
     // ================================================================== MoE down VRAM cache
     // Residency is chosen ONCE from the prefill routing profile and never evicted,
     // so the same prompt always produces the same GPU/CPU split -> reproducible.
@@ -1306,7 +1347,7 @@ namespace fnx {
         // 699 MB free, the 521 MB head did not fit (Q6_K 128 tensors, not 129),
         // T=1 autotune reported 0.0 GB/s, every dense GEMV fell back to CPU:
         // 5.4 s/token. With +256 MiB here, fb - allocated >= 768 MiB holds.
-        const size_t reserve = (size_t)(768 + 256) * 1024 * 1024;
+        const size_t reserve = (size_t)768 * 1024 * 1024;
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
@@ -4616,7 +4657,15 @@ namespace fnx {
         // 0..N-2, so prefill runs with ~7.3 GB of VRAM free. That is the elastic-
         // lending goal reached by deferral rather than eviction, and "full cache
         // restored before decode" holds by construction.
-        const bool profile_full = getenv("FNX_MOE_PROFILE_FULL") != nullptr;
+        // DEFAULT ON: g_moe_route only accumulates while !g_moe_built, so a
+        // chunk-0 build ranks the first chunk's routes, not the prompt's. The
+        // cache must admit the most-used experts across the WHOLE prompt.
+        // FNX_MOE_PROFILE_FULL=0 restores the old chunk-0 behaviour.
+        const char* pf_env = getenv("FNX_MOE_PROFILE_FULL");
+        const bool profile_full = !(pf_env && pf_env[0] == '0');
+        // Fixed head before the shrinkable cache. Failure is fatal and named --
+        // the CPU head fallback is 521 MB of host mmap per token.
+        if (cfg.need_logits && !head_preload(m, err)) return false;
         // The grouped pool is ~151 MB. Free it BEFORE the one-shot cache
         // build so fb is unchanged and residents stay 1565; and after the
         // LAST chunk so decode gets it back. Chunks 1..5 keep it (no churn).
