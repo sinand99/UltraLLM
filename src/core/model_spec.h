@@ -167,6 +167,8 @@ namespace fnx {
         // weights are resident in VRAM (moe_cache_build does this). Idempotent.
         // FNX_ARENA_PIN_GIB: budget in GiB, default 6, 0 disables.
         void register_pinned_arena();
+        // Unmap both shard views, register the arena, remap. See .cpp.
+        bool finalize_arena(ExpertArena& arena);
 
         // Hot-miss arena: a ranked, page-locked COPY of the most-routed experts
         // that are NOT VRAM-resident. The main arena is laid out in tensor order,

@@ -666,7 +666,10 @@ int main(int argc, char** argv) {
     else {
         std::string aerr;
         if (!m.pin_experts(arena, aerr)) LOGW("pin_experts: %s", aerr.c_str());
-        arena.finalize();   // sliced VirtualLock AFTER the load, not before
+        if (!m.finalize_arena(arena)) {
+            LOGE("arena: shard view restore failed after registration");
+            Log::inst().close(); return 6;
+        }
     }
 
     Tokenizer tk;

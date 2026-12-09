@@ -842,6 +842,51 @@ namespace fnx {
         return true;
     }
 
+    // ---------------- release views across registration ----------------
+    // MEASURED: shard 1 is ONE tensor, per_layer_token_embd.weight, 50.66 GiB
+    // (the PLE table, read 16 rows/token). Shard 0 is another 51.05 GiB, fully
+    // in RAM. Both stay mapped for the whole run, so the process occupies
+    // ~150 GiB of address space while cudaHostRegister runs -- and every
+    // registration needs a GPU alias range in that same space (Strata guards
+    // this on HIP: pinned.cu claim_alias, #3431). Release both across
+    // registration, restore from the still-open handles: the remap is lazy and
+    // costs no I/O. t.data is recomputed because it points into the view.
+    bool ModelSpec::finalize_arena(ExpertArena& arena) {
+        std::vector<const uint8_t*> old(shards.size(), nullptr);
+        for (size_t si = 0; si < shards.size(); ++si) {
+            old[si] = shards[si].base;
+            if (!shards[si].base) continue;
+            if (!UnmapViewOfFile(shards[si].base)) {
+                LOGE("spec: unmap shard %zu failed (err=%lu)", si, GetLastError());
+                return false;
+            }
+            shards[si].base = nullptr;
+        }
+        LOGI("spec: %zu views released across registration", shards.size());
+
+        arena.finalize();
+
+        bool ok = true;
+        for (size_t si = 0; si < shards.size(); ++si) {
+            if (!old[si]) continue;
+            void* v = shards[si].hmap
+                ? MapViewOfFile(shards[si].hmap, FILE_MAP_READ, 0, 0, 0) : nullptr;
+            if (!v) {
+                LOGE("spec: REMAP shard %zu FAILED (err=%lu)", si, GetLastError());
+                ok = false;
+                continue;
+            }
+            shards[si].base = (const uint8_t*)v;
+        }
+        for (auto& t : tensors) {
+            if (t.shard < 0 || (size_t)t.shard >= shards.size()) continue;
+            const Shard& s = shards[(size_t)t.shard];
+            if (s.base) t.data = s.base + s.data_off + t.offset;
+        }
+        LOGI("spec: views restored (%s)", ok ? "all" : "FAILED");
+        return ok;
+    }
+
     // ---------------- page-lock a capped arena prefix ----------------
     // ORDER IS THE FIX. pin_experts() runs before any CUDA work; locking 50 GB
     // there starved WDDM and the dense upload fell back to CPU fp32
