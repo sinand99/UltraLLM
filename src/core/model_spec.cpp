@@ -797,6 +797,17 @@ namespace fnx {
         for (const auto& j : jobs) tensors[(size_t)j.tensor_index].pinned_ptr = j.dst;
         arena_ptr = &arena;
 
+        // Name the giants. Shard 1 holds ONE tensor of 50.66 GiB that is not
+        // among the 144 arena-backed experts, so its view stays mapped for the
+        // whole run. Identify it before deciding whether it can be released.
+        for (size_t i = 0; i < tensors.size(); ++i) {
+            const Tensor& t = tensors[i];
+            if (t.nbytes < (1ull << 30)) continue;
+            LOGI("spec: giant[%zu] shard=%d %.2f GiB pinned=%s %s",
+                i, t.shard, (double)t.nbytes / 1073741824.0,
+                t.pinned_ptr ? "yes" : "NO", t.name.c_str());
+        }
+
         // Release any shard whose EVERY tensor now reads from the arena.
         // row() prefers pinned_ptr (model_spec.cpp:414, model_spec.h:32), so
         // such a view is dead address space. runtime.cpp:544 does exactly this
