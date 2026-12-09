@@ -79,7 +79,7 @@ namespace fnx {
         // allocation -- one refused registration poisons WDDM (Strata #243).
         // 9 GiB stays under the observed 11.6-14 GiB refusal point.
         // getenv, not env_int: an explicit =0 must still disable.
-        int gib = 9;
+        int gib = 10;
         if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
             const int v = atoi(e);
             if (v >= 0 && v <= 64) gib = v;
@@ -183,6 +183,13 @@ namespace fnx {
             if (v >= 0 && v <= 16384) reserve = (uint64_t)v << 20;
         }
         uint64_t lim = span > reserve ? (uint64_t)span - reserve : 0;
+        // MEASURED ceiling, finalize-time whole-tensor registration on this box:
+        // 10818 MB works; 12137 MB (40 slices) and 14162 MB (46 slices) both kill
+        // CUDA init with 0 failed on the registration itself. Cap below the
+        // failure point with margin, independent of availPhys -- a quieter box
+        // reports more free RAM and would otherwise authorise a fatal budget.
+        const uint64_t measured_ceiling = 10500ull << 20;   // 10.25 GiB
+        if (lim > measured_ceiling) lim = measured_ceiling;
         // Physical headroom IS a cap, not a floor. MEASURED on this box:
         // 5.5 GB pinned -> dense resident 3.51 GB, OK. 16.2 GB pinned ->
         // 0 GB dedicated VRAM, every cudaMalloc failed, all 48 layers on CPU.
