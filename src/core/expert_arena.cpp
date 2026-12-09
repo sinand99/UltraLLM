@@ -199,8 +199,16 @@ namespace fnx {
             const long v = atol(h);
             if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
         }
+        // FNX_PIN_HEADROOM_GIB=-1 skips the physical clamp so the budget can be
+        // bisected above availPhys. MEASURED: pinning 10.8 GB cost 0.13 GB of
+        // availPhys (~80:1), so the clamp guards a cost that is largely not
+        // there -- but removing it blindly reached 16.2 GB and killed CUDA.
+        // Negative is an A/B knob only; the default stays 1 GiB.
+        bool clamp_phys = true;
+        if (const char* h2 = getenv("FNX_PIN_HEADROOM_GIB"))
+            if (atol(h2) < 0) clamp_phys = false;
         MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
-        if (GlobalMemoryStatusEx(&ma)) {
+        if (clamp_phys && GlobalMemoryStatusEx(&ma)) {
             const uint64_t av = (uint64_t)ma.ullAvailPhys;
             const uint64_t phys_lim = av > head ? av - head : 0;
             if (lim > phys_lim) lim = phys_lim;
