@@ -3485,11 +3485,22 @@ namespace fnx {
 
         static bool moe_tables_init() {
             if (g_moe_tab_ok) return true;
-            if (!nat_init()) return false;
-            if (cudaMemcpyToSymbol(d_iq3xxs_grid, iq::iq3xxs_grid, sizeof(iq::iq3xxs_grid)) != cudaSuccess) return false;
-            if (cudaMemcpyToSymbol(d_iq3s_grid, iq::iq3s_grid, sizeof(iq::iq3s_grid)) != cudaSuccess) return false;
-            if (cudaMemcpyToSymbol(d_iq2s_grid, iq::iq2s_grid, sizeof(iq::iq2s_grid)) != cudaSuccess) return false;
-            if (cudaMemcpyToSymbol(d_ksigns, iq::ksigns_iq2xs, sizeof(iq::ksigns_iq2xs)) != cudaSuccess) return false;
+            if (!nat_init()) {
+                fprintf(stderr, "moe tab: nat_init failed (last=%s)\n",
+                    cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            // Named exits. A generic "tables_init failed" cost four rounds on
+            // the copy path; do not repeat that here.
+            cudaError_t e;
+            e = cudaMemcpyToSymbol(d_iq3xxs_grid, iq::iq3xxs_grid, sizeof(iq::iq3xxs_grid));
+            if (e != cudaSuccess) { fprintf(stderr, "moe tab: iq3xxs %s\n", cudaGetErrorString(e)); return false; }
+            e = cudaMemcpyToSymbol(d_iq3s_grid, iq::iq3s_grid, sizeof(iq::iq3s_grid));
+            if (e != cudaSuccess) { fprintf(stderr, "moe tab: iq3s %s\n", cudaGetErrorString(e)); return false; }
+            e = cudaMemcpyToSymbol(d_iq2s_grid, iq::iq2s_grid, sizeof(iq::iq2s_grid));
+            if (e != cudaSuccess) { fprintf(stderr, "moe tab: iq2s %s\n", cudaGetErrorString(e)); return false; }
+            e = cudaMemcpyToSymbol(d_ksigns, iq::ksigns_iq2xs, sizeof(iq::ksigns_iq2xs));
+            if (e != cudaSuccess) { fprintf(stderr, "moe tab: ksigns %s\n", cudaGetErrorString(e)); return false; }
             g_moe_tab_ok = true;
             return true;
         }
