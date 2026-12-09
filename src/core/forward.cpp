@@ -1298,7 +1298,15 @@ namespace fnx {
         // The cap must rise with it (Edit 3). budget = min(fb - reserve, cap)
         // guarantees fb - allocated >= 768 MiB; the 521 MB head uploads after
         // this and leaves >= 247 MiB. Expect decode vramFree ~0.35 GB vs 0.58.
-        const size_t reserve = (size_t)768 * 1024 * 1024;
+        // 768 MiB for the head + decode scratch, PLUS one segment to absorb
+        // moe_down_init's round-UP. The claim above that "budget =
+        // min(fb - reserve, cap) guarantees fb - allocated >= 768 MiB" is FALSE
+        // as written: nseg = ceil(budget / 256 MiB), so allocated exceeds budget
+        // by up to 268 MB. MEASURED: fb 3920, budget 3115, allocated 3221 ->
+        // 699 MB free, the 521 MB head did not fit (Q6_K 128 tensors, not 129),
+        // T=1 autotune reported 0.0 GB/s, every dense GEMV fell back to CPU:
+        // 5.4 s/token. With +256 MiB here, fb - allocated >= 768 MiB holds.
+        const size_t reserve = (size_t)(768 + 256) * 1024 * 1024;
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
