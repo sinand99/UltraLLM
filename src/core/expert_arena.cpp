@@ -571,7 +571,7 @@ namespace fnx {
             const size_t cap_b = arena_pin_cap_bytes(span);
             if (reg_budget > cap_b) {
                 LOGI("ExpertArena: cudaHostRegister budget clamped %zu -> %zu MB "
-                    "(WDDM shared segment, 4 GiB kept free)",
+                    "(physical headroom; policy named in the cap line above)",
                     reg_budget >> 20, cap_b >> 20);
                 reg_budget = cap_b;
             }
