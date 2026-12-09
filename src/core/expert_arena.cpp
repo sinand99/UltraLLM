@@ -136,7 +136,7 @@ namespace fnx {
     // self-check returned 1e30 and the cache was DISABLED (97 residents
     // instead of 1565, decode gpu=0 on every step).
     // Strata's sliced_pin_limit: budget - usage - 4 GiB, fallback RAM/2 - 8 GiB.
-    static size_t arena_pin_cap_bytes() {
+    static size_t arena_pin_cap_bytes(size_t span) {
         const uint64_t GiB = 1ull << 30;
 #if FNX_HAVE_CUDA && defined(_WIN32)
         uint64_t budget = 0, usage = 0;
@@ -157,20 +157,28 @@ namespace fnx {
             LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
         }
 #endif
-        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
-        uint64_t ram = 0;
-        if (GlobalMemoryStatusEx(&ms)) ram = (uint64_t)ms.ullTotalPhys;
-        uint64_t lim = (ram / 2 > 8 * GiB) ? ram / 2 - 8 * GiB : 0;
-        // Hard clamp: never authorise more page-locking than free physical
-        // RAM minus 4 GiB for the OS and the compositor.
-        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
-        if (GlobalMemoryStatusEx(&ma)) {
-            const uint64_t av = (uint64_t)ma.ullAvailPhys;
-            const uint64_t phys_lim = av > 4 * GiB ? av - 4 * GiB : 0;
-            if (lim > phys_lim) lim = phys_lim;
+        // Cap by the ARENA SPAN minus a headroom reserve, not by availPhys.
+        // MEASURED twice: pinning 5248 MB and 5650 MB each cost 0.13 GB of
+        // availPhys (~43:1) -- page-locking resident memory does not allocate
+        // it again, so a free-RAM clamp guards a cost that does not exist.
+        // Strata holds 800 MiB for what is allocated after the arena.
+        // The old availPhys-4GiB clamp capped us at ~5.5 GB of a 48 GiB arena.
+        uint64_t reserve = 800ull << 20;
+        if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
+            const long v = atol(e);
+            if (v >= 0 && v <= 16384) reserve = (uint64_t)v << 20;
         }
-        LOGI("arena pin: cap %.2f GB (RAM/2 - 8 GiB, clamped by availPhys - 4 GiB)",
-            (double)lim / 1e9);
+        uint64_t lim = span > reserve ? (uint64_t)span - reserve : 0;
+        // Refuse only into a genuinely starving box; this is a floor, not a cap.
+        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
+        if (GlobalMemoryStatusEx(&ma) && (uint64_t)ma.ullAvailPhys < 2 * GiB) {
+            LOGW("arena pin: availPhys %.2f GB < 2 GiB -- refusing",
+                (double)ma.ullAvailPhys / 1e9);
+            lim = 0;
+        }
+        LOGI("arena pin: cap %.2f GB (span %.2f GB - %llu MiB reserve)",
+            (double)lim / 1e9, (double)span / 1e9,
+            (unsigned long long)(reserve >> 20));
         return (size_t)lim;
     }
 
@@ -365,7 +373,7 @@ namespace fnx {
         size_t reg_budget = arena_reg_budget();
         if (reg_budget > span) reg_budget = span;
         if (reg_budget) {
-            const size_t cap_b = arena_pin_cap_bytes();
+            const size_t cap_b = arena_pin_cap_bytes(span);
             if (reg_budget > cap_b) {
                 LOGI("ExpertArena: cudaHostRegister budget clamped %zu -> %zu MB "
                     "(WDDM shared segment, 4 GiB kept free)",
