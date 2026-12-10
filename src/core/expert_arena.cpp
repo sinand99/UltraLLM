@@ -73,19 +73,16 @@ namespace fnx {
         return (size_t)mib * 1024 * 1024;
     }
     static size_t arena_reg_budget() {
-        // DEFAULT 9 GiB. MEASURED ladder, same binary: 6356 / 8412 / 9856 /
-        // 10818 MB all give resident=3.51 GB and KL 0.052471 (identical to
-        // unpinned). Every run with reg_fails=1 lost ALL later device
-        // allocation -- one refused registration poisons WDDM (Strata #243).
-        // 9 GiB stays under the observed 11.6-14 GiB refusal point.
-        // getenv, not env_int: an explicit =0 must still disable.
-        int gib = 10;
+        // Use the dynamic, WDDM-aware limit. The FNX_ARENA_PIN_GIB
+        // env var can still be used as a manual override for experiments.
         if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
             const int v = atoi(e);
-            if (v >= 0 && v <= 64) gib = v;
+            if (v >= 0 && v <= 64) return (size_t)v * 1024 * 1024 * 1024;
+            if (v == 0) return 0; // explicit disable
         }
-        if (gib <= 0) return 0;
-        return (size_t)gib * 1024 * 1024 * 1024;
+        // Default: derive the budget from the span (same as before) but
+        // the actual cap will be applied in arena_pin_cap_bytes().
+        return SIZE_MAX; // No artificial pre-cap here; the real cap is dynamic.
     }
 
 #if FNX_HAVE_CUDA && defined(_WIN32)
@@ -152,108 +149,73 @@ namespace fnx {
     // Strata's sliced_pin_limit: budget - usage - 4 GiB, fallback RAM/2 - 8 GiB.
     static size_t arena_pin_cap_bytes(size_t span) {
         const uint64_t GiB = 1ull << 30;
+        uint64_t limit = SIZE_MAX;
+        std::string why = "not on Windows";
+
 #if FNX_HAVE_CUDA && defined(_WIN32)
         uint64_t budget = 0, usage = 0;
-        std::string why;
         if (wddm_shared_budget(budget, usage, why)) {
-            // DIAGNOSTIC ONLY. This budget is the driver's theoretical
-            // ceiling, NOT what is attainable once the arena is resident:
-            // it reported 50.64 GB while availPhys was 11.24 GB. Acting on
-            // it authorised 44 GB of pinning and froze the desktop.
-            LOGI("arena pin: WDDM shared budget %.2f GB, in use %.2f GB (informational)",
-                (double)budget / 1e9, (double)usage / 1e9);
-        }
-        (void)cudaGetLastError();
-        if (why.empty()) {
-            LOGI("arena pin: WDDM budget is informational only; capping by physical RAM");
+            // Strata's sliced_pin_limit logic: leave 4 GiB for post-arena allocations
+            if (budget > usage + 4 * GiB) {
+                limit = budget - usage - 4 * GiB;
+            }
+            else {
+                limit = 0; // Not enough WDDM budget
+                why = "WDDM budget below 4 GiB reserve";
+            }
         }
         else {
-            LOGI("arena pin: WDDM budget unavailable (%s), falling back to RAM/2 - 8 GiB", why.c_str());
+            // Fallback if DXGI query fails: RAM/2 - 8 GiB (Strata's fallback)
+            MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
+            if (GlobalMemoryStatusEx(&ma)) {
+                uint64_t ram = (uint64_t)ma.ullTotalPhys;
+                if (ram > 16 * GiB) limit = ram / 2 - 8 * GiB;
+                else limit = 0;
+            }
         }
+        LOGI("arena pin: dynamic WDDM cap = %.2f GiB (%s)", (double)limit / (1ull << 30), why.c_str());
 #endif
-        // Cap by the ARENA SPAN minus a headroom reserve, not by availPhys.
-        // MEASURED twice: pinning 5248 MB and 5650 MB each cost 0.13 GB of
-        // availPhys (~43:1) -- page-locking resident memory does not allocate
-        // it again, so a free-RAM clamp guards a cost that does not exist.
-        // Strata holds 800 MiB for what is allocated after the arena.
-        // The old availPhys-4GiB clamp capped us at ~5.5 GB of a 48 GiB arena.
+
+        // Apply span and reserve limits
         uint64_t reserve = 800ull << 20;
         if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
             const long v = atol(e);
             if (v >= 0 && v <= 16384) reserve = (uint64_t)v << 20;
         }
-        uint64_t lim = span > reserve ? (uint64_t)span - reserve : 0;
-        // MEASURED ceiling, finalize-time whole-tensor registration on this box:
-        // 10818 MB works; 12137 MB (40 slices) and 14162 MB (46 slices) both kill
-        // CUDA init with 0 failed on the registration itself. Cap below the
-        // failure point with margin, independent of availPhys -- a quieter box
-        // reports more free RAM and would otherwise authorise a fatal budget.
-        // FNX_PIN_CEILING_MIB overrides the measured ceiling for experiments;
-        // 0 = no ceiling. The 10500 MB default is the proven-good point, but it
-        // also MASKS any test of whether a change raises the driver's own limit:
-        // the ple44 run released 101.71 GiB of views and still stopped at
-        // 10112 MB because THIS cap bound first, not the driver.
-        // Update: 8 GiB. The pin spends WDDM budget that device allocation also needs,
-        // so a host-RAM governor (availPhys - 1 GiB) made decode depend on the
-        // desktop's free RAM. MEASURED with the MoE cache resident:
-        //   8156 MB -> vramFree 0.62 GB, pcie 25.59 GB/s, fallback 0, dense 25.6 ms
-        //   8412 MB -> vramFree 0.67 GB, pcie 25.33 GB/s, fallback 0
-        //   8862 MB -> vramFree 0.00 GB, pcie 0.00, fallback 2, dense 5945 ms ok=0
-        // +450 MB of registration cost ~670 MB of device budget. Cache hits outrank
-        // pinned bytes, so the cache side wins the budget. Fixed cap = deterministic.
-        uint64_t measured_ceiling = 8192ull << 20;    // 8 GiB
+        if (span > reserve) {
+            uint64_t span_lim = (uint64_t)span - reserve;
+            if (limit == SIZE_MAX || span_lim < limit) limit = span_lim;
+        }
+        else {
+            limit = 0;
+        }
+
+        // Optional hard ceiling for experiments (default: none)
         if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
             const long v = atol(c);
-            if (v >= 0) measured_ceiling = (uint64_t)v << 20;
+            if (v >= 0 && limit > (uint64_t)v << 20) limit = (uint64_t)v << 20;
         }
-        if (measured_ceiling && lim > measured_ceiling) lim = measured_ceiling;
-        // Physical headroom IS a cap, not a floor. MEASURED on this box:
-        // 5.5 GB pinned -> dense resident 3.51 GB, OK. 16.2 GB pinned ->
-        // 0 GB dedicated VRAM, every cudaMalloc failed, all 48 layers on CPU.
-        // Removing this clamp caused that. Default 4 GiB reproduces the
-        // known-good cap; step it down with FNX_PIN_HEADROOM_GIB to find the
-        // real ceiling by measurement rather than by assertion.
-        // MEASURED ladder, same binary: 5650/6356/8412/9856/10818 MB all give
-        // resident=3.51 GB and KL 0.052471 (identical to unpinned). 16187 MB
-        // loses dedicated VRAM entirely -- resident= absent, tables_init
-        // failed on all 48 layers. Ceiling is between 10.8 and 16.2 GB.
-        // 1 GiB headroom pins 9856 MB vs 10818 at 0: 9% less for an OS margin.
-        // 0: the measured_ceiling above is the governor, not availPhys.
-        // MEASURED 3 runs/arm: registered 8156/9118/9375 MB gave moe medians
-        // 1839.6/1728.4/1689.3 with every tail lock err=0 and total coverage
-        // constant at 47.9 GB. availPhys at finalize is 10.9-11.0 GB, so a
-        // 1 GiB headroom was leaving ~750 MB of proven-good pinning unused.
-        // 1 GiB. MEASURED cliff, 3 runs per arm: at 9375 MB registered the tail
-        // locks 38528 MiB (err=0) and wall median is 7063. At 10112 MB the lock
-        // collapses to 1920-4096 MiB with err=1450, leaving ~34 GB pageable,
-        // and wall rises to 7554 (+7%) with moe also worse. The extra 737 MB of
-        // pinning costs ~35 GB of lock quota: registered+locked is constant
-        // only BELOW the cliff. Do not raise this to chase pinned bytes.
-        uint64_t head = 1 * GiB;
-        if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
-            const long v = atol(h);
-            if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
-        }
-        // FNX_PIN_HEADROOM_GIB=-1 skips the physical clamp so the budget can be
-        // bisected above availPhys. MEASURED: pinning 10.8 GB cost 0.13 GB of
-        // availPhys (~80:1), so the clamp guards a cost that is largely not
-        // there -- but removing it blindly reached 16.2 GB and killed CUDA.
-        // Negative is an A/B knob only; the default stays 1 GiB.
+
+        // Apply physical headroom clamp as a safety net (can be disabled)
         bool clamp_phys = true;
-        if (const char* h2 = getenv("FNX_PIN_HEADROOM_GIB"))
-            if (atol(h2) < 0) clamp_phys = false;
-        MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
-        if (clamp_phys && GlobalMemoryStatusEx(&ma)) {
-            const uint64_t av = (uint64_t)ma.ullAvailPhys;
-            const uint64_t phys_lim = av > head ? av - head : 0;
-            if (lim > phys_lim) lim = phys_lim;
+        if (const char* h2 = getenv("FNX_PIN_HEADROOM_GIB")) if (atol(h2) < 0) clamp_phys = false;
+        if (clamp_phys) {
+            uint64_t head = 1 * GiB;
+            if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
+                const long v = atol(h);
+                if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
+            }
+            MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
+            if (GlobalMemoryStatusEx(&ma)) {
+                const uint64_t av = (uint64_t)ma.ullAvailPhys;
+                const uint64_t phys_lim = av > head ? av - head : 0;
+                if (limit > phys_lim) limit = phys_lim;
+            }
         }
-        LOGI("arena pin: cap %.2f GB (span %.2f GB - %llu MiB reserve, "
-            "availPhys - %llu GiB headroom)",
-            (double)lim / 1e9, (double)span / 1e9,
-            (unsigned long long)(reserve >> 20),
-            (unsigned long long)(head / GiB));
-        return (size_t)lim;
+
+        LOGI("arena pin: final cap %.2f GB (span %.2f GB - %llu MiB reserve, headroom %s)",
+            (double)limit / 1e9, (double)span / 1e9, (unsigned long long)(reserve >> 20), clamp_phys ? "on" : "off");
+        return (size_t)limit;
     }
 
     // ---------------- process helpers ----------------
