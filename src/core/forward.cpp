@@ -1361,20 +1361,12 @@ namespace fnx {
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
-        // Maximal whole segments above a HARD floor, so moe_down_init's ceil()
-        // is a no-op and fb - allocated >= floor holds by construction. The old
-        // soft reserve was violated by the round-up: budget 2595 -> 2684
-        // allocated, 716 MB free against a stated 805 MB reserve.
-        // Floor matches the residency watchdog's 512 MiB. MEASURED: this yields
-        // the same 10 segs / 1295 experts -- 1433 would need 447 MB free, below
-        // the floor. The rule buys a true invariant, not more experts.
-        const size_t SEG = 256ull << 20;          // must match MOE_SEG_SIZE
-        size_t floor_b = 512ull << 20;
-        if (const char* f = getenv("FNX_VRAM_FLOOR_MIB")) {
-            const long v = atol(f);
-            if (v >= 128 && v <= 4096) floor_b = (size_t)v * 1024 * 1024;
-        }
-        size_t budget = fb > floor_b ? ((fb - floor_b) / SEG) * SEG : 0;
+
+        // BISECT 2026-12-05: floor rule reverted. It produced an identical slab
+        // (2684.35 MB) but vramFree fell 0.60 -> 0.00 GB, head GEMV went to CPU
+        // (9.8 -> 435 ms) and fallback=2 appeared. budget feeds more than nseg,
+        // and which consumer changed the outcome is not yet known.
+        size_t budget = fb - reserve;
         // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         // 3072 MiB = exactly 12 x 256 MiB segments, so allocation == budget with
