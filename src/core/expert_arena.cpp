@@ -218,21 +218,39 @@ namespace fnx {
             }
         }
 
-        // Post-MoE VRAM clamp. If the MoE constant tables are already resident,
-        // cudaMemGetInfo reflects the true device headroom. Do not let the pin
-        // starve them (#243: once the pin crosses this line, every later
-        // cudaMalloc is refused even when VRAM is free).
-        size_t free_vram = 0, total_vram = 0;
-        if (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess) {
-            const uint64_t vram_reserve = 2ull << 30;  // 2 GiB for dense path
-            const uint64_t vram_lim = (free_vram > vram_reserve)
-                ? (free_vram - vram_reserve) : 0;
-            if (limit > vram_lim) {
-                LOGI("arena pin: capped by post-MoE VRAM headroom %.2f GiB -> %.2f GiB "
-                    "(free VRAM %.2f GiB, reserve %.2f GiB)",
-                    (double)limit / GiB, (double)vram_lim / GiB,
-                    (double)free_vram / GiB, (double)vram_reserve / GiB);
-                limit = vram_lim;
+        // NOTE: there is deliberately NO cudaMemGetInfo() clamp here.
+        //
+        // cudaHostRegister pins HOST memory into the WDDM *shared-memory*
+        // segment (visible as "Shared GPU Memory" in Task Manager). It does
+        // NOT consume dedicated VRAM. cudaMemGetInfo() reports *dedicated*
+        // VRAM only, so capping the pin against it is measuring the wrong
+        // resource -- on an 8.59 GB card it regressed the pin from 43 GB to
+        // 4.7 GB. The WDDM shared budget above is the correct governor.
+        //
+        // What actually protects the MoE constant tables is the
+        // native_selftest() call issued by the loader BEFORE
+        // ExpertArena::finalize(), not this clamp. See Strata #243.
+        //
+        // For debugging #243 on large-VRAM (>= 24 GB) cards the clamp can be
+        // re-enabled explicitly:  FNX_PIN_VRAM_RESERVE_MIB=512
+        // Default: disabled.
+        const char* vr = getenv("FNX_PIN_VRAM_RESERVE_MIB");
+        if (vr != nullptr) {
+            const long v = atol(vr);
+            const uint64_t vram_reserve = (v > 0) ? ((uint64_t)v << 20) : 0;
+            if (vram_reserve > 0) {
+                size_t free_vram = 0, total_vram = 0;
+                if (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess) {
+                    const uint64_t vram_lim = (free_vram > vram_reserve)
+                        ? (free_vram - vram_reserve) : 0;
+                    if (limit > vram_lim) {
+                        LOGI("arena pin: capped by VRAM headroom (opt-in) "
+                            "%.2f GiB -> %.2f GiB (free VRAM %.2f GiB, reserve %.2f GiB)",
+                            (double)limit / GiB, (double)vram_lim / GiB,
+                            (double)free_vram / GiB, (double)vram_reserve / GiB);
+                        limit = vram_lim;
+                    }
+                }
             }
         }
 
