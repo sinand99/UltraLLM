@@ -151,16 +151,18 @@ namespace fnx {
         const uint64_t GiB = 1ull << 30;
         uint64_t limit = SIZE_MAX;
         std::string why = "not on Windows";
+        uint64_t wddm_budget_used = 0;
 
 #if FNX_HAVE_CUDA && defined(_WIN32)
         uint64_t budget = 0, usage = 0;
         if (wddm_shared_budget(budget, usage, why)) {
-            // Strata's sliced_pin_limit logic: leave 4 GiB for post-arena allocations
+            // Strata's sliced_pin_limit: leave 4 GiB for post-arena allocations.
             if (budget > usage + 4 * GiB) {
                 limit = budget - usage - 4 * GiB;
+                wddm_budget_used = usage;
             }
             else {
-                limit = 0; // Not enough WDDM budget
+                limit = 0;
                 why = "WDDM budget below 4 GiB reserve";
             }
         }
@@ -169,14 +171,16 @@ namespace fnx {
             MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
             if (GlobalMemoryStatusEx(&ma)) {
                 uint64_t ram = (uint64_t)ma.ullTotalPhys;
-                if (ram > 16 * GiB) limit = ram / 2 - 8 * GiB;
-                else limit = 0;
+                limit = (ram > 16 * GiB) ? (ram / 2 - 8 * GiB) : 0;
             }
         }
-        LOGI("arena pin: dynamic WDDM cap = %.2f GiB (%s)", (double)limit / (1ull << 30), why.c_str());
+        LOGI("arena pin: dynamic WDDM cap = %.2f GiB (used %.2f GiB, %s)",
+            (double)limit / GiB, (double)wddm_budget_used / GiB, why.c_str());
 #endif
 
-        // Apply span and reserve limits
+        // Span minus reserve. NOT availPhys -- see original comments:
+        // page-locking resident memory does not allocate it again, so a
+        // free-RAM clamp guards a cost that does not exist.
         uint64_t reserve = 800ull << 20;
         if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
             const long v = atol(e);
@@ -190,31 +194,36 @@ namespace fnx {
             limit = 0;
         }
 
-        // Optional hard ceiling for experiments (default: none)
+        // Optional hard ceiling for experiments. Default: none. If you want
+        // the previous "safe" 8 GiB behaviour back, export
+        //   FNX_PIN_CEILING_MIB=8192
         if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
             const long v = atol(c);
-            if (v >= 0 && limit > (uint64_t)v << 20) limit = (uint64_t)v << 20;
+            if (v >= 0 && limit > ((uint64_t)v << 20)) limit = (uint64_t)v << 20;
         }
 
-        // Apply physical headroom clamp as a safety net (can be disabled)
-        bool clamp_phys = true;
-        if (const char* h2 = getenv("FNX_PIN_HEADROOM_GIB")) if (atol(h2) < 0) clamp_phys = false;
+        // Physical-headroom clamp is now OPT-IN ONLY. The previous default
+        // (enabled with 1 GiB) regressed the cap to ~4.6 GB on a normal
+        // start because availPhys is already depleted by the VirtualLock of
+        // the tail. To enable it explicitly:
+        //   FNX_PIN_HEADROOM_GIB=2      (clamp to availPhys - 2 GiB)
+        const char* h = getenv("FNX_PIN_HEADROOM_GIB");
+        const bool clamp_phys = (h != nullptr);
         if (clamp_phys) {
-            uint64_t head = 1 * GiB;
-            if (const char* h = getenv("FNX_PIN_HEADROOM_GIB")) {
-                const long v = atol(h);
-                if (v >= 0 && v <= 32) head = (uint64_t)v * GiB;
-            }
+            long v = atol(h);
+            uint64_t head = (v > 0 && v <= 32) ? (uint64_t)v * GiB : 1 * GiB;
             MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
             if (GlobalMemoryStatusEx(&ma)) {
-                const uint64_t av = (uint64_t)ma.ullAvailPhys;
-                const uint64_t phys_lim = av > head ? av - head : 0;
+                uint64_t av = (uint64_t)ma.ullAvailPhys;
+                uint64_t phys_lim = av > head ? av - head : 0;
                 if (limit > phys_lim) limit = phys_lim;
             }
         }
 
         LOGI("arena pin: final cap %.2f GB (span %.2f GB - %llu MiB reserve, headroom %s)",
-            (double)limit / 1e9, (double)span / 1e9, (unsigned long long)(reserve >> 20), clamp_phys ? "on" : "off");
+            (double)limit / 1e9, (double)span / 1e9,
+            (unsigned long long)(reserve >> 20),
+            clamp_phys ? "on (opt-in)" : "off (default)");
         return (size_t)limit;
     }
 
