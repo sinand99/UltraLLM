@@ -193,7 +193,15 @@ namespace fnx {
         // also MASKS any test of whether a change raises the driver's own limit:
         // the ple44 run released 101.71 GiB of views and still stopped at
         // 10112 MB because THIS cap bound first, not the driver.
-        uint64_t measured_ceiling = 10500ull << 20;   // 10.25 GiB
+        // Update: 8 GiB. The pin spends WDDM budget that device allocation also needs,
+        // so a host-RAM governor (availPhys - 1 GiB) made decode depend on the
+        // desktop's free RAM. MEASURED with the MoE cache resident:
+        //   8156 MB -> vramFree 0.62 GB, pcie 25.59 GB/s, fallback 0, dense 25.6 ms
+        //   8412 MB -> vramFree 0.67 GB, pcie 25.33 GB/s, fallback 0
+        //   8862 MB -> vramFree 0.00 GB, pcie 0.00, fallback 2, dense 5945 ms ok=0
+        // +450 MB of registration cost ~670 MB of device budget. Cache hits outrank
+        // pinned bytes, so the cache side wins the budget. Fixed cap = deterministic.
+        uint64_t measured_ceiling = 8192ull << 20;    // 8 GiB
         if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
             const long v = atol(c);
             if (v >= 0) measured_ceiling = (uint64_t)v << 20;
