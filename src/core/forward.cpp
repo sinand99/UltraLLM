@@ -2627,16 +2627,27 @@ namespace fnx {
                     for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
                         const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
                         const bool is_last = (off + n == Tn);
-                        // Restore BEFORE the last chunk: the head uploads inside
-                        // it, and the cache must be built first to keep today's
-                        // VRAM ordering and therefore today's resident count.
-                        // Removing this was tried
+                        // Restore BEFORE the last chunk. Removing this was tried
                         // 2026-12-05 and broke the 53-token baseline: dense
                         // 26 -> 5945 ms, ok=665 -> 0, head 1.4 -> 56 ms (CPU),
-                        // vramFree 0.00. The reasoning that forward_run builds the
-                        // cache at a better point was wrong in a way not yet
-                        // understood -- do not remove again without the VRAM
-                        // accounting that explains it.
+                        // vramFree 0.00. Do not remove again without the VRAM
+                        // accounting that explains it. (The 53-token breakage was
+                        // later traced to the arena pin cap floating with
+                        // availPhys, now fixed at 8 GiB -- so this ordering may
+                        // be re-testable, but not before P6a.)
+                        //
+                        // TODO(P6a): multi-chunk prefill fails here. MEASURED
+                        // 3416 tokens, --chunk 2048, ladder picked 2048:
+                        // pass 1 (T=2048) completes, the cache is rebuilt to
+                        // 2.42 GB, then pass 2 (T=1368) logs
+                        //   "moe grp: pool 346556160 B failed"  (330.5 MiB)
+                        //   vramFree=0.00, then a 132 s single-core CPU fallback.
+                        // The grouped pool and the restored cache do not both fit.
+                        // Fix alongside the QSA indexer: either restore after the
+                        // final chunk's MoE work, or reserve the grouped pool's
+                        // bytes in moe_cache_build's budget. Long-context greedy
+                        // is gated on P6a anyway (dense-exact only to 2051 tokens;
+                        // 3416 gave 6/32 ids vs llama.cpp).
                         if (lend && is_last) moe_lend_restore(m);
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
