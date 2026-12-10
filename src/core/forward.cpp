@@ -98,6 +98,17 @@ namespace fnx {
             (unsigned long)cur.faults, (unsigned long)df,
             (double)cur.ws / 1e6, dws, (double)cur.peak / 1e6,
             (double)cur.avail / 1e9, (double)vfree / 1e9, dcpu);
+        // Residency watchdog. WDDM evicts our allocations when a desktop client
+        // allocates against a near-full card; the signature is a decode round
+        // several times its usual time at full utilisation (measured elsewhere:
+        // Flash-Next 90 -> 4.6 tok/s at a 1 GiB headroom with a browser open).
+        // MEASURED here: vramFree 0.54-0.60 GB at reserve 768 with a
+        // GPU-accelerated browser, and NO collapse -- so this warns rather than
+        // shrinks the cache. 512 MB is below every observed healthy value.
+        if (vfree < (size_t)512 * 1024 * 1024)
+            LOGW("fwd: VRAM residency risk: %.2f GB free -- a desktop client "
+                "allocating now can evict model pages (WDDM paging)",
+                (double)vfree / 1e9);
         g_mem_prev = cur;
     }
 
