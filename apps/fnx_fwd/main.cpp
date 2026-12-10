@@ -566,7 +566,10 @@ int main(int argc, char** argv) {
     std::vector<int32_t> gold_ids;
     std::string ids_arg, gold_file, tf_file;
     std::string ids_file, gold_ids_file;
-    bool cached = false;
+    // DEFAULT CACHED. Forgetting --cached used to silently disable the MoE
+    // cache, PCIe tier and hot arena, which cost hours of misdiagnosis. The
+    // cacheless path stays available as --cacheless for the KL correctness gate.
+    bool cached = true;
     int64_t max_ctx = 4096;
     int chunk = 0;
     // EoS stop, DEFAULT ON. Decoding past <|endoftext|> is out of contract:
@@ -599,7 +602,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--ids"))            ids_arg = argv[++i];
         else if (!strcmp(argv[i], "--ids-file"))       ids_file = argv[++i];
         else if (!strcmp(argv[i], "--gold-ids-file"))  gold_ids_file = argv[++i];
-        else if (!strcmp(argv[i], "--cached"))         cached = true;
+        else if (!strcmp(argv[i], "--cached"))         cached = true;   // default; kept for scripts
+        else if (!strcmp(argv[i], "--cacheless"))      cached = false;
         else if (!strcmp(argv[i], "--max-ctx"))        max_ctx = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--chunk"))          chunk = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-stop"))        stop_eos = false;

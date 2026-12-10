@@ -1361,7 +1361,20 @@ namespace fnx {
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
-        size_t budget = fb - reserve;
+        // Maximal whole segments above a HARD floor, so moe_down_init's ceil()
+        // is a no-op and fb - allocated >= floor holds by construction. The old
+        // soft reserve was violated by the round-up: budget 2595 -> 2684
+        // allocated, 716 MB free against a stated 805 MB reserve.
+        // Floor matches the residency watchdog's 512 MiB. MEASURED: this yields
+        // the same 10 segs / 1295 experts -- 1433 would need 447 MB free, below
+        // the floor. The rule buys a true invariant, not more experts.
+        const size_t SEG = 256ull << 20;          // must match MOE_SEG_SIZE
+        size_t floor_b = 512ull << 20;
+        if (const char* f = getenv("FNX_VRAM_FLOOR_MIB")) {
+            const long v = atol(f);
+            if (v >= 128 && v <= 4096) floor_b = (size_t)v * 1024 * 1024;
+        }
+        size_t budget = fb > floor_b ? ((fb - floor_b) / SEG) * SEG : 0;
         // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         // 3072 MiB = exactly 12 x 256 MiB segments, so allocation == budget with
@@ -4058,15 +4071,16 @@ namespace fnx {
                         }
                 }
                 const int64_t ncr = (int64_t)cr.size();
-                {
-                    int64_t by = 0;
-                    for (int32_t e : active_cpu) {
-                        (void)e;
-                        if (tg)  by += (int64_t)FE * (int64_t)tg->row_bytes;
-                        if (tu)  by += (int64_t)FE * (int64_t)tu->row_bytes;
-                        if (tdn) by += (int64_t)E * (int64_t)tdn->row_bytes;
-                    }
-                    g_moe_cpu_bytes.fetch_add(by);
+                // Bytes the CPU WOULD read. Not counted here: this ran before the
+                // grouped path decided, so 25440 GPU rows were billed to the CPU
+                // (13.6 GB), biasing g_tune_rates -> g_cpu_bw_gbs -> the live
+                // PCIe split f. Added below, only when phase B runs on the CPU.
+                int64_t moe_by = 0;
+                for (int32_t e : active_cpu) {
+                    (void)e;
+                    if (tg)  moe_by += (int64_t)FE * (int64_t)tg->row_bytes;
+                    if (tu)  moe_by += (int64_t)FE * (int64_t)tu->row_bytes;
+                    if (tdn) moe_by += (int64_t)E * (int64_t)tdn->row_bytes;
                 }
 
                 bool gpu_ok = false;
@@ -4498,7 +4512,14 @@ namespace fnx {
                         }
                     }
                     };
-                if (!pf_done) { SubNs _t(P_MOE_B); if (ncr) parallel_for(nt, phaseB); }
+                if (!pf_done) {
+                    SubNs _t(P_MOE_B);
+                    if (ncr) parallel_for(nt, phaseB);
+                    // CPU-executed work only. Residual bias: experts the PCIe
+                    // tier streamed are still in active_cpu, so this overcounts
+                    // by the streamed set at T=1.
+                    g_moe_cpu_bytes.fetch_add(moe_by);
+                }
                 if (bad.load()) { err = "moe down row failed"; return false; }
                 if (fused_d) g_moe_fused_count.fetch_add(ncr);
                 else         g_moe_cpu_count.fetch_add(ncr);
