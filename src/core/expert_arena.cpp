@@ -571,8 +571,15 @@ namespace fnx {
         const bool alloc_owned = m_pin.reg_bytes > 0;
         size_t reg_budget = alloc_owned ? 0 : arena_reg_budget();
         if (reg_budget > span) reg_budget = span;
+
+        // cap_b MUST live in this outer scope: both the register clamp below
+        // and the VirtualLock clamp that follows need to read it. Previously
+        // it was declared inside the `if (reg_budget)` block, which made the
+        // later `if (do_lock)` block reference an undeclared identifier
+        // (C2065: 'cap_b': undeclared identifier).
+        size_t cap_b = 0;
         if (reg_budget) {
-            const size_t cap_b = arena_pin_cap_bytes(span);
+            cap_b = arena_pin_cap_bytes(span);
             if (reg_budget > cap_b) {
                 LOGI("ExpertArena: cudaHostRegister budget clamped %zu -> %zu MB "
                     "(physical headroom; policy named in the cap line above)",
@@ -594,13 +601,18 @@ namespace fnx {
             // shared-segment budget. Do not let the lock take quota that the
             // register step is about to need (#243: post-pin cudaMalloc fails
             // even when VRAM is free).
-            const size_t already_reg = (reg_budget <= cap_b) ? reg_budget : cap_b;
-            const size_t remaining = (cap_b > already_reg) ? (cap_b - already_reg) : 0;
-            if (lock_span > remaining) {
-                lock_span = remaining;
-                LOGI("ExpertArena: VirtualLock capped to remaining WDDM budget "
-                    "%zu MiB (requested %zu MiB)",
-                    lock_span >> 20, span >> 20);
+            // If cap_b is 0 (registration disabled), there is no shared budget
+            // to protect, so skip the clamp and let VirtualLock use its own
+            // budget.
+            if (cap_b > 0) {
+                const size_t already_reg = (reg_budget <= cap_b) ? reg_budget : cap_b;
+                const size_t remaining = (cap_b > already_reg) ? (cap_b - already_reg) : 0;
+                if (lock_span > remaining) {
+                    lock_span = remaining;
+                    LOGI("ExpertArena: VirtualLock capped to remaining WDDM budget "
+                        "%zu MiB (requested %zu MiB)",
+                        lock_span >> 20, span >> 20);
+                }
             }
         }
         const size_t slice = arena_slice_bytes();
