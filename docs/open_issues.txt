@@ -1,0 +1,24 @@
+VRAM loading order:
+
+- Load the weights. (fixed)
+- Load output head: 521 MB fixed.
+- Load as many MoE cache experts as possible. (And load the most used hot ones first, not random nor sequential) Shrink is forbidden here. More cache hits give us more speed.
+- KV hot cache: Shrink down until it fits. 
+- Decode scratch: Shrink down until it fits.
+- Anything else: Shrink down until it fits.
+
+
+OPEN ISSUES:
+=============
+1. Get prefill experts onto the GPU (PARTIAL done), streamed over PCIe: ("streamed over PCIe" is decode-only by design, not a missing implementation. Whether prefill should use the ring tier is a design question, not a bug.)
+2. P6d multi-column dense GEMV, 
+3. Layer-major super-chunk
+4. P6a (correctness above 2051)
+5. The 3416 lend/restore failure
+6. Joint budgeting — pin_cap = VRAM − (dense + head + cache + scratch + windows_floor)  Not yet implemented.
+7. f residual bias: moe_by counts all active_cpu; unknown whether the PCIe tier erases streamed entries first. f=0.572 (53) vs 0.507 (3416) may be legitimate amortization, not error. Read forward.cpp 3996–4050.
+8. register_pinned_arena() — dead code, no caller; delete definition + declaration. Its 6 GiB prefix is not the live limit (that is finalize()).
+9. PadMap hot-set placement — pinned prefix covers layers 0–10, not the hottest experts across 48. Same bytes, better coverage. Prerequisite (PROFILE_FULL) is now ON.
+10. P6b head-alias: still no measured consumer. Single-conversation follow-ups hold residents at 1565. The 1565 → 1299 drop occurred only on back-to-back full base prefills, where the 521 MB head stays resident and the cache rebuilds. A park-set switch is restore + short prefill and does not trigger it.
+11. P7a device blocks (flags bit0) reserved and rejected on scatter until P9c.
+12. One 32K run to replace every extrapolation in this file with a measurement. --max-ctx 32768 needs the KV/pool allocation checked first.
