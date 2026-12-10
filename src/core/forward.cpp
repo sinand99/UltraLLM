@@ -2638,15 +2638,14 @@ namespace fnx {
                         // Restore BEFORE the last chunk: the head uploads inside
                         // it, and the cache must be built first to keep today's
                         // VRAM ordering and therefore today's resident count.
-                        // DO NOT restore here. forward_run builds the cache at
-                        // the right point itself -- after the layer loop, after
-                        // moe_grouped_free()/fa2_free() -- so restoring first
-                        // starved the last chunk: MEASURED 3416 tokens, cache
-                        // rebuilt to 2.42 GB, then "moe grp: pool 346556160 B
-                        // failed" with vramFree=0.00 and a 132 s CPU fallback.
-                        // Leaving it lent also keeps g_moe_route accumulating
-                        // across every chunk, which is what PROFILE_FULL wants.
-                        // The post-loop restore below is the single restore point.
+                        // Removing this was tried
+                        // 2026-12-05 and broke the 53-token baseline: dense
+                        // 26 -> 5945 ms, ok=665 -> 0, head 1.4 -> 56 ms (CPU),
+                        // vramFree 0.00. The reasoning that forward_run builds the
+                        // cache at a better point was wrong in a way not yet
+                        // understood -- do not remove again without the VRAM
+                        // accounting that explains it.
+                        if (lend && is_last) moe_lend_restore(m);
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
                         FwdConfig sub = cfg;
