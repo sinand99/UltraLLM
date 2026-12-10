@@ -73,16 +73,16 @@ namespace fnx {
         return (size_t)mib * 1024 * 1024;
     }
     static size_t arena_reg_budget() {
-        // Use the dynamic, WDDM-aware limit. The FNX_ARENA_PIN_GIB
-        // env var can still be used as a manual override for experiments.
+        // The real budget is computed by arena_pin_cap_bytes() from the WDDM
+        // shared-memory segment. Returning SIZE_MAX here lets the cap function
+        // own the policy. FNX_ARENA_PIN_GIB can still force a ceiling for A/B
+        // runs; 0 disables registration entirely.
         if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
             const int v = atoi(e);
-            if (v >= 0 && v <= 64) return (size_t)v * 1024 * 1024 * 1024;
-            if (v == 0) return 0; // explicit disable
+            if (v == 0) return 0;
+            if (v > 0 && v <= 64) return (size_t)v * 1024ull * 1024 * 1024;
         }
-        // Default: derive the budget from the span (same as before) but
-        // the actual cap will be applied in arena_pin_cap_bytes().
-        return SIZE_MAX; // No artificial pre-cap here; the real cap is dynamic.
+        return SIZE_MAX;
     }
 
 #if FNX_HAVE_CUDA && defined(_WIN32)
@@ -150,16 +150,16 @@ namespace fnx {
     static size_t arena_pin_cap_bytes(size_t span) {
         const uint64_t GiB = 1ull << 30;
         uint64_t limit = SIZE_MAX;
-        std::string why = "not on Windows";
-        uint64_t wddm_budget_used = 0;
+        std::string why = "not Windows";
 
 #if FNX_HAVE_CUDA && defined(_WIN32)
         uint64_t budget = 0, usage = 0;
         if (wddm_shared_budget(budget, usage, why)) {
-            // Strata's sliced_pin_limit: leave 4 GiB for post-arena allocations.
+            if (why.empty()) why = "DXGI query";
+            // Strata's sliced_pin_limit: budget - usage - 4 GiB.
+            // Leave 4 GiB for allocations that happen after the pin.
             if (budget > usage + 4 * GiB) {
                 limit = budget - usage - 4 * GiB;
-                wddm_budget_used = usage;
             }
             else {
                 limit = 0;
@@ -167,20 +167,20 @@ namespace fnx {
             }
         }
         else {
-            // Fallback if DXGI query fails: RAM/2 - 8 GiB (Strata's fallback)
+            // Fallback if DXGI query fails: RAM/2 - 8 GiB (Strata's fallback).
             MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
             if (GlobalMemoryStatusEx(&ma)) {
-                uint64_t ram = (uint64_t)ma.ullTotalPhys;
+                const uint64_t ram = (uint64_t)ma.ullTotalPhys;
                 limit = (ram > 16 * GiB) ? (ram / 2 - 8 * GiB) : 0;
             }
         }
         LOGI("arena pin: dynamic WDDM cap = %.2f GiB (used %.2f GiB, %s)",
-            (double)limit / GiB, (double)wddm_budget_used / GiB, why.c_str());
+            (double)limit / GiB, (double)usage / GiB, why.c_str());
 #endif
 
-        // Span minus reserve. NOT availPhys -- see original comments:
-        // page-locking resident memory does not allocate it again, so a
-        // free-RAM clamp guards a cost that does not exist.
+        // Span minus reserve. Do NOT clamp by availPhys here; page-locking resident
+        // memory does not re-allocate it (measured ratio ~43:1). The only physical
+        // guard is the opt-in headroom below.
         uint64_t reserve = 800ull << 20;
         if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
             const long v = atol(e);
@@ -194,19 +194,17 @@ namespace fnx {
             limit = 0;
         }
 
-        // Optional hard ceiling for experiments. Default: none. If you want
-        // the previous "safe" 8 GiB behaviour back, export
-        //   FNX_PIN_CEILING_MIB=8192
+        // Optional hard ceiling for experiments. Default: none.
+        // To reproduce the old 8 GiB behaviour: FNX_PIN_CEILING_MIB=8192
         if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
             const long v = atol(c);
             if (v >= 0 && limit > ((uint64_t)v << 20)) limit = (uint64_t)v << 20;
         }
 
-        // Physical-headroom clamp is now OPT-IN ONLY. The previous default
-        // (enabled with 1 GiB) regressed the cap to ~4.6 GB on a normal
-        // start because availPhys is already depleted by the VirtualLock of
-        // the tail. To enable it explicitly:
-        //   FNX_PIN_HEADROOM_GIB=2      (clamp to availPhys - 2 GiB)
+        // Physical-headroom clamp is OPT-IN ONLY. The previous default (1 GiB)
+        // regressed the cap to ~4.6 GB because availPhys is already depleted by
+        // the VirtualLock of the tail. To enable explicitly:
+        //   FNX_PIN_HEADROOM_GIB=2   (clamp to availPhys - 2 GiB)
         const char* h = getenv("FNX_PIN_HEADROOM_GIB");
         const bool clamp_phys = (h != nullptr);
         if (clamp_phys) {
@@ -214,9 +212,27 @@ namespace fnx {
             uint64_t head = (v > 0 && v <= 32) ? (uint64_t)v * GiB : 1 * GiB;
             MEMORYSTATUSEX ma{}; ma.dwLength = sizeof ma;
             if (GlobalMemoryStatusEx(&ma)) {
-                uint64_t av = (uint64_t)ma.ullAvailPhys;
-                uint64_t phys_lim = av > head ? av - head : 0;
+                const uint64_t av = (uint64_t)ma.ullAvailPhys;
+                const uint64_t phys_lim = av > head ? av - head : 0;
                 if (limit > phys_lim) limit = phys_lim;
+            }
+        }
+
+        // Post-MoE VRAM clamp. If the MoE constant tables are already resident,
+        // cudaMemGetInfo reflects the true device headroom. Do not let the pin
+        // starve them (#243: once the pin crosses this line, every later
+        // cudaMalloc is refused even when VRAM is free).
+        size_t free_vram = 0, total_vram = 0;
+        if (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess) {
+            const uint64_t vram_reserve = 2ull << 30;  // 2 GiB for dense path
+            const uint64_t vram_lim = (free_vram > vram_reserve)
+                ? (free_vram - vram_reserve) : 0;
+            if (limit > vram_lim) {
+                LOGI("arena pin: capped by post-MoE VRAM headroom %.2f GiB -> %.2f GiB "
+                    "(free VRAM %.2f GiB, reserve %.2f GiB)",
+                    (double)limit / GiB, (double)vram_lim / GiB,
+                    (double)free_vram / GiB, (double)vram_reserve / GiB);
+                limit = vram_lim;
             }
         }
 
@@ -574,6 +590,18 @@ namespace fnx {
                 LOGI("ExpertArena: lock budget %zu MB of %zu MB span",
                     lock_span >> 20, span >> 20);
             }
+            // VirtualLock and cudaHostRegister both consume the same WDDM
+            // shared-segment budget. Do not let the lock take quota that the
+            // register step is about to need (#243: post-pin cudaMalloc fails
+            // even when VRAM is free).
+            const size_t already_reg = (reg_budget <= cap_b) ? reg_budget : cap_b;
+            const size_t remaining = (cap_b > already_reg) ? (cap_b - already_reg) : 0;
+            if (lock_span > remaining) {
+                lock_span = remaining;
+                LOGI("ExpertArena: VirtualLock capped to remaining WDDM budget "
+                    "%zu MiB (requested %zu MiB)",
+                    lock_span >> 20, span >> 20);
+            }
         }
         const size_t slice = arena_slice_bytes();
         uint8_t* base = (uint8_t*)m_data;
@@ -692,10 +720,16 @@ namespace fnx {
         }
 
         log_host_pin_stats("ExpertArena: pinned", m_pin);
+
         LOGI("ExpertArena: finalize span=%zu MB slice<=%zu MB tensors=%zu (blob-aligned), "
             "availPhys %.2f -> %.2f GB, page faults +%lu",
             span >> 20, slice >> 20, m_spans.size(), phys0, avail_phys_gb(),
             proc_page_faults() - pf0);
+        {
+            size_t fv = 0, tv = 0; if (cudaMemGetInfo(&fv, &tv) == cudaSuccess)
+                LOGI("ExpertArena: post-pin device headroom free=%.2f GB / total=%.2f GB",
+                    (double)fv / 1e9, (double)tv / 1e9);
+        }
         arena_pin_release_soft();        // arena placed: hand the soft reserve back
         if (m_pin.reg_bytes == 0 && arena_reg_budget() == 0)
             LOGI("ExpertArena: cudaHostRegister OFF (set FNX_ARENA_PIN_GIB=N to A/B)");
