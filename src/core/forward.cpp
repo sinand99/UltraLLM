@@ -1333,21 +1333,20 @@ namespace fnx {
 
         size_t fb = 0, tb = 0;
         if (!cuda::native_mem_info(fb, tb)) return;
-        // 768 MiB, matching the reserve Strata uses on this card. MEASURED
-        // 2026-11-29: fb 4.09 GB, reserve 1 GiB, cap 2800 MiB -> cap binds with
-        // only 80 MB of slack, so lowering the reserve ALONE changes nothing.
-        // The cap must rise with it (Edit 3). budget = min(fb - reserve, cap)
-        // guarantees fb - allocated >= 768 MiB; the 521 MB head uploads after
-        // this and leaves >= 247 MiB. Expect decode vramFree ~0.35 GB vs 0.58.
-        // 768 MiB for the head + decode scratch, PLUS one segment to absorb
-        // moe_down_init's round-UP. The claim above that "budget =
-        // min(fb - reserve, cap) guarantees fb - allocated >= 768 MiB" is FALSE
-        // as written: nseg = ceil(budget / 256 MiB), so allocated exceeds budget
-        // by up to 268 MB. MEASURED: fb 3920, budget 3115, allocated 3221 ->
-        // 699 MB free, the 521 MB head did not fit (Q6_K 128 tensors, not 129),
-        // T=1 autotune reported 0.0 GB/s, every dense GEMV fell back to CPU:
-        // 5.4 s/token. With +256 MiB here, fb - allocated >= 768 MiB holds.
-        const size_t reserve = (size_t)768 * 1024 * 1024;
+        // Windows RESIDENCY floor, not a head allowance. head_preload() has
+        // already taken the 521 MB head, so this is purely what WDDM needs so a
+        // desktop client (browser, DWM) cannot evict our allocations.
+        // EVIDENCE: DXGI docs -- CurrentUsage > Budget causes "stuttering or
+        // performance penalties due to background activity by the OS". A
+        // Flash-Next Windows measurement: 1 GiB headroom + browser open = 4.6
+        // tok/s; 1.5 GiB = 90.0; 4 GiB = 79.6 (less cache). Pinned mapped host
+        // memory AMPLIFIES the collapse, and we hold ~9 GB of it.
+        // Do not lower this to buy experts: 12 segs would need a 179 MB floor.
+        size_t reserve = (size_t)768 * 1024 * 1024;
+        if (const char* r = getenv("FNX_VRAM_RESERVE_MIB")) {
+            const long v = atol(r);
+            if (v >= 256 && v <= 4096) reserve = (size_t)v * 1024 * 1024;
+        }
         if (fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
