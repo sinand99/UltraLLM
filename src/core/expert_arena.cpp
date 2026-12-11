@@ -132,7 +132,12 @@ namespace fnx {
     }
 #endif
 
-    // How much of the arena may be registered.
+    // How much of the arena may be registered. MEASURED 2026-12-03: the old
+    // cap was `availPhys - 2 GB`, which is RAM, not the segment pinned pages
+    // are charged to. Registering 8960 MB against it left the WDDM shared
+    // segment full; moe_cache_build then took "1 on upload error", the
+    // self-check returned 1e30 and the cache was DISABLED (97 residents
+    // instead of 1565, decode gpu=0 on every step).
     // Strata's sliced_pin_limit: budget - usage - 4 GiB, fallback RAM/2 - 8 GiB.
     static size_t arena_pin_cap_bytes(size_t span) {
         const uint64_t GiB = 1ull << 30;
@@ -143,8 +148,10 @@ namespace fnx {
         uint64_t budget = 0, usage = 0;
         if (wddm_shared_budget(budget, usage, why)) {
             if (why.empty()) why = "DXGI query";
-            // Strata leaves 4 GiB
-            const uint64_t reserve_gib = 4;
+            // Strata leaves 4 GiB, but our MoE constant tables are larger.
+            // 8 GiB guarantees they can be allocated after the pin without
+            // starving the pool (#243).  Override with FNX_PIN_RESERVE_MIB if needed.
+            const uint64_t reserve_gib = 8;
             if (budget > usage + reserve_gib * GiB) {
                 limit = budget - usage - reserve_gib * GiB;
             }
