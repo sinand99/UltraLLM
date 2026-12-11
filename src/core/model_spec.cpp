@@ -865,6 +865,14 @@ namespace fnx {
         }
         LOGI("spec: %zu views released across registration", shards.size());
 
+        // Pre-initialise MoE constant tables BEFORE the arena pin consumes
+        // the device budget. Without this, the pin takes the whole WDDM
+        // budget and native_selftest() fails with "out of memory" on the
+        // first layer (see Strata issue #243).
+        if (!fnx::cuda::native_selftest()) {
+            LOGE("MoE constant tables failed before arena pin — refusing to finalize");
+            return false;   // or handle the error as your loader does
+        }
         arena.finalize();
 
         bool ok = true;
