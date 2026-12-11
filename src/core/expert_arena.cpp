@@ -637,7 +637,6 @@ namespace fnx {
         }
         const size_t slice = arena_slice_bytes();
         uint8_t* base = (uint8_t*)m_data;
-
         bool reg_stopped = false;
         size_t si = 0;
         size_t step = 0;
@@ -655,7 +654,25 @@ namespace fnx {
             const bool want_cuda = !reg_stopped && fits;
 
             if (m_large) {
-                /* … large‑page path (unchanged) … */
+                if (want_cuda) {
+                    HostPinStats one;
+                    host_pin_range(nullptr, 0, false, one);
+#if FNX_HAVE_CUDA
+                    ++m_pin.reg_calls;
+                    cudaError_t e = cudaHostRegister(p, n,
+                        cudaHostRegisterPortable | cudaHostRegisterMapped);
+                    if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
+                        m_pin.reg_bytes += n;
+                    else {
+                        ++m_pin.reg_fails;
+                        if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                        cudaGetLastError();
+                        reg_stopped = true;
+                    }
+#endif
+                }
+                if (!alloc_owned)
+                    m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
                 continue;
             }
 
@@ -667,7 +684,21 @@ namespace fnx {
                 host_pin_range(p, n, want_cuda, m_pin);
             }
             else if (want_cuda) {
-                /* … registration‑only path (unchanged) … */
+                HostPinStats tmp;
+                host_pin_range(nullptr, 0, false, tmp);
+#if FNX_HAVE_CUDA
+                ++m_pin.reg_calls;
+                cudaError_t e = cudaHostRegister(p, n,
+                    cudaHostRegisterPortable | cudaHostRegisterMapped);
+                if (e == cudaSuccess || e == cudaErrorHostMemoryAlreadyRegistered)
+                    m_pin.reg_bytes += n;
+                else {
+                    ++m_pin.reg_fails;
+                    if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
+                    cudaGetLastError();
+                    reg_stopped = true;
+                }
+#endif
             }
             if (!alloc_owned)
                 m_slices.push_back(Slice{ p, n, m_pin.reg_bytes > before_reg });
