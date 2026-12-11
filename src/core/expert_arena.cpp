@@ -67,14 +67,22 @@ namespace fnx {
         return v != 0;
     }
     static size_t arena_slice_bytes() {
-        // Strata pins 44 GiB with 46 slices (~980 MiB each). The driver refuses
-        // more than ~46 registrations per process, so we must make each slice as
-        // large as possible. 1 GiB keeps the count low while staying below the
-        // per‑slice driver limit.
-        int mib = env_int("FNX_ARENA_SLICE_MIB", 1024);
-        if (mib < 4) mib = 4;
-        if (mib > 4096) mib = 4096;   // allow up to 4 GiB for experiments
+        int mib = env_int("FNX_ARENA_SLICE_MIB", 64);
+        if (mib < 4)    mib = 4;
+        if (mib > 1024) mib = 1024;
         return (size_t)mib * 1024 * 1024;
+    }
+    static size_t arena_reg_budget() {
+        // The real budget is computed by arena_pin_cap_bytes() from the WDDM
+        // shared-memory segment. Returning SIZE_MAX here lets the cap function
+        // own the policy. FNX_ARENA_PIN_GIB can still force a ceiling for A/B
+        // runs; 0 disables registration entirely.
+        if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
+            const int v = atoi(e);
+            if (v == 0) return 0;
+            if (v > 0 && v <= 64) return (size_t)v * 1024ull * 1024 * 1024;
+        }
+        return SIZE_MAX;
     }
 
 #if FNX_HAVE_CUDA && defined(_WIN32)
@@ -148,16 +156,14 @@ namespace fnx {
         uint64_t budget = 0, usage = 0;
         if (wddm_shared_budget(budget, usage, why)) {
             if (why.empty()) why = "DXGI query";
-            // Strata leaves 4 GiB, but our MoE constant tables are larger.
-            // 8 GiB guarantees they can be allocated after the pin without
-            // starving the pool (#243).  Override with FNX_PIN_RESERVE_MIB if needed.
-            const uint64_t reserve_gib = 8;
-            if (budget > usage + reserve_gib * GiB) {
-                limit = budget - usage - reserve_gib * GiB;
+            // Strata's sliced_pin_limit: budget - usage - 4 GiB.
+            // Leave 4 GiB for allocations that happen after the pin.
+            if (budget > usage + 4 * GiB) {
+                limit = budget - usage - 4 * GiB;
             }
             else {
                 limit = 0;
-                why = "WDDM budget below 8 GiB reserve";
+                why = "WDDM budget below 4 GiB reserve";
             }
         }
         else {
@@ -457,21 +463,6 @@ namespace fnx {
         return true;
     }
 
-    // Registration budget: how many bytes may be cudaHostRegister'd.
-    // FNX_ARENA_PIN_GIB overrides everything:
-    //   =N  (1..64)  hard ceiling in GiB
-    //   =0           disable cudaHostRegister entirely
-    // Unset => SIZE_MAX, and arena_pin_cap_bytes() computes the real
-    // limit from the WDDM shared-memory segment.
-    static size_t arena_reg_budget() {
-        if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
-            const int v = atoi(e);
-            if (v == 0) return 0;
-            if (v > 0 && v <= 64) return (size_t)v * 1024ull * 1024 * 1024;
-        }
-        return SIZE_MAX;
-    }
-
     uint8_t* ExpertArena::alloc(size_t bytes) {
         if (!m_data) return nullptr;
         // Page-align, not 64-byte-align: every tensor becomes its own
@@ -642,62 +633,49 @@ namespace fnx {
                 }
             }
         }
-        const size_t slice = arena_slice_bytes();   // now defaults to 1 GiB
+        const size_t slice = arena_slice_bytes();
         uint8_t* base = (uint8_t*)m_data;
-
-        // STOP ON THE FIRST REFUSAL.  The driver refuses more than ~46
-        // registrations per process.  We must therefore combine many small
-        // tensors into a single large registration slice.
+        // STOP ON THE FIRST REFUSAL. Strata's sliced loop breaks; ours did
+        // not. MEASURED 2026-12-03: with the cap raised, this made 691
+        // attempts of which 482 were consecutive refusals, each a WDDM
+        // shared-segment allocation. dwm.exe died with 0xc00001ad
+        // (STATUS_FATAL_MEMORY_EXHAUSTION), Explorer with 0xc000027b, and the
+        // desktop froze. The compositor draws from that SAME segment.
+        // A refused page-lock is never retried.
         bool reg_stopped = false;
 
-        // si walks m_spans; we advance it past every tensor that is fully
-        // contained in the current coalesced slice.
+        // si walks m_spans; bend is the end of the tensor `off` sits in.
+        // A slice never crosses bend, so no registration splits a blob.
+        // `step` is declared outside the loop because the body has `continue`
+        // paths -- the for-increment must still see the assigned stride.
         size_t si = 0;
-        for (size_t off = 0; off < span; ) {
-            // ----------------------------------------------------------------
-            // 1. Build the largest legal slice that starts at `off`.
-            //    A slice may contain several consecutive tensors, but it must
-            //    never cut a tensor in half.
-            // ----------------------------------------------------------------
-            size_t slice_end = off;
-            size_t next_si = si;
-            while (next_si < m_spans.size()) {
-                const size_t tensor_end = m_spans[next_si].off + m_spans[next_si].n;
-                // If adding this tensor would exceed the slice limit, stop.
-                if (tensor_end - off > slice) break;
-                slice_end = tensor_end;
-                ++next_si;
-            }
-            // If no tensor fits (e.g. a single tensor is larger than `slice`),
-            // fall back to the whole next tensor.
-            if (slice_end == off) {
-                if (si < m_spans.size()) {
-                    slice_end = m_spans[si].off + m_spans[si].n;
-                    next_si = si + 1;
-                }
-                else {
-                    slice_end = span;
-                    next_si = m_spans.size();
-                }
-            }
-            const size_t n = slice_end - off;
+        size_t step = 0;
+        for (size_t off = 0; off < span; off += step) {
+            while (si < m_spans.size() && m_spans[si].off + m_spans[si].n <= off) ++si;
+            const bool have_span = si < m_spans.size();
+            const size_t bend = have_span
+                ? (std::min)(m_spans[si].off + m_spans[si].n, span) : span;
+            // ONE registration per whole tensor. A tensor holds 512 expert
+            // blobs; sub-slicing it at 64 MiB puts a driver memobj boundary
+            // inside the tensor, and any blob straddling that line is rejected
+            // with invalid argument. MEASURED: all 5 failing copies crossed
+            // 67,108,864 or 134,217,728 exactly. Tensors here are 225-450 MB,
+            // below Strata's ~980 MB slices, so one call each is within range.
+            step = have_span ? (bend - off) : (std::min)(slice, span - off);
+            const size_t n = step;
             void* p = base + off;
-
-            // ----------------------------------------------------------------
-            // 2. Budget check: the END of the coalesced slice must be inside
-            //    reg_budget.  If not, we stop registering and fall back to
-            //    VirtualLock for the remainder.
-            // ----------------------------------------------------------------
-            const bool fits = (slice_end <= reg_budget);
+            // Whole-tensor budget test: registering only part of a tensor
+            // would leave a blob straddling the registered/pageable edge.
+            const bool fits = have_span
+                ? (m_spans[si].off + m_spans[si].n <= reg_budget)
+                : (off + n <= reg_budget);
             const bool want_cuda = !reg_stopped && fits;
 
-            // ----------------------------------------------------------------
-            // 3. Large‑page path (unchanged).
-            // ----------------------------------------------------------------
             if (m_large) {
+                // Large pages are non-pageable already; only register.
                 if (want_cuda) {
                     HostPinStats one;
-                    host_pin_range(nullptr, 0, false, one);   // no‑op, keeps shape
+                    host_pin_range(nullptr, 0, false, one);   // no-op, keeps shape
 #if FNX_HAVE_CUDA
                     ++m_pin.reg_calls;
                     cudaError_t e = cudaHostRegister(p, n,
@@ -708,25 +686,16 @@ namespace fnx {
                         ++m_pin.reg_fails;
                         if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
                         cudaGetLastError();
-                        reg_stopped = true;
+                        reg_stopped = true;   // never retry a refused page-lock
                     }
 #endif
                 }
                 if (!alloc_owned)
                     m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
-                off = slice_end;
-                si = next_si;
                 continue;
             }
 
-            // ----------------------------------------------------------------
-            // 4. Normal page‑locked path.
-            // ----------------------------------------------------------------
-            if (!do_lock && !want_cuda) {
-                off = slice_end;
-                si = next_si;
-                continue;
-            }
+            if (!do_lock && !want_cuda) continue;
 
             const size_t before_lock = m_pin.lock_bytes;
             const size_t before_reg = m_pin.reg_bytes;
@@ -734,6 +703,7 @@ namespace fnx {
                 host_pin_range(p, n, want_cuda, m_pin);
             }
             else if (want_cuda) {
+                // registration only, no VirtualLock requested
                 HostPinStats tmp;
                 host_pin_range(nullptr, 0, false, tmp);
 #if FNX_HAVE_CUDA
@@ -746,16 +716,14 @@ namespace fnx {
                     ++m_pin.reg_fails;
                     if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
                     cudaGetLastError();
-                    reg_stopped = true;   // never retry a refused page‑lock
+                    reg_stopped = true;   // never retry a refused page-lock
                 }
 #endif
             }
             if (!alloc_owned)
-                m_slices.push_back(Slice{ p, n, m_pin.reg_bytes > before_reg });
+                m_slices.push_back(Slice{
+                    p, n, m_pin.reg_bytes > before_reg });
             (void)before_lock;
-
-            off = slice_end;
-            si = next_si;
         }
 
         if (m_large) m_pin.lock_bytes = span;   // resident by construction
