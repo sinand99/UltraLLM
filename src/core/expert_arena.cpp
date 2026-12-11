@@ -71,7 +71,7 @@ namespace fnx {
         // more than ~46 registrations per process, so we must make each slice as
         // large as possible. 1 GiB keeps the count low while staying below the
         // per‑slice driver limit.
-        int mib = env_int("FNX_ARENA_SLICE_MIB", 64);
+        int mib = env_int("FNX_ARENA_SLICE_MIB", 1024);
         if (mib < 4) mib = 4;
         if (mib > 4096) mib = 4096;   // allow up to 4 GiB for experiments
         return (size_t)mib * 1024 * 1024;
@@ -642,28 +642,62 @@ namespace fnx {
                 }
             }
         }
-        const size_t slice = arena_slice_bytes();
+        const size_t slice = arena_slice_bytes();   // now defaults to 1 GiB
         uint8_t* base = (uint8_t*)m_data;
+
+        // STOP ON THE FIRST REFUSAL.  The driver refuses more than ~46
+        // registrations per process.  We must therefore combine many small
+        // tensors into a single large registration slice.
         bool reg_stopped = false;
+
+        // si walks m_spans; we advance it past every tensor that is fully
+        // contained in the current coalesced slice.
         size_t si = 0;
-        size_t step = 0;
-        for (size_t off = 0; off < span; off += step) {
-            while (si < m_spans.size() && m_spans[si].off + m_spans[si].n <= off) ++si;
-            const bool have_span = si < m_spans.size();
-            const size_t bend = have_span
-                ? (std::min)(m_spans[si].off + m_spans[si].n, span) : span;
-            step = have_span ? (bend - off) : (std::min)(slice, span - off);
-            const size_t n = step;
+        for (size_t off = 0; off < span; ) {
+            // ----------------------------------------------------------------
+            // 1. Build the largest legal slice that starts at `off`.
+            //    A slice may contain several consecutive tensors, but it must
+            //    never cut a tensor in half.
+            // ----------------------------------------------------------------
+            size_t slice_end = off;
+            size_t next_si = si;
+            while (next_si < m_spans.size()) {
+                const size_t tensor_end = m_spans[next_si].off + m_spans[next_si].n;
+                // If adding this tensor would exceed the slice limit, stop.
+                if (tensor_end - off > slice) break;
+                slice_end = tensor_end;
+                ++next_si;
+            }
+            // If no tensor fits (e.g. a single tensor is larger than `slice`),
+            // fall back to the whole next tensor.
+            if (slice_end == off) {
+                if (si < m_spans.size()) {
+                    slice_end = m_spans[si].off + m_spans[si].n;
+                    next_si = si + 1;
+                }
+                else {
+                    slice_end = span;
+                    next_si = m_spans.size();
+                }
+            }
+            const size_t n = slice_end - off;
             void* p = base + off;
-            const bool fits = have_span
-                ? (m_spans[si].off + m_spans[si].n <= reg_budget)
-                : (off + n <= reg_budget);
+
+            // ----------------------------------------------------------------
+            // 2. Budget check: the END of the coalesced slice must be inside
+            //    reg_budget.  If not, we stop registering and fall back to
+            //    VirtualLock for the remainder.
+            // ----------------------------------------------------------------
+            const bool fits = (slice_end <= reg_budget);
             const bool want_cuda = !reg_stopped && fits;
 
+            // ----------------------------------------------------------------
+            // 3. Large‑page path (unchanged).
+            // ----------------------------------------------------------------
             if (m_large) {
                 if (want_cuda) {
                     HostPinStats one;
-                    host_pin_range(nullptr, 0, false, one);
+                    host_pin_range(nullptr, 0, false, one);   // no‑op, keeps shape
 #if FNX_HAVE_CUDA
                     ++m_pin.reg_calls;
                     cudaError_t e = cudaHostRegister(p, n,
@@ -680,10 +714,19 @@ namespace fnx {
                 }
                 if (!alloc_owned)
                     m_slices.push_back(Slice{ p, n, want_cuda && m_pin.reg_bytes > 0 });
+                off = slice_end;
+                si = next_si;
                 continue;
             }
 
-            if (!do_lock && !want_cuda) continue;
+            // ----------------------------------------------------------------
+            // 4. Normal page‑locked path.
+            // ----------------------------------------------------------------
+            if (!do_lock && !want_cuda) {
+                off = slice_end;
+                si = next_si;
+                continue;
+            }
 
             const size_t before_lock = m_pin.lock_bytes;
             const size_t before_reg = m_pin.reg_bytes;
@@ -703,13 +746,16 @@ namespace fnx {
                     ++m_pin.reg_fails;
                     if (!m_pin.first_reg_err) m_pin.first_reg_err = (int)e;
                     cudaGetLastError();
-                    reg_stopped = true;
+                    reg_stopped = true;   // never retry a refused page‑lock
                 }
 #endif
             }
             if (!alloc_owned)
                 m_slices.push_back(Slice{ p, n, m_pin.reg_bytes > before_reg });
             (void)before_lock;
+
+            off = slice_end;
+            si = next_si;
         }
 
         if (m_large) m_pin.lock_bytes = span;   // resident by construction
