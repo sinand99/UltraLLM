@@ -1,156 +1,39 @@
-23:56:08.340 [INFO ] [t4188] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
-23:56:08.348 [INFO ] [t4188] spec: shard 0 data_off=11024384 (align 32)
-23:56:08.350 [INFO ] [t4188] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
-23:56:08.350 [INFO ] [t4188] spec: shard 1 data_off=192 (align 32)
-23:56:08.350 [INFO ] [t4188] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
-23:56:08.350 [INFO ] [t4188] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
-23:56:08.350 [INFO ] [t4188] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
-23:56:08.350 [INFO ] [t4188] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=60.43 GB faults=48034
-23:56:08.478 [INFO ] [t4188] arena pin: headroom holding 800 MiB (soft 640, hard 160)
-23:56:24.147 [INFO ] [t4188] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
-23:56:24.147 [INFO ] [t4188] spec: pinned 144 expert tensors (50.29 GB) in 15.7 s (3.21 GB/s, 4 readers)
-23:56:24.147 [INFO ] [t4188] spec: 2 views released across registration
-23:56:24.161 [INFO ] [t4188] arena pin: dynamic WDDM cap = 42.31 GiB (used 0.86 GiB, DXGI query)
-23:56:24.161 [INFO ] [t4188] arena pin: capped by post-MoE VRAM headroom 42.31 GiB -> 4.94 GiB (free VRAM 6.94 GiB, reserve 2.00 GiB)
-23:56:24.161 [INFO ] [t4188] arena pin: final cap 5.30 GB (span 50.29 GB - 800 MiB reserve, headroom off (default))
-23:56:24.161 [INFO ] [t4188] ExpertArena: cudaHostRegister budget clamped 47962 -> 5057 MB (physical headroom; policy named in the cap line above)
-23:56:25.226 [INFO ] [t4188] ExpertArena: tail locked 43264 MiB of 43275 MiB unregistered (err=0)
-23:56:25.226 [INFO ] [t4188] ExpertArena: pinned: VirtualLock=43264 MB (0 slices, 0 failed, err=0) cudaHostRegister=4687 MB (15 slices, 0 failed, err=0) availPhys=8.82 GB
-23:56:25.226 [INFO ] [t4188] ExpertArena: finalize span=47962 MB slice<=64 MB tensors=144 (blob-aligned), availPhys 8.79 -> 8.82 GB, page faults +401
-23:56:25.226 [INFO ] [t4188] ExpertArena: post-pin device headroom free=7.45 GB / total=8.59 GB
-23:56:25.254 [INFO ] [t4188] spec: views restored (all)
-23:56:25.337 [INFO ] [t4188] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
-23:56:25.341 [INFO ] [t4188] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
-23:56:25.341 [WARN ] [t4188] reference: COMPILED TABLE — provenance unknown, prompt may not match
-23:56:25.341 [INFO ] [t4188] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
-23:56:25.341 [INFO ] [t4188] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
-23:56:25.341 [INFO ] [t4188] === greedy continuation (8 steps, CACHED) ===
-23:56:25.375 [INFO ] [t4188] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
-23:56:25.375 [INFO ] [t4188]   GDN state: 36 x 786432 floats (113.2 MB)
-23:56:25.375 [INFO ] [t4188]   GDN conv:  36 x 30720 floats (4.4 MB)
-23:56:25.375 [INFO ] [t4188]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
-23:56:25.375 [INFO ] [t4188]   PLE conv:  92160 floats (0.4 MB)
-23:56:25.375 [INFO ] [t4188]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
-23:56:25.375 [INFO ] [t4188] cached: prefill 53 tokens, chunk=0, max_ctx=4096
-23:56:25.375 [INFO ] [t4188] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
-23:56:25.375 [INFO ] [t4188] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
-23:56:25.375 [INFO ] [t4188] cpu probe: 724 ns (entry)
-23:56:25.517 [INFO ] [t4188] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
-23:56:25.517 [INFO ] [t4188] native: requant blk.0.hc_attn_inject.weight BF16->Q8_0 (0.04 MB)
-23:56:25.533 [INFO ] [t4188] native: requant blk.0.hc_attn_up.weight BF16->Q8_0 (3.48 MB)
-23:56:25.533 [INFO ] [t4188] native: requant ... (rest suppressed; total in vram census)
-23:56:25.619 [INFO ] [t4188] gemm_t: warm-up done (rows=10240 cols=2560 T=53)
-gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
-gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
-gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 196.5 GB/s
-23:56:25.720 [INFO ] [t4188] moe x4: bit-exact self-check OK (type=18)
-gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 537.0 GB/s
-gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 451.8 GB/s
-gemv multi: kind=1 n=2 cols=2560 -> MERGED
-23:56:25.925 [INFO ] [t4188] moe x4: bit-exact self-check OK (type=22)
-gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 131.2 GB/s
-gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 51.9 GB/s
-pool: slow wake 57.70 ms (nth=11 spin=2000 region=57.98 ms)
-23:56:28.523 [INFO ] [t4188] moe x4: bit-exact self-check OK (type=21)
-23:56:34.016 [INFO ] [t4188] head: resident 497 MiB in VRAM (slot 662), 3681 MiB free before upload
-23:56:34.018 [INFO ] [t4188] moe cache: VRAM free 3.40 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.59 GB (VRAM reserve binds)
-moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2593.13 MB)
-23:56:34.020 [INFO ] [t4188] moe slab: host availPhys 6.19 -> 6.17 GB (delta 0.02 GB) for 2.59 GB of VRAM
-23:56:34.020 [INFO ] [t4188] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
-23:56:34.328 [INFO ] [t4188] moe cache: 1295 experts resident (gate+up+down), 2.62 GB of 2.59 GB (6652 candidates)
-23:56:34.328 [INFO ] [t4188] moe cache fill: skipped 5205 on capacity, 0 on upload error | experts 2624.59 MB of 2593.13 MB budget (ring + 256 MiB segment rounding excluded)
-23:56:34.328 [INFO ] [t4188] moe cache: adaptive admission armed (interval=64, decay=0.97)
-23:56:34.336 [INFO ] [t4188] moe cache: self-check worst_abs=1.273e-11 OK
-23:56:34.336 [INFO ] [t4188] hot arena: physical available 6.16 GB, reserve 2.50 GB, cap 3.66 GB
-23:56:34.888 [INFO ] [t4188] hot arena: 1050 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.55 s
-23:56:34.888 [INFO ] [t4188] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
-23:56:34.888 [INFO ] [t4188] hot arena: route coverage 40.3% of non-resident routes (4437/11016)
-23:56:34.978 [INFO ] [t4188] pcie tier: probed H2D 25.44 GB/s (2 MB x32) from hot arena
-gemv R table: kind=0 rows=248320 cols=2560 -> R=1 (cached) | 350.5 GB/s
-23:56:35.023 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.023 [INFO ] [t4188] fwd: step dense=780.3 moe=1807.6 gdn=70.5 head=7.7 sum=2666.1 wall=9648.3 gap=6982.1 | ok=35089 gpu=25440 str=0
-23:56:35.023 [INFO ] [t4188] fwd: GPU native: uploads=665 ok=35089 | fp32: uploads=0 ok=0 fallback=0 | resident=3.55 GB
-23:56:35.023 [INFO ] [t4188] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=BF16    tensors=  74 bytes=  230.69 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
-23:56:35.023 [INFO ] [t4188] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
-23:56:35.023 [INFO ] [t4188] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
-23:56:35.023 [INFO ] [t4188] vram bf16: total=230.69 MB across 74 tensors (kept BF16 by decision)
-23:56:35.023 [INFO ] [t4188] fwd: MoE down: uploads=0 gpu=25440 fused=25440 cpu=0 streamed=0 (0.0 MB)
-23:56:35.023 [INFO ] [t4188] fwd: moe split: resident=100.0% streamed=0.0% cpu=0.0% of 25440 rows | cpu_now=0.0 GB/s (n/a, T>1)
-23:56:35.023 [INFO ] [t4188] fwd: pcie f_eff=0.000 of 0 misses vs f=0.523
-23:56:35.023 [INFO ] [t4188] fwd: graph: builds=0 replays=0 direct=19825 pinned=0
-23:56:35.023 [INFO ] [t4188] fwd: gemv multi: merged=53 launches_saved=53
-23:56:35.023 [INFO ] [t4188] fwd: sub ms: weights=61.72 hc_norm=0.0 hc_comb=0.0 hc_inj=6.5
-23:56:35.023 [INFO ] [t4188] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=1807.6
-23:56:35.023 [INFO ] [t4188] fwd: sub ms: moe plan=2.55 submit=0.00 wait=0.01 shexp=170.24 | wall=9648.3 gap=6982.1
-23:56:35.023 [INFO ] [t4188] fwd: sub ms: gdn ab=71.3 conv=8.1 epi=32.3 | qsa att=151.3
-23:56:35.023 [INFO ] [t4188] fwd: sub ms: router=8.09 embed=4.27 ple=128.07 | NX=512 NU=10 FS=640
-23:56:35.023 [INFO ] [t4188] fwd: gap ms: alloc=14.2 copy=1.1 norm=10.3 rope=3.8 idxmask=0.0 kvwrite=0.2
-23:56:35.023 [INFO ] [t4188] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
-23:56:35.023 [INFO ] [t4188] fwd: gemv ms/step: h2d=17.23 launch=80.99 d2h=216.22 sync=46.89 (over 1 passes, n=19825 groups=1121)
-23:56:35.023 [INFO ] [t4188] fwd: hc fused calls=0
-23:56:35.023 [INFO ] [t4188] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
-23:56:35.023 [INFO ] [t4188] cpu probe: 806 ns (exit)
-23:56:35.023 [INFO ] [t4188] fwd: mem: faults=14483395 (+1794662) ws=57337 MB (+6350) peak=57339 MB availPhys=4.06 GB vramFree=0.68 GB cpu=9078.1 ms
-23:56:35.025 [INFO ] [t4188]   greedy step  0: id=  1596 'We'
-23:56:35.025 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
-gemv multi: kind=5 n=2 cols=10240 -> MERGED
-gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 346.2 GB/s
-pool: slow wake 57.60 ms (nth=11 spin=2000 region=57.62 ms)
-gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 331.6 GB/s
-gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached) | 71.6 GB/s
-gemv multi: kind=1 n=2 cols=2560 -> MERGED
-gemv multi: kind=0 n=2 cols=2560 -> MERGED
-gemv R table: kind=0 rows=12288 cols=2560 -> R=1 (cached) | 353.4 GB/s
-gemv multi: kind=0 n=3 cols=2560 -> MERGED
-23:56:35.157 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.157 [INFO ] [t4188] fwd: step dense=40.8 moe=24.0 gdn=4.3 head=1.6 sum=70.7 wall=138.3 gap=67.6 | ok=665 gpu=340 str=48
-23:56:35.157 [INFO ] [t4188]   greedy step  1: id=  1144 'Ġneed'
-23:56:35.157 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
-23:56:35.220 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.220 [INFO ] [t4188] fwd: step dense=25.9 moe=24.7 gdn=3.9 head=1.5 sum=56.0 wall=65.3 gap=9.4 | ok=665 gpu=329 str=65
-23:56:35.220 [INFO ] [t4188]   greedy step  2: id=   310 'Ġto'
-23:56:35.220 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
-23:56:35.283 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.283 [INFO ] [t4188] fwd: step dense=26.6 moe=24.1 gdn=3.9 head=1.5 sum=56.0 wall=65.2 gap=9.1 | ok=665 gpu=325 str=65
-23:56:35.283 [INFO ] [t4188]   greedy step  3: id=  5707 'Ġrespond'
-23:56:35.283 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
-pool: slow wake 3.23 ms (nth=11 spin=2000 region=3.28 ms)
-pool: slow wake 3.89 ms (nth=11 spin=2000 region=3.92 ms)
-23:56:35.362 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.362 [INFO ] [t4188] fwd: step dense=26.5 moe=30.1 gdn=8.6 head=1.5 sum=66.8 wall=76.8 gap=10.0 | ok=665 gpu=305 str=81
-23:56:35.362 [INFO ] [t4188]   greedy step  4: id=   310 'Ġto'
-23:56:35.362 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
-23:56:35.441 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.441 [INFO ] [t4188] fwd: step dense=25.5 moe=28.2 gdn=3.8 head=1.5 sum=59.0 wall=67.8 gap=8.8 | ok=665 gpu=240 str=75
-23:56:35.441 [INFO ] [t4188]   greedy step  5: id=  1156 'Ġuser'
-23:56:35.441 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
-pool: slow wake 3.08 ms (nth=11 spin=2000 region=3.10 ms)
-23:56:35.504 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.504 [INFO ] [t4188] pcie tier: autotune cpu=19.6 GB/s (median of 6) pcie=25.4 GB/s -> f=0.565
-23:56:35.504 [INFO ] [t4188] fwd: step dense=25.5 moe=31.3 gdn=3.6 head=1.5 sum=61.9 wall=74.1 gap=12.1 | ok=665 gpu=205 str=51
-23:56:35.504 [INFO ] [t4188]   greedy step  6: id=    25 ':'
-23:56:35.504 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
-23:56:35.567 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.567 [INFO ] [t4188] fwd: step dense=25.7 moe=24.5 gdn=3.7 head=1.5 sum=55.3 wall=64.6 gap=9.3 | ok=665 gpu=297 str=56
-23:56:35.567 [INFO ] [t4188]   greedy step  7: id=   328 'Ġ"'
-23:56:35.567 [INFO ] [t4188] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
-23:56:35.647 [INFO ] [t4188] fwd: logits computed for last position (248320 vocab)
-23:56:35.647 [INFO ] [t4188] fwd: step dense=26.0 moe=30.0 gdn=3.6 head=1.5 sum=61.2 wall=70.4 gap=9.3 | ok=665 gpu=207 str=46
-23:56:35.647 [INFO ] [t4188] greedy ids: 1596 1144 310 5707 310 1156 25 328
+22:14:55.568 [INFO ] [t18288] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+22:14:55.572 [INFO ] [t18288] spec: shard 0 data_off=11024384 (align 32)
+22:14:55.572 [INFO ] [t18288] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+22:14:55.572 [INFO ] [t18288] spec: shard 1 data_off=192 (align 32)
+22:14:55.572 [INFO ] [t18288] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+22:14:55.572 [INFO ] [t18288] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+22:14:55.572 [INFO ] [t18288] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+22:14:55.572 [INFO ] [t18288] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.86 GB faults=48113
+22:14:55.709 [INFO ] [t18288] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+22:15:11.030 [INFO ] [t18288] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+22:15:11.030 [INFO ] [t18288] spec: pinned 144 expert tensors (50.29 GB) in 15.3 s (3.28 GB/s, 4 readers)
+22:15:11.030 [INFO ] [t18288] spec: 2 views released across registration
+22:15:11.038 [INFO ] [t18288] arena pin: dynamic WDDM cap = 42.31 GiB (used 0.86 GiB, )
+22:15:11.038 [INFO ] [t18288] arena pin: final cap 45.43 GB (span 50.29 GB - 800 MiB reserve, headroom off (default))
+22:15:11.038 [INFO ] [t18288] ExpertArena: cudaHostRegister budget clamped 47962 -> 43322 MB (physical headroom; policy named in the cap line above)
+22:15:11.520 [INFO ] [t18288] ExpertArena: tail locked 64 MiB of 4943 MiB unregistered (err=1450)
+22:15:11.520 [INFO ] [t18288] ExpertArena: pinned: VirtualLock=64 MB (0 slices, 0 failed, err=0) cudaHostRegister=43018 MB (131 slices, 0 failed, err=0) availPhys=6.63 GB
+22:15:11.520 [INFO ] [t18288] ExpertArena: finalize span=47962 MB slice<=64 MB tensors=144 (blob-aligned), availPhys 6.64 -> 6.63 GB, page faults +391
+22:15:11.562 [INFO ] [t18288] spec: views restored (all)
+22:15:11.641 [INFO ] [t18288] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+22:15:11.641 [INFO ] [t18288] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+22:15:11.645 [WARN ] [t18288] reference: COMPILED TABLE — provenance unknown, prompt may not match
+22:15:11.645 [INFO ] [t18288] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+22:15:11.645 [INFO ] [t18288] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+22:15:11.645 [INFO ] [t18288] === greedy continuation (8 steps, CACHED) ===
+22:15:11.679 [INFO ] [t18288] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+22:15:11.679 [INFO ] [t18288]   GDN state: 36 x 786432 floats (113.2 MB)
+22:15:11.679 [INFO ] [t18288]   GDN conv:  36 x 30720 floats (4.4 MB)
+22:15:11.679 [INFO ] [t18288]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+22:15:11.679 [INFO ] [t18288]   PLE conv:  92160 floats (0.4 MB)
+22:15:11.679 [INFO ] [t18288]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+22:15:11.679 [INFO ] [t18288] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+22:15:11.679 [INFO ] [t18288] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+22:15:11.681 [INFO ] [t18288] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+22:15:11.681 [INFO ] [t18288] cpu probe: 768 ns (entry)
+moe tab: iq3xxs out of memory
+22:15:11.686 [ERROR] [t18288] cached prefill: CUDA init failed (native stream or MoE constant tables: out of memory). Lower FNX_ARENA_PIN_GIB or set it to 0. FNX_ALLOW_CPU_FALLBACK=1 runs the ~9-minute CPU path instead.
 
 === greedy continuation (8 steps, CACHED) ===
-  step  0: id=  1596  'We'
-  step  1: id=  1144  'Ġneed'
-  step  2: id=   310  'Ġto'
-  step  3: id=  5707  'Ġrespond'
-  step  4: id=   310  'Ġto'
-  step  5: id=  1156  'Ġuser'
-  step  6: id=    25  ':'
-  step  7: id=   328  'Ġ"'
-
-ours ids: 1596 1144 310 5707 310 1156 25 328
