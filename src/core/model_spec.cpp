@@ -827,9 +827,10 @@ namespace fnx {
                     // One thread, every 16 jobs, so the curve is readable.
                     if (tid == 0 && (i % 2) == 0) {
                         char tag[96];
-                        snprintf(tag, sizeof tag, "arena write job %zu/%zu (%.1f GB)",
+                        snprintf(tag, sizeof tag, "write job %zu/%zu (%.1f GB)",
                             i, jobs.size(), (double)a / 1e9);
                         cuda::probe_state(tag);
+                        cuda::probe_vram_segments(tag);
                     }
                     const uint64_t s = (lo > a ? lo : a);
                     const uint64_t e = (hi < b ? hi : b);

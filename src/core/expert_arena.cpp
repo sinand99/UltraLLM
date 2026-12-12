@@ -92,7 +92,9 @@ namespace fnx {
     // the CUDA device's LUID. Page-locked host memory the GPU maps is charged
     // here -- NOT against ullAvailPhys. Transcribed from Strata
     // platform/memory.cpp::gpu_shared_memory_budget.
-    static bool wddm_shared_budget(uint64_t& budget, uint64_t& usage, std::string& why) {
+    // group: DXGI_MEMORY_SEGMENT_GROUP_LOCAL (dedicated VRAM) or NON_LOCAL (shared).
+    static bool wddm_segment(uint64_t& budget, uint64_t& usage, std::string& why,
+        DXGI_MEMORY_SEGMENT_GROUP group) {
         budget = usage = 0;
         int dev = 0;
         cudaDeviceProp p{};
@@ -123,7 +125,7 @@ namespace fnx {
                 IDXGIAdapter3* a3 = nullptr;
                 DXGI_QUERY_VIDEO_MEMORY_INFO info{};
                 if (SUCCEEDED(a->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3)) && a3 &&
-                    SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info))) {
+                    SUCCEEDED(a3->QueryVideoMemoryInfo(0, group, &info))) {
                     budget = info.Budget;
                     usage = info.CurrentUsage;
                     ok = budget > 0;
@@ -141,6 +143,28 @@ namespace fnx {
         return ok;
     }
 #endif
+
+    static bool wddm_shared_budget(uint64_t& budget, uint64_t& usage, std::string& why) {
+        return wddm_segment(budget, usage, why, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL);
+    }
+
+    // Dedicated + shared usage WITHOUT touching the CUDA runtime, so it still
+    // reports when cudaMemGetInfo is returning an error. This is the number
+    // that separates real exhaustion from a spurious CUDA error.
+    // Declared in host_pin.cuh so model_spec.cpp can call it; namespaces are
+    // open, so the definition lives here where the DXGI helpers are.
+    namespace cuda {
+        void probe_vram_segments(const char* tag) {
+            uint64_t lb = 0, lu = 0, sb = 0, su = 0;
+            std::string w1, w2;
+            const bool okl = wddm_segment(lb, lu, w1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL);
+            const bool oks = wddm_segment(sb, su, w2, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL);
+            LOGI("segments [%s]: LOCAL used %.2f/%.2f GiB (%s), SHARED used %.2f/%.2f GiB (%s)",
+                tag ? tag : "?",
+                (double)lu / 1073741824.0, (double)lb / 1073741824.0, okl ? "ok" : w1.c_str(),
+                (double)su / 1073741824.0, (double)sb / 1073741824.0, oks ? "ok" : w2.c_str());
+        }
+    }
 
     // How much of the arena may be registered. MEASURED 2026-12-03: the old
     // cap was `availPhys - 2 GB`, which is RAM, not the segment pinned pages

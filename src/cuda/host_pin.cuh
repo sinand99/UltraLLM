@@ -21,6 +21,10 @@ namespace fnx {
         const char* last_error_string();
         // Non-clearing error + VRAM report. Callable from core files.
         void probe_state(const char* tag);
+        // DXGI LOCAL + NON_LOCAL usage, queried WITHOUT the CUDA runtime, so it
+        // still reports when cudaMemGetInfo is erroring. Defined in
+        // expert_arena.cpp (which has the DXGI helpers).
+        void probe_vram_segments(const char* tag);
 
     }
 }

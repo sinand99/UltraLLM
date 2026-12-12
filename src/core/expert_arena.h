@@ -90,6 +90,7 @@ namespace fnx {
         // fills RAM and stop registration early.
         size_t              m_reg_budget = 0;
         bool                m_reg_set = false;
+
     };
 
 } // namespace fnx
