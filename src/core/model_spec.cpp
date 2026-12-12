@@ -870,6 +870,20 @@ namespace fnx {
             // "out of memory", no amount of pre-allocation in the engine helps --
             // the pin consumed the budget and the driver is already in error.
             cuda::probe_state("immediately after arena.finalize (POST-pin)");
+            {
+                // Is the pin REAL? Pinned reads ~25 GB/s, pageable ~10-15.
+                // 256 MiB from the arena base, and from the tail, so a partial
+                // pin cannot masquerade as a whole one.
+                const size_t P = 256ull << 20;
+                uint8_t* b = arena.base();
+                const size_t u = arena.used();
+                if (b && u >= 2 * P) {
+                    const double g0 = cuda::h2d_bandwidth(b, P, 4);
+                    const double g1 = cuda::h2d_bandwidth(b + u - P, P, 4);
+                    LOGI("arena pin: H2D from arena base %.2f GB/s, tail %.2f GB/s "
+                        "(pinned ~25, pageable ~10-15)", g0, g1);
+                }
+            }
             LOGI("spec: CUDA error state after registration: %s",
                 cuda::last_error_string());
             cuda::probe_state("after clearing the latched error");
