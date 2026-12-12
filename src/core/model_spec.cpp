@@ -779,6 +779,16 @@ namespace fnx {
                 for (size_t i = 0; i < jobs.size() && !bad.load(); ++i) {
                     const uint64_t a = pref[i], b = pref[i + 1];
                     if (b <= lo || a >= hi) continue;
+                    // WDDM materialises the GPU mapping as pages are FIRST
+                    // touched. This is the only unprobed operation between the
+                    // healthy post-register state and the dead post-write one.
+                    // One thread, every 16 jobs, so the curve is readable.
+                    if (tid == 0 && (i % 16) == 0) {
+                        char tag[96];
+                        snprintf(tag, sizeof tag, "arena write job %zu/%zu (%.1f GB)",
+                            i, jobs.size(), (double)a / 1e9);
+                        cuda::probe_state(tag);
+                    }
                     const uint64_t s = (lo > a ? lo : a);
                     const uint64_t e = (hi < b ? hi : b);
                     const uint64_t skip = s - a, len = e - s;
@@ -792,6 +802,7 @@ namespace fnx {
                 });
         }
         for (auto& t : th) t.join();
+        cuda::probe_state("arena write complete (all readers joined)");
         if (bad.load()) { err = first_err; return false; }
 
         for (const auto& j : jobs) tensors[(size_t)j.tensor_index].pinned_ptr = j.dst;
@@ -852,6 +863,10 @@ namespace fnx {
     // registration, restore from the still-open handles: the remap is lazy and
     // costs no I/O. t.data is recomputed because it points into the view.
     bool ModelSpec::finalize_arena(ExpertArena& arena) {
+        // FIRST observation after pin_experts wrote 50 GB into the registered
+        // arena, before any unmap. The previous "after unmapping" probe was
+        // already downstream of the write, which is what it actually caught.
+        cuda::probe_state("after pin_experts wrote the arena, before any unmap");
         std::vector<const uint8_t*> old(shards.size(), nullptr);
         for (size_t si = 0; si < shards.size(); ++si) {
             old[si] = shards[si].base;
