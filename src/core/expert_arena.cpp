@@ -400,11 +400,18 @@ namespace fnx {
             return;
         }
 
+        {
+            size_t f = 0, t = 0; cudaError_t q = cudaMemGetInfo(&f, &t);
+            LOGI("ExpertArena: after the 50 GB write, before tail lock: %s free=%zu MB total=%zu MB",
+                cudaGetErrorString(q), f >> 20, t >> 20); (void)cudaGetLastError();
+        }
+
         // The pin was done in init(). Anything not pinned stays in the WDDM
         // shared segment as pageable; keep it resident through the working-set
         // lock so the CPU expert pool sees it at full speed. Partial success is
         // normal -- Strata's own log locks ~2.3 GiB of a 44 GiB arena -- so
         // stop at the first refusal, never retry.
+
         if (!m_large && m_pin.reg_bytes < span) {
             uint8_t* tail = (uint8_t*)m_data + m_pin.reg_bytes;
             const size_t tn = span - m_pin.reg_bytes;
@@ -419,6 +426,11 @@ namespace fnx {
                 got >> 20, tn >> 20, got < tn ? GetLastError() : 0UL);
         }
 
+        {
+            size_t f = 0, t = 0; cudaError_t q = cudaMemGetInfo(&f, &t);
+            LOGI("ExpertArena: after tail VirtualLock: %s free=%zu MB total=%zu MB",
+                cudaGetErrorString(q), f >> 20, t >> 20); (void)cudaGetLastError();
+        }
         log_host_pin_stats("ExpertArena: pinned", m_pin);
 #if FNX_HAVE_CUDA && defined(_WIN32)
         {
@@ -443,6 +455,11 @@ namespace fnx {
         // Hand the soft reserve back: the arena is placed, so the 640 MiB we
         // held for post-pin cudaMalloc is available to the engine.
         arena_pin_release_soft();
+        {
+            size_t f = 0, t = 0; cudaError_t q = cudaMemGetInfo(&f, &t);
+            LOGI("ExpertArena: after cudaFreeHost(soft reserve): %s free=%zu MB total=%zu MB",
+                cudaGetErrorString(q), f >> 20, t >> 20); (void)cudaGetLastError();
+        }
     }
 
     // ---------------- ExpertArena ----------------

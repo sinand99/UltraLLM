@@ -863,6 +863,7 @@ namespace fnx {
             shards[si].base = nullptr;
         }
         LOGI("spec: %zu views released across registration", shards.size());
+        cuda::probe_state("after unmapping both shard views");
 
         arena.finalize();
         {

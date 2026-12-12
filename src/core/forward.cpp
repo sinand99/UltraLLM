@@ -1268,13 +1268,8 @@ namespace fnx {
             err = "gpu_reserve_all: VRAM too small for pool + floor + one segment";
             return false;
         }
-        // The slab is NOT reserved here. Strata allocates its expert cache
-        // AFTER the arena pin ("expert cache auto: 2.76 GiB free ... -> 709
-        // slots" comes after "46 slices pinned (44 GiB)"). The pin itself costs
-        // local VRAM for the GPU's mapping of 44 GiB -- theirs ~1.4 GB. Taking
-        // 2.4 GB for the slab first left 597 MB, and the pin then failed:
-        // cudaMemGetInfo -> out of memory, total=0.
-        const size_t slab = 0;
+
+        const size_t slab = ((fb - pool - floor_b) / SEG) * SEG;
         if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
             m.hp.n_expert_used, max_core_chunk,
             max_ctx_for_reserve)) {
@@ -1288,10 +1283,9 @@ namespace fnx {
             const size_t ns = (size_t)max_core_chunk * (size_t)m.hp.n_expert_used;
             if (!cuda::rd_buf_reserve(na, ns)) { err = "gpu_reserve_all: rd_buf"; return false; }
         }
-        // moe_cache_build() allocates the slab after the pin, from what is
-        // actually free then -- the same order Strata uses.
-        LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=deferred (free was %.0f MB)",
-            nd, (double)pool / 1e6, (double)fb / 1e6);
+        if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
+        LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
+            nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
         return true;
     }
 
