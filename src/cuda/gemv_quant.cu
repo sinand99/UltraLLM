@@ -5105,6 +5105,70 @@ namespace fnx {
                 && rd_buf(g_rdW, g_rdWc, ns) && rd_host(na);
         }
 
+        // ---- Pre-pin reservation of every grow-only workspace ---------------
+        // After cudaHostRegister maps the arena, WDDM has no budget for a
+        // cudaMalloc. The FIRST lazy init fails and cudaGetLastError() is
+        // STICKY, so every later copy/launch reports the same "out of memory":
+        // MEASURED gemm_t's warm-up line vanished, then 48 spurious
+        // "moe grp: copy G/U/D err=out of memory" from a poisoned error state.
+        // Each helper below is grow-only, so one call at the maximum size
+        // reserves it for the whole run. Lives in this TU to reach the statics.
+        bool reserve_workspaces(int64_t E, int64_t FE, int64_t NU, int maxT) {
+            if (maxT <= 0) return false;
+            if (!nat_init())  return false;   // stream + g_natX/g_natY
+            if (!tune_buf())  return false;   // 2 * NAT_PREALLOC * 4
+            if (!as_ensure()) return false;   // async submit pinned pair
+            if (!ag_ensure()) return false;   // async group pinned pair
+            if (!hd_ensure()) return false;   // HC dev, fixed HD_* sizes
+
+            // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
+            if (!mt_buf((size_t)64 * 10240, (size_t)64 * 16384)) return false;
+
+            // gemm_t. Same floors as native_gemm_t (2903-2906); the documented
+            // real maxima are maxrows 12288 / C 2560 -> 31.46M weights,
+            // attn_output C 6144, landing sumrows 16384.
+            {
+                const size_t nw = (size_t)12288 * 2560;
+                const size_t nx = (size_t)maxT * 6144;
+                const size_t ny = (size_t)12288 * (size_t)maxT;
+                const size_t nh = (size_t)16384 * (size_t)maxT;
+                if (!gt_buf(nw < 31457280u ? 31457280u : nw,
+                    nx < 3145728u ? 3145728u : nx,
+                    ny < 6291456u ? 6291456u : ny,
+                    nh < 8388608u ? 8388608u : nh)) return false;
+                // cublasCreate allocates its own workspace -- post-pin it fails.
+                if (!g_gt_cublas) {
+                    if (cublasCreate(&g_gt_cublas) != CUBLAS_STATUS_SUCCESS) {
+                        g_gt_cublas = nullptr; return false;
+                    }
+                }
+                if (cublasSetStream(g_gt_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
+            }
+
+            // MoE x4 staging + h/o/y. cap grows to T*NU so a layer is one submit.
+            if (!moe_pin_ensure(E, FE, (int64_t)maxT,
+                (int)((size_t)maxT * (size_t)NU))) return false;
+
+            // MoE batch submit scratch (inline alloc at 3351-3359).
+            {
+                const size_t nx = (size_t)MOE_MAX_BATCH * (size_t)E;
+                const size_t ny = (size_t)MOE_MAX_BATCH * (size_t)FE;
+                if (nx > g_moe_bxcap) {
+                    if (g_moe_bx) { cudaFree(g_moe_bx); g_moe_bx = nullptr; g_moe_bxcap = 0; }
+                    if (cudaMalloc(&g_moe_bx, nx * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                    g_moe_bxcap = nx;
+                }
+                if (ny > g_moe_bycap) {
+                    if (g_moe_by) { cudaFree(g_moe_by); g_moe_by = nullptr; g_moe_bycap = 0; }
+                    if (cudaMalloc(&g_moe_by, ny * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                    g_moe_bycap = ny;
+                }
+            }
+            LOGI("cuda: workspaces reserved for maxT=%d (E=%lld FE=%lld NU=%lld)",
+                maxT, (long long)E, (long long)FE, (long long)NU);
+            return true;
+        }
+
         // gbase/ubase/dbase = host arena address of expert 0; stride = per-expert
         // bytes. experts[n_experts] = active ids; cstart[n_experts+1] = cr row
         // offsets. cur = T*E floats; tok[ncr] = token index per cr row.

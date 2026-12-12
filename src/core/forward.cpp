@@ -1268,7 +1268,18 @@ namespace fnx {
             return false;
         }
         const size_t slab = ((fb - pool - floor_b) / SEG) * SEG;
+        if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
+            m.hp.n_expert_used, max_core_chunk)) {
+            err = "gpu_reserve_all: reserve_workspaces"; return false;
+        }
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
+        // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
+        // rd_host also cudaHostAlloc's na*4 -- both were post-pin allocations.
+        {
+            const size_t na = (size_t)max_core_chunk * (size_t)m.hp.n_embd;
+            const size_t ns = (size_t)max_core_chunk * (size_t)m.hp.n_expert_used;
+            if (!cuda::rd_buf_reserve(na, ns)) { err = "gpu_reserve_all: rd_buf"; return false; }
+        }
         if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
         LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
             nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);

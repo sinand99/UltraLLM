@@ -1,0 +1,572 @@
+20:38:21.170 [INFO ] [t19308] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+20:38:21.170 [INFO ] [t19308] spec: shard 0 data_off=11024384 (align 32)
+20:38:21.170 [INFO ] [t19308] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+20:38:21.170 [INFO ] [t19308] spec: shard 1 data_off=192 (align 32)
+20:38:21.170 [INFO ] [t19308] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+20:38:21.170 [INFO ] [t19308] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+20:38:21.170 [INFO ] [t19308] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+20:38:21.281 [INFO ] [t19308] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+20:38:21.297 [INFO ] [t19308] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+20:38:21.329 [INFO ] [t19308] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+20:38:21.329 [INFO ] [t19308] native: requant ... (rest suppressed; total in vram census)
+20:38:24.185 [WARN ] [t19308] dense_prewarm: slot ceiling at 699 -- remaining tensors would upload lazily AFTER the pin
+20:38:24.185 [INFO ] [t19308] dense_prewarm: 699 tensors, 2.90 GB resident before the pin
+20:38:24.502 [INFO ] [t19308] head: resident 497 MiB in VRAM (slot 699), 3947 MiB free before upload
+moe slab: 9 segs x 256 MiB = 2415.92 MB (requested 2415.92 MB)
+20:38:24.502 [INFO ] [t19308] gpu_reserve_all: dense=699 head=OK pool=151 MB slab=2416 MB (free was 3617 MB)
+20:38:24.502 [INFO ] [t19308] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.39 GB faults=1216695
+20:38:24.863 [INFO ] [t19308] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+20:38:24.863 [INFO ] [t19308] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+20:38:28.030 [INFO ] [t19308] ExpertArena: whole arena registered 45056 MiB
+20:38:40.792 [INFO ] [t19308] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+20:38:40.792 [INFO ] [t19308] spec: pinned 144 expert tensors (50.29 GB) in 12.8 s (3.94 GB/s, 4 readers)
+20:38:40.824 [INFO ] [t19308] spec: 2 views released across registration
+20:38:40.882 [INFO ] [t19308] ExpertArena: tail locked 2880 MiB of 2906 MiB unregistered (err=0)
+20:38:40.882 [INFO ] [t19308] ExpertArena: pinned: VirtualLock=2880 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=10.07 GB
+20:38:40.882 [INFO ] [t19308] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 10.04 -> 10.07 GB, page faults +5
+20:38:40.882 [INFO ] [t19308] spec: views restored (all)
+20:38:40.974 [INFO ] [t19308] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+20:38:40.976 [INFO ] [t19308] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+20:38:40.976 [WARN ] [t19308] reference: COMPILED TABLE — provenance unknown, prompt may not match
+20:38:40.976 [INFO ] [t19308] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+20:38:40.976 [INFO ] [t19308] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+20:38:40.976 [INFO ] [t19308] === greedy continuation (8 steps, CACHED) ===
+20:38:41.037 [INFO ] [t19308] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+20:38:41.037 [INFO ] [t19308]   GDN state: 36 x 786432 floats (113.2 MB)
+20:38:41.037 [INFO ] [t19308]   GDN conv:  36 x 30720 floats (4.4 MB)
+20:38:41.037 [INFO ] [t19308]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+20:38:41.037 [INFO ] [t19308]   PLE conv:  92160 floats (0.4 MB)
+20:38:41.037 [INFO ] [t19308]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+20:38:41.037 [INFO ] [t19308] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+20:38:41.037 [INFO ] [t19308] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+20:38:41.037 [INFO ] [t19308] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+20:38:41.037 [INFO ] [t19308] cpu probe: 724 ns (entry)
+moe grp: copy G err=out of memory e=0 off=0 bytes=627200 host=00000169A40F0000 base=00000169A40F0000
+moe grp: copy U err=out of memory e=0 off=0 bytes=627200
+moe grp: copy D err=out of memory e=0 off=0 bytes=921600
+moe grp: copy G err=out of memory e=2 off=1254400 bytes=627200 host=00000169A4222400 base=00000169A40F0000
+moe grp: copy U err=out of memory e=2 off=1254400 bytes=627200
+moe grp: copy D err=out of memory e=2 off=1843200 bytes=921600
+moe grp: copy G err=out of memory e=4 off=2508800 bytes=627200 host=00000169A4354800 base=00000169A40F0000
+moe grp: copy U err=out of memory e=4 off=2508800 bytes=627200
+moe grp: copy D err=out of memory e=4 off=3686400 bytes=921600
+moe grp: copy G err=out of memory e=7 off=4390400 bytes=627200 host=00000169A451FE00 base=00000169A40F0000
+moe grp: copy U err=out of memory e=7 off=4390400 bytes=627200
+moe grp: copy D err=out of memory e=7 off=6451200 bytes=921600
+moe grp: copy G err=out of memory e=9 off=5644800 bytes=627200 host=00000169A4652200 base=00000169A40F0000
+moe grp: copy U err=out of memory e=9 off=5644800 bytes=627200
+moe grp: copy D err=out of memory e=9 off=8294400 bytes=921600
+moe grp: copy G err=out of memory e=10 off=6272000 bytes=627200 host=00000169A46EB400 base=00000169A40F0000
+moe grp: copy U err=out of memory e=10 off=6272000 bytes=627200
+moe grp: copy D err=out of memory e=10 off=9216000 bytes=921600
+moe grp: copy G err=out of memory e=19 off=11916800 bytes=627200 host=00000169A4C4D600 base=00000169A40F0000
+moe grp: copy U err=out of memory e=19 off=11916800 bytes=627200
+moe grp: copy D err=out of memory e=19 off=17510400 bytes=921600
+moe grp: copy G err=out of memory e=21 off=13171200 bytes=627200 host=00000169A4D7FA00 base=00000169A40F0000
+moe grp: copy U err=out of memory e=21 off=13171200 bytes=627200
+moe grp: copy D err=out of memory e=21 off=19353600 bytes=921600
+moe grp: copy G err=out of memory e=23 off=14425600 bytes=627200 host=00000169A4EB1E00 base=00000169A40F0000
+moe grp: copy U err=out of memory e=23 off=14425600 bytes=627200
+moe grp: copy D err=out of memory e=23 off=21196800 bytes=921600
+moe grp: copy G err=out of memory e=24 off=15052800 bytes=627200 host=00000169A4F4B000 base=00000169A40F0000
+moe grp: copy U err=out of memory e=24 off=15052800 bytes=627200
+moe grp: copy D err=out of memory e=24 off=22118400 bytes=921600
+moe grp: copy G err=out of memory e=26 off=16307200 bytes=627200 host=00000169A507D400 base=00000169A40F0000
+moe grp: copy U err=out of memory e=26 off=16307200 bytes=627200
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=32 off=20070400 bytes=627200 host=00000169A5414000 base=00000169A40F0000
+moe grp: copy U err=out of memory e=32 off=20070400 bytes=627200
+moe grp: copy D err=out of memory e=32 off=29491200 bytes=921600
+moe grp: copy G err=out of memory e=34 off=21324800 bytes=627200 host=00000169A5546400 base=00000169A40F0000
+moe grp: copy U err=out of memory e=34 off=21324800 bytes=627200
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=36 off=22579200 bytes=627200 host=00000169A5678800 base=00000169A40F0000
+moe grp: copy U err=out of memory e=36 off=22579200 bytes=627200
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=37 off=23206400 bytes=627200 host=00000169A5711A00 base=00000169A40F0000
+moe grp: copy U err=out of memory e=37 off=23206400 bytes=627200
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=42 off=26342400 bytes=627200 host=00000169A5A0F400 base=00000169A40F0000
+moe grp: copy U err=out of memory e=42 off=26342400 bytes=627200
+moe grp: copy D err=out of memory e=42 off=38707200 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=18 ne=16 maxr=7 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=18 j0=0 nx=16 maxr=7 rbg=980
+20:38:47.212 [INFO ] [t19308] moe pf: L0 fell back to CPU (alloc=1)
+20:38:47.212 [INFO ] [t19308] moe x4: bit-exact self-check OK (type=18)
+20:38:47.228 [INFO ] [t19308] moe dn4: bit-exact self-check OK (type=20)
+moe grp: copy G err=out of memory e=0 off=0 bytes=524800 host=00000169D8670000 base=00000169D8670000
+moe grp: copy U err=out of memory e=0 off=0 bytes=524800
+moe grp: copy D err=out of memory e=0 off=0 bytes=460800
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=00000169D87F0600 base=00000169D8670000
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=1382400 bytes=460800
+moe grp: copy G err=out of memory e=4 off=2099200 bytes=524800 host=00000169D8870800 base=00000169D8670000
+moe grp: copy U err=out of memory e=4 off=2099200 bytes=524800
+moe grp: copy D err=out of memory e=4 off=1843200 bytes=460800
+moe grp: copy G err=out of memory e=6 off=3148800 bytes=524800 host=00000169D8970C00 base=00000169D8670000
+moe grp: copy U err=out of memory e=6 off=3148800 bytes=524800
+moe grp: copy D err=out of memory e=6 off=2764800 bytes=460800
+moe grp: copy G err=out of memory e=9 off=4723200 bytes=524800 host=00000169D8AF1200 base=00000169D8670000
+moe grp: copy U err=out of memory e=9 off=4723200 bytes=524800
+moe grp: copy D err=out of memory e=9 off=4147200 bytes=460800
+moe grp: copy G err=out of memory e=13 off=6822400 bytes=524800 host=00000169D8CF1A00 base=00000169D8670000
+moe grp: copy U err=out of memory e=13 off=6822400 bytes=524800
+moe grp: copy D err=out of memory e=13 off=5990400 bytes=460800
+moe grp: copy G err=out of memory e=15 off=7872000 bytes=524800 host=00000169D8DF1E00 base=00000169D8670000
+moe grp: copy U err=out of memory e=15 off=7872000 bytes=524800
+moe grp: copy D err=out of memory e=15 off=6912000 bytes=460800
+moe grp: copy G err=out of memory e=16 off=8396800 bytes=524800 host=00000169D8E72000 base=00000169D8670000
+moe grp: copy U err=out of memory e=16 off=8396800 bytes=524800
+moe grp: copy D err=out of memory e=16 off=7372800 bytes=460800
+moe grp: copy G err=out of memory e=18 off=9446400 bytes=524800 host=00000169D8F72400 base=00000169D8670000
+moe grp: copy U err=out of memory e=18 off=9446400 bytes=524800
+moe grp: copy D err=out of memory e=18 off=8294400 bytes=460800
+moe grp: copy G err=out of memory e=19 off=9971200 bytes=524800 host=00000169D8FF2600 base=00000169D8670000
+moe grp: copy U err=out of memory e=19 off=9971200 bytes=524800
+moe grp: copy D err=out of memory e=19 off=8755200 bytes=460800
+moe grp: copy G err=out of memory e=20 off=10496000 bytes=524800 host=00000169D9072800 base=00000169D8670000
+moe grp: copy U err=out of memory e=20 off=10496000 bytes=524800
+moe grp: copy D err=out of memory e=20 off=9216000 bytes=460800
+moe grp: copy G err=out of memory e=29 off=15219200 bytes=524800 host=00000169D94F3A00 base=00000169D8670000
+moe grp: copy U err=out of memory e=29 off=15219200 bytes=524800
+moe grp: copy D err=out of memory e=29 off=13363200 bytes=460800
+moe grp: copy G err=out of memory e=32 off=16793600 bytes=524800 host=00000169D9674000 base=00000169D8670000
+moe grp: copy U err=out of memory e=32 off=16793600 bytes=524800
+moe grp: copy D err=out of memory e=32 off=14745600 bytes=460800
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=00000169D9774400 base=00000169D8670000
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=15667200 bytes=460800
+moe grp: copy G err=out of memory e=39 off=20467200 bytes=524800 host=00000169D99F4E00 base=00000169D8670000
+moe grp: copy U err=out of memory e=39 off=20467200 bytes=524800
+moe grp: copy D err=out of memory e=39 off=17971200 bytes=460800
+moe grp: copy G err=out of memory e=40 off=20992000 bytes=524800 host=00000169D9A75000 base=00000169D8670000
+moe grp: copy U err=out of memory e=40 off=20992000 bytes=524800
+moe grp: copy D err=out of memory e=40 off=18432000 bytes=460800
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=19 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=19 rbg=820
+20:38:55.793 [INFO ] [t19308] moe pf: L1 fell back to CPU (alloc=1)
+20:38:55.793 [INFO ] [t19308] moe x4: bit-exact self-check OK (type=22)
+20:38:55.809 [INFO ] [t19308] moe dn4: bit-exact self-check OK (type=42)
+moe grp: copy G err=out of memory e=4 off=2099200 bytes=524800 host=0000016A14AF0800 base=0000016A148F0000
+moe grp: copy U err=out of memory e=4 off=2099200 bytes=524800
+moe grp: copy D err=out of memory e=4 off=3686400 bytes=921600
+moe grp: copy G err=out of memory e=5 off=2624000 bytes=524800 host=0000016A14B70A00 base=0000016A148F0000
+moe grp: copy U err=out of memory e=5 off=2624000 bytes=524800
+moe grp: copy D err=out of memory e=5 off=4608000 bytes=921600
+moe grp: copy G err=out of memory e=9 off=4723200 bytes=524800 host=0000016A14D71200 base=0000016A148F0000
+moe grp: copy U err=out of memory e=9 off=4723200 bytes=524800
+moe grp: copy D err=out of memory e=9 off=8294400 bytes=921600
+moe grp: copy G err=out of memory e=11 off=5772800 bytes=524800 host=0000016A14E71600 base=0000016A148F0000
+moe grp: copy U err=out of memory e=11 off=5772800 bytes=524800
+moe grp: copy D err=out of memory e=11 off=10137600 bytes=921600
+moe grp: copy G err=out of memory e=12 off=6297600 bytes=524800 host=0000016A14EF1800 base=0000016A148F0000
+moe grp: copy U err=out of memory e=12 off=6297600 bytes=524800
+moe grp: copy D err=out of memory e=12 off=11059200 bytes=921600
+moe grp: copy G err=out of memory e=20 off=10496000 bytes=524800 host=0000016A152F2800 base=0000016A148F0000
+moe grp: copy U err=out of memory e=20 off=10496000 bytes=524800
+moe grp: copy D err=out of memory e=20 off=18432000 bytes=921600
+moe grp: copy G err=out of memory e=22 off=11545600 bytes=524800 host=0000016A153F2C00 base=0000016A148F0000
+moe grp: copy U err=out of memory e=22 off=11545600 bytes=524800
+moe grp: copy D err=out of memory e=22 off=20275200 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016A155F3400 base=0000016A148F0000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=27 off=14169600 bytes=524800 host=0000016A15673600 base=0000016A148F0000
+moe grp: copy U err=out of memory e=27 off=14169600 bytes=524800
+moe grp: copy D err=out of memory e=27 off=24883200 bytes=921600
+moe grp: copy G err=out of memory e=30 off=15744000 bytes=524800 host=0000016A157F3C00 base=0000016A148F0000
+moe grp: copy U err=out of memory e=30 off=15744000 bytes=524800
+moe grp: copy D err=out of memory e=30 off=27648000 bytes=921600
+moe grp: copy G err=out of memory e=36 off=18892800 bytes=524800 host=0000016A15AF4800 base=0000016A148F0000
+moe grp: copy U err=out of memory e=36 off=18892800 bytes=524800
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=37 off=19417600 bytes=524800 host=0000016A15B74A00 base=0000016A148F0000
+moe grp: copy U err=out of memory e=37 off=19417600 bytes=524800
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=39 off=20467200 bytes=524800 host=0000016A15C74E00 base=0000016A148F0000
+moe grp: copy U err=out of memory e=39 off=20467200 bytes=524800
+moe grp: copy D err=out of memory e=39 off=35942400 bytes=921600
+moe grp: copy G err=out of memory e=42 off=22041600 bytes=524800 host=0000016A15DF5400 base=0000016A148F0000
+moe grp: copy U err=out of memory e=42 off=22041600 bytes=524800
+moe grp: copy D err=out of memory e=42 off=38707200 bytes=921600
+moe grp: copy G err=out of memory e=44 off=23091200 bytes=524800 host=0000016A15EF5800 base=0000016A148F0000
+moe grp: copy U err=out of memory e=44 off=23091200 bytes=524800
+moe grp: copy D err=out of memory e=44 off=40550400 bytes=921600
+moe grp: copy G err=out of memory e=49 off=25715200 bytes=524800 host=0000016A16176200 base=0000016A148F0000
+moe grp: copy U err=out of memory e=49 off=25715200 bytes=524800
+moe grp: copy D err=out of memory e=49 off=45158400 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=13 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=13 rbg=820
+20:39:02.170 [INFO ] [t19308] moe pf: L2 fell back to CPU (alloc=1)
+20:39:05.373 [WARN ] [t19308] fa2: fell back to CPU attention
+moe grp: copy G err=out of memory e=1 off=524800 bytes=524800 host=0000016A50BF0200 base=0000016A50B70000
+moe grp: copy U err=out of memory e=1 off=524800 bytes=524800
+moe grp: copy D err=out of memory e=1 off=921600 bytes=921600
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=0000016A50CF0600 base=0000016A50B70000
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=2764800 bytes=921600
+moe grp: copy G err=out of memory e=8 off=4198400 bytes=524800 host=0000016A50F71000 base=0000016A50B70000
+moe grp: copy U err=out of memory e=8 off=4198400 bytes=524800
+moe grp: copy D err=out of memory e=8 off=7372800 bytes=921600
+moe grp: copy G err=out of memory e=11 off=5772800 bytes=524800 host=0000016A510F1600 base=0000016A50B70000
+moe grp: copy U err=out of memory e=11 off=5772800 bytes=524800
+moe grp: copy D err=out of memory e=11 off=10137600 bytes=921600
+moe grp: copy G err=out of memory e=13 off=6822400 bytes=524800 host=0000016A511F1A00 base=0000016A50B70000
+moe grp: copy U err=out of memory e=13 off=6822400 bytes=524800
+moe grp: copy D err=out of memory e=13 off=11980800 bytes=921600
+moe grp: copy G err=out of memory e=14 off=7347200 bytes=524800 host=0000016A51271C00 base=0000016A50B70000
+moe grp: copy U err=out of memory e=14 off=7347200 bytes=524800
+moe grp: copy D err=out of memory e=14 off=12902400 bytes=921600
+moe grp: copy G err=out of memory e=18 off=9446400 bytes=524800 host=0000016A51472400 base=0000016A50B70000
+moe grp: copy U err=out of memory e=18 off=9446400 bytes=524800
+moe grp: copy D err=out of memory e=18 off=16588800 bytes=921600
+moe grp: copy G err=out of memory e=24 off=12595200 bytes=524800 host=0000016A51773000 base=0000016A50B70000
+moe grp: copy U err=out of memory e=24 off=12595200 bytes=524800
+moe grp: copy D err=out of memory e=24 off=22118400 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016A51873400 base=0000016A50B70000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=29 off=15219200 bytes=524800 host=0000016A519F3A00 base=0000016A50B70000
+moe grp: copy U err=out of memory e=29 off=15219200 bytes=524800
+moe grp: copy D err=out of memory e=29 off=26726400 bytes=921600
+moe grp: copy G err=out of memory e=41 off=21516800 bytes=524800 host=0000016A51FF5200 base=0000016A50B70000
+moe grp: copy U err=out of memory e=41 off=21516800 bytes=524800
+moe grp: copy D err=out of memory e=41 off=37785600 bytes=921600
+moe grp: copy G err=out of memory e=45 off=23616000 bytes=524800 host=0000016A521F5A00 base=0000016A50B70000
+moe grp: copy U err=out of memory e=45 off=23616000 bytes=524800
+moe grp: copy D err=out of memory e=45 off=41472000 bytes=921600
+moe grp: copy G err=out of memory e=49 off=25715200 bytes=524800 host=0000016A523F6200 base=0000016A50B70000
+moe grp: copy U err=out of memory e=49 off=25715200 bytes=524800
+moe grp: copy D err=out of memory e=49 off=45158400 bytes=921600
+moe grp: copy G err=out of memory e=61 off=32012800 bytes=524800 host=0000016A529F7A00 base=0000016A50B70000
+moe grp: copy U err=out of memory e=61 off=32012800 bytes=524800
+moe grp: copy D err=out of memory e=61 off=56217600 bytes=921600
+moe grp: copy G err=out of memory e=64 off=33587200 bytes=524800 host=0000016A52B78000 base=0000016A50B70000
+moe grp: copy U err=out of memory e=64 off=33587200 bytes=524800
+moe grp: copy D err=out of memory e=64 off=58982400 bytes=921600
+moe grp: copy G err=out of memory e=66 off=34636800 bytes=524800 host=0000016A52C78400 base=0000016A50B70000
+moe grp: copy U err=out of memory e=66 off=34636800 bytes=524800
+moe grp: copy D err=out of memory e=66 off=60825600 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=25 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=25 rbg=820
+20:39:07.189 [INFO ] [t19308] moe pf: L3 fell back to CPU (alloc=1)
+moe grp: copy G err=out of memory e=2 off=1049600 bytes=524800 host=0000016A8CEF0400 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=2 off=1049600 bytes=524800
+moe grp: copy D err=out of memory e=2 off=1843200 bytes=921600
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=0000016A8CF70600 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=2764800 bytes=921600
+moe grp: copy G err=out of memory e=5 off=2624000 bytes=524800 host=0000016A8D070A00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=5 off=2624000 bytes=524800
+moe grp: copy D err=out of memory e=5 off=4608000 bytes=921600
+moe grp: copy G err=out of memory e=14 off=7347200 bytes=524800 host=0000016A8D4F1C00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=14 off=7347200 bytes=524800
+moe grp: copy D err=out of memory e=14 off=12902400 bytes=921600
+moe grp: copy G err=out of memory e=16 off=8396800 bytes=524800 host=0000016A8D5F2000 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=16 off=8396800 bytes=524800
+moe grp: copy D err=out of memory e=16 off=14745600 bytes=921600
+moe grp: copy G err=out of memory e=19 off=9971200 bytes=524800 host=0000016A8D772600 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=19 off=9971200 bytes=524800
+moe grp: copy D err=out of memory e=19 off=17510400 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016A8DAF3400 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=27 off=14169600 bytes=524800 host=0000016A8DB73600 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=27 off=14169600 bytes=524800
+moe grp: copy D err=out of memory e=27 off=24883200 bytes=921600
+moe grp: copy G err=out of memory e=28 off=14694400 bytes=524800 host=0000016A8DBF3800 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=28 off=14694400 bytes=524800
+moe grp: copy D err=out of memory e=28 off=25804800 bytes=921600
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=0000016A8DEF4400 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=37 off=19417600 bytes=524800 host=0000016A8E074A00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=37 off=19417600 bytes=524800
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=39 off=20467200 bytes=524800 host=0000016A8E174E00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=39 off=20467200 bytes=524800
+moe grp: copy D err=out of memory e=39 off=35942400 bytes=921600
+moe grp: copy G err=out of memory e=41 off=21516800 bytes=524800 host=0000016A8E275200 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=41 off=21516800 bytes=524800
+moe grp: copy D err=out of memory e=41 off=37785600 bytes=921600
+moe grp: copy G err=out of memory e=54 off=28339200 bytes=524800 host=0000016A8E8F6C00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=54 off=28339200 bytes=524800
+moe grp: copy D err=out of memory e=54 off=49766400 bytes=921600
+moe grp: copy G err=out of memory e=55 off=28864000 bytes=524800 host=0000016A8E976E00 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=55 off=28864000 bytes=524800
+moe grp: copy D err=out of memory e=55 off=50688000 bytes=921600
+moe grp: copy G err=out of memory e=59 off=30963200 bytes=524800 host=0000016A8EB77600 base=0000016A8CDF0000
+moe grp: copy U err=out of memory e=59 off=30963200 bytes=524800
+moe grp: copy D err=out of memory e=59 off=54374400 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=13 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=13 rbg=820
+20:39:13.897 [INFO ] [t19308] moe pf: L4 fell back to CPU (alloc=1)
+moe grp: copy G err=out of memory e=1 off=524800 bytes=524800 host=0000016AC90F0200 base=0000016AC9070000
+moe grp: copy U err=out of memory e=1 off=524800 bytes=524800
+moe grp: copy D err=out of memory e=1 off=921600 bytes=921600
+moe grp: copy G err=out of memory e=2 off=1049600 bytes=524800 host=0000016AC9170400 base=0000016AC9070000
+moe grp: copy U err=out of memory e=2 off=1049600 bytes=524800
+moe grp: copy D err=out of memory e=2 off=1843200 bytes=921600
+moe grp: copy G err=out of memory e=7 off=3673600 bytes=524800 host=0000016AC93F0E00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=7 off=3673600 bytes=524800
+moe grp: copy D err=out of memory e=7 off=6451200 bytes=921600
+moe grp: copy G err=out of memory e=14 off=7347200 bytes=524800 host=0000016AC9771C00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=14 off=7347200 bytes=524800
+moe grp: copy D err=out of memory e=14 off=12902400 bytes=921600
+moe grp: copy G err=out of memory e=15 off=7872000 bytes=524800 host=0000016AC97F1E00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=15 off=7872000 bytes=524800
+moe grp: copy D err=out of memory e=15 off=13824000 bytes=921600
+moe grp: copy G err=out of memory e=21 off=11020800 bytes=524800 host=0000016AC9AF2A00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=21 off=11020800 bytes=524800
+moe grp: copy D err=out of memory e=21 off=19353600 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016AC9D73400 base=0000016AC9070000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=27 off=14169600 bytes=524800 host=0000016AC9DF3600 base=0000016AC9070000
+moe grp: copy U err=out of memory e=27 off=14169600 bytes=524800
+moe grp: copy D err=out of memory e=27 off=24883200 bytes=921600
+moe grp: copy G err=out of memory e=29 off=15219200 bytes=524800 host=0000016AC9EF3A00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=29 off=15219200 bytes=524800
+moe grp: copy D err=out of memory e=29 off=26726400 bytes=921600
+moe grp: copy G err=out of memory e=33 off=17318400 bytes=524800 host=0000016ACA0F4200 base=0000016AC9070000
+moe grp: copy U err=out of memory e=33 off=17318400 bytes=524800
+moe grp: copy D err=out of memory e=33 off=30412800 bytes=921600
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=0000016ACA174400 base=0000016AC9070000
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=36 off=18892800 bytes=524800 host=0000016ACA274800 base=0000016AC9070000
+moe grp: copy U err=out of memory e=36 off=18892800 bytes=524800
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=37 off=19417600 bytes=524800 host=0000016ACA2F4A00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=37 off=19417600 bytes=524800
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=38 off=19942400 bytes=524800 host=0000016ACA374C00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=38 off=19942400 bytes=524800
+moe grp: copy D err=out of memory e=38 off=35020800 bytes=921600
+moe grp: copy G err=out of memory e=46 off=24140800 bytes=524800 host=0000016ACA775C00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=46 off=24140800 bytes=524800
+moe grp: copy D err=out of memory e=46 off=42393600 bytes=921600
+moe grp: copy G err=out of memory e=47 off=24665600 bytes=524800 host=0000016ACA7F5E00 base=0000016AC9070000
+moe grp: copy U err=out of memory e=47 off=24665600 bytes=524800
+moe grp: copy D err=out of memory e=47 off=43315200 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=7 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=7 rbg=820
+20:39:19.755 [INFO ] [t19308] moe pf: L5 fell back to CPU (alloc=1)
+pool: slow wake 2.77 ms (nth=11 spin=2000 region=7.46 ms)
+moe grp: copy G err=out of memory e=0 off=0 bytes=524800 host=0000016B052F0000 base=0000016B052F0000
+moe grp: copy U err=out of memory e=0 off=0 bytes=524800
+moe grp: copy D err=out of memory e=0 off=0 bytes=921600
+moe grp: copy G err=out of memory e=1 off=524800 bytes=524800 host=0000016B05370200 base=0000016B052F0000
+moe grp: copy U err=out of memory e=1 off=524800 bytes=524800
+moe grp: copy D err=out of memory e=1 off=921600 bytes=921600
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=0000016B05470600 base=0000016B052F0000
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=2764800 bytes=921600
+moe grp: copy G err=out of memory e=5 off=2624000 bytes=524800 host=0000016B05570A00 base=0000016B052F0000
+moe grp: copy U err=out of memory e=5 off=2624000 bytes=524800
+moe grp: copy D err=out of memory e=5 off=4608000 bytes=921600
+moe grp: copy G err=out of memory e=6 off=3148800 bytes=524800 host=0000016B055F0C00 base=0000016B052F0000
+moe grp: copy U err=out of memory e=6 off=3148800 bytes=524800
+moe grp: copy D err=out of memory e=6 off=5529600 bytes=921600
+moe grp: copy G err=out of memory e=13 off=6822400 bytes=524800 host=0000016B05971A00 base=0000016B052F0000
+moe grp: copy U err=out of memory e=13 off=6822400 bytes=524800
+moe grp: copy D err=out of memory e=13 off=11980800 bytes=921600
+moe grp: copy G err=out of memory e=21 off=11020800 bytes=524800 host=0000016B05D72A00 base=0000016B052F0000
+moe grp: copy U err=out of memory e=21 off=11020800 bytes=524800
+moe grp: copy D err=out of memory e=21 off=19353600 bytes=921600
+moe grp: copy G err=out of memory e=24 off=12595200 bytes=524800 host=0000016B05EF3000 base=0000016B052F0000
+moe grp: copy U err=out of memory e=24 off=12595200 bytes=524800
+moe grp: copy D err=out of memory e=24 off=22118400 bytes=921600
+moe grp: copy G err=out of memory e=25 off=13120000 bytes=524800 host=0000016B05F73200 base=0000016B052F0000
+moe grp: copy U err=out of memory e=25 off=13120000 bytes=524800
+moe grp: copy D err=out of memory e=25 off=23040000 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016B05FF3400 base=0000016B052F0000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=27 off=14169600 bytes=524800 host=0000016B06073600 base=0000016B052F0000
+moe grp: copy U err=out of memory e=27 off=14169600 bytes=524800
+moe grp: copy D err=out of memory e=27 off=24883200 bytes=921600
+moe grp: copy G err=out of memory e=32 off=16793600 bytes=524800 host=0000016B062F4000 base=0000016B052F0000
+moe grp: copy U err=out of memory e=32 off=16793600 bytes=524800
+moe grp: copy D err=out of memory e=32 off=29491200 bytes=921600
+moe grp: copy G err=out of memory e=33 off=17318400 bytes=524800 host=0000016B06374200 base=0000016B052F0000
+moe grp: copy U err=out of memory e=33 off=17318400 bytes=524800
+moe grp: copy D err=out of memory e=33 off=30412800 bytes=921600
+moe grp: copy G err=out of memory e=36 off=18892800 bytes=524800 host=0000016B064F4800 base=0000016B052F0000
+moe grp: copy U err=out of memory e=36 off=18892800 bytes=524800
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=37 off=19417600 bytes=524800 host=0000016B06574A00 base=0000016B052F0000
+moe grp: copy U err=out of memory e=37 off=19417600 bytes=524800
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=40 off=20992000 bytes=524800 host=0000016B066F5000 base=0000016B052F0000
+moe grp: copy U err=out of memory e=40 off=20992000 bytes=524800
+moe grp: copy D err=out of memory e=40 off=36864000 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=14 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=14 rbg=820
+20:39:26.116 [INFO ] [t19308] moe pf: L6 fell back to CPU (alloc=1)
+moe grp: copy G err=out of memory e=5 off=3136000 bytes=627200 host=0000016B4186DA00 base=0000016B41570000
+moe grp: copy U err=out of memory e=5 off=3136000 bytes=627200
+moe grp: copy D err=out of memory e=5 off=4608000 bytes=921600
+moe grp: copy G err=out of memory e=8 off=5017600 bytes=627200 host=0000016B41A39000 base=0000016B41570000
+moe grp: copy U err=out of memory e=8 off=5017600 bytes=627200
+moe grp: copy D err=out of memory e=8 off=7372800 bytes=921600
+moe grp: copy G err=out of memory e=10 off=6272000 bytes=627200 host=0000016B41B6B400 base=0000016B41570000
+moe grp: copy U err=out of memory e=10 off=6272000 bytes=627200
+moe grp: copy D err=out of memory e=10 off=9216000 bytes=921600
+moe grp: copy G err=out of memory e=14 off=8780800 bytes=627200 host=0000016B41DCFC00 base=0000016B41570000
+moe grp: copy U err=out of memory e=14 off=8780800 bytes=627200
+moe grp: copy D err=out of memory e=14 off=12902400 bytes=921600
+moe grp: copy G err=out of memory e=18 off=11289600 bytes=627200 host=0000016B42034400 base=0000016B41570000
+moe grp: copy U err=out of memory e=18 off=11289600 bytes=627200
+moe grp: copy D err=out of memory e=18 off=16588800 bytes=921600
+moe grp: copy G err=out of memory e=20 off=12544000 bytes=627200 host=0000016B42166800 base=0000016B41570000
+moe grp: copy U err=out of memory e=20 off=12544000 bytes=627200
+moe grp: copy D err=out of memory e=20 off=18432000 bytes=921600
+moe grp: copy G err=out of memory e=21 off=13171200 bytes=627200 host=0000016B421FFA00 base=0000016B41570000
+moe grp: copy U err=out of memory e=21 off=13171200 bytes=627200
+moe grp: copy D err=out of memory e=21 off=19353600 bytes=921600
+moe grp: copy G err=out of memory e=26 off=16307200 bytes=627200 host=0000016B424FD400 base=0000016B41570000
+moe grp: copy U err=out of memory e=26 off=16307200 bytes=627200
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=27 off=16934400 bytes=627200 host=0000016B42596600 base=0000016B41570000
+moe grp: copy U err=out of memory e=27 off=16934400 bytes=627200
+moe grp: copy D err=out of memory e=27 off=24883200 bytes=921600
+moe grp: copy G err=out of memory e=29 off=18188800 bytes=627200 host=0000016B426C8A00 base=0000016B41570000
+moe grp: copy U err=out of memory e=29 off=18188800 bytes=627200
+moe grp: copy D err=out of memory e=29 off=26726400 bytes=921600
+moe grp: copy G err=out of memory e=33 off=20697600 bytes=627200 host=0000016B4292D200 base=0000016B41570000
+moe grp: copy U err=out of memory e=33 off=20697600 bytes=627200
+moe grp: copy D err=out of memory e=33 off=30412800 bytes=921600
+moe grp: copy G err=out of memory e=34 off=21324800 bytes=627200 host=0000016B429C6400 base=0000016B41570000
+moe grp: copy U err=out of memory e=34 off=21324800 bytes=627200
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=35 off=21952000 bytes=627200 host=0000016B42A5F600 base=0000016B41570000
+moe grp: copy U err=out of memory e=35 off=21952000 bytes=627200
+moe grp: copy D err=out of memory e=35 off=32256000 bytes=921600
+moe grp: copy G err=out of memory e=41 off=25715200 bytes=627200 host=0000016B42DF6200 base=0000016B41570000
+moe grp: copy U err=out of memory e=41 off=25715200 bytes=627200
+moe grp: copy D err=out of memory e=41 off=37785600 bytes=921600
+moe grp: copy G err=out of memory e=44 off=27596800 bytes=627200 host=0000016B42FC1800 base=0000016B41570000
+moe grp: copy U err=out of memory e=44 off=27596800 bytes=627200
+moe grp: copy D err=out of memory e=44 off=40550400 bytes=921600
+moe grp: copy G err=out of memory e=47 off=29478400 bytes=627200 host=0000016B4318CE00 base=0000016B41570000
+moe grp: copy U err=out of memory e=47 off=29478400 bytes=627200
+moe grp: copy D err=out of memory e=47 off=43315200 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=18 ne=16 maxr=18 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=18 j0=0 nx=16 maxr=18 rbg=980
+20:39:31.509 [INFO ] [t19308] moe pf: L7 fell back to CPU (alloc=1)
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=0000016B75C70600 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=1382400 bytes=460800
+moe grp: copy G err=out of memory e=4 off=2099200 bytes=524800 host=0000016B75CF0800 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=4 off=2099200 bytes=524800
+moe grp: copy D err=out of memory e=4 off=1843200 bytes=460800
+moe grp: copy G err=out of memory e=9 off=4723200 bytes=524800 host=0000016B75F71200 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=9 off=4723200 bytes=524800
+moe grp: copy D err=out of memory e=9 off=4147200 bytes=460800
+moe grp: copy G err=out of memory e=11 off=5772800 bytes=524800 host=0000016B76071600 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=11 off=5772800 bytes=524800
+moe grp: copy D err=out of memory e=11 off=5068800 bytes=460800
+moe grp: copy G err=out of memory e=13 off=6822400 bytes=524800 host=0000016B76171A00 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=13 off=6822400 bytes=524800
+moe grp: copy D err=out of memory e=13 off=5990400 bytes=460800
+moe grp: copy G err=out of memory e=14 off=7347200 bytes=524800 host=0000016B761F1C00 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=14 off=7347200 bytes=524800
+moe grp: copy D err=out of memory e=14 off=6451200 bytes=460800
+moe grp: copy G err=out of memory e=20 off=10496000 bytes=524800 host=0000016B764F2800 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=20 off=10496000 bytes=524800
+moe grp: copy D err=out of memory e=20 off=9216000 bytes=460800
+moe grp: copy G err=out of memory e=27 off=14169600 bytes=524800 host=0000016B76873600 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=27 off=14169600 bytes=524800
+moe grp: copy D err=out of memory e=27 off=12441600 bytes=460800
+moe grp: copy G err=out of memory e=30 off=15744000 bytes=524800 host=0000016B769F3C00 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=30 off=15744000 bytes=524800
+moe grp: copy D err=out of memory e=30 off=13824000 bytes=460800
+moe grp: copy G err=out of memory e=31 off=16268800 bytes=524800 host=0000016B76A73E00 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=31 off=16268800 bytes=524800
+moe grp: copy D err=out of memory e=31 off=14284800 bytes=460800
+moe grp: copy G err=out of memory e=32 off=16793600 bytes=524800 host=0000016B76AF4000 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=32 off=16793600 bytes=524800
+moe grp: copy D err=out of memory e=32 off=14745600 bytes=460800
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=0000016B76BF4400 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=15667200 bytes=460800
+moe grp: copy G err=out of memory e=35 off=18368000 bytes=524800 host=0000016B76C74600 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=35 off=18368000 bytes=524800
+moe grp: copy D err=out of memory e=35 off=16128000 bytes=460800
+moe grp: copy G err=out of memory e=37 off=19417600 bytes=524800 host=0000016B76D74A00 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=37 off=19417600 bytes=524800
+moe grp: copy D err=out of memory e=37 off=17049600 bytes=460800
+moe grp: copy G err=out of memory e=41 off=21516800 bytes=524800 host=0000016B76F75200 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=41 off=21516800 bytes=524800
+moe grp: copy D err=out of memory e=41 off=18892800 bytes=460800
+moe grp: copy G err=out of memory e=44 off=23091200 bytes=524800 host=0000016B770F5800 base=0000016B75AF0000
+moe grp: copy U err=out of memory e=44 off=23091200 bytes=524800
+moe grp: copy D err=out of memory e=44 off=20275200 bytes=460800
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=28 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=28 rbg=820
+20:39:37.411 [INFO ] [t19308] moe pf: L8 fell back to CPU (alloc=1)
+moe grp: copy G err=out of memory e=8 off=4198400 bytes=524800 host=0000016BB2171000 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=8 off=4198400 bytes=524800
+moe grp: copy D err=out of memory e=8 off=7372800 bytes=921600
+moe grp: copy G err=out of memory e=11 off=5772800 bytes=524800 host=0000016BB22F1600 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=11 off=5772800 bytes=524800
+moe grp: copy D err=out of memory e=11 off=10137600 bytes=921600
+moe grp: copy G err=out of memory e=16 off=8396800 bytes=524800 host=0000016BB2572000 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=16 off=8396800 bytes=524800
+moe grp: copy D err=out of memory e=16 off=14745600 bytes=921600
+moe grp: copy G err=out of memory e=26 off=13644800 bytes=524800 host=0000016BB2A73400 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=26 off=13644800 bytes=524800
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=0000016BB2E74400 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=36 off=18892800 bytes=524800 host=0000016BB2F74800 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=36 off=18892800 bytes=524800
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=40 off=20992000 bytes=524800 host=0000016BB3175000 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=40 off=20992000 bytes=524800
+moe grp: copy D err=out of memory e=40 off=36864000 bytes=921600
+moe grp: copy G err=out of memory e=45 off=23616000 bytes=524800 host=0000016BB33F5A00 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=45 off=23616000 bytes=524800
+moe grp: copy D err=out of memory e=45 off=41472000 bytes=921600
+moe grp: copy G err=out of memory e=46 off=24140800 bytes=524800 host=0000016BB3475C00 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=46 off=24140800 bytes=524800
+moe grp: copy D err=out of memory e=46 off=42393600 bytes=921600
+moe grp: copy G err=out of memory e=48 off=25190400 bytes=524800 host=0000016BB3576000 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=48 off=25190400 bytes=524800
+moe grp: copy D err=out of memory e=48 off=44236800 bytes=921600
+moe grp: copy G err=out of memory e=49 off=25715200 bytes=524800 host=0000016BB35F6200 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=49 off=25715200 bytes=524800
+moe grp: copy D err=out of memory e=49 off=45158400 bytes=921600
+moe grp: copy G err=out of memory e=50 off=26240000 bytes=524800 host=0000016BB3676400 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=50 off=26240000 bytes=524800
+moe grp: copy D err=out of memory e=50 off=46080000 bytes=921600
+moe grp: copy G err=out of memory e=54 off=28339200 bytes=524800 host=0000016BB3876C00 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=54 off=28339200 bytes=524800
+moe grp: copy D err=out of memory e=54 off=49766400 bytes=921600
+moe grp: copy G err=out of memory e=58 off=30438400 bytes=524800 host=0000016BB3A77400 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=58 off=30438400 bytes=524800
+moe grp: copy D err=out of memory e=58 off=53452800 bytes=921600
+moe grp: copy G err=out of memory e=68 off=35686400 bytes=524800 host=0000016BB3F78800 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=68 off=35686400 bytes=524800
+moe grp: copy D err=out of memory e=68 off=62668800 bytes=921600
+moe grp: copy G err=out of memory e=70 off=36736000 bytes=524800 host=0000016BB4078C00 base=0000016BB1D70000
+moe grp: copy U err=out of memory e=70 off=36736000 bytes=524800
+moe grp: copy D err=out of memory e=70 off=64512000 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=26 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=26 rbg=820
+20:39:43.658 [INFO ] [t19308] moe pf: L9 fell back to CPU (alloc=1)
+
+=== greedy continuation (8 steps, CACHED) ===
+^C

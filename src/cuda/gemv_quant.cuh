@@ -19,7 +19,10 @@ namespace fnx {
         // Each cached tensor owns a persistent slot. x/y scratch is SHARED:
         // these entry points must be called from ONE thread at a time (the dense
         // path in forward_run is main-thread only).
-        static constexpr int NATIVE_MAX_SLOTS = 700;
+        // Increased from 700 to 1024: dense_prewarm hit 700 and truncated the dense tail (2.90 GB
+        // admitted vs the forward's 3.03 GB), leaving the last layers to upload
+        // lazily AFTER the pin. Slots are table entries, not VRAM.
+        static constexpr int NATIVE_MAX_SLOTS = 1024;
         bool native_available();
         bool native_selftest();
 
@@ -147,6 +150,9 @@ namespace fnx {
         // registered, so no cudaMalloc fires afterwards.
         bool    gl_pool_reserve(size_t bytes);
         bool    rd_buf_reserve(size_t na, size_t ns);
+        // Reserve every grow-only workspace BEFORE the arena pin. maxT is the
+        // largest core chunk the engine will run.
+        bool    reserve_workspaces(int64_t E, int64_t FE, int64_t NU, int maxT);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d
