@@ -16,6 +16,9 @@ namespace fnx {
         // 0.0 on any failure. Call AFTER dense upload; the temp allocation is
         // released before the expert-cache slab is sized.
         double h2d_bandwidth(const void* host_src, size_t bytes, int reps);
+        // Peek-and-CLEAR the sticky CUDA error as a string. Lets core files
+        // report driver state without including cuda_runtime.h.
+        const char* last_error_string();
 
     }
 }

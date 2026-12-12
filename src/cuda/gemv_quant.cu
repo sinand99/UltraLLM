@@ -1224,6 +1224,12 @@ namespace fnx {
             return true;
         }
 
+        // cudaGetLastError both reports and CLEARS the latched error, so calling
+        // this after registration also gives the engine a clean error state.
+        const char* last_error_string() {
+            return cudaGetErrorString(cudaGetLastError());
+        }
+
         // ================= P4a: R table, measured once and persisted =================
         // The plan requires the R decision to be DETERMINISTIC ACROSS RUNS.
         // Strata's Ada table flipped 10-14 of 20 entries between runs of the same
@@ -6069,6 +6075,13 @@ namespace fnx {
             int maxT, int64_t max_kv) {
             if (maxT <= 0 || max_kv <= 0) return false;
             if (!nat_init())  return false;   // stream + g_natX/g_natY
+            // cudaDeviceSetLimit REALLOCATES the per-thread stack backing store.
+            // It ran unchecked at forward_run entry -- the FIRST CUDA call after
+            // the pin -- and a failure there latches a sticky OOM that every
+            // later copy/launch then reports.
+            if (cudaDeviceSetLimit(cudaLimitStackSize, 0) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
             if (!ev_pool_init(8)) return false;        // events are driver allocs
             if (!probe_buf(2ull << 20)) return false;  // h2d probe destination
             if (!tune_buf())  return false;   // 2 * NAT_PREALLOC * 4

@@ -865,6 +865,13 @@ namespace fnx {
         LOGI("spec: %zu views released across registration", shards.size());
 
         arena.finalize();
+        {
+            // Is the error already latched by registration itself? If this says
+            // "out of memory", no amount of pre-allocation in the engine helps --
+            // the pin consumed the budget and the driver is already in error.
+            LOGI("spec: CUDA error state after registration: %s",
+                cuda::last_error_string());
+        }
 
         bool ok = true;
         for (size_t si = 0; si < shards.size(); ++si) {

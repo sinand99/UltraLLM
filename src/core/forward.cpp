@@ -2660,7 +2660,15 @@ namespace fnx {
             }
             static bool stack_limit_set = false;
         if (!stack_limit_set) {
-            cudaDeviceSetLimit(cudaLimitStackSize, 0);
+            {
+                const cudaError_t se = cudaDeviceSetLimit(cudaLimitStackSize, 0);
+                if (se != cudaSuccess) {
+                    LOGE("cuda: cudaDeviceSetLimit(stack,0) FAILED: %s -- latches a "
+                        "sticky error that poisons every later CUDA check",
+                        cudaGetErrorString(se));
+                    cudaGetLastError();
+                }
+            }
             stack_limit_set = true;
             LOGI("cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)");
         }
