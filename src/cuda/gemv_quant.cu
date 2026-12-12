@@ -1230,6 +1230,18 @@ namespace fnx {
             return cudaGetErrorString(cudaGetLastError());
         }
 
+        // Non-mutating state probe: cudaPeekAtLastError does NOT clear, so the
+        // true error state survives the observation. Prints free/total VRAM so
+        // "out of memory" can be read against the actual budget.
+        void probe_state(const char* tag) {
+            const cudaError_t e = cudaPeekAtLastError();
+            size_t f = 0, t = 0;
+            const cudaError_t me = cudaMemGetInfo(&f, &t);
+            fprintf(stderr, "cuda probe [%s]: err=%s free=%zu MB total=%zu MB (meminfo=%s)\n",
+                tag ? tag : "?", cudaGetErrorString(e),
+                (size_t)(f >> 20), (size_t)(t >> 20), cudaGetErrorString(me));
+        }
+
         // ================= P4a: R table, measured once and persisted =================
         // The plan requires the R decision to be DETERMINISTIC ACROSS RUNS.
         // Strata's Ada table flipped 10-14 of 20 entries between runs of the same
@@ -4909,9 +4921,11 @@ namespace fnx {
                 moe_grouped_kernel<256, false> << <grid, WG_THREADS, wg_smem_bytes(256), s >> >
                 (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
             const cudaError_t le = cudaGetLastError();
-            if (le != cudaSuccess)
+            if (le != cudaSuccess) {
                 fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d maxr=%d n_out=%d K=%d ldx=%d ldy=%d\n",
                     cudaGetErrorString(le), ty, n_experts, max_rows, n_out, K, ldx, ldy);
+                probe_state("moe grp launch failed");
+            }
             return le == cudaSuccess;
         }
 
@@ -5200,10 +5214,12 @@ namespace fnx {
                     const int32_t e = experts[j0 + q];
                     const cudaError_t c1 = cudaMemcpyAsync(G + (size_t)q * eb_g,
                         gbase + (size_t)e * gstride, eb_g, cudaMemcpyHostToDevice, g_natS);
-                    if (c1 != cudaSuccess)
+                    if (c1 != cudaSuccess) {
                         fprintf(stderr, "moe grp: copy G err=%s e=%d off=%zu bytes=%zu host=%p base=%p\n",
                             cudaGetErrorString(c1), e, (size_t)e * gstride, eb_g,
                             (const void*)(gbase + (size_t)e * gstride), (const void*)gbase);
+                        probe_state("moe grp copy G failed");
+                    }
                     const cudaError_t c2 = cudaMemcpyAsync(U + (size_t)q * eb_g,
                         ubase + (size_t)e * ustride, eb_g, cudaMemcpyHostToDevice, g_natS);
                     if (c2 != cudaSuccess)
@@ -6176,6 +6192,7 @@ namespace fnx {
                     !ht_host(g_htHy, g_htHyc, nO + nJ)) return false;
             }
 
+            probe_state("reserve_workspaces end (PRE-pin)");
             fprintf(stderr, "cuda: workspaces reserved maxT=%d max_kv=%lld "
                 "(E=%lld FE=%lld NU=%lld)\n", maxT, (long long)max_kv,
                 (long long)E, (long long)FE, (long long)NU);

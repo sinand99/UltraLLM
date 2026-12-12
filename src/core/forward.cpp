@@ -2660,6 +2660,7 @@ namespace fnx {
             }
             static bool stack_limit_set = false;
         if (!stack_limit_set) {
+            cuda::probe_state("forward_run entry (before stack limit)");
             {
                 const cudaError_t se = cudaDeviceSetLimit(cudaLimitStackSize, 0);
                 if (se != cudaSuccess) {
@@ -4972,6 +4973,7 @@ namespace fnx {
             // Preferred: ONE native Q6_K GEMV over the whole [E x V] matrix.
             // 521 MB stays resident in VRAM; per token we read it at VRAM bandwidth
             // instead of streaming 521 MB through the host mmap on 8 CPU threads.
+            cuda::probe_state("before head_gpu");
             if (!head_gpu(m, head.data(), out.logits.data(), err)) {
                 // Fallback: parallel CPU fused Q6_K. Rows are independent,
                 // partitions exact and disjoint -> bit-identical to the serial loop.
@@ -5098,6 +5100,7 @@ namespace fnx {
         }
 
         out.finished = true;
+        cuda::probe_state("after logits");
         LOGI("fwd: logits computed for last position (%u vocab)", hp.n_vocab);
 
         // P3c: accumulate CPU-rate samples during warmup, then fix f.

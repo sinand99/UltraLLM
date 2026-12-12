@@ -869,8 +869,10 @@ namespace fnx {
             // Is the error already latched by registration itself? If this says
             // "out of memory", no amount of pre-allocation in the engine helps --
             // the pin consumed the budget and the driver is already in error.
+            cuda::probe_state("immediately after arena.finalize (POST-pin)");
             LOGI("spec: CUDA error state after registration: %s",
                 cuda::last_error_string());
+            cuda::probe_state("after clearing the latched error");
         }
 
         bool ok = true;

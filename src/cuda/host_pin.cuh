@@ -19,6 +19,8 @@ namespace fnx {
         // Peek-and-CLEAR the sticky CUDA error as a string. Lets core files
         // report driver state without including cuda_runtime.h.
         const char* last_error_string();
+        // Non-clearing error + VRAM report. Callable from core files.
+        void probe_state(const char* tag);
 
     }
 }
