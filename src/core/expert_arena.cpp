@@ -69,7 +69,7 @@ namespace fnx {
     static size_t arena_slice_bytes() {
         // 980 MiB: 44 GiB / 980 MiB = 46 slices, exactly Strata's operating
         // point on this box ("46 slices pinned (44 GiB)").
-        int mib = env_int("FNX_ARENA_SLICE_MIB", 980);
+        int mib = env_int("FNX_ARENA_SLICE_MIB", 1024);
         if (mib < 4)    mib = 4;
         if (mib > 4096) mib = 4096;
         return (size_t)mib * 1024 * 1024;
@@ -591,7 +591,7 @@ namespace fnx {
                 cudaError_t e = cudaSuccess;
                 size_t registered = 0;
                 int slices = 0;
-                if (target <= slice) {
+                if (true) { // monolithic: 12 slices died at 11.5 GiB with 34 GiB of budget free; one 44 GiB call stayed alive. Replace true with "target <= slice" to go back to sliced mode
                     e = cudaHostRegister(m_data, target,
                         cudaHostRegisterPortable | cudaHostRegisterMapped);
                     if (e == cudaSuccess) { registered = target; slices = 1; }
