@@ -6122,6 +6122,26 @@ namespace fnx {
                     !qs_buf(g_qsS, g_qsSc, ns) || !qs_host(ns)) return false;
             }
 
+            // HC T-batched chain (native_hc_mix_T). nX = T*Wr, nL = T*lr,
+            // nJ = T*hc, nO = T*E; host lands nX and nO+nJ.
+            // Wr = HC*E with HC=4 (log: hc=4 W=10240). lr and hc are bounded
+            // CONSERVATIVELY by E and 64 -- over-reserving costs ~20 MB and
+            // can never under-reserve.
+            {
+                const size_t Wr = 4 * (size_t)E;
+                const size_t lr = (size_t)E;
+                const size_t hcn = 64;
+                const size_t nX = (size_t)maxT * Wr;
+                const size_t nL = (size_t)maxT * lr;
+                const size_t nJ = (size_t)maxT * hcn;
+                const size_t nO = (size_t)maxT * (size_t)E;
+                if (!ht_dev(g_htX, g_htXc, nX) || !ht_dev(g_htN, g_htNc, nX) ||
+                    !ht_dev(g_htL, g_htLc, nL) || !ht_dev(g_htJ, g_htJc, nJ) ||
+                    !ht_dev(g_htU, g_htUc, nX) || !ht_dev(g_htO, g_htOc, nO) ||
+                    !ht_host(g_htHx, g_htHxc, nX) ||
+                    !ht_host(g_htHy, g_htHyc, nO + nJ)) return false;
+            }
+
             fprintf(stderr, "cuda: workspaces reserved maxT=%d max_kv=%lld "
                 "(E=%lld FE=%lld NU=%lld)\n", maxT, (long long)max_kv,
                 (long long)E, (long long)FE, (long long)NU);
