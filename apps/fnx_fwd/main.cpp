@@ -663,6 +663,9 @@ int main(int argc, char** argv) {
         Log::inst().close(); return 3;
     }
 
+    if (!fnx::gpu_reserve_all(m, 512, err)) {
+        LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
+    }
     fnx::ExpertArena arena;
     if (!arena.init((size_t)48 * 1024 * 1024 * 1024)) {
         LOGW("arena: 48 GiB host arena unavailable, continuing without pinning");

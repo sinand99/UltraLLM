@@ -47,13 +47,17 @@ namespace ultra {
             for (const auto& p : probs) LOGE("spec: %s", p.c_str());
             return false;
         }
+        LOGI("engine: step 2b gpu_reserve_all");
+        if (!fnx::gpu_reserve_all(m, 512, err)) {
+            LOGE("engine: gpu_reserve_all FAILED: %s", err.c_str()); return false;
+        }
         LOGI("engine: step 3 arena.init");
         if (!arena.init((size_t)48 * 1024 * 1024 * 1024))
             LOGW("arena: 48 GiB unavailable, continuing without pinning");
         else {
             std::string aerr;
             if (!m.pin_experts(arena, aerr)) LOGW("pin_experts: %s", aerr.c_str());
-            arena.finalize();
+            m.finalize_arena(arena);
         }
         LOGI("engine: step 4 tokenizer");
         if (!tk.load_gguf_tokenizer(s1, err)) { LOGE("engine: tokenizer FAILED: %s", err.c_str()); return false; }

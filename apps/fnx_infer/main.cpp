@@ -61,6 +61,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (!fnx::gpu_reserve_all(m, 512, err)) {
+        LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
+    }
     fnx::ExpertArena arena;
     if (!arena.init((size_t)48 * 1024 * 1024 * 1024)) {
         printf("Warning: Failed to allocate 48GB host arena.\n");
@@ -70,7 +73,7 @@ int main(int argc, char** argv) {
         if (!m.pin_experts(arena, arena_err)) {
             printf("Warning: pin_experts failed: %s\n", arena_err.c_str());
         }
-        arena.finalize();   // sliced VirtualLock AFTER the load, not before
+        m.finalize_arena(arena);   // sliced VirtualLock AFTER the load, not before
     }
 
     Tokenizer tok;

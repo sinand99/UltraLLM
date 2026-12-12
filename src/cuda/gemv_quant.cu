@@ -5095,6 +5095,16 @@ namespace fnx {
             g_rdHc = n; return true;
         }
 
+        // Pre-pin reservation. After cudaHostRegister maps 44 GiB, WDDM has no
+        // budget left for cudaMalloc: MEASURED "nat_upload: cudaMalloc(3 MB)
+        // FAILED" on blk.0.hc_attn_down, then "moe grp: pool 46894080 B failed".
+        // Strata allocates every device buffer before it registers.
+        bool gl_pool_reserve(size_t bytes) { return gl_pool(bytes); }
+        bool rd_buf_reserve(size_t na, size_t ns) {
+            return rd_buf(g_rdA, g_rdAc, na) && rd_buf(g_rdR, g_rdRc, ns)
+                && rd_buf(g_rdW, g_rdWc, ns) && rd_host(na);
+        }
+
         // gbase/ubase/dbase = host arena address of expert 0; stride = per-expert
         // bytes. experts[n_experts] = active ids; cstart[n_experts+1] = cr row
         // offsets. cur = T*E floats; tok[ncr] = token index per cr row.

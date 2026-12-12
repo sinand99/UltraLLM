@@ -59,6 +59,13 @@ namespace fnx {
         bool finished = false;
     };
 
+    // Reserve EVERY device buffer before the arena is registered. After
+    // cudaHostRegister maps 44 GiB, WDDM has no budget for cudaMalloc:
+    // MEASURED "nat_upload: cudaMalloc(3 MB) FAILED" then "moe grp: pool
+    // 46894080 B failed". Call between m.validate() and arena.init() in
+    // EVERY tool -- fnx_fwd, fnx_infer, ultrallm.
+    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk, std::string& err);
+
     bool forward_run(const ModelSpec& m,
         const std::vector<int32_t>& tokens,
         const FwdConfig& cfg,

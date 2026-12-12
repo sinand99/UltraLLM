@@ -143,6 +143,10 @@ namespace fnx {
         static constexpr int MOE_MAX_BATCH = 64;
         bool    native_mem_info(size_t& free_bytes, size_t& total_bytes);
         bool    moe_down_init(size_t budget_bytes);
+        // Pre-pin reservation: allocate the MoE workspaces before the arena is
+        // registered, so no cudaMalloc fires afterwards.
+        bool    gl_pool_reserve(size_t bytes);
+        bool    rd_buf_reserve(size_t na, size_t ns);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d

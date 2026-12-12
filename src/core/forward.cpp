@@ -1154,6 +1154,50 @@ namespace fnx {
         return true;
     }
 
+    // Admit every dense 2D weight BEFORE the arena pin. 665 tensors / 3.55 GB,
+    // all previously uploaded lazily inside the layer loop -- i.e. after the
+    // pin, which is why the FIRST failure was a 3 MB dense tensor, not MoE.
+    static int dense_prewarm(const ModelSpec& m) {
+        int n = 0; size_t tot = 0;
+        for (const auto& t : m.tensors) {
+            if (t.n_dims != 2) continue;
+            if (t.name.find("_exps.") != std::string::npos) continue;
+            if (t.name == "output.weight") continue;
+            if (t.name == "token_embd.weight") continue;
+            if (t.name == "per_layer_token_embd.weight") continue;
+            if (g_native_cache.count(t.name)) continue;
+            if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS) break;
+            const int64_t rows = t.ne[1], cols = t.ne[0];
+            if (rows <= 0 || cols <= 0) continue;
+            int kind = resolve_kind(&t, t.name);
+            if (kind < 0) continue;
+            std::vector<uint8_t> q8; bool forced = false;
+            if (hc_q8_wanted() && kind == 1 && is_hc_tensor(t.name) && (cols % 32 == 0)) {
+                quantize_bf16_to_q8_0(m.row(t, 0, 0), q8, rows, cols);
+                kind = 5; forced = true;
+            }
+            const size_t nb = forced ? q8.size() : (size_t)rows * (size_t)t.row_bytes;
+            if (g_gpu_bytes + nb > GPU_BUDGET_BYTES) continue;
+            const uint8_t* raw = forced ? q8.data() : m.row(t, 0, 0);
+            if (!raw) continue;
+            const int slot = g_native_next_slot;
+            if (!native_upload(kind, slot, raw, rows, cols)) {
+                LOGW("dense_prewarm: upload failed %s (%.2f MB)",
+                    t.name.c_str(), (double)nb / 1e6);
+                continue;
+            }
+            g_gpu_bytes += nb;
+            ++g_native_next_slot;
+            g_native_cache.emplace(t.name, NativeEntry{ slot, kind, rows, cols });
+            g_native_upload_count.fetch_add(1);
+            if (forced) log_requant(t.name, (double)nb / 1e6);
+            ++n; tot += nb;
+        }
+        LOGI("dense_prewarm: %d tensors, %.2f GB resident before the pin",
+            n, (double)tot / 1e9);
+        return n;
+    }
+
     // The head is a FIXED requirement: weights fixed, head fixed, cache maximal,
     // everything after it shrinkable. Upload it BEFORE the MoE slab so it gets
     // one contiguous block while VRAM is unfragmented, and do NOT let the soft
@@ -1192,6 +1236,32 @@ namespace fnx {
         g_native_upload_count.fetch_add(1);
         LOGI("head: resident %zu MiB in VRAM (slot %d), %zu MiB free before upload",
             bytes >> 20, slot, fb >> 20);
+        return true;
+    }
+
+    // Single ordered reservation point for every tool. Order is fixed by the
+    // VRAM loading plan: weights -> head -> MoE workspaces -> (caller pins).
+    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk, std::string& err) {
+        if (!cuda::native_available()) { err = "gpu_reserve_all: CUDA unavailable"; return false; }
+        const int nd = dense_prewarm(m);
+        if (nd == 0) { err = "gpu_reserve_all: no dense tensor admitted"; return false; }
+        if (!head_preload(m, err)) return false;
+
+        size_t fb = 0, tb = 0;
+        if (!cuda::native_mem_info(fb, tb)) { err = "gpu_reserve_all: mem_info"; return false; }
+        // Grouped pool scales ~253 KB/token (MEASURED 44.7 MiB @53, 330.5 MiB @1368).
+        const size_t pool = (size_t)max_core_chunk * 262144 + (16ull << 20);
+        const size_t floor_b = 768ull << 20;
+        const size_t SEG = 256ull << 20;
+        if (fb <= pool + floor_b + SEG) {
+            err = "gpu_reserve_all: VRAM too small for pool + floor + one segment";
+            return false;
+        }
+        const size_t slab = ((fb - pool - floor_b) / SEG) * SEG;
+        if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
+        if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
+        LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
+            nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
         return true;
     }
 
