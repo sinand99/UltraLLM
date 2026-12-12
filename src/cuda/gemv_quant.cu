@@ -1196,6 +1196,34 @@ namespace fnx {
             return cudaMalloc(&g_tuneY, 2 * NAT_PREALLOC * 4) == cudaSuccess;
         }
 
+        // ---- Pre-created CUDA event pool ------------------------------------
+        // cudaEventCreate is a DRIVER ALLOCATION. After the 44 GiB arena pin it
+        // fails, and the R-table report path did not clear the error --
+        // cudaGetLastError() is STICKY, so every later copy/launch reported
+        // "out of memory". MEASURED: all R-table rates 0.0 GB/s, then 48
+        // spurious "moe grp: copy G/U/D err=out of memory".
+        // Created once in reserve_workspaces; never destroyed mid-run.
+        static cudaEvent_t g_ev[8] = {};
+        static int         g_evn = 0;
+        static bool ev_pool_init(int n) {
+            if (n > 8) n = 8;
+            while (g_evn < n) {
+                if (cudaEventCreate(&g_ev[g_evn]) != cudaSuccess) { cudaGetLastError(); return false; }
+                ++g_evn;
+            }
+            return true;
+        }
+        // h2d_bandwidth's destination -- also a post-pin cudaMalloc otherwise.
+        static void* g_probeD = nullptr;
+        static size_t g_probeDc = 0;
+        static bool probe_buf(size_t bytes) {
+            if (g_probeDc >= bytes) return true;
+            if (g_probeD) { cudaFree(g_probeD); g_probeD = nullptr; g_probeDc = 0; }
+            if (cudaMalloc(&g_probeD, bytes) != cudaSuccess) { cudaGetLastError(); return false; }
+            g_probeDc = bytes;
+            return true;
+        }
+
         // ================= P4a: R table, measured once and persisted =================
         // The plan requires the R decision to be DETERMINISTIC ACROSS RUNS.
         // Strata's Ada table flipped 10-14 of 20 entries between runs of the same
@@ -1389,8 +1417,9 @@ namespace fnx {
                 // g_tuneY (never g_natY), R is NOT re-chosen. r_pick runs before the
                 // real x is uploaded, so g_natX contents are irrelevant here.
                 float gbs = 0.0f;
-                cudaEvent_t a = nullptr, b = nullptr;
-                if (cudaEventCreate(&a) == cudaSuccess && cudaEventCreate(&b) == cudaSuccess) {
+                cudaEvent_t a = (g_evn >= 2) ? g_ev[0] : nullptr;
+                cudaEvent_t b = (g_evn >= 2) ? g_ev[1] : nullptr;
+                if (a && b) {
                     launch_kind_r(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, R, g_natS);
                     cudaEventRecord(a, g_natS);
                     for (int rep = 0; rep < 3; ++rep)
@@ -1402,7 +1431,6 @@ namespace fnx {
                         if (ms > 0.0f && rb > 0) gbs = (float)((double)rows * rb * 3 / ((double)ms * 1e6));
                     }
                     else cudaGetLastError();
-                    cudaEventDestroy(a); cudaEventDestroy(b);
                 }
                 fprintf(stderr, "gemv R table: kind=%d rows=%lld cols=%lld -> R=%d (cached) | %.1f GB/s\n",
                     kind, (long long)rows, (long long)cols, R, gbs);
@@ -1411,11 +1439,9 @@ namespace fnx {
 
             // ---- measure: interleaved rounds, rotated order, median ----
             float* yA = g_tuneY;
-            cudaEvent_t e0 = nullptr, e1 = nullptr;
-            if (cudaEventCreate(&e0) != cudaSuccess) { pick[k] = 1; return 1; }
-            if (cudaEventCreate(&e1) != cudaSuccess) {
-                cudaEventDestroy(e0); pick[k] = 1; return 1;
-            }
+            cudaEvent_t e0 = (g_evn >= 2) ? g_ev[0] : nullptr;
+            cudaEvent_t e1 = (g_evn >= 2) ? g_ev[1] : nullptr;
+            if (!e0 || !e1) { pick[k] = 1; return 1; }
 
             const int cand[3] = { 1, 2, 4 };
             const int NROUND = 5;
@@ -1446,7 +1472,7 @@ namespace fnx {
                     samp[ci][round] = ms;
                 }
             }
-            cudaEventDestroy(e0); cudaEventDestroy(e1);
+            // pooled events: never destroyed mid-run
 
             int best = 1;
             float med[3] = { 0.0f, 0.0f, 0.0f };
@@ -4005,16 +4031,11 @@ namespace fnx {
         double h2d_bandwidth(const void* host_src, size_t bytes, int reps) {
             if (!host_src || bytes == 0 || reps <= 0) return 0.0;
             if (!nat_init() || !g_natS) return 0.0;
-            void* d = nullptr;
-            if (cudaMalloc(&d, bytes) != cudaSuccess) { cudaGetLastError(); return 0.0; }
-            cudaEvent_t e0 = nullptr, e1 = nullptr;
-            if (cudaEventCreate(&e0) != cudaSuccess || cudaEventCreate(&e1) != cudaSuccess) {
-                cudaGetLastError();
-                if (e0) cudaEventDestroy(e0);
-                if (e1) cudaEventDestroy(e1);
-                cudaFree(d);
-                return 0.0;
-            }
+            if (!probe_buf(bytes)) return 0.0;
+            void* d = g_probeD;
+            cudaEvent_t e0 = (g_evn >= 4) ? g_ev[2] : nullptr;
+            cudaEvent_t e1 = (g_evn >= 4) ? g_ev[3] : nullptr;
+            if (!e0 || !e1) return 0.0;
             // warm-up (first touch of the destination pages)
             cudaMemcpyAsync(d, host_src, bytes, cudaMemcpyHostToDevice, g_natS);
             cudaStreamSynchronize(g_natS);
@@ -4030,9 +4051,7 @@ namespace fnx {
                     gbs = ((double)bytes * (double)reps) / ((double)ms * 1e6);
             }
             else cudaGetLastError();
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
-            cudaFree(d);
+            // pooled events and probe buffer: kept for the next call
             return gbs;
         }
 
@@ -6050,6 +6069,8 @@ namespace fnx {
             int maxT, int64_t max_kv) {
             if (maxT <= 0 || max_kv <= 0) return false;
             if (!nat_init())  return false;   // stream + g_natX/g_natY
+            if (!ev_pool_init(8)) return false;        // events are driver allocs
+            if (!probe_buf(2ull << 20)) return false;  // h2d probe destination
             if (!tune_buf())  return false;   // 2 * NAT_PREALLOC * 4
             if (!as_ensure()) return false;   // async submit pinned pair
             if (!ag_ensure()) return false;   // async group pinned pair
