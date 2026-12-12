@@ -1,4 +1,4 @@
 cd /d D:\dev\proj\personal\UltraLLM
-bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --greedy 8 --max-ctx 4096 > logs\slabafter.txt 2>&1
-findstr /C:"cuda probe" /C:"whole arena registered" /C:"moe cache:" /C:"moe slab:" /C:"moe grp:" /C:"R table" /C:"step dense" /C:"greedy ids" logs\slabafter.txt
+bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --greedy 8 --max-ctx 4096 > logs\partition.txt 2>&1
+findstr /C:"right after register" /C:"WDDM after pin" /C:"whole arena registered" /C:"cuda probe [immediately" logs\partition.txt
 pause

@@ -420,6 +420,21 @@ namespace fnx {
         }
 
         log_host_pin_stats("ExpertArena: pinned", m_pin);
+#if FNX_HAVE_CUDA && defined(_WIN32)
+        {
+            // The driver's own account of the NON-LOCAL segment, after the pin.
+            // ~46 GiB used => the pin is real and the segment is committed.
+            // ~1 GiB used  => the registration's cudaSuccess was spurious.
+            uint64_t b = 0, u = 0; std::string why;
+            if (wddm_shared_budget(b, u, why))
+                LOGI("ExpertArena: WDDM after pin: budget %.2f GiB, used %.2f GiB, "
+                    "free %.2f GiB",
+                    (double)b / (1ull << 30), (double)u / (1ull << 30),
+                    (double)(b - u) / (1ull << 30));
+            else
+                LOGW("ExpertArena: WDDM after pin: query failed (%s)", why.c_str());
+        }
+#endif
         LOGI("ExpertArena: finalize span=%zu MB tensors=%zu (blob-aligned), "
             "availPhys %.2f -> %.2f GB, page faults +%lu",
             span >> 20, m_spans.size(), phys0, avail_phys_gb(),
@@ -550,6 +565,17 @@ namespace fnx {
                     m_pin.reg_bytes = target;
                     m_pin.reg_calls = 1;
                     LOGI("ExpertArena: whole arena registered %zu MiB", target >> 20);
+                    {
+                        // Context state BEFORE the loader writes a single byte.
+                        // Partitions "the register broke it" from "the 50 GB
+                        // write into registered pages broke it".
+                        size_t f = 0, t = 0;
+                        const cudaError_t q = cudaMemGetInfo(&f, &t);
+                        LOGI("ExpertArena: right after register, before any write: "
+                            "meminfo=%s free=%zu MB total=%zu MB",
+                            cudaGetErrorString(q), f >> 20, t >> 20);
+                        (void)cudaGetLastError();
+                    }
                 }
                 else {
                     LOGI("ExpertArena: whole arena register failed (%s), slicing...",
