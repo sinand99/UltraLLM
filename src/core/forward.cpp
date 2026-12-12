@@ -1165,8 +1165,18 @@ namespace fnx {
             if (t.name == "output.weight") continue;
             if (t.name == "token_embd.weight") continue;
             if (t.name == "per_layer_token_embd.weight") continue;
+            // conv1d weights are read by cached_flat/cached_convT on the HOST
+            // (forward.cpp 2802/2911), never by gemv_gpu. Admitting them burned
+            // 36 of the 700 slots, truncated the dense tail (2.90 vs 3.03 GB)
+            // and left none for the head: "head_preload: no free native slot".
+            if (t.name.find("_conv1d.weight") != std::string::npos) continue;
             if (g_native_cache.count(t.name)) continue;
-            if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS) break;
+            // The head is a fixed requirement: never consume its slot.
+            if (g_native_next_slot >= cuda::NATIVE_MAX_SLOTS - 1) {
+                LOGW("dense_prewarm: slot ceiling at %d -- remaining tensors "
+                    "would upload lazily AFTER the pin", g_native_next_slot);
+                break;
+            }
             const int64_t rows = t.ne[1], cols = t.ne[0];
             if (rows <= 0 || cols <= 0) continue;
             int kind = resolve_kind(&t, t.name);
