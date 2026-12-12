@@ -663,7 +663,7 @@ int main(int argc, char** argv) {
         Log::inst().close(); return 3;
     }
 
-    if (!fnx::gpu_reserve_all(m, 512, err)) {
+    if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
         LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
     }
     fnx::ExpertArena arena;

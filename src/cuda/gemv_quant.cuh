@@ -152,7 +152,8 @@ namespace fnx {
         bool    rd_buf_reserve(size_t na, size_t ns);
         // Reserve every grow-only workspace BEFORE the arena pin. maxT is the
         // largest core chunk the engine will run.
-        bool    reserve_workspaces(int64_t E, int64_t FE, int64_t NU, int maxT);
+        bool    reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
+            int maxT, int64_t max_kv);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d

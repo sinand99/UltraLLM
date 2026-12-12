@@ -1251,7 +1251,8 @@ namespace fnx {
 
     // Single ordered reservation point for every tool. Order is fixed by the
     // VRAM loading plan: weights -> head -> MoE workspaces -> (caller pins).
-    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk, std::string& err) {
+    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
+        int64_t max_ctx_for_reserve, std::string& err) {
         if (!cuda::native_available()) { err = "gpu_reserve_all: CUDA unavailable"; return false; }
         const int nd = dense_prewarm(m);
         if (nd == 0) { err = "gpu_reserve_all: no dense tensor admitted"; return false; }
@@ -1269,7 +1270,8 @@ namespace fnx {
         }
         const size_t slab = ((fb - pool - floor_b) / SEG) * SEG;
         if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
-            m.hp.n_expert_used, max_core_chunk)) {
+            m.hp.n_expert_used, max_core_chunk,
+            max_ctx_for_reserve)) {
             err = "gpu_reserve_all: reserve_workspaces"; return false;
         }
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }

@@ -48,7 +48,7 @@ namespace ultra {
             return false;
         }
         LOGI("engine: step 2b gpu_reserve_all");
-        if (!fnx::gpu_reserve_all(m, 512, err)) {
+        if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
             LOGE("engine: gpu_reserve_all FAILED: %s", err.c_str()); return false;
         }
         LOGI("engine: step 3 arena.init");

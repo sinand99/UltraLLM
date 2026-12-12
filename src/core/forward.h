@@ -64,7 +64,8 @@ namespace fnx {
     // MEASURED "nat_upload: cudaMalloc(3 MB) FAILED" then "moe grp: pool
     // 46894080 B failed". Call between m.validate() and arena.init() in
     // EVERY tool -- fnx_fwd, fnx_infer, ultrallm.
-    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk, std::string& err);
+    bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
+        int64_t max_ctx, std::string& err);
 
     bool forward_run(const ModelSpec& m,
         const std::vector<int32_t>& tokens,
