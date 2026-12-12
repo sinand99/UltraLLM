@@ -67,7 +67,9 @@ namespace fnx {
         return v != 0;
     }
     static size_t arena_slice_bytes() {
-        int mib = env_int("FNX_ARENA_SLICE_MIB", 1024);
+        // 980 MiB: 44 GiB / 980 MiB = 46 slices, exactly Strata's operating
+        // point on this box ("46 slices pinned (44 GiB)").
+        int mib = env_int("FNX_ARENA_SLICE_MIB", 980);
         if (mib < 4)    mib = 4;
         if (mib > 4096) mib = 4096;
         return (size_t)mib * 1024 * 1024;
@@ -576,32 +578,25 @@ namespace fnx {
             }
 
             if (target > 0) {
-                cudaError_t e = cudaHostRegister(m_data, target,
-                    cudaHostRegisterPortable | cudaHostRegisterMapped);
-                if (e == cudaSuccess) {
-                    m_pin.reg_bytes = target;
-                    m_pin.reg_calls = 1;
-                    LOGI("ExpertArena: whole arena registered %zu MiB", target >> 20);
-                    {
-                        // Context state BEFORE the loader writes a single byte.
-                        // Partitions "the register broke it" from "the 50 GB
-                        // write into registered pages broke it".
-                        size_t f = 0, t = 0;
-                        const cudaError_t q = cudaMemGetInfo(&f, &t);
-                        LOGI("ExpertArena: right after register, before any write: "
-                            "meminfo=%s free=%zu MB total=%zu MB",
-                            cudaGetErrorString(q), f >> 20, t >> 20);
-                        (void)cudaGetLastError();
-                    }
+                // SLICE-FIRST. A monolithic 44 GiB mapping returns cudaSuccess
+                // but cannot be materialised on an 8 GB card: the loader's
+                // first-touch faults force WDDM to build the GPU mapping, which
+                // costs local VRAM. MEASURED: 437 MB free died within the first
+                // 5.4 GB written; 2863 MB free died by the end; cudaMemGetInfo
+                // then returns total=0 and every later CUDA call reports OOM.
+                // Strata registers 46 x ~980 MiB and BREAKS on the first
+                // refusal, keeping a working prefix. Each slice is its own
+                // mapping object, materialised incrementally.
+                const size_t slice = arena_slice_bytes();
+                cudaError_t e = cudaSuccess;
+                size_t registered = 0;
+                int slices = 0;
+                if (target <= slice) {
+                    e = cudaHostRegister(m_data, target,
+                        cudaHostRegisterPortable | cudaHostRegisterMapped);
+                    if (e == cudaSuccess) { registered = target; slices = 1; }
                 }
                 else {
-                    LOGI("ExpertArena: whole arena register failed (%s), slicing...",
-                        cudaGetErrorString(e));
-                    cudaGetLastError();
-
-                    const size_t slice = arena_slice_bytes();
-                    size_t registered = 0;
-                    int slices = 0;
                     for (size_t off = 0; off < target; off += slice) {
                         const size_t n = (std::min)(slice, target - off);
                         e = cudaHostRegister((uint8_t*)m_data + off, n,
@@ -611,17 +606,32 @@ namespace fnx {
                                 "registered=%.2f GiB",
                                 slices, off >> 20, cudaGetErrorString(e),
                                 (double)registered / GiB);
-                            cudaGetLastError();
+                            (void)cudaGetLastError();
                             ++m_pin.reg_fails;
                             break;
                         }
                         registered += n;
                         ++slices;
                     }
-                    m_pin.reg_bytes = registered;
-                    m_pin.reg_calls = slices;
-                    LOGI("ExpertArena: sliced registration: %.2f GiB in %d slices",
-                        (double)registered / GiB, slices);
+                }
+                if (registered == 0) {
+                    LOGW("ExpertArena: registration failed entirely (%s)",
+                        cudaGetErrorString(e));
+                    (void)cudaGetLastError();
+                    ++m_pin.reg_fails;
+                }
+                m_pin.reg_bytes = registered;
+                m_pin.reg_calls = slices;
+                LOGI("ExpertArena: registered %.2f GiB in %d slices of %zu MiB",
+                    (double)registered / GiB, slices, slice >> 20);
+                {
+                    // Context state BEFORE the loader writes a single byte.
+                    size_t f = 0, t = 0;
+                    const cudaError_t q = cudaMemGetInfo(&f, &t);
+                    LOGI("ExpertArena: right after register, before any write: "
+                        "meminfo=%s free=%zu MB total=%zu MB",
+                        cudaGetErrorString(q), f >> 20, t >> 20);
+                    (void)cudaGetLastError();
                 }
             }
         }

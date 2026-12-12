@@ -1,0 +1,213 @@
+01:22:49.477 [INFO ] [t21024] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+01:22:49.482 [INFO ] [t21024] spec: shard 0 data_off=11024384 (align 32)
+01:22:49.482 [INFO ] [t21024] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+01:22:49.482 [INFO ] [t21024] spec: shard 1 data_off=192 (align 32)
+01:22:49.482 [INFO ] [t21024] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+01:22:49.482 [INFO ] [t21024] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+01:22:49.482 [INFO ] [t21024] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+01:22:49.572 [INFO ] [t21024] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+01:22:49.588 [INFO ] [t21024] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+01:22:49.619 [INFO ] [t21024] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+01:22:49.619 [INFO ] [t21024] native: requant ... (rest suppressed; total in vram census)
+01:22:52.854 [INFO ] [t21024] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+01:22:53.027 [INFO ] [t21024] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+cuda probe [reserve_workspaces end (PRE-pin)]: err=no error free=3013 MB total=8191 MB (meminfo=no error)
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+moe slab: 9 segs x 256 MiB = 2415.92 MB (requested 2415.92 MB)
+01:22:53.059 [INFO ] [t21024] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2416 MB (free was 3451 MB)
+01:22:53.059 [INFO ] [t21024] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=55.44 GB faults=1308600
+01:22:53.439 [INFO ] [t21024] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+01:22:53.439 [INFO ] [t21024] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+01:22:56.369 [INFO ] [t21024] ExpertArena: whole arena registered 45056 MiB
+01:22:56.371 [INFO ] [t21024] ExpertArena: right after register, before any write: meminfo=no error free=437 MB total=8191 MB
+cuda probe [arena write job 0/144 (0.0 GB)]: err=no error free=437 MB total=8191 MB (meminfo=no error)
+cuda probe [arena write job 16/144 (5.4 GB)]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+cuda probe [arena write job 32/144 (10.3 GB)]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+cuda probe [arena write complete (all readers joined)]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+01:23:09.771 [INFO ] [t21024] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+01:23:09.771 [INFO ] [t21024] spec: pinned 144 expert tensors (50.29 GB) in 13.4 s (3.75 GB/s, 4 readers)
+cuda probe [after pin_experts wrote the arena, before any unmap]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+01:23:09.787 [INFO ] [t21024] spec: 2 views released across registration
+cuda probe [after unmapping both shard views]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+01:23:09.787 [INFO ] [t21024] ExpertArena: after the 50 GB write, before tail lock: out of memory free=0 MB total=0 MB
+01:23:09.866 [INFO ] [t21024] ExpertArena: tail locked 2880 MiB of 2906 MiB unregistered (err=0)
+01:23:09.866 [INFO ] [t21024] ExpertArena: after tail VirtualLock: out of memory free=0 MB total=0 MB
+01:23:09.866 [INFO ] [t21024] ExpertArena: pinned: VirtualLock=2880 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=8.36 GB
+01:23:09.866 [INFO ] [t21024] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.00 GiB, free 2.16 GiB
+01:23:09.866 [INFO ] [t21024] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 8.34 -> 8.36 GB, page faults +272
+01:23:09.866 [INFO ] [t21024] ExpertArena: after cudaFreeHost(soft reserve): out of memory free=0 MB total=0 MB
+cuda probe [immediately after arena.finalize (POST-pin)]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+01:23:09.866 [INFO ] [t21024] arena pin: H2D from arena base 0.00 GB/s, tail 0.00 GB/s (pinned ~25, pageable ~10-15)
+01:23:09.866 [INFO ] [t21024] spec: CUDA error state after registration: no error
+cuda probe [after clearing the latched error]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+01:23:09.866 [INFO ] [t21024] spec: views restored (all)
+01:23:09.961 [INFO ] [t21024] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+01:23:09.961 [INFO ] [t21024] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+01:23:09.961 [WARN ] [t21024] reference: COMPILED TABLE — provenance unknown, prompt may not match
+01:23:09.961 [INFO ] [t21024] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+01:23:09.961 [INFO ] [t21024] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+01:23:09.961 [INFO ] [t21024] === greedy continuation (8 steps, CACHED) ===
+01:23:10.025 [INFO ] [t21024] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+01:23:10.025 [INFO ] [t21024]   GDN state: 36 x 786432 floats (113.2 MB)
+01:23:10.025 [INFO ] [t21024]   GDN conv:  36 x 30720 floats (4.4 MB)
+01:23:10.025 [INFO ] [t21024]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+01:23:10.025 [INFO ] [t21024]   PLE conv:  92160 floats (0.4 MB)
+01:23:10.025 [INFO ] [t21024]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+01:23:10.025 [INFO ] [t21024] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+cuda probe [forward_run entry (before stack limit)]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+01:23:10.025 [ERROR] [t21024] cuda: cudaDeviceSetLimit(stack,0) FAILED: out of memory -- latches a sticky error that poisons every later CUDA check
+01:23:10.025 [INFO ] [t21024] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+01:23:10.025 [INFO ] [t21024] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+01:23:10.025 [INFO ] [t21024] cpu probe: 720 ns (entry)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 0.0 GB/s
+moe grp: copy G err=out of memory e=0 off=0 bytes=627200 host=0000022FC0310000 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=0 off=0 bytes=627200
+moe grp: copy D err=out of memory e=0 off=0 bytes=921600
+moe grp: copy G err=out of memory e=2 off=1254400 bytes=627200 host=0000022FC0442400 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=2 off=1254400 bytes=627200
+moe grp: copy D err=out of memory e=2 off=1843200 bytes=921600
+moe grp: copy G err=out of memory e=4 off=2508800 bytes=627200 host=0000022FC0574800 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=4 off=2508800 bytes=627200
+moe grp: copy D err=out of memory e=4 off=3686400 bytes=921600
+moe grp: copy G err=out of memory e=7 off=4390400 bytes=627200 host=0000022FC073FE00 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=7 off=4390400 bytes=627200
+moe grp: copy D err=out of memory e=7 off=6451200 bytes=921600
+moe grp: copy G err=out of memory e=9 off=5644800 bytes=627200 host=0000022FC0872200 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=9 off=5644800 bytes=627200
+moe grp: copy D err=out of memory e=9 off=8294400 bytes=921600
+moe grp: copy G err=out of memory e=10 off=6272000 bytes=627200 host=0000022FC090B400 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=10 off=6272000 bytes=627200
+moe grp: copy D err=out of memory e=10 off=9216000 bytes=921600
+moe grp: copy G err=out of memory e=19 off=11916800 bytes=627200 host=0000022FC0E6D600 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=19 off=11916800 bytes=627200
+moe grp: copy D err=out of memory e=19 off=17510400 bytes=921600
+moe grp: copy G err=out of memory e=21 off=13171200 bytes=627200 host=0000022FC0F9FA00 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=21 off=13171200 bytes=627200
+moe grp: copy D err=out of memory e=21 off=19353600 bytes=921600
+moe grp: copy G err=out of memory e=23 off=14425600 bytes=627200 host=0000022FC10D1E00 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=23 off=14425600 bytes=627200
+moe grp: copy D err=out of memory e=23 off=21196800 bytes=921600
+moe grp: copy G err=out of memory e=24 off=15052800 bytes=627200 host=0000022FC116B000 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=24 off=15052800 bytes=627200
+moe grp: copy D err=out of memory e=24 off=22118400 bytes=921600
+moe grp: copy G err=out of memory e=26 off=16307200 bytes=627200 host=0000022FC129D400 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=26 off=16307200 bytes=627200
+moe grp: copy D err=out of memory e=26 off=23961600 bytes=921600
+moe grp: copy G err=out of memory e=32 off=20070400 bytes=627200 host=0000022FC1634000 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=32 off=20070400 bytes=627200
+moe grp: copy D err=out of memory e=32 off=29491200 bytes=921600
+moe grp: copy G err=out of memory e=34 off=21324800 bytes=627200 host=0000022FC1766400 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=34 off=21324800 bytes=627200
+moe grp: copy D err=out of memory e=34 off=31334400 bytes=921600
+moe grp: copy G err=out of memory e=36 off=22579200 bytes=627200 host=0000022FC1898800 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=36 off=22579200 bytes=627200
+moe grp: copy D err=out of memory e=36 off=33177600 bytes=921600
+moe grp: copy G err=out of memory e=37 off=23206400 bytes=627200 host=0000022FC1931A00 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=37 off=23206400 bytes=627200
+moe grp: copy D err=out of memory e=37 off=34099200 bytes=921600
+moe grp: copy G err=out of memory e=42 off=26342400 bytes=627200 host=0000022FC1C2F400 base=0000022FC0310000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=42 off=26342400 bytes=627200
+moe grp: copy D err=out of memory e=42 off=38707200 bytes=921600
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=18 ne=16 maxr=7 n_out=640 K=2560 ldx=2560 ldy=640
+cuda probe [moe grp launch failed]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: GEMM gate failed gu=18 j0=0 nx=16 maxr=7 rbg=980
+01:23:16.357 [INFO ] [t21024] moe pf: L0 fell back to CPU (alloc=1)
+01:23:16.357 [INFO ] [t21024] moe x4: bit-exact self-check OK (type=18)
+01:23:16.373 [INFO ] [t21024] moe dn4: bit-exact self-check OK (type=20)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 0.0 GB/s
+moe grp: copy G err=out of memory e=0 off=0 bytes=524800 host=0000022FF4890000 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=0 off=0 bytes=524800
+moe grp: copy D err=out of memory e=0 off=0 bytes=460800
+moe grp: copy G err=out of memory e=3 off=1574400 bytes=524800 host=0000022FF4A10600 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=3 off=1574400 bytes=524800
+moe grp: copy D err=out of memory e=3 off=1382400 bytes=460800
+moe grp: copy G err=out of memory e=4 off=2099200 bytes=524800 host=0000022FF4A90800 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=4 off=2099200 bytes=524800
+moe grp: copy D err=out of memory e=4 off=1843200 bytes=460800
+moe grp: copy G err=out of memory e=6 off=3148800 bytes=524800 host=0000022FF4B90C00 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=6 off=3148800 bytes=524800
+moe grp: copy D err=out of memory e=6 off=2764800 bytes=460800
+moe grp: copy G err=out of memory e=9 off=4723200 bytes=524800 host=0000022FF4D11200 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=9 off=4723200 bytes=524800
+moe grp: copy D err=out of memory e=9 off=4147200 bytes=460800
+moe grp: copy G err=out of memory e=13 off=6822400 bytes=524800 host=0000022FF4F11A00 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=13 off=6822400 bytes=524800
+moe grp: copy D err=out of memory e=13 off=5990400 bytes=460800
+moe grp: copy G err=out of memory e=15 off=7872000 bytes=524800 host=0000022FF5011E00 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=15 off=7872000 bytes=524800
+moe grp: copy D err=out of memory e=15 off=6912000 bytes=460800
+moe grp: copy G err=out of memory e=16 off=8396800 bytes=524800 host=0000022FF5092000 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=16 off=8396800 bytes=524800
+moe grp: copy D err=out of memory e=16 off=7372800 bytes=460800
+moe grp: copy G err=out of memory e=18 off=9446400 bytes=524800 host=0000022FF5192400 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=18 off=9446400 bytes=524800
+moe grp: copy D err=out of memory e=18 off=8294400 bytes=460800
+moe grp: copy G err=out of memory e=19 off=9971200 bytes=524800 host=0000022FF5212600 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=19 off=9971200 bytes=524800
+moe grp: copy D err=out of memory e=19 off=8755200 bytes=460800
+moe grp: copy G err=out of memory e=20 off=10496000 bytes=524800 host=0000022FF5292800 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=20 off=10496000 bytes=524800
+moe grp: copy D err=out of memory e=20 off=9216000 bytes=460800
+moe grp: copy G err=out of memory e=29 off=15219200 bytes=524800 host=0000022FF5713A00 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=29 off=15219200 bytes=524800
+moe grp: copy D err=out of memory e=29 off=13363200 bytes=460800
+moe grp: copy G err=out of memory e=32 off=16793600 bytes=524800 host=0000022FF5894000 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=32 off=16793600 bytes=524800
+moe grp: copy D err=out of memory e=32 off=14745600 bytes=460800
+moe grp: copy G err=out of memory e=34 off=17843200 bytes=524800 host=0000022FF5994400 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=34 off=17843200 bytes=524800
+moe grp: copy D err=out of memory e=34 off=15667200 bytes=460800
+moe grp: copy G err=out of memory e=39 off=20467200 bytes=524800 host=0000022FF5C14E00 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=39 off=20467200 bytes=524800
+moe grp: copy D err=out of memory e=39 off=17971200 bytes=460800
+moe grp: copy G err=out of memory e=40 off=20992000 bytes=524800 host=0000022FF5C95000 base=0000022FF4890000
+cuda probe [moe grp copy G failed]: err=out of memory free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: copy U err=out of memory e=40 off=20992000 bytes=524800
+moe grp: copy D err=out of memory e=40 off=18432000 bytes=460800
+moe grp: copy B err=out of memory nx=16
+moe grp: launch err=out of memory ty=22 ne=16 maxr=19 n_out=640 K=2560 ldx=2560 ldy=640
+cuda probe [moe grp launch failed]: err=no error free=0 MB total=0 MB (meminfo=out of memory)
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=19 rbg=820
+01:23:25.005 [INFO ] [t21024] moe pf: L1 fell back to CPU (alloc=1)
+01:23:25.005 [INFO ] [t21024] moe x4: bit-exact self-check OK (type=22)
+01:23:25.034 [INFO ] [t21024] moe dn4: bit-exact self-check OK (type=42)
+
+=== greedy continuation (8 steps, CACHED) ===
+^C
