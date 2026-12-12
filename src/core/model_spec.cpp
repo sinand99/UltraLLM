@@ -675,6 +675,18 @@ namespace fnx {
             return v;
         }
 
+        // Strata reads the expert arena UNBUFFERED ("0 of 16 probe reads from
+        // the file cache"). Ours used SEQUENTIAL_SCAN, pulling all 50 GB through
+        // the system cache while the destination is page-locked. Opt-in A/B.
+        static bool arena_unbuffered_wanted() {
+            static int v = -1;
+            if (v < 0) {
+                const char* e = getenv("FNX_ARENA_UNBUFFERED");
+                v = (e && *e) ? atoi(e) : 0;
+            }
+            return v != 0;
+        }
+
         // One handle per (thread, shard). OVERLAPPED carries an explicit offset, so
         // threads never share a file pointer. SEQUENTIAL_SCAN enables read-ahead
         // inside each thread's contiguous range. We never touch the mmap for experts,
@@ -682,6 +694,12 @@ namespace fnx {
         struct ArenaReader {
             const std::vector<ModelSpec::Shard>* shards = nullptr;
             std::vector<HANDLE> h;
+            // NO_BUFFERING needs a sector-aligned buffer; arena offsets and
+            // thread split points are arbitrary, so read the enclosing aligned
+            // span here and copy out the requested slice.
+            uint8_t* bounce = nullptr;
+            size_t   bounce_n = 0;
+            static const uint64_t SEC = 4096;   // covers 512e and 4Kn
 
             void init(const std::vector<ModelSpec::Shard>* s) {
                 shards = s;
@@ -689,31 +707,55 @@ namespace fnx {
             }
             ~ArenaReader() {
                 for (HANDLE x : h) if (x != INVALID_HANDLE_VALUE) CloseHandle(x);
+                if (bounce) { VirtualFree(bounce, 0, MEM_RELEASE); bounce = nullptr; }
             }
 
             bool read(int shard, uint64_t off, void* dst, uint64_t bytes) {
                 HANDLE& f = h[(size_t)shard];
+                const bool nb = arena_unbuffered_wanted();
                 if (f == INVALID_HANDLE_VALUE) {
                     f = CreateFileA((*shards)[(size_t)shard].path.c_str(),
                         GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+                        nb ? FILE_FLAG_NO_BUFFERING
+                        : (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN),
                         nullptr);
                     if (f == INVALID_HANDLE_VALUE) return false;
                 }
+                const uint64_t CHUNK = 16ULL * 1024 * 1024;
+                if (nb && !bounce) {
+                    bounce_n = (size_t)CHUNK + 2 * (size_t)SEC;
+                    bounce = (uint8_t*)VirtualAlloc(nullptr, bounce_n,
+                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                    if (!bounce) return false;   // VirtualAlloc is page-aligned
+                }
                 uint8_t* p = (uint8_t*)dst;
                 uint64_t done = 0;
-                const uint64_t CHUNK = 16ULL * 1024 * 1024;
                 while (done < bytes) {
                     uint64_t want = bytes - done;
                     if (want > CHUNK) want = CHUNK;
                     const uint64_t pos = off + done;
-                    OVERLAPPED ov{};
-                    ov.Offset = (DWORD)(pos & 0xFFFFFFFFULL);
-                    ov.OffsetHigh = (DWORD)((pos >> 32) & 0xFFFFFFFFULL);
                     DWORD got = 0;
-                    if (!ReadFile(f, p + done, (DWORD)want, &got, &ov) || got == 0)
+                    if (!nb) {
+                        OVERLAPPED ov{};
+                        ov.Offset = (DWORD)(pos & 0xFFFFFFFFULL);
+                        ov.OffsetHigh = (DWORD)((pos >> 32) & 0xFFFFFFFFULL);
+                        if (!ReadFile(f, p + done, (DWORD)want, &got, &ov) || got == 0)
+                            return false;
+                        done += got;
+                        continue;
+                    }
+                    const uint64_t apos = pos & ~(SEC - 1);
+                    const uint64_t head = pos - apos;
+                    const uint64_t span = ((head + want + SEC - 1) / SEC) * SEC;
+                    OVERLAPPED ov{};
+                    ov.Offset = (DWORD)(apos & 0xFFFFFFFFULL);
+                    ov.OffsetHigh = (DWORD)((apos >> 32) & 0xFFFFFFFFULL);
+                    // Short read is legal at EOF; only the requested slice must land.
+                    if (!ReadFile(f, bounce, (DWORD)span, &got, &ov) ||
+                        (uint64_t)got < head + want)
                         return false;
-                    done += got;
+                    memcpy(p + done, bounce + head, (size_t)want);
+                    done += want;
                 }
                 return true;
             }
