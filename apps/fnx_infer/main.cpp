@@ -73,7 +73,10 @@ int main(int argc, char** argv) {
         if (!m.pin_experts(arena, arena_err)) {
             printf("Warning: pin_experts failed: %s\n", arena_err.c_str());
         }
-        m.finalize_arena(arena);   // sliced VirtualLock AFTER the load, not before
+        if (!m.finalize_arena(arena)) {
+            LOGE("arena: shard view restore failed after registration");
+            Log::inst().close(); return 6;
+        }
     }
 
     Tokenizer tok;

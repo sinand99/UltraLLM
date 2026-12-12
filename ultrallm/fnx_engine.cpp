@@ -57,7 +57,10 @@ namespace ultra {
         else {
             std::string aerr;
             if (!m.pin_experts(arena, aerr)) LOGW("pin_experts: %s", aerr.c_str());
-            m.finalize_arena(arena);
+            if (!m.finalize_arena(arena)) {
+                err = "arena: shard view restore failed after registration";
+                LOGE("engine: %s", err.c_str()); return false;
+            }
         }
         LOGI("engine: step 4 tokenizer");
         if (!tk.load_gguf_tokenizer(s1, err)) { LOGE("engine: tokenizer FAILED: %s", err.c_str()); return false; }

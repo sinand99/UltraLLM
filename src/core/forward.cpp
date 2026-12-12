@@ -2111,96 +2111,22 @@ namespace fnx {
         return ple_io_probe(m, rows, qd, err);
     }
 
-    // ---- P6c: prefill-only elastic lending --------------------------------
-    // MEASURED: every prefill chunk logs "moe split: resident=0.0%
-    // streamed=0.0% cpu=100.0%" because the GPU expert path is gated on
-    // T==1. The 3.22 GB slab is allocated after chunk 0 and then never
-    // touched for the rest of the prompt. Release it for the duration.
+    // ---- P6c elastic lending: REMOVED 2026-12-12 --------------------------
+    // It cudaFree'd the expert slab mid-prefill and re-created it afterwards.
+    // After cudaHostRegister maps 44 GiB, WDDM has no budget for a post-pin
+    // cudaMalloc, so the re-create died: MEASURED 3416 tokens, "moe grp: pool
+    // 346556160 B failed", vramFree 0.00, 132 s single-core fallback.
     //
-    // g_moe_built STAYS TRUE while lent. That does two things:
-    //   (a) moe_cache_build will not rebuild on the next chunk;
-    //   (b) g_moe_route stops accumulating (its guard is !g_moe_built),
-    //       so the profile is frozen at first-chunk-only -- exactly what
-    //       it is today. Restore therefore rebuilds the SAME residents.
-    // Without (b) the profile would grow to the whole prompt and the
-    // resident set would drift (measured: 15987 -> 19964 candidates,
-    // coverage 25.2% -> 24.4% when chunk 0 was 2048 instead of 512).
-    //
-    // The hot arena is HOST memory (2.15 GB pinned) and does not compete
-    // with VRAM, so it is left intact and its rebuild is skipped.
-    static bool g_moe_lent = false;
-
-    static bool moe_lend_wanted() {
-        // DEFAULT ON 2026-12-03. At chunk 512: 32/32, RMS 0.050234,
-        // KL 0.007455 identical to six digits; candidates 15987 and
-        // residents 1565 identical at build and restore; decode
-        // vramFree 0.14. Prefill 136.83 vs 136.48 s (neutral -- this
-        // changes no arithmetic). Frees 3.33 GB for chunks 1..N-2.
-        // FNX_MOE_LEND=0 restores the always-resident slab.
-        static const bool v = [] {
-            const char* e = getenv("FNX_MOE_LEND");
-            return !(e && e[0] == '0');
-            }();
-        return v;
-    }
-
-    static void moe_lend_release() {
-        if (g_moe_lent || !g_moe_built || !g_moe_on) return;
-        size_t fb0 = 0, tb0 = 0; cuda::native_mem_info(fb0, tb0);
-        cuda::moe_down_shutdown();
-        g_moe_res.clear();
-        g_ring_cls.clear();
-        g_ring_ok = false;
-        g_moe_on = false;
-        g_moe_lent = true;
-        size_t fb1 = 0, tb1 = 0; cuda::native_mem_info(fb1, tb1);
-        LOGI("moe lend: released slab, VRAM free %.2f -> %.2f GB (profile frozen)",
-            (double)fb0 / 1e9, (double)fb1 / 1e9);
-    }
-
-    // P6e: scratch slab for GPU MoE during the lent window. The real slab
-    // was shut down by moe_lend_release, so moe_down_init here creates a
-    // clean arena; alloc/upload/free cycles per layer live in it.
-    static bool g_pf_slab = false;
-
-    static bool moe_pf_slab_ensure() {
-        if (g_pf_slab) return cuda::moe_down_valid();
-        size_t fb = 0, tb = 0;
-        if (!cuda::native_mem_info(fb, tb)) return false;
-        const size_t reserve = (size_t)512 * 1024 * 1024;
-        if (fb <= reserve + (size_t)256 * 1024 * 1024) {
-            LOGI("moe pf: scratch skipped, free %.2f GB too low", (double)fb / 1e9);
-            return false;
-        }
-        size_t budget = fb - reserve;
-        const size_t cap = (size_t)2560 * 1024 * 1024;   // 10 x 256 MiB
-        if (budget > cap) budget = cap;
-        if (!cuda::moe_down_init(budget)) {
-            LOGI("moe pf: scratch slab alloc failed");
-            return false;
-        }
-        g_pf_slab = true;
-        LOGI("moe pf: scratch slab %.2f GB (free was %.2f GB)",
-            (double)budget / 1e9, (double)fb / 1e9);
-        return true;
-    }
-
-    // Called BEFORE the last chunk so the head still uploads AFTER the
-    // cache is built -- the same ordering as today. Restoring after the
-    // last chunk would see fb lower by the head's 0.53 GB and shrink the
-    // budget 3.12 -> 2.58 GB, costing residents.
-    static void moe_lend_restore(const ModelSpec& m) {
-        if (!g_moe_lent) return;
-        // The scratch arena must go before the real cache re-inits, or
-        // moe_down_init would be called over a live slab.
-        if (g_pf_slab) { cuda::moe_down_shutdown(); g_pf_slab = false; }
-        cuda::moe_grouped_free();   // ~151 MB; decode needs it back
-        g_moe_lent = false;
-        g_moe_built = false;
-        moe_cache_build(m);
-        LOGI("moe lend: restored, %zu residents, g_moe_on=%d",
-            g_moe_res.size(), (int)g_moe_on);
-    }
+    // Strata never frees a device buffer. Its rules (tests/program/
+    // stage_reserve_test.cpp, tests/prefill/loan_rules_test.cpp) are:
+    //   1. book EVERY later consumer in the reserve up front -- prompt
+    //      buffers, pipeline windows, even the drafter's 1000 MiB -- then
+    //      size the cache from fb - reserve;
+    //   2. one grow-only workspace, reused when big enough (reuse_ok),
+    //      grown at most once (next_tail). Never shrunk, never freed.
+    // gpu_reserve_all() implements (1); gl_pool and rd_buf already
+    // implement (2). Swapping is now CONTENTS (evict/admit inside the
+    // slab), not the allocation itself.
 
     // ================================================================== activations
     // FNX_ACT_PINNED=1 page-locks activation buffers so cudaMemcpyAsync H2D/D2H are
@@ -2689,48 +2615,23 @@ namespace fnx {
 
                 if (effective_chunk > 0 && ctx != nullptr && full &&
                     cfg.dump_layer < 0 && Tn >(int64_t)effective_chunk) {
-                    const bool lend = moe_lend_wanted();
-                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s%s",
+                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s",
                         (long long)Tn, effective_chunk,
-                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)",
-                        lend ? " +lend" : "");
+                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)");
                     for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
                         const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
                         const bool is_last = (off + n == Tn);
-                        // Restore BEFORE the last chunk. Removing this was tried
-                        // 2026-12-05 and broke the 53-token baseline: dense
-                        // 26 -> 5945 ms, ok=665 -> 0, head 1.4 -> 56 ms (CPU),
-                        // vramFree 0.00. Do not remove again without the VRAM
-                        // accounting that explains it. (The 53-token breakage was
-                        // later traced to the arena pin cap floating with
-                        // availPhys, now fixed at 8 GiB -- so this ordering may
-                        // be re-testable, but not before P6a.)
-                        //
-                        // TODO(P6a): multi-chunk prefill fails here. MEASURED
-                        // 3416 tokens, --chunk 2048, ladder picked 2048:
-                        // pass 1 (T=2048) completes, the cache is rebuilt to
-                        // 2.42 GB, then pass 2 (T=1368) logs
-                        //   "moe grp: pool 346556160 B failed"  (330.5 MiB)
-                        //   vramFree=0.00, then a 132 s single-core CPU fallback.
-                        // The grouped pool and the restored cache do not both fit.
-                        // Fix alongside the QSA indexer: either restore after the
-                        // final chunk's MoE work, or reserve the grouped pool's
-                        // bytes in moe_cache_build's budget. Long-context greedy
-                        // is gated on P6a anyway (dense-exact only to 2051 tokens;
-                        // 3416 gave 6/32 ids vs llama.cpp).
-                        if (lend && is_last) moe_lend_restore(m);
+                        // No lend/restore: every device buffer was reserved
+                        // before the pin and stays allocated. The expert cache
+                        // fills the reserved slab on the final chunk, after
+                        // moe_grouped_free()/fa2_free() inside forward_run.
                         const std::vector<int32_t> part(tokens.begin() + off,
                             tokens.begin() + off + n);
                         FwdConfig sub = cfg;
                         sub.need_logits = is_last;
-                        if (!forward_run(m, part, sub, out, err, ctx)) {
-                            if (lend) moe_lend_restore(m);   // fail-closed
-                            return false;
-                        }
-                        if (lend && !is_last) moe_lend_release();
+                        if (!forward_run(m, part, sub, out, err, ctx)) return false;
                         if (is_last) cuda::native_site_report("prefill");
                     }
-                    if (lend) moe_lend_restore(m);   // no-op if already restored
                     return true;
                 }
             }
