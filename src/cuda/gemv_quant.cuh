@@ -205,6 +205,8 @@ namespace fnx {
             const uint64_t* rowmap = nullptr, const float* sw = nullptr,
             int64_t NU = 0, float* acc_io = nullptr);
 
+        bool moe_gl_reserve(size_t bytes);
+
         void native_site_report(const char* tag);
 
         // P6a/P9d QSA pool scoring. Scores only; the caller sorts.

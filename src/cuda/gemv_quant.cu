@@ -850,7 +850,18 @@ namespace fnx {
             NatSlot& s = g_nat[slot];
             if (need > s.capM) {
                 if (s.dM) { cudaFree(s.dM); s.dM = nullptr; s.capM = 0; }
-                if (cudaMalloc(&s.dM, need) != cudaSuccess) return false;
+                cudaError_t e = cudaMalloc(&s.dM, need);
+                if (e != cudaSuccess) {
+                    static bool warned = false;
+                    if (!warned) {
+                        warned = true;
+                        fprintf(stderr, "nat_upload: cudaMalloc(%zu MB) FAILED (%s) -- "
+                            "further failures suppressed\n", need >> 20,
+                            cudaGetErrorString(e));
+                    }
+                    cudaGetLastError();
+                    return false;
+                }
                 s.capM = need;
             }
             if (cudaMemcpyAsync(s.dM, M, need, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
@@ -3158,8 +3169,19 @@ namespace fnx {
         static bool    g_moe_pending = false;
 
         bool native_mem_info(size_t& fb, size_t& tb) {
-            if (!nat_init()) return false;
-            return cudaMemGetInfo(&fb, &tb) == cudaSuccess;
+            if (!nat_init()) {
+                fprintf(stderr, "native_mem_info: nat_init failed (%s)\n",
+                    cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            cudaError_t e = cudaMemGetInfo(&fb, &tb);
+            if (e != cudaSuccess) {
+                fprintf(stderr, "native_mem_info: cudaMemGetInfo failed (%s)\n",
+                    cudaGetErrorString(e));
+                cudaGetLastError();
+                return false;
+            }
+            return true;
         }
 
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols) {
@@ -5015,6 +5037,14 @@ namespace fnx {
             g_glPool = nullptr; g_glCap = 0;
             if (cudaMalloc(&g_glPool, need) != cudaSuccess) { cudaGetLastError(); return false; }
             g_glCap = need; return true;
+        }
+
+        // Public pre-allocation hook for ExpertArena. Called before the arena
+        // pin so the grouped-MoE workspace is resident when moe_grouped_layer()
+        // first runs. Without this the first cudaMalloc after a large pin is
+        // refused (#243).
+        bool moe_gl_reserve(size_t bytes) {
+            return gl_pool(bytes);
         }
 
         // Bit-exact GPU reduce: separate mul and add (__fmul_rn/__fadd_rn),
