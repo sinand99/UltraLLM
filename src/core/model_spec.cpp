@@ -904,7 +904,8 @@ namespace fnx {
                     const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
                     const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
                     const double q3 = cuda::h2d_bandwidth(b + u - P, P, 32);
-                    LOGI("arena pin: H2D base %.2f | 25%% %.2f | 50%% %.2f | tail %.2f GB/s ",
+                    LOGI("arena pin: H2D base %.2f | 25%% %.2f | 50%% %.2f | tail %.2f GB/s "
+                        "(DIAGNOSTIC ONLY -- decode streams from the hot arena, not this range)",
                         q0, q1, q2, q3);
                 }
             }
