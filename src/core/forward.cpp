@@ -1452,15 +1452,23 @@ namespace fnx {
             const long v = atol(r);
             if (v >= 256 && v <= 4096) reserve = (size_t)v * 1024 * 1024;
         }
-        if (fb <= reserve + (size_t)64 * 1024 * 1024) {
+        // The slab may ALREADY be reserved by gpu_reserve_all(), before the arena
+        // pin. Free VRAM afterwards is small by design, so re-deriving a budget
+        // from it refused a slab that was sitting empty: MEASURED "skipped, free
+        // VRAM 0.51 GB too low" with 2416 MB / 9 segs already allocated, cache
+        // empty, hot arena absent, gpu=0 on every decode step (95 ms vs 64 ms).
+        const size_t pre = cuda::moe_down_valid() ? cuda::moe_down_capacity() : 0;
+        if (!pre && fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
         }
+        if (pre) LOGI("moe cache: using pre-reserved slab %.2f MB (free VRAM %.2f GB)",
+            (double)pre / 1e6, (double)fb / 1e9);
 
         // BISECT 2026-12-05: floor rule reverted. It produced an identical slab
         // (2684.35 MB) but vramFree fell 0.60 -> 0.00 GB, head GEMV went to CPU
         // (9.8 -> 435 ms) and fallback=2 appeared. budget feeds more than nseg,
         // and which consumer changed the outcome is not yet known.
-        size_t budget = fb - reserve;
+        size_t budget = pre ? pre : fb - reserve;
         // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         // 3072 MiB = exactly 12 x 256 MiB segments, so allocation == budget with

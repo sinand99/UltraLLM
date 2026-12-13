@@ -472,6 +472,9 @@ namespace fnx {
             LOGI("ExpertArena: after tail VirtualLock: %s free=%zu MB total=%zu MB",
                 cudaGetErrorString(q), f >> 20, t >> 20); (void)cudaGetLastError();
         }
+        // The copy path must know where registration ends, so a source that
+        // crosses it is split instead of rejected.
+        cuda::set_pinned_limit(m_data, m_pin.reg_bytes);
         log_host_pin_stats("ExpertArena: pinned", m_pin);
 #if FNX_HAVE_CUDA && defined(_WIN32)
         {

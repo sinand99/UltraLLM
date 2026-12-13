@@ -1230,6 +1230,34 @@ namespace fnx {
             return cudaGetErrorString(cudaGetLastError());
         }
 
+        // The arena's registered range. A cudaMemcpyAsync whose host source
+        // STRADDLES its edge is rejected with "invalid argument" (Strata's F13:
+        // "a copy that STARTS in a registered page and runs past the registration
+        // is rejected by CUDA"). MEASURED: L43 e=256 off=160563200 bytes=627200,
+        // registered 43172 MB of a 47962 MB span. Fully-registered is fast,
+        // fully-unregistered is a legal pageable copy -- only the crossing fails.
+        static const uint8_t* g_pin_lo = nullptr;
+        static size_t         g_pin_n = 0;
+        void set_pinned_limit(const void* base, size_t bytes) {
+            g_pin_lo = (const uint8_t*)base; g_pin_n = bytes;
+        }
+        // Split at the edge so neither half straddles. Keeps the expert on the
+        // GPU -- no CPU fallback.
+        static cudaError_t copy_host_split(void* dst, const uint8_t* src, size_t n,
+            cudaStream_t s) {
+            if (!g_pin_lo || !g_pin_n)
+                return cudaMemcpyAsync(dst, src, n, cudaMemcpyHostToDevice, s);
+            const uintptr_t lo = (uintptr_t)g_pin_lo, hi = lo + g_pin_n;
+            const uintptr_t a = (uintptr_t)src, b = a + n;
+            if (b <= lo || a >= hi || (a >= lo && b <= hi))
+                return cudaMemcpyAsync(dst, src, n, cudaMemcpyHostToDevice, s);
+            const size_t k = (a < lo) ? (size_t)(lo - a) : (size_t)(hi - a);
+            const cudaError_t e1 = cudaMemcpyAsync(dst, src, k, cudaMemcpyHostToDevice, s);
+            if (e1 != cudaSuccess) return e1;
+            return cudaMemcpyAsync((uint8_t*)dst + k, src + k, n - k,
+                cudaMemcpyHostToDevice, s);
+        }
+
         // Non-mutating state probe: cudaPeekAtLastError does NOT clear, so the
         // true error state survives the observation. Prints free/total VRAM so
         // "out of memory" can be read against the actual budget.
@@ -3276,6 +3304,14 @@ namespace fnx {
             return cudaFree(p) == cudaSuccess;
         }
         bool moe_down_valid() { return g_moe_cache_valid && !g_moe_segs.empty(); }
+        // Capacity of the ALREADY-RESERVED slab. moe_cache_build must use this
+        // instead of re-deriving a budget from current free VRAM: the slab was
+        // allocated before the arena pin, so free VRAM afterwards is small and
+        // the re-derivation refused ("skipped, free VRAM 0.51 GB too low") while
+        // 2416 MB of slab sat empty.
+        size_t moe_down_capacity() {
+            return g_moe_segs.size() * MOE_SEG_SIZE;
+        }
 
         bool moe_down_init(size_t budget) {
             if (!g_moe_segs.empty()) return true;
@@ -5218,21 +5254,21 @@ namespace fnx {
                 const int nx = std::min(NG, n_experts - j0);
                 for (int q = 0; q < nx; ++q) {
                     const int32_t e = experts[j0 + q];
-                    const cudaError_t c1 = cudaMemcpyAsync(G + (size_t)q * eb_g,
-                        gbase + (size_t)e * gstride, eb_g, cudaMemcpyHostToDevice, g_natS);
+                    const cudaError_t c1 = copy_host_split(G + (size_t)q * eb_g,
+                        gbase + (size_t)e * gstride, eb_g, g_natS);
                     if (c1 != cudaSuccess) {
                         fprintf(stderr, "moe grp: copy G err=%s e=%d off=%zu bytes=%zu host=%p base=%p\n",
                             cudaGetErrorString(c1), e, (size_t)e * gstride, eb_g,
                             (const void*)(gbase + (size_t)e * gstride), (const void*)gbase);
                         probe_state("moe grp copy G failed");
                     }
-                    const cudaError_t c2 = cudaMemcpyAsync(U + (size_t)q * eb_g,
-                        ubase + (size_t)e * ustride, eb_g, cudaMemcpyHostToDevice, g_natS);
+                    const cudaError_t c2 = copy_host_split(U + (size_t)q * eb_g,
+                        ubase + (size_t)e * ustride, eb_g, g_natS);
                     if (c2 != cudaSuccess)
                         fprintf(stderr, "moe grp: copy U err=%s e=%d off=%zu bytes=%zu\n",
                             cudaGetErrorString(c2), e, (size_t)e * ustride, eb_g);
-                    const cudaError_t c3 = cudaMemcpyAsync(D + (size_t)q * eb_d,
-                        dbase + (size_t)e * dstride, eb_d, cudaMemcpyHostToDevice, g_natS);
+                    const cudaError_t c3 = copy_host_split(D + (size_t)q * eb_d,
+                        dbase + (size_t)e * dstride, eb_d, g_natS);
                     if (c3 != cudaSuccess)
                         fprintf(stderr, "moe grp: copy D err=%s e=%d off=%zu bytes=%zu\n",
                             cudaGetErrorString(c3), e, (size_t)e * dstride, eb_d);
