@@ -1240,6 +1240,12 @@ namespace fnx {
             fprintf(stderr, "cuda probe [%s]: err=%s free=%zu MB total=%zu MB (meminfo=%s)\n",
                 tag ? tag : "?", cudaGetErrorString(e),
                 (size_t)(f >> 20), (size_t)(t >> 20), cudaGetErrorString(me));
+            // A FAILED cudaMemGetInfo LATCHES its error. Leaving it set makes
+            // every later CUDA call report OOM -- MEASURED: DXGI LOCAL flat at
+            // 6.53 GiB and SHARED flat at 45.00 GiB across the whole 50 GB
+            // write, i.e. no exhaustion at all, yet everything after the first
+            // failing probe reported "out of memory". Observe, then clear.
+            (void)cudaGetLastError();
         }
 
         // ================= P4a: R table, measured once and persisted =================

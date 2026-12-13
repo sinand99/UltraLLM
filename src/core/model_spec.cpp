@@ -825,7 +825,8 @@ namespace fnx {
                     // touched. This is the only unprobed operation between the
                     // healthy post-register state and the dead post-write one.
                     // One thread, every 16 jobs, so the curve is readable.
-                    if (tid == 0 && (i % 2) == 0) {
+                    if (tid == 0 && (i % 2) == 0 &&
+                        getenv("FNX_WRITE_PROBE") != nullptr) {
                         char tag[96];
                         snprintf(tag, sizeof tag, "write job %zu/%zu (%.1f GB)",
                             i, jobs.size(), (double)a / 1e9);
