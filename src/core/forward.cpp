@@ -2715,6 +2715,7 @@ namespace fnx {
         g_moe_upload_count.store(0);
         g_moe_gpu_count.store(0);
         g_ns_layerloop.store(0);
+        cuda::moe_grp_reset();
         g_moe_fused_count.store(0);
         g_moe_cpu_count.store(0);
         g_moe_cpu_bytes.store(0);
