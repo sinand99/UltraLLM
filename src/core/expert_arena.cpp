@@ -155,6 +155,11 @@ namespace fnx {
     // open, so the definition lives here where the DXGI helpers are.
     namespace cuda {
         void probe_vram_segments(const char* tag) {
+            static const bool on = [] {
+                const char* e = getenv("FNX_CUDA_PROBE");
+                return e && *e && *e != '0';
+                }();
+            if (!on) return;
             uint64_t lb = 0, lu = 0, sb = 0, su = 0;
             std::string w1, w2;
             const bool okl = wddm_segment(lb, lu, w1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL);

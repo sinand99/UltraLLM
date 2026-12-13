@@ -1262,6 +1262,14 @@ namespace fnx {
         // true error state survives the observation. Prints free/total VRAM so
         // "out of memory" can be read against the actual budget.
         void probe_state(const char* tag) {
+            // Off by default: these observe the paths we are timing, and
+            // cudaMemGetInfo is not free. FNX_CUDA_PROBE=1 re-enables every
+            // call site at once.
+            static const bool on = [] {
+                const char* e = getenv("FNX_CUDA_PROBE");
+                return e && *e && *e != '0';
+                }();
+            if (!on) return;
             const cudaError_t e = cudaPeekAtLastError();
             size_t f = 0, t = 0;
             const cudaError_t me = cudaMemGetInfo(&f, &t);
