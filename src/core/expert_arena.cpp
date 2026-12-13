@@ -441,11 +441,26 @@ namespace fnx {
         if (!m_large && m_pin.reg_bytes < span) {
             uint8_t* tail = (uint8_t*)m_data + m_pin.reg_bytes;
             const size_t tn = span - m_pin.reg_bytes;
-            const size_t CH = 64ull << 20;
+            // Mirrors strata::platform::lock_resident: raise the working-set
+            // MINIMUM by the region + 512 MiB margin (soft limits), then
+            // VirtualLock in 1 GiB chunks. Ours used 64 MiB with no raise.
+            {
+                HANDLE self = GetCurrentProcess();
+                SIZE_T mn = 0, mx = 0; DWORD fl = 0;
+                if (GetProcessWorkingSetSizeEx(self, &mn, &mx, &fl)) {
+                    const SIZE_T margin = (SIZE_T)512 << 20;
+                    const SIZE_T nmin = mn + (SIZE_T)tn + margin;
+                    const SIZE_T nmax = mx > nmin + margin ? mx : nmin + margin;
+                    SetProcessWorkingSetSizeEx(self, nmin, nmax,
+                        QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE);
+                }
+            }
+            const size_t CH = 1ull << 30;
             size_t got = 0;
-            for (size_t o = 0; o + CH <= tn; o += CH) {
-                if (!VirtualLock(tail + o, CH)) break;
-                got += CH;
+            for (size_t o = 0; o < tn; o += CH) {
+                const size_t n = (tn - o) < CH ? (tn - o) : CH;
+                if (!VirtualLock(tail + o, n)) break;
+                got += n;
             }
             m_pin.lock_bytes += got;
             LOGI("ExpertArena: tail locked %zu MiB of %zu MiB unregistered (err=%lu)",
@@ -551,7 +566,9 @@ namespace fnx {
 #if FNX_HAVE_CUDA && defined(_WIN32)
         if (!m_large) {
             const uint64_t GiB = 1ull << 30;
-            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+            // REMOVED: (-1,-1) TRIMS the process working set to zero (MSDN).
+            // Strata never does this -- lock_resident RAISES the minimum by
+            // bytes + 512 MiB with HARDWS_MIN_DISABLE|HARDWS_MAX_DISABLE.
 
             (void)cuda::native_selftest();
             cudaGetLastError();
@@ -582,7 +599,11 @@ namespace fnx {
                 }
                 uint64_t b = 0, u = 0; std::string why;
                 if (wddm_shared_budget(b, u, why)) {
-                    const uint64_t headroom = 2ull << 30;
+                    // Strata sliced_pin_limit: budget - usage - 4 GiB. Their
+                    // comment names our exact failure: pinning until refusal
+                    // "left that segment full and every later cudaMalloc failed
+                    // out of memory". We had 2 GiB.
+                    const uint64_t headroom = 4ull << 30;
                     if (b > u + headroom) {
                         const size_t wddm_cap = (size_t)(b - u - headroom);
                         if (wddm_cap < target) {
