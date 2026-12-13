@@ -608,7 +608,13 @@ namespace fnx {
                     // comment names our exact failure: pinning until refusal
                     // "left that segment full and every later cudaMalloc failed
                     // out of memory". We had 2 GiB.
-                    const uint64_t headroom = 4ull << 30;
+                    // 2 GiB for the MONOLITHIC attempt, which succeeds here.
+                    // Strata's 4 GiB belongs to sliced_pin_limit (their fallback).
+                    // At 4 GiB we registered 42.16 instead of 44 GiB, growing the
+                    // locked tail 2906 -> 4790 MiB; that 1.9 GB came out of the
+                    // file cache PLE reads: availPhys 9.31 -> 7.25 GB, faults
+                    // +102,990 -> +1,048,972, ple 6.01 -> 126.98 ms.
+                    const uint64_t headroom = 2ull << 30;
                     if (b > u + headroom) {
                         const size_t wddm_cap = (size_t)(b - u - headroom);
                         if (wddm_cap < target) {

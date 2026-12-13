@@ -1,0 +1,192 @@
+04:53:18.118 [INFO ] [t17212] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+04:53:18.134 [INFO ] [t17212] spec: shard 0 data_off=11024384 (align 32)
+04:53:18.134 [INFO ] [t17212] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+04:53:18.134 [INFO ] [t17212] spec: shard 1 data_off=192 (align 32)
+04:53:18.134 [INFO ] [t17212] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+04:53:18.134 [INFO ] [t17212] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+04:53:18.134 [INFO ] [t17212] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+04:53:18.244 [INFO ] [t17212] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+04:53:18.260 [INFO ] [t17212] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+04:53:18.276 [INFO ] [t17212] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+04:53:18.276 [INFO ] [t17212] native: requant ... (rest suppressed; total in vram census)
+04:53:21.401 [INFO ] [t17212] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+04:53:21.559 [INFO ] [t17212] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+cuda probe [reserve_workspaces end (PRE-pin)]: err=no error free=3013 MB total=8191 MB (meminfo=no error)
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+moe slab: 9 segs x 256 MiB = 2415.92 MB (requested 2415.92 MB)
+04:53:21.591 [INFO ] [t17212] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2416 MB (free was 3451 MB)
+04:53:21.591 [INFO ] [t17212] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=56.73 GB faults=1308661
+04:53:21.701 [INFO ] [t17212] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+04:53:21.701 [INFO ] [t17212] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+04:53:21.701 [INFO ] [t17212] ExpertArena: pin target lowered to 42.16 GiB (WDDM budget 47.16 GiB, used 1.00 GiB, 2 GiB headroom)
+04:53:24.638 [INFO ] [t17212] ExpertArena: registered 42.16 GiB in 1 slices of 1024 MiB
+04:53:24.638 [INFO ] [t17212] ExpertArena: right after register, before any write: meminfo=no error free=424 MB total=8191 MB
+cuda probe [arena write complete (all readers joined)]: err=no error free=526 MB total=8191 MB (meminfo=no error)
+04:53:37.950 [INFO ] [t17212] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+04:53:37.950 [INFO ] [t17212] spec: pinned 144 expert tensors (50.29 GB) in 13.3 s (3.78 GB/s, 4 readers)
+cuda probe [after pin_experts wrote the arena, before any unmap]: err=no error free=526 MB total=8191 MB (meminfo=no error)
+04:53:38.288 [INFO ] [t17212] spec: 2 views released across registration
+cuda probe [after unmapping both shard views]: err=no error free=529 MB total=8191 MB (meminfo=no error)
+04:53:38.288 [INFO ] [t17212] ExpertArena: after the 50 GB write, before tail lock: no error free=529 MB total=8191 MB
+04:53:39.518 [INFO ] [t17212] ExpertArena: tail locked 4790 MiB of 4790 MiB unregistered (err=0)
+04:53:39.518 [INFO ] [t17212] ExpertArena: after tail VirtualLock: no error free=529 MB total=8191 MB
+04:53:39.518 [INFO ] [t17212] ExpertArena: pinned: VirtualLock=4790 MB (0 slices, 0 failed, err=0) cudaHostRegister=43172 MB (1 slices, 0 failed, err=0) availPhys=8.52 GB
+04:53:39.531 [INFO ] [t17212] ExpertArena: WDDM after pin: budget 47.16 GiB, used 43.16 GiB, free 4.00 GiB
+04:53:39.531 [INFO ] [t17212] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 8.44 -> 8.52 GB, page faults +1956
+04:53:39.589 [INFO ] [t17212] ExpertArena: after cudaFreeHost(soft reserve): no error free=529 MB total=8191 MB
+cuda probe [immediately after arena.finalize (POST-pin)]: err=no error free=529 MB total=8191 MB (meminfo=no error)
+04:53:39.933 [INFO ] [t17212] arena pin: H2D from arena base 6.97 GB/s, tail 15.22 GB/s (pinned ~25, pageable ~10-15)
+04:53:39.935 [INFO ] [t17212] spec: CUDA error state after registration: no error
+cuda probe [after clearing the latched error]: err=no error free=272 MB total=8191 MB (meminfo=no error)
+04:53:39.935 [INFO ] [t17212] spec: views restored (all)
+04:53:40.021 [INFO ] [t17212] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+04:53:40.023 [INFO ] [t17212] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+04:53:40.023 [WARN ] [t17212] reference: COMPILED TABLE — provenance unknown, prompt may not match
+04:53:40.023 [INFO ] [t17212] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+04:53:40.023 [INFO ] [t17212] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+04:53:40.023 [INFO ] [t17212] === greedy continuation (8 steps, CACHED) ===
+04:53:40.059 [INFO ] [t17212] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+04:53:40.059 [INFO ] [t17212]   GDN state: 36 x 786432 floats (113.2 MB)
+04:53:40.059 [INFO ] [t17212]   GDN conv:  36 x 30720 floats (4.4 MB)
+04:53:40.059 [INFO ] [t17212]   QSA KV:    12 x 2 x 2097152 floats (201.3 MB)
+04:53:40.059 [INFO ] [t17212]   PLE conv:  92160 floats (0.4 MB)
+04:53:40.059 [INFO ] [t17212]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+04:53:40.059 [INFO ] [t17212] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+cuda probe [forward_run entry (before stack limit)]: err=no error free=275 MB total=8191 MB (meminfo=no error)
+04:53:40.059 [INFO ] [t17212] cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)
+04:53:40.059 [INFO ] [t17212] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+04:53:40.059 [INFO ] [t17212] cpu probe: 716 ns (entry)
+04:53:40.258 [INFO ] [t17212] gemm_t: warm-up done (rows=10240 cols=2560 T=53)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 304.8 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 170.7 GB/s
+04:53:40.305 [INFO ] [t17212] moe x4: bit-exact self-check OK (type=18)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 544.7 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 462.7 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+04:53:40.369 [INFO ] [t17212] moe x4: bit-exact self-check OK (type=22)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 83.8 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 44.5 GB/s
+04:53:40.987 [INFO ] [t17212] moe x4: bit-exact self-check OK (type=21)
+pool: slow wake 2.71 ms (nth=11 spin=2000 region=4.76 ms)
+pool: slow wake 2.72 ms (nth=11 spin=2000 region=4.44 ms)
+04:53:42.226 [INFO ] [t17212] moe cache: using pre-reserved slab 2415.92 MB (free VRAM 0.52 GB)
+04:53:42.226 [INFO ] [t17212] moe cache: VRAM free 0.52 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.42 GB (VRAM reserve binds)
+04:53:42.226 [INFO ] [t17212] moe slab: host availPhys 9.41 -> 9.41 GB (delta 0.00 GB) for 2.42 GB of VRAM
+04:53:42.226 [INFO ] [t17212] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+04:53:42.353 [INFO ] [t17212] moe cache: 1162 experts resident (gate+up+down), 2.36 GB of 2.42 GB (6652 candidates)
+04:53:42.353 [INFO ] [t17212] moe cache fill: skipped 5338 on capacity, 0 on upload error | experts 2356.68 MB of 2415.92 MB budget (ring + 256 MiB segment rounding excluded)
+04:53:42.369 [INFO ] [t17212] moe cache: adaptive admission armed (interval=64, decay=0.97)
+04:53:42.369 [INFO ] [t17212] moe cache: self-check worst_abs=1.273e-11 OK
+04:53:42.369 [INFO ] [t17212] hot arena: physical available 9.41 GB, reserve 2.50 GB, cap 6.91 GB
+04:53:43.159 [INFO ] [t17212] hot arena: 1039 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.79 s
+04:53:43.159 [INFO ] [t17212] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+04:53:43.159 [INFO ] [t17212] hot arena: route coverage 40.2% of non-resident routes (4718/11729)
+04:53:43.237 [INFO ] [t17212] pcie tier: probed H2D 25.59 GB/s (2 MB x32) from hot arena
+cuda probe [before head_gpu]: err=no error free=497 MB total=8191 MB (meminfo=no error)
+gemv R table: kind=0 rows=248320 cols=2560 -> R=1 (cached) | 377.9 GB/s
+cuda probe [after logits]: err=no error free=497 MB total=8191 MB (meminfo=no error)
+04:53:43.253 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.253 [INFO ] [t17212] fwd: step dense=733.2 moe=1022.9 gdn=74.8 head=7.3 sum=1838.2 wall=3201.9 gap=1363.7 | ok=35089 gpu=25440 str=0
+04:53:43.253 [INFO ] [t17212] fwd: GPU native: uploads=0 ok=35089 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+04:53:43.253 [INFO ] [t17212] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+04:53:43.253 [INFO ] [t17212] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+04:53:43.253 [INFO ] [t17212] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+04:53:43.253 [INFO ] [t17212] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+04:53:43.253 [INFO ] [t17212] fwd: MoE down: uploads=0 gpu=25440 fused=25440 cpu=0 streamed=0 (0.0 MB)
+04:53:43.253 [INFO ] [t17212] fwd: moe split: resident=100.0% streamed=0.0% cpu=0.0% of 25440 rows | cpu_now=0.0 GB/s (n/a, T>1)
+04:53:43.253 [INFO ] [t17212] fwd: pcie f_eff=0.000 of 0 misses vs f=0.523
+04:53:43.253 [INFO ] [t17212] fwd: graph: builds=0 replays=0 direct=19825 pinned=0
+04:53:43.253 [INFO ] [t17212] fwd: gemv multi: merged=53 launches_saved=53
+04:53:43.253 [INFO ] [t17212] fwd: sub ms: weights=59.92 hc_norm=0.0 hc_comb=0.0 hc_inj=3.7
+04:53:43.253 [INFO ] [t17212] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=1022.9
+04:53:43.253 [INFO ] [t17212] fwd: sub ms: moe plan=2.00 submit=0.00 wait=0.00 shexp=76.75 | wall=3201.9 gap=1363.7
+04:53:43.253 [INFO ] [t17212] fwd: sub ms: gdn ab=15.7 conv=8.0 epi=24.9 | qsa att=29.4
+04:53:43.253 [INFO ] [t17212] fwd: sub ms: router=7.93 embed=3.97 ple=126.98 | NX=512 NU=10 FS=640
+04:53:43.253 [INFO ] [t17212] fwd: gap ms: alloc=9.7 copy=0.9 norm=11.6 rope=3.4 idxmask=0.0 kvwrite=0.1
+04:53:43.253 [INFO ] [t17212] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+04:53:43.253 [INFO ] [t17212] fwd: gemv ms/step: h2d=16.67 launch=110.71 d2h=208.05 sync=46.21 (over 1 passes, n=19825 groups=1121)
+04:53:43.253 [INFO ] [t17212] fwd: hc fused calls=0
+04:53:43.253 [INFO ] [t17212] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+04:53:43.253 [INFO ] [t17212] cpu probe: 750 ns (exit)
+04:53:43.253 [INFO ] [t17212] fwd: mem: faults=14976826 (+1048972) ws=10768 MB (+4253) peak=55494 MB availPhys=7.25 GB vramFree=0.52 GB cpu=3171.9 ms
+04:53:43.253 [WARN ] [t17212] fwd: VRAM residency risk: 0.52 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+04:53:43.253 [INFO ] [t17212]   greedy step  0: id=  1596 'We'
+04:53:43.253 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 346.2 GB/s
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 331.6 GB/s
+pool: slow wake 5.73 ms (nth=11 spin=2000 region=5.75 ms)
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached) | 73.3 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+gemv R table: kind=0 rows=12288 cols=2560 -> R=1 (cached) | 354.9 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+pool: slow wake 2.80 ms (nth=11 spin=2000 region=2.82 ms)
+cuda probe [before head_gpu]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+04:53:43.395 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.395 [INFO ] [t17212] fwd: step dense=72.6 moe=36.4 gdn=4.0 head=1.6 sum=114.7 wall=133.9 gap=19.2 | ok=665 gpu=337 str=51
+04:53:43.395 [INFO ] [t17212]   greedy step  1: id=  1144 'Ġneed'
+04:53:43.395 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+cuda probe [before head_gpu]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+04:53:43.458 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.458 [INFO ] [t17212] fwd: step dense=25.7 moe=32.3 gdn=3.8 head=1.6 sum=63.3 wall=73.2 gap=9.8 | ok=665 gpu=323 str=66
+04:53:43.458 [INFO ] [t17212]   greedy step  2: id=   310 'Ġto'
+04:53:43.458 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=55
+cuda probe [before head_gpu]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+04:53:43.538 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.538 [INFO ] [t17212] fwd: step dense=25.8 moe=30.0 gdn=3.8 head=1.6 sum=61.2 wall=71.1 gap=9.9 | ok=665 gpu=318 str=64
+04:53:43.538 [INFO ] [t17212]   greedy step  3: id=  5707 'Ġrespond'
+04:53:43.538 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=56
+cuda probe [before head_gpu]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+04:53:43.617 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.617 [INFO ] [t17212] fwd: step dense=25.6 moe=34.8 gdn=3.7 head=1.6 sum=65.8 wall=76.2 gap=10.5 | ok=665 gpu=296 str=77
+04:53:43.617 [INFO ] [t17212]   greedy step  4: id=   310 'Ġto'
+04:53:43.617 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=57
+cuda probe [before head_gpu]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=485 MB total=8191 MB (meminfo=no error)
+04:53:43.695 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.695 [INFO ] [t17212] fwd: step dense=26.3 moe=43.2 gdn=3.7 head=1.6 sum=74.8 wall=84.7 gap=9.9 | ok=665 gpu=229 str=65
+04:53:43.695 [INFO ] [t17212]   greedy step  5: id=  1156 'Ġuser'
+04:53:43.695 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=58
+pool: slow wake 2.04 ms (nth=11 spin=2000 region=2.06 ms)
+cuda probe [before head_gpu]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+04:53:43.806 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.806 [INFO ] [t17212] pcie tier: autotune cpu=12.8 GB/s (median of 6) pcie=25.6 GB/s -> f=0.667
+04:53:43.806 [INFO ] [t17212] fwd: step dense=27.4 moe=56.7 gdn=4.3 head=1.6 sum=89.9 wall=102.7 gap=12.7 | ok=665 gpu=199 str=50
+04:53:43.806 [INFO ] [t17212]   greedy step  6: id=    25 ':'
+04:53:43.806 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=59
+pool: slow wake 3.72 ms (nth=11 spin=2000 region=3.78 ms)
+cuda probe [before head_gpu]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+04:53:43.885 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.885 [INFO ] [t17212] fwd: step dense=26.0 moe=37.8 gdn=3.7 head=1.6 sum=69.1 wall=79.3 gap=10.3 | ok=665 gpu=291 str=57
+04:53:43.885 [INFO ] [t17212]   greedy step  7: id=   328 'Ġ"'
+04:53:43.885 [INFO ] [t17212] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=60
+cuda probe [before head_gpu]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+cuda probe [after logits]: err=no error free=482 MB total=8191 MB (meminfo=no error)
+04:53:43.965 [INFO ] [t17212] fwd: logits computed for last position (248320 vocab)
+04:53:43.965 [INFO ] [t17212] fwd: step dense=25.8 moe=45.5 gdn=3.7 head=1.6 sum=76.5 wall=86.4 gap=9.8 | ok=665 gpu=202 str=48
+04:53:43.980 [INFO ] [t17212] greedy ids: 1596 1144 310 5707 310 1156 25 328
+
+=== greedy continuation (8 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+  step  2: id=   310  'Ġto'
+  step  3: id=  5707  'Ġrespond'
+  step  4: id=   310  'Ġto'
+  step  5: id=  1156  'Ġuser'
+  step  6: id=    25  ':'
+  step  7: id=   328  'Ġ"'
+
+ours ids: 1596 1144 310 5707 310 1156 25 328

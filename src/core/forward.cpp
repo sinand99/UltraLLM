@@ -1269,7 +1269,10 @@ namespace fnx {
             return false;
         }
 
-        const size_t slab = ((fb - pool - floor_b) / SEG) * SEG;
+        // CEIL, matching moe_down_init's nseg. Floor cost a whole 256 MiB
+        // segment: 9 segs / 1162 experts vs 10 segs / 1295 (Δ268.43 MB ÷
+        // 2.0465 MB per expert = 131).
+        const size_t slab = ((fb - pool - floor_b + SEG - 1) / SEG) * SEG;
         if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
             m.hp.n_expert_used, max_core_chunk,
             max_ctx_for_reserve)) {

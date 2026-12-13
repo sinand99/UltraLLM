@@ -892,17 +892,20 @@ namespace fnx {
             // the pin consumed the budget and the driver is already in error.
             cuda::probe_state("immediately after arena.finalize (POST-pin)");
             {
-                // Is the pin REAL? Pinned reads ~25 GB/s, pageable ~10-15.
-                // 256 MiB from the arena base, and from the tail, so a partial
-                // pin cannot masquerade as a whole one.
-                const size_t P = 256ull << 20;
+                // Same size/reps as the hot-arena probe (2 MiB x 32). A 256 MiB
+                // x 4 probe into a freshly-grown device buffer measures the
+                // destination's first touch, not the link: it read 6.97 GB/s at
+                // the base while the hot arena read 25.59 in the same run.
+                const size_t P = 2ull << 20;
                 uint8_t* b = arena.base();
                 const size_t u = arena.used();
-                if (b && u >= 2 * P) {
-                    const double g0 = cuda::h2d_bandwidth(b, P, 4);
-                    const double g1 = cuda::h2d_bandwidth(b + u - P, P, 4);
-                    LOGI("arena pin: H2D from arena base %.2f GB/s, tail %.2f GB/s "
-                        "(pinned ~25, pageable ~10-15)", g0, g1);
+                if (b && u >= 8 * P) {
+                    const double q0 = cuda::h2d_bandwidth(b, P, 32);
+                    const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
+                    const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
+                    const double q3 = cuda::h2d_bandwidth(b + u - P, P, 32);
+                    LOGI("arena pin: H2D base %.2f | 25%% %.2f | 50%% %.2f | tail %.2f GB/s ",
+                        q0, q1, q2, q3);
                 }
             }
             LOGI("spec: CUDA error state after registration: %s",
