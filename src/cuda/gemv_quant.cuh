@@ -219,6 +219,10 @@ namespace fnx {
             const uint64_t* rowmap = nullptr, const float* sw = nullptr,
             int64_t NU = 0, float* acc_io = nullptr);
 
+        uint64_t moe_grp_bytes();
+        uint64_t moe_grp_experts();
+        void     moe_grp_reset();
+
         bool moe_gl_reserve(size_t bytes);
 
         void native_site_report(const char* tag);

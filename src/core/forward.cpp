@@ -4928,6 +4928,13 @@ namespace fnx {
                 LOGI("fwd: gap ms: alloc=%.1f copy=%.1f norm=%.1f rope=%.1f idxmask=%.1f kvwrite=%.1f",
                     sm(P_ALLOC), sm(P_COPY), sm(P_NORM), sm(P_ROPE),
                     sm(P_IDXMASK), sm(P_KVWRITE));
+                {
+                    const double gb = (double)cuda::moe_grp_bytes() / 1e9;
+                    const double gm = (double)g_ns_moe.load() / 1e6;
+                    LOGI("fwd: moe staging: %.2f GB, %llu experts -> %.1f GB/s of moe wall",
+                        gb, (unsigned long long)cuda::moe_grp_experts(),
+                        gm > 0.0 ? gb / (gm / 1e3) : 0.0);
+                }
                 const double traf = (double)g_moe_cpu_bytes.load() / 1e6;
                 const double ab_ms = ma + mb;
                 // Clamping the divisor to 0.001 ms reported 13,615,800 GB/s when

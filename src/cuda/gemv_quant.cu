@@ -1236,6 +1236,15 @@ namespace fnx {
         // is rejected by CUDA"). MEASURED: L43 e=256 off=160563200 bytes=627200,
         // registered 43172 MB of a 47962 MB span. Fully-registered is fast,
         // fully-unregistered is a legal pageable copy -- only the crossing fails.
+        // P6e staging census: bytes and experts copied into the grouped G/U/D
+        // buffers. Answers whether prefill MoE `rest` is transfer-bound or
+        // WMMA-bound -- they need opposite fixes and we have never measured it.
+        static std::atomic<uint64_t> g_grp_bytes{ 0 };
+        static std::atomic<uint64_t> g_grp_experts{ 0 };
+        uint64_t moe_grp_bytes() { return g_grp_bytes.load(); }
+        uint64_t moe_grp_experts() { return g_grp_experts.load(); }
+        void moe_grp_reset() { g_grp_bytes.store(0); g_grp_experts.store(0); }
+
         static const uint8_t* g_pin_lo = nullptr;
         static size_t         g_pin_n = 0;
         static int            g_pin_objs = 1;
@@ -5289,6 +5298,8 @@ namespace fnx {
                             cudaGetErrorString(c2), e, (size_t)e * ustride, eb_g);
                     const cudaError_t c3 = copy_host_split(D + (size_t)q * eb_d,
                         dbase + (size_t)e * dstride, eb_d, g_natS);
+                    g_grp_bytes.fetch_add((uint64_t)eb_g * 2 + eb_d);
+                    g_grp_experts.fetch_add(1);
                     if (c3 != cudaSuccess)
                         fprintf(stderr, "moe grp: copy D err=%s e=%d off=%zu bytes=%zu\n",
                             cudaGetErrorString(c3), e, (size_t)e * dstride, eb_d);
