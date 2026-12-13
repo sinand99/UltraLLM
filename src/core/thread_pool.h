@@ -99,9 +99,19 @@ namespace fnx {
                 static int v = -1;
                 if (v < 0) {
                     const char* e = getenv("FNX_POOL_SPIN");
-                    // DEFAULT CHANGED: 2000 spins (~1.5us) bridges WDDM/OS scheduling gaps 
-                    // without burning excessive power. FNX_POOL_SPIN=0 reverts to old behavior.
-                    int n = (e && *e) ? atoi(e) : 2000;
+                    // MEASURED 2026-12-13, 32 decode steps x 4 arms, same model:
+                    //   spin      wakes  wall mean  median  dense   t/s
+                    //   0           7      76.3     75.8    25.6   13.10
+                    //   2000        6      74.0     73.7    26.3   13.52
+                    //   20000       2      71.3     69.3    26.1   14.04   <- default
+                    //   200000      0      71.3     71.4    26.5   14.02
+                    // 2000 (~15 us) only bridged phaseA->phaseB; the pool serves
+                    // many more regions than MoE, so workers parked between them
+                    // and the slowest wake reached 16.4 ms. 20000 (~150 us)
+                    // covers the inter-region gaps. 200000 clears the last two
+                    // wakes (2.4 / 3.1 ms) but costs +0.4 ms dense on EVERY
+                    // step, cancelling the gain. FNX_POOL_SPIN=N re-measures.
+                    int n = (e && *e) ? atoi(e) : 20000;
                     if (n < 0) n = 0;
                     if (n > 200000) n = 200000;
                     v = n;

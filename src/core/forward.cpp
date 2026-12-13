@@ -1729,7 +1729,12 @@ namespace fnx {
                     g_pcie_bw_gbs);
             }
             else {
-                g_f_warmup_left = 6;   // median of 6 per-step rates
+                // MEASURED: the first 6 decode steps are the slowest of the run
+                // (8.9, 6.6, 12.9, 12.0, 13.3, 13.2 -> median 12.9) while steady
+                // state is ~17.7. Pool wake is billed to P_MOE_A/B (wake 56.66 ms
+                // -> A=75.2, cpu_now 4.9; wake 51.65 -> B=65.9, cpu_now 7.6), so a
+                // short median tunes f against cold-start and wake cost.
+                g_f_warmup_left = 24;
                 LOGI("pcie tier: probed H2D %.2f GB/s (2 MB x32) from hot arena", g_pcie_bw_gbs);
             }
         }
@@ -4837,9 +4842,14 @@ namespace fnx {
                 // it is 25440 (= 53*10*48) in every run while gpu varies
                 // 0 -> 22260 -> 25440. Adding ng double-counted, printing
                 // "of 50880 rows / cpu=50.0%" while MoE down said cpu=0.
+                // fused_count and cpu_count BOTH accumulate ncr, the CPU-side
+                // row count; gpu_count accumulates ngpu. They are DISJOINT, so
+                // (ng-ns)/tot divided GPU rows by CPU rows and reported 232.5%.
+                // Streamed rows appear in both (they stay in active_cpu while
+                // the GPU computes them), so subtract them once.
                 const int64_t nc = g_moe_fused_count.load() + g_moe_cpu_count.load();
-                const int64_t tot = nc;
-                const int64_t ncpu = nc > ng ? nc - ng : 0;
+                const int64_t ncpu = nc > ns ? nc - ns : 0;   // CPU-only rows
+                const int64_t tot = ng + ncpu;                // all routed rows
                 const double hit = tot ? 100.0 * (double)(ng - ns) / (double)tot : 0.0;
                 const double str = tot ? 100.0 * (double)ns / (double)tot : 0.0;
                 // T==1 only: at T>1 the byte counter counts distinct
@@ -4855,7 +4865,7 @@ namespace fnx {
                     // f_eff = streamed / misses. If this sits far below g_pcie_f,
                     // the hot arena (not f) is the binding constraint and every
                     // f sweep above ~0.15 was measuring pool-wake noise.
-                    const int64_t miss = ns + ncpu;
+                    const int64_t miss = ns + ncpu;   // streamed + CPU-only
                     const double f_eff = miss > 0 ? (double)ns / (double)miss : 0.0;
                     LOGI("fwd: pcie f_eff=%.3f of %lld misses vs f=%.3f%s",
                         f_eff, (long long)miss, g_pcie_f,
@@ -5124,7 +5134,8 @@ namespace fnx {
             if (g_f_warmup_left == 0 && g_pcie_bw_gbs > 1.0 && !g_tune_rates.empty()) {
                 std::vector<double> v = g_tune_rates;
                 std::sort(v.begin(), v.end());
-                g_cpu_bw_gbs = v[v.size() / 2];
+                // 75th percentile: wake-contaminated samples sit in the low tail.
+                g_cpu_bw_gbs = v[(v.size() * 3) / 4];
                 const double f = g_pcie_bw_gbs / (g_cpu_bw_gbs + g_pcie_bw_gbs);
                 g_pcie_f = std::max(0.10, std::min(0.90, f));
                 g_f_tuned = true;
