@@ -4667,7 +4667,21 @@ namespace fnx {
                         const std::string dn = L_name(L, "ffn_down_shexp.weight");
                         float* dy = sh_ob.at(0);
                         const int64_t dys = E;
-                        gemv_gpu_multi_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+                        // P6d coverage: this site never attempted the FP16
+                        // cuBLAS GEMM -- only 2 of 6 dense sites do, hence
+                        // gemm_t 120 calls vs multi_t 61488 tiles at T=2048.
+                        // shexp down is a plain projection into the residual
+                        // (no selection depends on it), so it is the safest
+                        // first candidate. DEFAULT OFF; gate on KL + top-1.
+                        static int gt_sh = -1;
+                        if (gt_sh < 0) {
+                            const char* e = getenv("FNX_GEMM_T_SHEXP");
+                            gt_sh = (e && e[0] == '1') ? 1 : 0;
+                        }
+                        if (gt_sh && T > 1)
+                            gemv_gpu_group_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+                        else
+                            gemv_gpu_multi_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
                     }
                     for (int64_t t = 0; t < T; ++t) {
                         const float* op;
