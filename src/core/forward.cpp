@@ -1436,7 +1436,6 @@ namespace fnx {
         // The prefix was also useless -- tensor order means it covers layers 0-3,
         // ~8% of misses. It already gave us the bandwidth number (pinned 26.30 vs
         // pageable 15.07 GB/s). The HOT arena below is the ranked one that matters.
-        // register_pinned_arena() stays available for A/B via FNX_ARENA_PIN_GIB.
         if (!moe_gpu_wanted()) { LOGI("moe cache: disabled by FNX_MOE_GPU=0"); return; }
 
         size_t fb = 0, tb = 0;
@@ -2676,20 +2675,14 @@ namespace fnx {
                 }
             }
             static bool stack_limit_set = false;
-        if (!stack_limit_set) {
-            cuda::probe_state("forward_run entry (before stack limit)");
-            {
-                const cudaError_t se = cudaDeviceSetLimit(cudaLimitStackSize, 0);
-                if (se != cudaSuccess) {
-                    LOGE("cuda: cudaDeviceSetLimit(stack,0) FAILED: %s -- latches a "
-                        "sticky error that poisons every later CUDA check",
-                        cudaGetErrorString(se));
-                    cudaGetLastError();
-                }
+            if (!stack_limit_set) {
+                // MOVED PRE-PIN: reserve_workspaces() sets cudaLimitStackSize=0
+                // before the arena registration. A post-pin cudaDeviceSetLimit is a
+                // driver reallocation that can fail and latch a sticky error --
+                // MEASURED 2026-12-13: it returned "out of memory" and every later
+                // CUDA check reported the same. Nothing to do here.
+                stack_limit_set = true;
             }
-            stack_limit_set = true;
-            LOGI("cuda: stack size limit set to 0 (frees ~67 MB on 48 SMs)");
-        }
         const auto& hp = m.hp;
         const int64_t E = hp.n_embd;
         const int64_t HC = hp.hc_count;
@@ -4848,8 +4841,12 @@ namespace fnx {
                 // Streamed rows appear in both (they stay in active_cpu while
                 // the GPU computes them), so subtract them once.
                 const int64_t nc = g_moe_fused_count.load() + g_moe_cpu_count.load();
-                const int64_t ncpu = nc > ns ? nc - ns : 0;   // CPU-only rows
-                const int64_t tot = ng + ncpu;                // all routed rows
+                // VERIFIED: ng + nc == 480 (48 layers x 10) on every decode step
+                // -- 340+140, 329+151, 325+155, 305+175, 240+240, 205+275.
+                // Disjoint and exhaustive: streamed rows are counted ONLY in ng.
+                // Subtracting ns here double-removed them.
+                const int64_t ncpu = nc;                      // CPU-only rows
+                const int64_t tot = ng + nc;                  // all routed rows
                 const double hit = tot ? 100.0 * (double)(ng - ns) / (double)tot : 0.0;
                 const double str = tot ? 100.0 * (double)ns / (double)tot : 0.0;
                 // T==1 only: at T>1 the byte counter counts distinct
@@ -4865,7 +4862,7 @@ namespace fnx {
                     // f_eff = streamed / misses. If this sits far below g_pcie_f,
                     // the hot arena (not f) is the binding constraint and every
                     // f sweep above ~0.15 was measuring pool-wake noise.
-                    const int64_t miss = ns + ncpu;   // streamed + CPU-only
+                    const int64_t miss = ns + nc;     // streamed + CPU-only
                     const double f_eff = miss > 0 ? (double)ns / (double)miss : 0.0;
                     LOGI("fwd: pcie f_eff=%.3f of %lld misses vs f=%.3f%s",
                         f_eff, (long long)miss, g_pcie_f,

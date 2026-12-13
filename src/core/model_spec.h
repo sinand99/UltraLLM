@@ -160,13 +160,7 @@ namespace fnx {
 
         // Set by pin_experts. Registration needs it later, after dense upload.
         ExpertArena* arena_ptr = nullptr;
-        size_t       m_pinned_bytes = 0;
-        size_t       pinned_bytes() const { return m_pinned_bytes; }
 
-        // Page-lock a capped prefix of the arena. MUST be called after the dense
-        // weights are resident in VRAM (moe_cache_build does this). Idempotent.
-        // FNX_ARENA_PIN_GIB: budget in GiB, default 6, 0 disables.
-        void register_pinned_arena();
         // Unmap both shard views, register the arena, remap. See .cpp.
         bool finalize_arena(ExpertArena& arena);
 

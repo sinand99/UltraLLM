@@ -477,7 +477,7 @@ namespace fnx {
         }
         // The copy path must know where registration ends, so a source that
         // crosses it is split instead of rejected.
-        cuda::set_pinned_limit(m_data, m_pin.reg_bytes);
+        cuda::set_pinned_limit(m_data, m_pin.reg_bytes, m_pin.reg_calls);
         log_host_pin_stats("ExpertArena: pinned", m_pin);
 #if FNX_HAVE_CUDA && defined(_WIN32)
         {

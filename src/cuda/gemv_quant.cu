@@ -1238,8 +1238,20 @@ namespace fnx {
         // fully-unregistered is a legal pageable copy -- only the crossing fails.
         static const uint8_t* g_pin_lo = nullptr;
         static size_t         g_pin_n = 0;
-        void set_pinned_limit(const void* base, size_t bytes) {
-            g_pin_lo = (const uint8_t*)base; g_pin_n = bytes;
+        static int            g_pin_objs = 1;
+        // MONOLITHIC ONLY. copy_host_split treats [base, base+bytes) as ONE
+        // registered object. Each cudaHostRegister is a SEPARATE driver memobj,
+        // and a copy spanning two is rejected with "invalid argument" even when
+        // the addresses are contiguous (correction #16 / Strata F13). MEASURED
+        // with 46 x 980 MiB slices: 13 layers fell back to CPU, cache 26 experts,
+        // self-check 1e30. If slicing is re-enabled this must become a per-slice
+        // boundary table, not one outer range.
+        void set_pinned_limit(const void* base, size_t bytes, int objects) {
+            g_pin_lo = (const uint8_t*)base; g_pin_n = bytes; g_pin_objs = objects;
+            if (objects > 1)
+                fprintf(stderr, "cuda: WARNING pinned range is %d separate memobjs; "
+                    "copy_host_split assumes ONE -- copies crossing a slice "
+                    "boundary will be rejected\n", objects);
         }
         // Split at the edge so neither half straddles. Keeps the expert on the
         // GPU -- no CPU fallback.

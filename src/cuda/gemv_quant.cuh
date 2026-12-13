@@ -165,7 +165,7 @@ namespace fnx {
         bool    moe_down_valid();
         size_t  moe_down_capacity();
         // Tell the copy path where the arena's registered range ends.
-        void    set_pinned_limit(const void* base, size_t bytes);
+        void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         bool    moe_down_gate_test();
         int64_t moe_down_gpu_calls();
         void    moe_down_shutdown();

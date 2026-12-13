@@ -899,7 +899,9 @@ namespace fnx {
                 const size_t P = 2ull << 20;
                 uint8_t* b = arena.base();
                 const size_t u = arena.used();
-                if (b && u >= 8 * P) {
+                // Off by default: 4 x 32 copies of an unused path, and the
+                // 3.3 GB/s figure has already been read as a regression once.
+                if (b && u >= 8 * P && getenv("FNX_CUDA_PROBE") != nullptr) {
                     const double q0 = cuda::h2d_bandwidth(b, P, 32);
                     const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
                     const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
@@ -933,96 +935,6 @@ namespace fnx {
         }
         LOGI("spec: views restored (%s)", ok ? "all" : "FAILED");
         return ok;
-    }
-
-    // ---------------- page-lock a capped arena prefix ----------------
-    // ORDER IS THE FIX. pin_experts() runs before any CUDA work; locking 50 GB
-    // there starved WDDM and the dense upload fell back to CPU fp32
-    // (2026-11-21 22:45: resident=0.00 GB, fallback=33816, 6.5 s/token).
-    // This runs from moe_cache_build(), i.e. after the 641 dense tensors are
-    // resident, and locks a bounded prefix in page-aligned chunks.
-    //
-    // Chunks are 64 MiB and the arena base is page-aligned (VirtualAlloc), so
-    // every registered range is page-aligned by construction. The registered
-    // region is a CONTIGUOUS prefix, so any sub-range inside it is fully pinned
-    // -- a future per-expert DMA can never straddle a pinned/unpinned boundary
-    // as long as it stays below registered_bytes().
-    //
-    // LIMITATION: pin_experts allocates in tensor order, so a 6 GiB prefix covers
-    // roughly the first five layers. Routing-ranked placement is a later step.
-    void ModelSpec::register_pinned_arena() {
-        static bool done = false;
-        if (done) return;
-        done = true;
-
-        if (!arena_ptr) return;
-        const size_t used = arena_ptr->used();
-        if (used == 0) return;
-
-        double gib = 6.0;
-        if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
-            const double v = atof(e);
-            if (v >= 0.0 && v <= 64.0) gib = v;
-        }
-        if (gib <= 0.0) { LOGI("arena pin: disabled (FNX_ARENA_PIN_GIB=0)"); return; }
-
-        // Headroom. ullTotalPageFile is the COMMIT LIMIT (RAM + pagefile),
-        // ullAvailPageFile is commit headroom. Every WDDM cudaMalloc is charged
-        // against it, so refuse to pin into a tight commit budget.
-        MEMORYSTATUSEX ms{};
-        ms.dwLength = sizeof ms;
-        if (GlobalMemoryStatusEx(&ms)) {
-            const double commit_free = (double)ms.ullAvailPageFile / 1e9;
-            const double phys_free = (double)ms.ullAvailPhys / 1e9;
-            LOGI("arena pin: commit headroom %.2f GB, physical available %.2f GB",
-                commit_free, phys_free);
-            if (commit_free < 2.0 || phys_free < 4.0) {
-                LOGW("arena pin: SKIPPED, headroom too low (need commit>=2, phys>=4)");
-                return;
-            }
-            // leave physical room for later WDDM allocations
-            const double cap = phys_free - 2.0;
-            if (gib > cap) {
-                LOGI("arena pin: budget %.2f -> %.2f GiB (physical headroom cap)", gib, cap);
-                gib = cap;
-            }
-        }
-
-        size_t budget = (size_t)(gib * 1024.0 * 1024.0 * 1024.0);
-        if (budget > used) budget = used;
-
-        const size_t CHUNK = 64ull * 1024 * 1024;   // page-aligned by construction
-        uint8_t* base = arena_ptr->base();
-        size_t off = 0;
-        int chunks = 0;
-        const auto t0 = std::chrono::steady_clock::now();
-        while (off + CHUNK <= budget) {
-            if (!cuda::host_register(base + off, CHUNK)) {
-                LOGW("arena pin: chunk %d failed at %.2f GiB, stopping",
-                    chunks, (double)off / 1e9);
-                break;
-            }
-            off += CHUNK;
-            ++chunks;
-        }
-        const double sec = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - t0).count();
-        m_pinned_bytes = off;
-
-        if (off == 0) { LOGW("arena pin: nothing registered"); return; }
-        LOGI("arena pin: %.2f GiB in %d chunks, %.1f s (%.2f GiB/s)",
-            (double)off / 1e9, chunks, sec, (double)off / 1e9 / (sec > 0 ? sec : 1));
-
-        // The decisive measurement for the PCIe tier: pinned vs pageable H2D.
-        // 64 MiB device buffer, allocated and FREED here so the expert-cache
-        // slab is sized afterwards with the same free VRAM it sees today.
-        const size_t PROBE = 64ull * 1024 * 1024;
-        if (off >= PROBE && used >= 2 * PROBE) {
-            const double gp = cuda::h2d_bandwidth(base, PROBE, 8);
-            const double gu = cuda::h2d_bandwidth(base + used - PROBE, PROBE, 8);
-            LOGI("arena pin: H2D pinned %.2f GB/s | pageable %.2f GB/s | ratio %.2fx",
-                gp, gu, (gu > 0.0 ? gp / gu : 0.0));
-        }
     }
 
     // ---------------- P6b probe: head reload cost (measurement only) --------
