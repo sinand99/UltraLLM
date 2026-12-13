@@ -513,13 +513,15 @@ namespace fnx {
         const double phys0 = avail_phys_gb();
         const unsigned long pf0 = proc_page_faults();
 
+        // Strata's reserve() does NOT touch the working set. Their raise happens
+        // in lock_resident AFTER registration, for the unregistered tail only,
+        // and with SOFT limits (QUOTA_LIMITS_HARDWS_MIN_DISABLE|MAX_DISABLE).
+        // Ours set a HARD minimum of capacity+2 GiB (50 GiB) before allocating,
+        // obliging the process to keep 50 GiB resident while 42 GiB of it is also
+        // GPU-mapped. Mirrored: no raise here; finalize()'s tail lock does it.
         SIZE_T ws_min = 0, ws_max = 0;
         GetProcessWorkingSetSize(GetCurrentProcess(), &ws_min, &ws_max);
-        SIZE_T want_min = (SIZE_T)capacity_bytes + (SIZE_T)(2ULL * 1024 * 1024 * 1024);
-        SIZE_T want_max = (SIZE_T)(64ULL * 1024 * 1024 * 1024);
-        if (want_min < ws_min) want_min = ws_min;
-        if (want_max < want_min) want_max = want_min;
-        const BOOL ws_ok = SetProcessWorkingSetSize(GetCurrentProcess(), want_min, want_max);
+        const BOOL ws_ok = TRUE;
 
         if (arena_large_wanted()) {
             const SIZE_T lp = GetLargePageMinimum();
