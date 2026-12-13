@@ -675,18 +675,6 @@ namespace fnx {
             return v;
         }
 
-        // Strata reads the expert arena UNBUFFERED ("0 of 16 probe reads from
-        // the file cache"). Ours used SEQUENTIAL_SCAN, pulling all 50 GB through
-        // the system cache while the destination is page-locked. Opt-in A/B.
-        static bool arena_unbuffered_wanted() {
-            static int v = -1;
-            if (v < 0) {
-                const char* e = getenv("FNX_ARENA_UNBUFFERED");
-                v = (e && *e) ? atoi(e) : 0;
-            }
-            return v != 0;
-        }
-
         // One handle per (thread, shard). OVERLAPPED carries an explicit offset, so
         // threads never share a file pointer. SEQUENTIAL_SCAN enables read-ahead
         // inside each thread's contiguous range. We never touch the mmap for experts,
@@ -694,12 +682,9 @@ namespace fnx {
         struct ArenaReader {
             const std::vector<ModelSpec::Shard>* shards = nullptr;
             std::vector<HANDLE> h;
-            // NO_BUFFERING needs a sector-aligned buffer; arena offsets and
-            // thread split points are arbitrary, so read the enclosing aligned
-            // span here and copy out the requested slice.
-            uint8_t* bounce = nullptr;
-            size_t   bounce_n = 0;
-            static const uint64_t SEC = 4096;   // covers 512e and 4Kn
+            // Strata load_experts_ranges: a per-thread HEAP buffer, then memcpy
+            // into the arena. Kernel I/O never targets the registered range.
+            std::vector<uint8_t> buf;
 
             void init(const std::vector<ModelSpec::Shard>* s) {
                 shards = s;
@@ -707,55 +692,39 @@ namespace fnx {
             }
             ~ArenaReader() {
                 for (HANDLE x : h) if (x != INVALID_HANDLE_VALUE) CloseHandle(x);
-                if (bounce) { VirtualFree(bounce, 0, MEM_RELEASE); bounce = nullptr; }
             }
 
+            // Mirrors strata::core::load_experts_ranges: read into a per-thread
+            // HEAP buffer, then memcpy into the arena. Kernel I/O never targets
+            // the registered range. Their NO_BUFFERING variant
+            // (load_experts_direct) requires 4096-aligned layer offsets and
+            // sizes, which GGUF's 32-byte alignment cannot satisfy -- so this is
+            // the path they would take on our files.
             bool read(int shard, uint64_t off, void* dst, uint64_t bytes) {
                 HANDLE& f = h[(size_t)shard];
-                const bool nb = arena_unbuffered_wanted();
                 if (f == INVALID_HANDLE_VALUE) {
                     f = CreateFileA((*shards)[(size_t)shard].path.c_str(),
                         GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                        nb ? FILE_FLAG_NO_BUFFERING
-                        : (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN),
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
                         nullptr);
                     if (f == INVALID_HANDLE_VALUE) return false;
                 }
-                const uint64_t CHUNK = 16ULL * 1024 * 1024;
-                if (nb && !bounce) {
-                    bounce_n = (size_t)CHUNK + 2 * (size_t)SEC;
-                    bounce = (uint8_t*)VirtualAlloc(nullptr, bounce_n,
-                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-                    if (!bounce) return false;   // VirtualAlloc is page-aligned
-                }
+                const uint64_t CHUNK = 8ULL * 1024 * 1024;
+                if (buf.size() < (size_t)CHUNK) buf.resize((size_t)CHUNK);
                 uint8_t* p = (uint8_t*)dst;
                 uint64_t done = 0;
                 while (done < bytes) {
                     uint64_t want = bytes - done;
                     if (want > CHUNK) want = CHUNK;
                     const uint64_t pos = off + done;
-                    DWORD got = 0;
-                    if (!nb) {
-                        OVERLAPPED ov{};
-                        ov.Offset = (DWORD)(pos & 0xFFFFFFFFULL);
-                        ov.OffsetHigh = (DWORD)((pos >> 32) & 0xFFFFFFFFULL);
-                        if (!ReadFile(f, p + done, (DWORD)want, &got, &ov) || got == 0)
-                            return false;
-                        done += got;
-                        continue;
-                    }
-                    const uint64_t apos = pos & ~(SEC - 1);
-                    const uint64_t head = pos - apos;
-                    const uint64_t span = ((head + want + SEC - 1) / SEC) * SEC;
                     OVERLAPPED ov{};
-                    ov.Offset = (DWORD)(apos & 0xFFFFFFFFULL);
-                    ov.OffsetHigh = (DWORD)((apos >> 32) & 0xFFFFFFFFULL);
-                    // Short read is legal at EOF; only the requested slice must land.
-                    if (!ReadFile(f, bounce, (DWORD)span, &got, &ov) ||
-                        (uint64_t)got < head + want)
+                    ov.Offset = (DWORD)(pos & 0xFFFFFFFFULL);
+                    ov.OffsetHigh = (DWORD)((pos >> 32) & 0xFFFFFFFFULL);
+                    DWORD got = 0;
+                    if (!ReadFile(f, buf.data(), (DWORD)want, &got, &ov) || got == 0)
                         return false;
-                    memcpy(p + done, bounce + head, (size_t)want);
-                    done += want;
+                    memcpy(p + done, buf.data(), (size_t)got);
+                    done += got;
                 }
                 return true;
             }
@@ -811,33 +780,25 @@ namespace fnx {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<std::thread> th;
         th.reserve((size_t)nt);
+        std::atomic<size_t> next_job{ 0 };
         for (int tid = 0; tid < nt; ++tid) {
             th.emplace_back([&, tid] {
                 ArenaReader rd;
                 rd.init(&shards);
-                const uint64_t lo = (total * (uint64_t)tid) / (uint64_t)nt;
-                const uint64_t hi = (total * (uint64_t)(tid + 1)) / (uint64_t)nt;
-                if (lo >= hi) return;
-                for (size_t i = 0; i < jobs.size() && !bad.load(); ++i) {
-                    const uint64_t a = pref[i], b = pref[i + 1];
-                    if (b <= lo || a >= hi) continue;
-                    // WDDM materialises the GPU mapping as pages are FIRST
-                    // touched. This is the only unprobed operation between the
-                    // healthy post-register state and the dead post-write one.
-                    // One thread, every 16 jobs, so the curve is readable.
-                    if (tid == 0 && (i % 2) == 0 &&
-                        getenv("FNX_WRITE_PROBE") != nullptr) {
+                // Strata: next_layer.fetch_add(1) -- whole units per thread, not
+                // four concurrent byte-range streams faulting 12.5 GB apart.
+                for (;;) {
+                    const size_t i = next_job.fetch_add(1);
+                    if (i >= jobs.size() || bad.load()) return;
+                    if (tid == 0 && (i % 8) == 0 && getenv("FNX_WRITE_PROBE") != nullptr) {
                         char tag[96];
                         snprintf(tag, sizeof tag, "write job %zu/%zu (%.1f GB)",
-                            i, jobs.size(), (double)a / 1e9);
+                            i, jobs.size(), (double)pref[i] / 1e9);
                         cuda::probe_state(tag);
                         cuda::probe_vram_segments(tag);
                     }
-                    const uint64_t s = (lo > a ? lo : a);
-                    const uint64_t e = (hi < b ? hi : b);
-                    const uint64_t skip = s - a, len = e - s;
-                    if (!rd.read(jobs[i].shard, jobs[i].offset + skip,
-                        jobs[i].dst + skip, len)) {
+                    if (!rd.read(jobs[i].shard, jobs[i].offset,
+                        jobs[i].dst, jobs[i].bytes)) {
                         fail("ReadFile failed for " +
                             tensors[(size_t)jobs[i].tensor_index].name);
                         return;
