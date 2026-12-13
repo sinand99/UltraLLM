@@ -687,6 +687,10 @@ namespace fnx {
 
     static std::atomic<int64_t> g_moe_upload_count{ 0 };
     static std::atomic<int64_t> g_moe_gpu_count{ 0 };
+    // GAP LOCALISER: wall inside the per-layer loop, measured between
+    // consecutive iteration heads (covers NL-1 of NL). Answers whether the
+    // unattributed prefill gap is inside the loop or in setup/teardown.
+    static std::atomic<int64_t> g_ns_layerloop{ 0 };
     static std::atomic<int64_t> g_moe_fused_count{ 0 };
     static std::atomic<int64_t> g_moe_cpu_count{ 0 };
     // Compulsory CPU expert weight traffic. Counts each distinct (layer,expert)
@@ -2710,6 +2714,7 @@ namespace fnx {
         g_gpu_upload_count.store(0);
         g_moe_upload_count.store(0);
         g_moe_gpu_count.store(0);
+        g_ns_layerloop.store(0);
         g_moe_fused_count.store(0);
         g_moe_cpu_count.store(0);
         g_moe_cpu_bytes.store(0);
@@ -2833,7 +2838,13 @@ namespace fnx {
         }
 
         // ---- layer loop ----
+        int64_t _ll_prev = 0;
         for (uint32_t L = 0; L < (uint32_t)NL; ++L) {
+            const int64_t _ll_now = (int64_t)std::chrono::duration_cast<
+                std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (_ll_prev) g_ns_layerloop.fetch_add(_ll_now - _ll_prev);
+            _ll_prev = _ll_now;
             const bool full = hp.is_full_attn(L);
 
             // ---------- PLE ----------
@@ -4765,6 +4776,9 @@ namespace fnx {
                 (long long)g_native_ok_count.load(),
                 (long long)g_moe_gpu_count.load(),
                 (long long)g_moe_stream_count.load());
+            LOGI("fwd: layerloop=%.1f ms of gap %.1f ms (%.0f%%) -- rest is outside the loop",
+                (double)g_ns_layerloop.load() / 1e6, wall - psum,
+                (wall - psum) > 0.0 ? 100.0 * ((double)g_ns_layerloop.load() / 1e6) / (wall - psum) : 0.0);
             if (!deep) return;
 
             LOGI("fwd: GPU native: uploads=%lld ok=%lld | fp32: uploads=%lld ok=%lld fallback=%lld | resident=%.2f GB",
