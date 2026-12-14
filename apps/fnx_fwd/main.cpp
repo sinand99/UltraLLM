@@ -667,7 +667,7 @@ int main(int argc, char** argv) {
     // 512 must then grow POST-PIN -- which is the recorded 3416 failure
     // ("moe grp: pool 346556160 B failed", vramFree 0.00, 132 s CPU fallback).
     // Reserve for the largest rung the ladder may choose.
-    if (!fnx::gpu_reserve_all(m, 2048, max_ctx, err)) {
+    if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
         LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
     }
     fnx::ExpertArena arena;
