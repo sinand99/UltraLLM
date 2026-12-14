@@ -1219,6 +1219,28 @@ int main(int argc, char** argv) {
                     sok ? "OK" : "FAILED");
                 if (!sok) { Log::inst().close(); return 1; }
             }
+            // P9a park bit4: cross-process refusal test. The in-process
+            // roundtrip above cannot exercise it -- kv_rot is the same on
+            // both sides. park_save_file is durable (NO_BUFFERING +
+            // WRITE_THROUGH + atomic rename), so a second process with a
+            // different FNX_KV_ROT can attempt the restore.
+            // FNX_PARK_SAVE=<path> writes; FNX_PARK_LOAD=<path> restores and
+            // reports REFUSED/OK. A refusal is the EXPECTED result when the
+            // rotation flags differ, so it is logged, not fatal.
+            if (const char* ps = getenv("FNX_PARK_SAVE")) {
+                std::string e2;
+                const bool ok = park_save_file(tf_ctx, ps, e2);
+                LOGI("park save: %s -> %s%s", ps, ok ? "OK" : "FAILED",
+                    ok ? "" : (" (" + e2 + ")").c_str());
+                if (!ok) { Log::inst().close(); return 1; }
+            }
+            if (const char* pl = getenv("FNX_PARK_LOAD")) {
+                std::string e2;
+                const bool ok = park_load_file(tf_ctx, pl, e2);
+                LOGI("park load: %s -> %s%s (kv_q8=%d kv_rot=%d)", pl,
+                    ok ? "OK" : "REFUSED", ok ? "" : (" (" + e2 + ")").c_str(),
+                    (int)tf_ctx.kv_q8, (int)tf_ctx.kv_rot);
+            }
         }
 
         for (size_t p = 0; p < tf.size(); ++p) {

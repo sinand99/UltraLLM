@@ -300,8 +300,22 @@ namespace fnx {
     // kv_dim 512; kv_dim must be a multiple of the 32-value block.
     kv_dim_ = kv_dim;
     {
+        // DEFAULT ON 2026-12-13, P9a complete. 544 B/row vs 2048 F32 = 3.76x
+        // less KV: 427.8 MB @32K, 3.42 GB @262K (fp32 12.88 GB does not fit).
+        // KL 0.009122 with rotation vs fp32 0.009870 at this build; top-1
+        // 31/32 vs 30/32. FNX_KV_Q8=0 restores F32.
         const char* e = getenv("FNX_KV_Q8");
-        kv_q8 = (e && e[0] == '1' && (kv_dim % 32) == 0);
+        kv_q8 = (!(e && e[0] == '0') && (kv_dim % 32) == 0);
+        {   // DEFAULT ON 2026-12-13. Recovers the Q8 rounding loss and more:
+            // KL 0.011989 -> 0.009122 (-23.9%), RMS 0.061787 -> 0.051949
+            // (-15.9%), top-1 unchanged. FWHT parity T1/T2 2.384e-07,
+            // T4 4.260e-07; nan-sweep 20/20 with fa2 fallbacks 0.
+            // FNX_KV_ROT=0 disables.
+            const char* r = getenv("FNX_KV_ROT");
+            kv_rot = (!(r && r[0] == '0') && hp.head_dim == 256 &&
+                (hp.v_head_dim == 256 || hp.v_head_dim == 0));
+            if (kv_rot) LOGI("kv_rot: V rotated by FWHT-256 (K and q unrotated)");
+        }
         if (e && e[0] == '1' && (kv_dim % 32) != 0)
             LOGW("kv_q8: kv_dim=%lld not a multiple of 32 -- staying F32", (long long)kv_dim);
     }
@@ -411,6 +425,7 @@ uint64_t InferContext::park_geom() const {
     // Under Q8 qsa_k is EMPTY, so the pair below hashes (0,0) for every Q8
     // geometry and cannot tell 544 B/row from 2048 B/row. Mix what is live.
     mix((uint64_t)(kv_q8 ? 1 : 0));
+    mix((uint64_t)(kv_rot ? 1 : 0));
     mix((uint64_t)kv_row_bytes());
     mix((uint64_t)(kv_q8 ? qsa_k8.size() : qsa_k.size()));
     mix((uint64_t)qsa_k.size());
@@ -536,6 +551,7 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
     hdr.flags |= 2u;                    // SEALED: payload complete
     if (with_crc) hdr.flags |= 4u;      // bit2: per-region crcs present
     if (kv_q8) hdr.flags |= 8u;         // bit3: KV rows are Q8_0 blocks
+    if (kv_rot) hdr.flags |= 16u;       // bit4: V rows are FWHT-256 rotated
     hdr.hdr_crc = 0u;
     hdr.hdr_crc = crc32_buf(&hdr, sizeof hdr);
     memcpy(dst, &hdr, sizeof hdr);
@@ -570,6 +586,14 @@ bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
         return false;
     }
     if (hdr.n_max_ctx != n_max_ctx) return false;
+    // Named refusal BEFORE the geom hash: the hash also mixes kv_rot, so it
+    // would refuse first and silently. MEASURED 2026-12-13 -- the both-direction
+    // test passed but printed no diagnostic.
+    if (((hdr.flags & 16u) != 0) != kv_rot) {
+        LOGE("park_scatter: KV rotation MISMATCH (park rot=%d, live rot=%d) -- refused",
+            (int)((hdr.flags & 16u) != 0), (int)kv_rot);
+        return false;
+    }
     if (hdr.geom != park_geom()) return false;
     if (hdr.n_gdn != gdn_state.size()) return false;
     if (hdr.n_qsa != (kv_q8 ? qsa_k8.size() : qsa_k.size())) return false;

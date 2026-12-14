@@ -3396,6 +3396,22 @@ namespace fnx {
 
         bool moe_scratch_live() { return g_moe_scratch_live; }
 
+        // P6c LEND: give the slab to the prompt path WITHOUT freeing it.
+        // Same release the self-check failure path does (g_moe_res.clear() +
+        // moe_down_shutdown), minus the cudaFree: the segments stay allocated,
+        // so nothing is allocated after the 44 GiB pin and the cache refills
+        // the same memory afterwards. The host arena holds every expert, so
+        // the refill is a host->device copy -- Strata's complement does the
+        // same job (expert_source.cpp:3743, 4256: 18% uncovered = -26% prompt).
+        // The caller MUST also clear g_moe_res / g_ring_cls in forward.cpp:
+        // those hold slot indices into the table this clears.
+        void moe_slab_release() {
+            g_moe_off.clear();
+            for (auto& s : g_moe_segs) s.used = 0;
+            g_moe_scratch_live = false;
+            g_gl_ready = false;
+        }
+
         bool moe_down_init(size_t budget) {
             if (!g_moe_segs.empty()) return true;
             if (!nat_init() || budget < MOE_SEG_SIZE) return false;
@@ -5781,6 +5797,116 @@ namespace fnx {
             return true;
         }
 
+        // ---- P9a: orthonormal FWHT-256 -------------------------------------
+        // Port of strata kv_q4.cu:25-69. One warp per row, 8 values per lane in
+        // registers, no shared memory. Scale 1/sqrt(256)=1/16 applied ON LOAD,
+        // so H is its own inverse. Element i*32+lane: low 5 index bits across
+        // lanes (shfl_xor), high 3 across each lane's registers.
+        // Dh must be 256 -- our QSA head_dim is exactly that.
+        __global__ void fwht256_kernel(const float* __restrict__ src,
+            float* __restrict__ dst, int64_t n_rows, float scale) {
+            constexpr int W = 32, N = 256, EW = N / W;   // 8
+            const int64_t r = (int64_t)blockIdx.x * blockDim.y + threadIdx.y;
+            if (r >= n_rows) return;
+            const float* rs = src + r * N;
+            float* rd = dst + r * N;
+            const int lane = threadIdx.x;
+            float reg[EW];
+#pragma unroll
+            for (int i = 0; i < EW; ++i) reg[i] = rs[i * W + lane] * scale;
+#pragma unroll
+            for (int h = 1; h < W; h *= 2) {
+#pragma unroll
+                for (int j = 0; j < EW; ++j) {
+                    const float v = reg[j];
+                    const float v2 = __shfl_xor_sync(0xffffffffu, v, h, W);
+                    reg[j] = (lane & h) == 0 ? v + v2 : v2 - v;
+                }
+            }
+#pragma unroll
+            for (int h = W; h < N; h *= 2) {
+                const int step = h / W;
+#pragma unroll
+                for (int j = 0; j < EW; j += 2 * step) {
+#pragma unroll
+                    for (int k = 0; k < step; ++k) {
+                        const float x = reg[j + k], y = reg[j + k + step];
+                        reg[j + k] = x + y;
+                        reg[j + k + step] = x - y;
+                    }
+                }
+            }
+#pragma unroll
+            for (int i = 0; i < EW; ++i) rd[i * W + lane] = reg[i];
+        }
+
+        // Host reference: normalized Sylvester-Walsh-Hadamard, H[i][j] =
+        // (-1)^popcount(i&j) / 16. Naive O(N^2) -- a TEST, not a path.
+        static void fwht256_host(const float* x, float* y) {
+            for (int i = 0; i < 256; ++i) {
+                double a = 0.0;
+                for (int j = 0; j < 256; ++j) {
+                    unsigned m = (unsigned)(i & j), p = 0;
+                    while (m) { p ^= (m & 1u); m >>= 1; }
+                    a += (p ? -(double)x[j] : (double)x[j]);
+                }
+                y[i] = (float)(a / 16.0);
+            }
+        }
+
+        // T1 vs exact host reference, T2 self-inverse, T4 dot invariance.
+        // T3 (q4_0 blocks bitwise) lands with the K8V4 arm, not here.
+        bool fwht256_selftest() {
+            const int R = 16;
+            std::vector<float> h((size_t)R * 256), ref((size_t)R * 256);
+            std::vector<float> back((size_t)R * 256), g((size_t)R * 256);
+            uint32_t s = 12345u;
+            for (auto& v : h) { s = s * 1664525u + 1013904223u; v = (float)((int)(s >> 8) % 2001 - 1000) * 0.001f; }
+            for (int r = 0; r < R; ++r) fwht256_host(h.data() + r * 256, ref.data() + r * 256);
+            float* dA = nullptr, * dB = nullptr;
+            if (cudaMalloc(&dA, h.size() * 4) != cudaSuccess ||
+                cudaMalloc(&dB, h.size() * 4) != cudaSuccess) {
+                cudaGetLastError(); if (dA) cudaFree(dA); if (dB) cudaFree(dB); return false;
+            }
+            bool ok = true;
+            cudaMemcpy(dA, h.data(), h.size() * 4, cudaMemcpyHostToDevice);
+            if (!fwht256_rows(dA, dB, R)) ok = false;
+            cudaMemcpy(g.data(), dB, g.size() * 4, cudaMemcpyDeviceToHost);
+            double w1 = 0.0;
+            for (size_t i = 0; i < g.size(); ++i) w1 = std::max(w1, (double)fabsf(g[i] - ref[i]));
+            if (w1 > 1e-5) { fprintf(stderr, "fwht256: T1 vs host max %.3e FAIL\n", w1); ok = false; }
+            if (!fwht256_rows(dB, dA, R)) ok = false;
+            cudaMemcpy(back.data(), dA, back.size() * 4, cudaMemcpyDeviceToHost);
+            double w2 = 0.0;
+            for (size_t i = 0; i < h.size(); ++i) w2 = std::max(w2, (double)fabsf(back[i] - h[i]));
+            if (w2 > 1e-5) { fprintf(stderr, "fwht256: T2 self-inverse max %.3e FAIL\n", w2); ok = false; }
+            double w4 = 0.0;
+            for (int r = 0; r + 1 < R; r += 2) {
+                double d0 = 0.0, d1 = 0.0;
+                for (int j = 0; j < 256; ++j) {
+                    d0 += (double)h[r * 256 + j] * h[(r + 1) * 256 + j];
+                    d1 += (double)ref[r * 256 + j] * ref[(r + 1) * 256 + j];
+                }
+                w4 = std::max(w4, fabs(d0 - d1));
+            }
+            if (w4 > 1e-4) { fprintf(stderr, "fwht256: T4 dot invariance max %.3e FAIL\n", w4); ok = false; }
+            cudaFree(dA); cudaFree(dB);
+            fprintf(stderr, "fwht256 selftest: T1 %.3e T2 %.3e T4 %.3e %s\n",
+                w1, w2, w4, ok ? "PASS" : "FAIL");
+            return ok;
+        }
+
+        // rows_per_block 8 -> 256 threads. OUR choice, not read from Strata.
+        bool fwht256_rows(const float* src, float* dst, int64_t n_rows) {
+            if (!src || !dst || n_rows < 1 || !g_natS) return false;
+            const int RPB = 8;
+            const dim3 blk(32, RPB);
+            const dim3 grd((unsigned)((n_rows + RPB - 1) / RPB));
+            fwht256_kernel << <grd, blk, 0, g_natS >> > (src, dst, n_rows, 0.0625f);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+        }
+
         // ~42 MB at T=512/n_kv=3416. Released at the same points as the
         // grouped MoE pool so the cache build sees unchanged free VRAM.
         void fa2_free() {
@@ -6270,6 +6396,15 @@ namespace fnx {
             }
             if (!ev_pool_init(8)) return false;        // events are driver allocs
             vram_mark("rw: after ev_pool_init");
+            // P9a gate. Default ON while the transform is new; FNX_FWHT_CHECK=0
+            // skips it once proven. ~2 ms: 16 rows x 65536 host MACs.
+            {
+                static const bool chk = [] {
+                    const char* e = getenv("FNX_FWHT_CHECK");
+                    return !(e && e[0] == '0');
+                    }();
+                if (chk && !fwht256_selftest()) return false;
+            }
             if (!probe_buf(2ull << 20)) return false;  // h2d probe destination
             if (!tune_buf())  return false;   // 2 * NAT_PREALLOC * 4
             if (!as_ensure()) return false;   // async submit pinned pair

@@ -210,6 +210,28 @@ namespace fnx {
     };
     static RefSel g_ref;
 
+
+    // ---- P9a: host FWHT-256, orthonormal, in place ------------------------
+    // Element index = i*32 + lane, so flat strides 1..16 are the GPU kernel's
+    // shfl_xor stages and 32..128 are its register stages: SAME pair order,
+    // same association. Scale 1/16 on LOAD, exactly as fwht256_kernel does.
+    // Host because k/v/ao are host arrays here; a GPU round-trip per layer
+    // would cost more than the transform at T=1.
+    static void fwht256_host_inplace(float* a) {
+        for (int j = 0; j < 256; ++j) a[j] *= 0.0625f;
+        for (int h = 1; h < 256; h *= 2)
+            for (int j = 0; j < 256; j += 2 * h)
+                for (int k = 0; k < h; ++k) {
+                    const float x = a[j + k], y = a[j + k + h];
+                    a[j + k] = x + y;
+                    a[j + k + h] = x - y;
+                }
+    }
+    // Rotate every head slice of one row. Dh must be 256.
+    static void fwht256_row(float* row, int64_t n_heads) {
+        for (int64_t h = 0; h < n_heads; ++h) fwht256_host_inplace(row + h * 256);
+    }
+
     // ---- P9a: one KV row slice as F32 -----------------------------------
     // F32 storage: return the cache pointer, no copy (path unchanged).
     // Q8 storage: dequantize ONLY the requested head slice. off is hk*Dh and
@@ -2737,6 +2759,27 @@ namespace fnx {
 
         const bool use_cache = (ctx != nullptr);
         const int64_t pos_start = use_cache ? ctx->n_ctx : 0;
+
+        // P6c LEND, at prefill ENTRY. The grouped path needs the slab and the
+        // cache owns it after the first build. Without this, every prefill
+        // after the first found all segments full and fell back to CPU on all
+        // 48 layers -- MEASURED nan-sweep 2026-12-13, cases 2..20.
+        // The no-shrink rule is DECODE-only; during prefill the cache may be
+        // swapped freely (Strata lends 776 of 911 slots). Segments are NOT
+        // freed, so there is no post-pin allocation. g_moe_built=false also
+        // re-arms route accumulation (gated on !g_moe_built at the router),
+        // so the rebuild ranks the WHOLE prompt instead of chunk 0 only.
+        if (T > 1 && g_moe_built) {
+            const size_t nrel = g_moe_res.size();
+            g_moe_res.clear();
+            g_ring_cls.clear();
+            g_ring_ok = false;
+            g_moe_on = false;
+            g_moe_built = false;
+            cuda::moe_slab_release();
+            LOGI("moe lend: released %zu experts for prefill T=%lld (slab kept)",
+                nrel, (long long)T);
+        }
         if (use_cache)
             ctx->tok_hist.insert(ctx->tok_hist.end(), tokens.begin(), tokens.end());
         const int nt = std::max(1, cfg.threads);
@@ -3518,6 +3561,13 @@ namespace fnx {
                     if (qidx >= 0) {
                         SubNs _w(P_KVWRITE);
                         const size_t krb = ctx->kv_row_bytes();
+                        // P9a: rotate V here -- AFTER the indexer has taken its
+                        // key copy (its ReLU-sum score is NOT invariant under
+                        // Hadamard) and BEFORE quantization, so prefill and
+                        // decode store identical bytes. Strata's order:
+                        // indexer append layer.cpp:1217, fwht256 at 1235.
+                        if (ctx->kv_rot && Dh == 256)
+                            for (int64_t t = 0; t < T; ++t) fwht256_row(v.at(t), Hkv);
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t cp = ctx->n_ctx + t;
                             if (cp < ctx->n_max_ctx) {
@@ -3862,6 +3912,11 @@ namespace fnx {
                     else if (qnt == 1) { qsa_body(0, 1); }
                     else { parallel_for(qnt, qsa_body); }
                 }
+                // P9a: un-rotate. Covers BOTH paths (FA2 and CPU). MUST precede
+                // the sigmoid gate: rotation mixes dims within a head, the gate
+                // is elementwise, so they do not commute. H is self-inverse.
+                if (ctx && ctx->kv_rot && Dh == 256)
+                    for (int64_t t = 0; t < T; ++t) fwht256_row(ao.at(t), Hq);
                 for (int64_t t = 0; t < T; ++t) {
                     if (g_ref.on && g_ref.qsa_gate == 1) {
                         for (int64_t i = 0; i < Hq * Dh; ++i) {

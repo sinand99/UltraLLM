@@ -165,9 +165,12 @@ namespace fnx {
         bool    moe_down_valid();
         size_t  moe_down_capacity();
         void    vram_mark(const char* tag);
+        bool    fwht256_rows(const float* src, float* dst, int64_t n_rows);
+        bool    fwht256_selftest();
         void* moe_scratch_alloc(size_t bytes);
         bool    moe_scratch_reset();
         bool    moe_scratch_live();
+        void    moe_slab_release();
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         bool    moe_down_gate_test();

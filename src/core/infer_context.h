@@ -29,6 +29,11 @@ struct InferContext {
     // uint16, see correction #14). kv_dim 512 -> 16 blocks -> 544 B/row
     // against 2048 B F32. Allocated INSTEAD of qsa_k/qsa_v when kv_q8.
     bool kv_q8 = false;
+    // P9a: V rotated by the orthonormal FWHT-256 before storage; the attention
+    // output is rotated back (H is self-inverse). K and q stay unrotated, so
+    // the scores are unchanged -- Strata's K8V4 shape (layer.cpp:1222).
+    // Park header bit4 records it; a mismatched restore is refused.
+    bool kv_rot = false;
     std::vector<std::vector<uint8_t>> qsa_k8;
     std::vector<std::vector<uint8_t>> qsa_v8;
     int64_t kv_dim_ = 0;          // Hkv*Dh, set at allocate

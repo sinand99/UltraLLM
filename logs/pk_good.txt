@@ -1,0 +1,452 @@
+22:39:54.517 [INFO ] [t8292] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+22:39:54.523 [INFO ] [t8292] spec: shard 0 data_off=11024384 (align 32)
+22:39:54.523 [INFO ] [t8292] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+22:39:54.523 [INFO ] [t8292] spec: shard 1 data_off=192 (align 32)
+22:39:54.523 [INFO ] [t8292] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+22:39:54.523 [INFO ] [t8292] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+22:39:54.523 [INFO ] [t8292] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+22:39:54.629 [INFO ] [t8292] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+22:39:54.644 [INFO ] [t8292] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+22:39:54.665 [INFO ] [t8292] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+22:39:54.665 [INFO ] [t8292] native: requant ... (rest suppressed; total in vram census)
+22:39:57.870 [INFO ] [t8292] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+22:39:58.034 [INFO ] [t8292] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=3145728 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3404.7 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3322.9 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3322.9 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk=4194304 nm=2097152
+vram: rw: after FA2                free  3237.0 MB  total  8589.4 MB
+vram: rw: after QSA scoring        free  3234.9 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+vram: after rd_buf_reserve         free  3159.4 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free   475.0 MB  total  8589.4 MB
+vram: after reserve_workspaces     free   475.0 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free   475.0 MB  total  8589.4 MB
+22:39:58.071 [INFO ] [t8292] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+22:39:58.071 [INFO ] [t8292] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.69 GB faults=1310308
+22:39:58.172 [INFO ] [t8292] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+22:39:58.172 [INFO ] [t8292] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+22:40:01.009 [INFO ] [t8292] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+22:40:01.009 [INFO ] [t8292] ExpertArena: right after register, before any write: meminfo=no error free=336 MB total=8191 MB
+22:40:13.693 [INFO ] [t8292] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+22:40:13.701 [INFO ] [t8292] spec: pinned 144 expert tensors (50.29 GB) in 12.7 s (3.96 GB/s, 4 readers)
+22:40:14.060 [INFO ] [t8292] spec: 2 views released across registration
+22:40:14.060 [INFO ] [t8292] ExpertArena: after the 50 GB write, before tail lock: no error free=420 MB total=8191 MB
+22:40:15.140 [INFO ] [t8292] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+22:40:15.140 [INFO ] [t8292] ExpertArena: after tail VirtualLock: no error free=420 MB total=8191 MB
+22:40:15.140 [INFO ] [t8292] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.60 GB
+22:40:15.144 [INFO ] [t8292] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.00 GiB, free 2.16 GiB
+22:40:15.144 [INFO ] [t8292] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.52 -> 9.60 GB, page faults +1795
+22:40:15.192 [INFO ] [t8292] ExpertArena: after cudaFreeHost(soft reserve): no error free=420 MB total=8191 MB
+22:40:15.192 [INFO ] [t8292] spec: CUDA error state after registration: no error
+22:40:15.192 [INFO ] [t8292] spec: views restored (all)
+22:40:15.272 [INFO ] [t8292] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+22:40:15.272 [INFO ] [t8292] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+22:40:15.272 [INFO ] [t8292] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+22:40:15.272 [WARN ] [t8292] reference: COMPILED TABLE — provenance unknown, prompt may not match
+22:40:15.272 [INFO ] [t8292] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+22:40:15.272 [INFO ] [t8292] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+22:40:15.272 [INFO ] [t8292] parsed probe_long\llamacpp_long_tf.tsv: 32 entries (32 encoded-key, 0 raw-key)
+22:40:15.272 [INFO ] [t8292] === teacher-forced, 32 positions (CACHED) ===
+22:40:15.286 [INFO ] [t8292] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+22:40:15.293 [INFO ] [t8292] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+22:40:15.293 [INFO ] [t8292]   GDN state: 36 x 786432 floats (113.2 MB)
+22:40:15.293 [INFO ] [t8292]   GDN conv:  36 x 30720 floats (4.4 MB)
+22:40:15.293 [INFO ] [t8292]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+22:40:15.293 [INFO ] [t8292]   PLE conv:  92160 floats (0.4 MB)
+22:40:15.293 [INFO ] [t8292]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+22:40:15.293 [INFO ] [t8292] fwd: core chunk 3416 tokens into 512-token passes (FNX_CORE_CHUNK)
+22:40:15.293 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+22:40:15.293 [INFO ] [t8292] cpu probe: 729 ns (entry)
+22:40:15.592 [INFO ] [t8292] gemm_t: warm-up done (rows=10240 cols=2560 T=512)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 187.3 GB/s
+22:40:15.781 [INFO ] [t8292] moe x4: bit-exact self-check OK (type=18)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 538.9 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 474.1 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+22:40:16.138 [INFO ] [t8292] moe x4: bit-exact self-check OK (type=22)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 127.0 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 41.7 GB/s
+pool: slow wake 8.75 ms (nth=11 spin=20000 region=10.65 ms)
+22:40:19.475 [INFO ] [t8292] moe x4: bit-exact self-check OK (type=21)
+pool: slow wake 2.77 ms (nth=11 spin=20000 region=17.92 ms)
+22:40:25.951 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:40:25.951 [INFO ] [t8292] fwd: step dense=5971.4 moe=2511.9 gdn=621.0 head=0.0 sum=9104.3 wall=10660.4 gap=1556.1 | ok=338944 gpu=245760 str=0
+22:40:25.951 [INFO ] [t8292] fwd: layerloop=10401.3 ms of gap 1556.1 ms (668%) -- rest is outside the loop
+22:40:25.951 [INFO ] [t8292] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+22:40:25.951 [INFO ] [t8292] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+22:40:25.951 [INFO ] [t8292] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+22:40:25.951 [INFO ] [t8292] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+22:40:25.951 [INFO ] [t8292] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+22:40:25.951 [INFO ] [t8292] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+22:40:25.951 [INFO ] [t8292] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+22:40:25.951 [INFO ] [t8292] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+22:40:25.951 [INFO ] [t8292] fwd: graph: builds=0 replays=0 direct=191488 pinned=0
+22:40:25.951 [INFO ] [t8292] fwd: gemv multi: merged=512 launches_saved=512
+22:40:25.951 [INFO ] [t8292] fwd: sub ms: weights=9.14 hc_norm=0.0 hc_comb=0.0 hc_inj=85.3
+22:40:25.951 [INFO ] [t8292] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2511.9
+22:40:25.951 [INFO ] [t8292] fwd: sub ms: moe plan=12.60 submit=0.00 wait=0.00 shexp=164.49 | wall=10660.4 gap=1556.1
+22:40:25.951 [INFO ] [t8292] fwd: sub ms: gdn ab=99.1 conv=78.4 epi=222.4 | qsa att=342.8
+22:40:25.951 [INFO ] [t8292] fwd: sub ms: router=75.89 embed=0.66 ple=49.64 | NX=512 NU=10 FS=640
+22:40:25.951 [INFO ] [t8292] fwd: gap ms: alloc=96.8 copy=11.6 norm=104.7 rope=41.8 idxmask=0.0 kvwrite=23.6
+22:40:25.951 [INFO ] [t8292] fwd: moe staging: 32.77 GB, 15990 experts -> 13.0 GB/s of moe wall
+22:40:25.951 [INFO ] [t8292] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+22:40:25.951 [INFO ] [t8292] fwd: gemv ms/step: h2d=124.73 launch=166.75 d2h=1479.47 sync=134.53 (over 1 passes, n=191488 groups=6764)
+22:40:25.951 [INFO ] [t8292] fwd: hc fused calls=0
+22:40:25.951 [INFO ] [t8292] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+22:40:25.951 [INFO ] [t8292] cpu probe: 759 ns (exit)
+22:40:25.951 [INFO ] [t8292] fwd: mem: faults=14159051 (+268317) ws=4970 MB (+582) peak=55495 MB availPhys=10.30 GB vramFree=0.52 GB cpu=17093.8 ms
+22:40:25.951 [WARN ] [t8292] fwd: VRAM residency risk: 0.52 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+22:40:25.951 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+22:40:36.092 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:40:36.092 [INFO ] [t8292] fwd: step dense=5723.0 moe=2214.9 gdn=631.3 head=0.0 sum=8569.2 wall=10138.2 gap=1569.0 | ok=338944 gpu=245760 str=0
+22:40:36.092 [INFO ] [t8292] fwd: layerloop=9900.4 ms of gap 1569.0 ms (631%) -- rest is outside the loop
+22:40:36.092 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+pool: slow wake 2.61 ms (nth=11 spin=20000 region=19.84 ms)
+22:40:46.401 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:40:46.401 [INFO ] [t8292] fwd: step dense=5714.8 moe=2318.0 gdn=620.8 head=0.0 sum=8653.6 wall=10305.8 gap=1652.3 | ok=338944 gpu=245760 str=0
+22:40:46.401 [INFO ] [t8292] fwd: layerloop=10066.2 ms of gap 1652.3 ms (609%) -- rest is outside the loop
+22:40:46.401 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+22:40:56.763 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:40:56.763 [INFO ] [t8292] fwd: step dense=5718.2 moe=2306.5 gdn=626.9 head=0.0 sum=8651.6 wall=10362.4 gap=1710.8 | ok=338944 gpu=245760 str=0
+22:40:56.763 [INFO ] [t8292] fwd: layerloop=10118.9 ms of gap 1710.8 ms (591%) -- rest is outside the loop
+22:40:56.763 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+pool: slow wake 2.08 ms (nth=11 spin=20000 region=4.28 ms)
+pool: slow wake 15.28 ms (nth=11 spin=20000 region=31.74 ms)
+pool: slow wake 5.55 ms (nth=11 spin=20000 region=7.44 ms)
+22:41:07.455 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:41:07.455 [INFO ] [t8292] fwd: step dense=5721.4 moe=2375.9 gdn=637.2 head=0.0 sum=8734.4 wall=10691.1 gap=1956.7 | ok=338944 gpu=245760 str=0
+22:41:07.455 [INFO ] [t8292] fwd: layerloop=10426.2 ms of gap 1956.7 ms (533%) -- rest is outside the loop
+22:41:07.455 [INFO ] [t8292] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+pool: slow wake 3.82 ms (nth=11 spin=20000 region=21.11 ms)
+pool: slow wake 2.22 ms (nth=11 spin=20000 region=4.41 ms)
+22:41:18.361 [INFO ] [t8292] fwd: head skipped (non-final chunk, 512 tokens)
+22:41:18.361 [INFO ] [t8292] fwd: step dense=5885.8 moe=2361.9 gdn=634.3 head=0.0 sum=8882.0 wall=10901.1 gap=2019.1 | ok=338944 gpu=245760 str=0
+22:41:18.361 [INFO ] [t8292] fwd: layerloop=10632.5 ms of gap 2019.1 ms (527%) -- rest is outside the loop
+22:41:18.361 [INFO ] [t8292] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+22:41:26.355 [INFO ] [t8292] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.36 GB)
+22:41:26.355 [INFO ] [t8292] moe cache: VRAM free 0.36 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+22:41:26.355 [INFO ] [t8292] moe slab: host availPhys 10.41 -> 10.41 GB (delta 0.00 GB) for 2.68 GB of VRAM
+22:41:26.355 [INFO ] [t8292] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+22:41:26.514 [INFO ] [t8292] moe cache: 1303 experts resident (gate+up+down), 2.63 GB of 2.68 GB (20858 candidates)
+22:41:26.514 [INFO ] [t8292] moe cache fill: skipped 19176 on capacity, 0 on upload error | experts 2625.36 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+22:41:26.514 [INFO ] [t8292] moe cache: adaptive admission armed (interval=64, decay=0.97)
+22:41:26.519 [INFO ] [t8292] moe cache: self-check worst_abs=2.547e-11 OK
+22:41:26.519 [INFO ] [t8292] hot arena: physical available 10.40 GB, reserve 2.50 GB, cap 7.90 GB
+22:41:27.332 [INFO ] [t8292] hot arena: 1058 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.81 s
+22:41:27.332 [INFO ] [t8292] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+22:41:27.332 [INFO ] [t8292] hot arena: route coverage 24.4% of non-resident routes (245483/1004128)
+22:41:27.419 [INFO ] [t8292] pcie tier: probed H2D 25.37 GB/s (2 MB x32) from hot arena
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=0 rows=248320 cols=2560 -> R=1 (cached) | 376.1 GB/s
+22:41:27.429 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:27.429 [INFO ] [t8292] fwd: step dense=3813.3 moe=2355.3 gdn=425.3 head=7.3 sum=6601.2 wall=9070.2 gap=2469.0 | ok=227731 gpu=165120 str=0
+22:41:27.429 [INFO ] [t8292] fwd: layerloop=7768.0 ms of gap 2469.0 ms (315%) -- rest is outside the loop
+launch sites (prefill): total 6835
+  multi_t : 40992 tiles, launch 666.3 ms | kind_t 89124 calls, 0 fallback (0 cols) -> 89124 batched
+  gemm_t  : 756 calls, 2352 launches, launch 124.7 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  rows=10240   cols=2560   kind=1  n=3416       50.0%
+  rows=2560    cols=2560   kind=1  n=3416       50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+22:41:27.790 [INFO ] [t8292] park_load: logs\park_rot.bin 168.98 MB in 358.9 ms (0.47 GB/s), n_ctx=3416
+22:41:27.790 [INFO ] [t8292] park load: logs\park_rot.bin -> OK (kv_q8=1 kv_rot=1)
+22:41:27.792 [INFO ] [t8292]   tf[ 0] ref=  1596 We             lp=-0.005615 | ours=  1596 We             lp=-0.004959  d=+0.00066 HIT
+22:41:27.792 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 338.7 GB/s
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 331.6 GB/s
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached) | 105.0 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+pool: slow wake 3.66 ms (nth=11 spin=20000 region=3.68 ms)
+pool: slow wake 2.92 ms (nth=11 spin=20000 region=4.03 ms)
+pool: slow wake 3.88 ms (nth=11 spin=20000 region=4.42 ms)
+pool: slow wake 3.89 ms (nth=11 spin=20000 region=3.91 ms)
+pool: slow wake 55.38 ms (nth=11 spin=20000 region=55.40 ms)
+pool: slow wake 2.51 ms (nth=11 spin=20000 region=2.53 ms)
+pool: slow wake 2.01 ms (nth=11 spin=20000 region=2.58 ms)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=1 (cached) | 354.9 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+22:41:28.056 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.056 [INFO ] [t8292] fwd: step dense=45.0 moe=102.4 gdn=5.1 head=1.5 sum=154.1 wall=263.5 gap=109.5 | ok=665 gpu=50 str=23
+22:41:28.056 [INFO ] [t8292] fwd: layerloop=257.4 ms of gap 109.5 ms (235%) -- rest is outside the loop
+22:41:28.056 [INFO ] [t8292]   tf[ 1] ref=  1144 Ġneed         lp=-0.000353 | ours=  1144 Ġneed         lp=-0.000308  d=+0.00005 HIT
+22:41:28.056 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+22:41:28.190 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.190 [INFO ] [t8292] fwd: step dense=30.8 moe=58.0 gdn=3.1 head=1.5 sum=93.3 wall=131.7 gap=38.3 | ok=665 gpu=51 str=25
+22:41:28.190 [INFO ] [t8292] fwd: layerloop=126.0 ms of gap 38.3 ms (329%) -- rest is outside the loop
+22:41:28.190 [INFO ] [t8292]   tf[ 2] ref=  4087 Ġanswer       lp=-0.045154 | ours=  4087 Ġanswer       lp=-0.037801  d=+0.00735 HIT
+22:41:28.190 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3418
+22:41:28.310 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.310 [INFO ] [t8292] fwd: step dense=28.5 moe=53.4 gdn=2.9 head=2.2 sum=87.1 wall=121.4 gap=34.4 | ok=665 gpu=66 str=32
+22:41:28.310 [INFO ] [t8292] fwd: layerloop=114.5 ms of gap 34.4 ms (333%) -- rest is outside the loop
+22:41:28.310 [INFO ] [t8292]   tf[ 3] ref=  1156 Ġuser         lp=-0.013224 | ours=  1156 Ġuser         lp=-0.017543  d=-0.00432 HIT
+22:41:28.310 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3419
+pool: slow wake 4.10 ms (nth=11 spin=20000 region=4.12 ms)
+pool: slow wake 3.13 ms (nth=11 spin=20000 region=3.63 ms)
+22:41:28.478 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.478 [INFO ] [t8292] fwd: step dense=43.0 moe=67.8 gdn=4.2 head=3.0 sum=117.9 wall=163.5 gap=45.6 | ok=665 gpu=67 str=30
+22:41:28.478 [INFO ] [t8292] fwd: layerloop=155.2 ms of gap 45.6 ms (340%) -- rest is outside the loop
+22:41:28.478 [INFO ] [t8292] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+22:41:28.478 [INFO ] [t8292] fwd: MoE down: uploads=0 gpu=67 fused=413 cpu=0 streamed=30 (61.1 MB)
+22:41:28.478 [INFO ] [t8292] fwd: moe split: resident=7.7% streamed=6.2% cpu=86.0% of 480 rows | cpu_now=13.0 GB/s
+22:41:28.478 [INFO ] [t8292] fwd: pcie f_eff=0.068 of 443 misses vs f=0.523  <-- coverage-bound
+22:41:28.478 [INFO ] [t8292] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.4 GB/s
+22:41:28.478 [INFO ] [t8292] fwd: graph: builds=0 replays=0 direct=1280247 pinned=0
+22:41:28.478 [INFO ] [t8292] fwd: gemv multi: merged=3616 launches_saved=3636
+22:41:28.478 [INFO ] [t8292] fwd: sub ms: weights=0.11 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+22:41:28.478 [INFO ] [t8292] fwd: sub ms: moe A=42.9 B=22.1 reduce=0.6 rest=2.2
+22:41:28.478 [INFO ] [t8292] fwd: sub ms: moe plan=0.26 submit=0.93 wait=0.49 shexp=0.28 | wall=163.5 gap=45.6
+22:41:28.478 [INFO ] [t8292] fwd: sub ms: gdn ab=9.8 conv=0.3 epi=0.5 | qsa att=31.9
+22:41:28.478 [INFO ] [t8292] fwd: sub ms: router=0.20 embed=0.01 ple=0.14 | NX=512 NU=10 FS=640
+22:41:28.478 [INFO ] [t8292] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.1
+22:41:28.478 [INFO ] [t8292] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+22:41:28.478 [INFO ] [t8292] fwd: moe cpu traffic=845.0 MB, A+B=65.1 ms -> 13.0 GB/s effective
+22:41:28.478 [INFO ] [t8292] fwd: gemv ms/step: h2d=72.00 launch=68.03 d2h=856.00 sync=85.30 (over 10 passes, n=1280247 groups=45984)
+22:41:28.478 [INFO ] [t8292] fwd: hc fused calls=0
+22:41:28.478 [INFO ] [t8292] fwd: hc dev calls=384 graphs=96 (expect 96 prefixes) asub=32
+22:41:28.478 [INFO ] [t8292] cpu probe: 786 ns (exit)
+22:41:28.478 [INFO ] [t8292] fwd: mem: faults=16381184 (+2222133) ws=10962 MB (+5992) peak=55495 MB availPhys=8.27 GB vramFree=0.33 GB cpu=102515.6 ms
+22:41:28.478 [WARN ] [t8292] fwd: VRAM residency risk: 0.33 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+22:41:28.481 [INFO ] [t8292]   tf[ 4] ref=   579 's             lp=-0.067862 | ours=   579 's             lp=-0.075808  d=-0.00795 HIT
+22:41:28.481 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3420
+pool: slow wake 2.75 ms (nth=11 spin=20000 region=3.10 ms)
+pool: slow wake 3.59 ms (nth=11 spin=20000 region=3.99 ms)
+pool: slow wake 2.36 ms (nth=11 spin=20000 region=2.55 ms)
+pool: slow wake 2.88 ms (nth=11 spin=20000 region=3.98 ms)
+pool: slow wake 3.06 ms (nth=11 spin=20000 region=4.15 ms)
+pool: slow wake 2.51 ms (nth=11 spin=20000 region=2.77 ms)
+pool: slow wake 2.65 ms (nth=11 spin=20000 region=3.10 ms)
+pool: slow wake 2.12 ms (nth=11 spin=20000 region=2.17 ms)
+pool: slow wake 2.02 ms (nth=11 spin=20000 region=2.42 ms)
+22:41:28.668 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.668 [INFO ] [t8292] fwd: step dense=46.0 moe=90.7 gdn=5.1 head=3.9 sum=145.7 wall=192.2 gap=46.5 | ok=665 gpu=105 str=42
+22:41:28.668 [INFO ] [t8292] fwd: layerloop=183.8 ms of gap 46.5 ms (395%) -- rest is outside the loop
+22:41:28.676 [INFO ] [t8292]   tf[ 5] ref=  3296 Ġquestion     lp=-0.423054 | ours=  3296 Ġquestion     lp=-0.353376  d=+0.06968 HIT
+22:41:28.676 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3421
+22:41:28.819 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.819 [INFO ] [t8292] fwd: step dense=44.1 moe=58.6 gdn=3.3 head=2.2 sum=108.2 wall=144.7 gap=36.5 | ok=665 gpu=79 str=27
+22:41:28.819 [INFO ] [t8292] fwd: layerloop=136.7 ms of gap 36.5 ms (375%) -- rest is outside the loop
+22:41:28.819 [INFO ] [t8292]   tf[ 6] ref=    25 :              lp=-0.605849 | ours=    25 :              lp=-0.629080  d=-0.02323 HIT
+22:41:28.819 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3422
+22:41:28.962 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:28.962 [INFO ] [t8292] fwd: step dense=37.8 moe=63.0 gdn=3.1 head=2.3 sum=106.2 wall=142.3 gap=36.2 | ok=665 gpu=53 str=21
+22:41:28.962 [INFO ] [t8292] fwd: layerloop=135.7 ms of gap 36.2 ms (375%) -- rest is outside the loop
+22:41:28.967 [INFO ] [t8292]   tf[ 7] ref=   328 Ġ"            lp=-0.108512 | ours=   328 Ġ"            lp=-0.162256  d=-0.05374 HIT
+22:41:28.967 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3423
+pool: slow wake 2.36 ms (nth=11 spin=20000 region=3.47 ms)
+22:41:29.090 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.090 [INFO ] [t8292] fwd: step dense=35.7 moe=51.1 gdn=3.0 head=2.3 sum=92.0 wall=127.0 gap=35.0 | ok=665 gpu=82 str=34
+22:41:29.090 [INFO ] [t8292] fwd: layerloop=120.8 ms of gap 35.0 ms (345%) -- rest is outside the loop
+22:41:29.095 [INFO ] [t8292]   tf[ 8] ref=   623 In             lp=-0.002607 | ours=   623 In             lp=-0.002546  d=+0.00006 HIT
+22:41:29.095 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3424
+22:41:29.218 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.218 [INFO ] [t8292] fwd: step dense=36.1 moe=46.9 gdn=3.1 head=2.3 sum=88.5 wall=122.8 gap=34.3 | ok=665 gpu=160 str=53
+22:41:29.218 [INFO ] [t8292] fwd: layerloop=116.2 ms of gap 34.3 ms (339%) -- rest is outside the loop
+22:41:29.218 [INFO ] [t8292]   tf[ 9] ref=   799 Ġone          lp=-0.000004 | ours=   799 Ġone          lp=-0.000006  d=-0.00000 HIT
+22:41:29.218 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3425
+22:41:29.340 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.340 [INFO ] [t8292] fwd: step dense=36.1 moe=46.0 gdn=3.1 head=2.3 sum=87.5 wall=121.8 gap=34.3 | ok=665 gpu=165 str=57
+22:41:29.340 [INFO ] [t8292] fwd: layerloop=115.3 ms of gap 34.3 ms (336%) -- rest is outside the loop
+22:41:29.340 [INFO ] [t8292]   tf[10] ref= 11316 Ġsentence     lp=-0.000027 | ours= 11316 Ġsentence     lp=-0.000032  d=-0.00000 HIT
+22:41:29.340 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3426
+22:41:29.457 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.457 [INFO ] [t8292] fwd: step dense=35.5 moe=41.6 gdn=3.0 head=2.3 sum=82.4 wall=117.3 gap=34.9 | ok=665 gpu=150 str=46
+22:41:29.457 [INFO ] [t8292] fwd: layerloop=110.3 ms of gap 34.9 ms (316%) -- rest is outside the loop
+22:41:29.463 [INFO ] [t8292]   tf[11] ref=    11 ,              lp=-0.000003 | ours=    11 ,              lp=-0.000006  d=-0.00000 HIT
+22:41:29.463 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3427
+22:41:29.576 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.576 [INFO ] [t8292] fwd: step dense=35.5 moe=36.6 gdn=3.0 head=2.3 sum=77.4 wall=113.7 gap=36.3 | ok=665 gpu=165 str=57
+22:41:29.576 [INFO ] [t8292] fwd: layerloop=107.2 ms of gap 36.3 ms (295%) -- rest is outside the loop
+22:41:29.576 [INFO ] [t8292]   tf[12] ref=  1204 Ġhow          lp=-0.000017 | ours=  1204 Ġhow          lp=-0.000023  d=-0.00001 HIT
+22:41:29.576 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3428
+pool: slow wake 7.99 ms (nth=11 spin=20000 region=8.10 ms)
+22:41:29.709 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.709 [INFO ] [t8292] fwd: step dense=38.0 moe=53.3 gdn=3.2 head=2.3 sum=96.7 wall=131.4 gap=34.7 | ok=665 gpu=158 str=48
+22:41:29.709 [INFO ] [t8292] fwd: layerloop=124.8 ms of gap 34.7 ms (360%) -- rest is outside the loop
+22:41:29.714 [INFO ] [t8292]   tf[13] ref=  1599 Ġmany         lp=-0.000049 | ours=  1599 Ġmany         lp=-0.000054  d=-0.00000 HIT
+22:41:29.714 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3429
+22:41:29.833 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:29.833 [INFO ] [t8292] fwd: step dense=35.7 moe=46.2 gdn=3.1 head=2.3 sum=87.3 wall=123.0 gap=35.7 | ok=665 gpu=149 str=44
+22:41:29.833 [INFO ] [t8292] fwd: layerloop=115.8 ms of gap 35.7 ms (325%) -- rest is outside the loop
+22:41:29.833 [INFO ] [t8292] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+22:41:29.833 [INFO ] [t8292] fwd: MoE down: uploads=0 gpu=149 fused=331 cpu=0 streamed=44 (89.9 MB)
+22:41:29.833 [INFO ] [t8292] fwd: moe split: resident=21.9% streamed=9.2% cpu=69.0% of 480 rows | cpu_now=15.9 GB/s
+22:41:29.833 [INFO ] [t8292] fwd: pcie f_eff=0.117 of 375 misses vs f=0.523  <-- coverage-bound
+22:41:29.833 [INFO ] [t8292] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.4 GB/s
+22:41:29.833 [INFO ] [t8292] fwd: graph: builds=0 replays=0 direct=1286897 pinned=0
+22:41:29.833 [INFO ] [t8292] fwd: gemv multi: merged=3876 launches_saved=3946
+22:41:29.833 [INFO ] [t8292] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+22:41:29.833 [INFO ] [t8292] fwd: sub ms: moe A=27.2 B=15.5 reduce=0.5 rest=3.0
+22:41:29.833 [INFO ] [t8292] fwd: sub ms: moe plan=0.26 submit=1.17 wait=1.08 shexp=0.23 | wall=123.0 gap=35.7
+22:41:29.833 [INFO ] [t8292] fwd: sub ms: gdn ab=1.0 conv=0.3 epi=0.5 | qsa att=29.6
+22:41:29.833 [INFO ] [t8292] fwd: sub ms: router=0.20 embed=0.00 ple=0.11 | NX=512 NU=10 FS=640
+22:41:29.833 [INFO ] [t8292] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.1
+22:41:29.833 [INFO ] [t8292] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+22:41:29.833 [INFO ] [t8292] fwd: moe cpu traffic=679.6 MB, A+B=42.7 ms -> 15.9 GB/s effective
+22:41:29.833 [INFO ] [t8292] fwd: gemv ms/step: h2d=2.70 launch=6.66 d2h=13.41 sync=17.19 (over 10 passes, n=1286897 groups=48034)
+22:41:29.833 [INFO ] [t8292] fwd: hc fused calls=0
+22:41:29.833 [INFO ] [t8292] fwd: hc dev calls=1344 graphs=96 (expect 96 prefixes) asub=112
+22:41:29.833 [INFO ] [t8292] cpu probe: 763 ns (exit)
+22:41:29.833 [INFO ] [t8292] fwd: mem: faults=17048736 (+667552) ws=13676 MB (+2714) peak=55495 MB availPhys=8.28 GB vramFree=0.51 GB cpu=11890.6 ms
+22:41:29.833 [WARN ] [t8292] fwd: VRAM residency risk: 0.51 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+22:41:29.833 [INFO ] [t8292]   tf[14] ref=  5879 Ġled          lp=-0.000031 | ours=  5879 Ġled          lp=-0.000039  d=-0.00001 HIT
+22:41:29.833 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3430
+pool: slow wake 4.99 ms (nth=11 spin=20000 region=5.28 ms)
+pool: slow wake 2.87 ms (nth=11 spin=20000 region=3.01 ms)
+pool: slow wake 60.73 ms (nth=11 spin=20000 region=62.37 ms)
+pool: slow wake 2.34 ms (nth=11 spin=20000 region=2.54 ms)
+pool: slow wake 2.51 ms (nth=11 spin=20000 region=2.82 ms)
+pool: slow wake 6.10 ms (nth=11 spin=20000 region=6.26 ms)
+pool: slow wake 7.00 ms (nth=11 spin=20000 region=7.01 ms)
+pool: slow wake 6.51 ms (nth=11 spin=20000 region=7.20 ms)
+pool: slow wake 4.73 ms (nth=11 spin=20000 region=5.06 ms)
+pool: slow wake 3.27 ms (nth=11 spin=20000 region=3.65 ms)
+pool: slow wake 2.50 ms (nth=11 spin=20000 region=2.71 ms)
+pool: slow wake 2.14 ms (nth=11 spin=20000 region=2.19 ms)
+22:41:30.120 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.120 [INFO ] [t8292] fwd: step dense=56.1 moe=105.6 gdn=8.5 head=2.5 sum=172.7 wall=284.0 gap=111.3 | ok=665 gpu=190 str=55
+22:41:30.120 [INFO ] [t8292] fwd: layerloop=275.2 ms of gap 111.3 ms (247%) -- rest is outside the loop
+22:41:30.120 [INFO ] [t8292]   tf[15] ref= 10322 gers           lp=-0.000111 | ours= 10322 gers           lp=-0.000112  d=-0.00000 HIT
+22:41:30.120 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3431
+pool: slow wake 2.78 ms (nth=11 spin=20000 region=2.98 ms)
+pool: slow wake 2.47 ms (nth=11 spin=20000 region=2.84 ms)
+22:41:30.271 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.271 [INFO ] [t8292] fwd: step dense=48.1 moe=55.3 gdn=4.4 head=2.4 sum=110.2 wall=148.1 gap=37.9 | ok=665 gpu=183 str=51
+22:41:30.271 [INFO ] [t8292] fwd: layerloop=139.3 ms of gap 37.9 ms (368%) -- rest is outside the loop
+22:41:30.271 [INFO ] [t8292]   tf[16] ref=  1503 Ġdoes         lp=-0.000034 | ours=  1503 Ġdoes         lp=-0.000029  d=+0.00001 HIT
+22:41:30.271 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3432
+pool: slow wake 5.20 ms (nth=11 spin=20000 region=5.22 ms)
+pool: slow wake 2.95 ms (nth=11 spin=20000 region=2.99 ms)
+pool: slow wake 3.57 ms (nth=11 spin=20000 region=3.77 ms)
+pool: slow wake 2.58 ms (nth=11 spin=20000 region=2.79 ms)
+pool: slow wake 2.50 ms (nth=11 spin=20000 region=2.85 ms)
+22:41:30.424 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.424 [INFO ] [t8292] fwd: step dense=40.7 moe=58.8 gdn=6.6 head=2.0 sum=108.2 wall=152.5 gap=44.4 | ok=665 gpu=167 str=50
+22:41:30.424 [INFO ] [t8292] fwd: layerloop=143.7 ms of gap 44.4 ms (324%) -- rest is outside the loop
+22:41:30.429 [INFO ] [t8292]   tf[17] ref=   279 Ġthe          lp=-0.000341 | ours=   279 Ġthe          lp=-0.000582  d=-0.00024 HIT
+22:41:30.429 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3433
+pool: slow wake 2.16 ms (nth=11 spin=20000 region=2.55 ms)
+pool: slow wake 2.55 ms (nth=11 spin=20000 region=2.85 ms)
+pool: slow wake 2.36 ms (nth=11 spin=20000 region=2.78 ms)
+pool: slow wake 2.21 ms (nth=11 spin=20000 region=3.32 ms)
+22:41:30.567 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.567 [INFO ] [t8292] fwd: step dense=40.3 moe=56.4 gdn=3.1 head=1.9 sum=101.7 wall=142.1 gap=40.4 | ok=665 gpu=120 str=37
+22:41:30.567 [INFO ] [t8292] fwd: layerloop=134.1 ms of gap 40.4 ms (332%) -- rest is outside the loop
+22:41:30.567 [INFO ] [t8292]   tf[18] ref= 17593 Ġarchive      lp=-0.000004 | ours= 17593 Ġarchive      lp=-0.000008  d=-0.00000 HIT
+22:41:30.567 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3434
+22:41:30.710 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.710 [INFO ] [t8292] fwd: step dense=38.9 moe=55.4 gdn=4.0 head=1.9 sum=100.3 wall=137.3 gap=37.0 | ok=665 gpu=180 str=53
+22:41:30.710 [INFO ] [t8292] fwd: layerloop=128.9 ms of gap 37.0 ms (349%) -- rest is outside the loop
+22:41:30.710 [INFO ] [t8292]   tf[19] ref=  2426 Ġkeep         lp=-0.000112 | ours=  2426 Ġkeep         lp=-0.000154  d=-0.00004 HIT
+22:41:30.710 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3435
+22:41:30.837 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.837 [INFO ] [t8292] fwd: step dense=33.5 moe=50.2 gdn=3.3 head=2.0 sum=89.0 wall=125.2 gap=36.2 | ok=665 gpu=127 str=44
+22:41:30.837 [INFO ] [t8292] fwd: layerloop=119.0 ms of gap 36.2 ms (329%) -- rest is outside the loop
+22:41:30.837 [INFO ] [t8292]   tf[20] ref=  7285 ?"             lp=-0.000675 | ours=  7285 ?"             lp=-0.000628  d=+0.00005 HIT
+22:41:30.837 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3436
+22:41:30.974 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:30.974 [INFO ] [t8292] fwd: step dense=31.0 moe=60.5 gdn=3.1 head=1.9 sum=96.5 wall=135.8 gap=39.4 | ok=665 gpu=77 str=24
+22:41:30.974 [INFO ] [t8292] fwd: layerloop=129.8 ms of gap 39.4 ms (330%) -- rest is outside the loop
+22:41:30.977 [INFO ] [t8292]   tf[21] ref=  2302 ĠThey         lp=-0.805404 | ours=  2302 ĠThey         lp=-0.841967  d=-0.03656 HIT
+22:41:30.977 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3437
+pool: slow wake 2.25 ms (nth=11 spin=20000 region=2.27 ms)
+22:41:31.093 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.093 [INFO ] [t8292] fwd: step dense=30.2 moe=48.0 gdn=3.1 head=1.9 sum=83.2 wall=119.3 gap=36.1 | ok=665 gpu=73 str=30
+22:41:31.093 [INFO ] [t8292] fwd: layerloop=113.3 ms of gap 36.1 ms (314%) -- rest is outside the loop
+22:41:31.099 [INFO ] [t8292]   tf[22] ref= 11173 Ġrepeated     lp=-0.768213 | ours=  3766 Ġprovided     lp=-1.009306  d=-0.24109 MISS
+22:41:31.099 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3438
+22:41:31.211 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.211 [INFO ] [t8292] fwd: step dense=30.8 moe=44.6 gdn=2.9 head=1.9 sum=80.2 wall=114.6 gap=34.4 | ok=665 gpu=125 str=53
+22:41:31.211 [INFO ] [t8292] fwd: layerloop=108.6 ms of gap 34.4 ms (316%) -- rest is outside the loop
+22:41:31.211 [INFO ] [t8292]   tf[23] ref=  1788 Ġsame         lp=-0.540694 | ours=  1788 Ġsame         lp=-0.597349  d=-0.05665 HIT
+22:41:31.211 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3439
+22:41:31.328 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.328 [INFO ] [t8292] pcie tier: autotune cpu=16.7 GB/s (median of 24) pcie=25.4 GB/s -> f=0.603
+22:41:31.328 [INFO ] [t8292] fwd: step dense=30.2 moe=44.0 gdn=2.9 head=1.9 sum=79.0 wall=112.9 gap=33.9 | ok=665 gpu=124 str=50
+22:41:31.328 [INFO ] [t8292] fwd: layerloop=106.9 ms of gap 33.9 ms (315%) -- rest is outside the loop
+22:41:31.328 [INFO ] [t8292] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+22:41:31.328 [INFO ] [t8292] fwd: MoE down: uploads=0 gpu=124 fused=356 cpu=0 streamed=50 (103.9 MB)
+22:41:31.328 [INFO ] [t8292] fwd: moe split: resident=15.4% streamed=10.4% cpu=74.2% of 480 rows | cpu_now=17.7 GB/s
+22:41:31.328 [INFO ] [t8292] fwd: pcie f_eff=0.123 of 406 misses vs f=0.603  <-- coverage-bound
+22:41:31.328 [INFO ] [t8292] fwd: pcie tier: f=0.603 (tuned) pcie_bw=25.4 GB/s
+22:41:31.328 [INFO ] [t8292] fwd: graph: builds=0 replays=0 direct=1293547 pinned=0
+22:41:31.328 [INFO ] [t8292] fwd: gemv multi: merged=4136 launches_saved=4256
+22:41:31.328 [INFO ] [t8292] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+22:41:31.328 [INFO ] [t8292] fwd: sub ms: moe A=26.2 B=14.6 reduce=0.5 rest=2.7
+22:41:31.328 [INFO ] [t8292] fwd: sub ms: moe plan=0.26 submit=1.10 wait=0.79 shexp=0.23 | wall=112.9 gap=33.9
+22:41:31.328 [INFO ] [t8292] fwd: sub ms: gdn ab=1.0 conv=0.3 epi=0.5 | qsa att=27.6
+22:41:31.328 [INFO ] [t8292] fwd: sub ms: router=0.20 embed=0.01 ple=0.14 | NX=512 NU=10 FS=640
+22:41:31.328 [INFO ] [t8292] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=2.9 kvwrite=0.1
+22:41:31.328 [INFO ] [t8292] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+22:41:31.328 [INFO ] [t8292] fwd: moe cpu traffic=723.8 MB, A+B=40.9 ms -> 17.7 GB/s effective
+22:41:31.328 [INFO ] [t8292] fwd: gemv ms/step: h2d=2.84 launch=7.18 d2h=13.21 sync=16.24 (over 10 passes, n=1293547 groups=50084)
+22:41:31.328 [INFO ] [t8292] fwd: hc fused calls=0
+22:41:31.328 [INFO ] [t8292] fwd: hc dev calls=2304 graphs=96 (expect 96 prefixes) asub=192
+22:41:31.328 [INFO ] [t8292] cpu probe: 762 ns (exit)
+22:41:31.328 [INFO ] [t8292] fwd: mem: faults=17614262 (+565526) ws=15972 MB (+2296) peak=55495 MB availPhys=8.27 GB vramFree=0.51 GB cpu=11187.5 ms
+22:41:31.328 [WARN ] [t8292] fwd: VRAM residency risk: 0.51 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+22:41:31.328 [INFO ] [t8292]   tf[24] ref= 13901 Ġparagraph    lp=-0.516673 | ours= 13901 Ġparagraph    lp=-0.634628  d=-0.11796 HIT
+22:41:31.328 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3440
+22:41:31.436 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.436 [INFO ] [t8292] fwd: step dense=30.1 moe=40.5 gdn=3.0 head=1.9 sum=75.5 wall=109.3 gap=33.9 | ok=665 gpu=108 str=36
+22:41:31.436 [INFO ] [t8292] fwd: layerloop=103.3 ms of gap 33.9 ms (305%) -- rest is outside the loop
+22:41:31.441 [INFO ] [t8292]   tf[25] ref=   220 Ġ             lp=-0.424212 | ours=   220 Ġ             lp=-0.417340  d=+0.00687 HIT
+22:41:31.441 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3441
+22:41:31.564 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.564 [INFO ] [t8292] fwd: step dense=30.3 moe=53.3 gdn=3.0 head=1.9 sum=88.5 wall=124.1 gap=35.6 | ok=665 gpu=81 str=34
+22:41:31.564 [INFO ] [t8292] fwd: layerloop=118.0 ms of gap 35.6 ms (332%) -- rest is outside the loop
+22:41:31.564 [INFO ] [t8292]   tf[26] ref=    18 3              lp=-0.000402 | ours=    18 3              lp=-0.000380  d=+0.00002 HIT
+22:41:31.564 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3442
+22:41:31.691 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.691 [INFO ] [t8292] fwd: step dense=31.2 moe=50.3 gdn=3.1 head=1.9 sum=86.5 wall=123.5 gap=37.0 | ok=665 gpu=102 str=43
+22:41:31.691 [INFO ] [t8292] fwd: layerloop=116.9 ms of gap 37.0 ms (316%) -- rest is outside the loop
+22:41:31.691 [INFO ] [t8292]   tf[27] ref=    15 0              lp=-0.000150 | ours=    15 0              lp=-0.000124  d=+0.00003 HIT
+22:41:31.691 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3443
+22:41:31.804 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.804 [INFO ] [t8292] fwd: step dense=30.0 moe=42.9 gdn=3.1 head=1.9 sum=77.9 wall=111.9 gap=34.0 | ok=665 gpu=96 str=35
+22:41:31.804 [INFO ] [t8292] fwd: layerloop=105.9 ms of gap 34.0 ms (311%) -- rest is outside the loop
+22:41:31.804 [INFO ] [t8292]   tf[28] ref=  2942 Ġtimes        lp=-0.000239 | ours=  2942 Ġtimes        lp=-0.000278  d=-0.00004 HIT
+22:41:31.804 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3444
+22:41:31.922 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:31.922 [INFO ] [t8292] fwd: step dense=30.8 moe=43.4 gdn=2.9 head=1.9 sum=79.0 wall=114.4 gap=35.4 | ok=665 gpu=115 str=47
+22:41:31.922 [INFO ] [t8292] fwd: layerloop=108.3 ms of gap 35.4 ms (306%) -- rest is outside the loop
+22:41:31.922 [INFO ] [t8292]   tf[29] ref=    13 .              lp=-0.155575 | ours=    13 .              lp=-0.184761  d=-0.02919 HIT
+22:41:31.922 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3445
+22:41:32.040 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:32.040 [INFO ] [t8292] fwd: step dense=30.3 moe=46.9 gdn=2.8 head=1.9 sum=82.0 wall=115.8 gap=33.8 | ok=665 gpu=69 str=29
+22:41:32.040 [INFO ] [t8292] fwd: layerloop=109.8 ms of gap 33.8 ms (324%) -- rest is outside the loop
+22:41:32.040 [INFO ] [t8292]   tf[30] ref= 14235 ĠNeed         lp=-0.122090 | ours= 14235 ĠNeed         lp=-0.139080  d=-0.01699 HIT
+22:41:32.040 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3446
+22:41:32.150 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:32.150 [INFO ] [t8292] fwd: step dense=30.1 moe=41.0 gdn=2.9 head=1.9 sum=76.0 wall=110.0 gap=34.0 | ok=665 gpu=53 str=26
+22:41:32.150 [INFO ] [t8292] fwd: layerloop=104.0 ms of gap 34.0 ms (306%) -- rest is outside the loop
+22:41:32.152 [INFO ] [t8292]   tf[31] ref=  4087 Ġanswer       lp=-0.861604 | ours=  4087 Ġanswer       lp=-0.874520  d=-0.01292 HIT
+22:41:32.152 [INFO ] [t8292] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3447
+22:41:32.261 [INFO ] [t8292] fwd: logits computed for last position (248320 vocab)
+22:41:32.261 [INFO ] [t8292] fwd: step dense=30.2 moe=40.1 gdn=3.0 head=1.9 sum=75.2 wall=109.9 gap=34.7 | ok=665 gpu=67 str=30
+22:41:32.261 [INFO ] [t8292] fwd: layerloop=103.7 ms of gap 34.7 ms (299%) -- rest is outside the loop
+22:41:32.261 [INFO ] [t8292] === teacher-forced verdict ===
+22:41:32.261 [INFO ] [t8292]   top1 agreement = 31/32 (96.9%)
+22:41:32.261 [INFO ] [t8292]   chosen-lp RMS  = 0.051949
+22:41:32.261 [INFO ] [t8292]   chosen-lp KL   = 0.009122 nats (partial: chosen token only)
+22:41:32.261 [INFO ] [t8292]   band: Strata-vs-llamacpp 0.022 | llamaCpp CPU-vs-GPU 0.058 | ours-vs-Strata@53 0.0142
