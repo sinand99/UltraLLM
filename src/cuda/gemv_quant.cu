@@ -5187,13 +5187,18 @@ namespace fnx {
         };
         static GlRegions g_gl;
         static int64_t   g_gl_ncr = -1;
+        // eb_g/eb_d vary by quant type: rbg is 820 (ty22), 980 (ty18),
+        // 1100 (ty21), and L47 is IQ4_XS (ty23). Keying only on ncr made
+        // layer 0's smaller G/U serve every later type -> writes past G
+        // into U -> NaN logits (ids all 0). MEASURED 2026-12-13.
+        static size_t    g_gl_ebg = 0, g_gl_ebd = 0;
 
         // Hand back. MUST NOT cudaFree: the memory belongs to the slab.
         void moe_grouped_free() {
             if (!moe_scratch_reset())
                 fprintf(stderr, "moe grp: hand-back REFUSED (cache owns the slab)\n");
             g_gl = GlRegions{};
-            g_gl_ncr = -1;
+            g_gl_ncr = -1; g_gl_ebg = 0; g_gl_ebd = 0;
         }
 
         // Bit-exact GPU reduce: separate mul and add (__fmul_rn/__fadd_rn),
@@ -5294,7 +5299,16 @@ namespace fnx {
             // ncr is T*NU, constant across layers within a chunk, so the first
             // layer borrows and the other 47 reuse. A bump allocator called
             // per layer would exhaust the slab in one layer.
-            if (!g_gl_ready || g_gl_ncr != ncr) {
+            if (g_gl_ready &&
+                (g_gl_ncr != ncr || g_gl_ebg != eb_g || g_gl_ebd != eb_d)) {
+                // Release the previous borrow first: the allocator is a bump
+                // pointer, so re-taking without a reset would double-spend.
+                if (!moe_scratch_reset()) {
+                    fprintf(stderr, "moe grp: re-borrow REFUSED (cache owns slab)\n");
+                    return false;
+                }
+            }
+            if (!g_gl_ready) {
                 GlRegions r;
                 bool ok = true;
                 auto take = [&](size_t b) -> void* {
@@ -5320,7 +5334,9 @@ namespace fnx {
                         (size_t)(256ull << 20));
                     return false;
                 }
-                g_gl = r; g_gl_ncr = ncr; g_gl_ready = true;
+                g_gl = r; g_gl_ncr = ncr;
+                g_gl_ebg = eb_g; g_gl_ebd = eb_d;
+                g_gl_ready = true;
             }
             uint8_t* G = g_gl.G; uint8_t* U = g_gl.U; uint8_t* D = g_gl.D;
             __half* X = g_gl.X;
