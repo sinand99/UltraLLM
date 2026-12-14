@@ -691,8 +691,22 @@ namespace fnx {
                             (void)STEP;
                         }
                     }
-                    e = cudaHostRegister(m_data, target,
-                        cudaHostRegisterPortable | cudaHostRegisterMapped);
+                    // FNX_ARENA_MONOLITHIC=0 forces the sliced path for A/B.
+                    // MEASURED 2026-12-13: at 2 MiB (one expert) the 43.75 GiB
+                    // single range reads 3.16 GB/s while the hot arena's 2.15 GB
+                    // range reads 24.89 -- same function, flags, reps, stream.
+                    // At 32-64 MiB both read 26.3. Pre-fault changed nothing,
+                    // so the per-copy cost scales with REGISTRATION SIZE.
+                    // Slicing to ~2 GiB may recover expert-sized DMA across the
+                    // whole arena. The old "slicing is worse" verdict predates
+                    // the working-set fix and is stale (correction #7).
+                    static const bool mono = [] {
+                        const char* v = getenv("FNX_ARENA_MONOLITHIC");
+                        return !(v && v[0] == '0');
+                        }();
+                    e = mono ? cudaHostRegister(m_data, target,
+                        cudaHostRegisterPortable | cudaHostRegisterMapped)
+                        : cudaErrorInvalidValue;
                     if (e == cudaSuccess) { registered = target; slices = 1; }
                 }
                 else {
