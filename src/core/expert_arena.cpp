@@ -668,9 +668,15 @@ namespace fnx {
                     // Leading candidate for arena H2D 3.29 vs hot arena 25.4 GB/s.
                     // FNX_ARENA_PREFAULT=0 restores the old order for the A/B.
                     {
+                        // DEFAULT OFF 2026-12-13. Measured: pre-fault costs 3.1 s
+                        // (14.11 GiB/s) and slows the loader 3.97 -> 3.42 GB/s.
+                        // It changed nothing: the size sweep shows the registered
+                        // arena reaches 26.3 GB/s at 32-64 MiB. The 3.29 GB/s at
+                        // 2 MiB is per-copy overhead, not a mapping defect.
+                        // FNX_ARENA_PREFAULT=1 re-enables for a different box.
                         static const bool pre = [] {
                             const char* v = getenv("FNX_ARENA_PREFAULT");
-                            return !(v && v[0] == '0');
+                            return (v && v[0] == '1');
                             }();
                         if (pre) {
                             const uint64_t STEP = 1ull << 30, PG = 4096;

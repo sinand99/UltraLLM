@@ -906,15 +906,19 @@ namespace fnx {
                     const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
                     const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
                     const double q3 = cuda::h2d_bandwidth(b + u - P, P, 32);
-                    // Size sweep: 2 MiB is below the ~64 MB PCIe saturation
-                    // point, so it includes per-copy overhead. If the rate
-                    // climbs with size, 3.29 GB/s was overhead, not the link.
-                    for (size_t mb : {2u, 8u, 32u, 64u, 256u}) {
+                    // Clamp to the REGISTERED span: used() (47962 MiB) exceeds
+                    // cudaHostRegister (44796 MiB), so b+u-B was pageable and
+                    // read 17 GB/s -- the pageable rate, not the pinned one.
+                    // 256 MiB returned 0.00 because cudaMalloc fails at
+                    // vramFree 0.00 GB; skip sizes above 64 MiB.
+                    const size_t reg = arena.pin_stats().reg_bytes;
+                    const size_t span = reg ? reg : u;
+                    for (size_t mb : {2u, 8u, 32u, 64u}) {
                         const size_t B = (size_t)mb << 20;
-                        if (u < 2 * B) continue;
-                        LOGI("arena pin: H2D %3u MiB base %.2f | tail %.2f GB/s",
+                        if (span < 2 * B) continue;
+                        LOGI("arena pin: H2D %3u MiB pinned-base %.2f | pinned-tail %.2f GB/s",
                             (unsigned)mb, cuda::h2d_bandwidth(b, B, 50),
-                            cuda::h2d_bandwidth(b + u - B, B, 50));
+                            cuda::h2d_bandwidth(b + span - B, B, 50));
                     }
                     LOGI("arena pin: H2D base %.2f | 25%% %.2f | 50%% %.2f | tail %.2f GB/s "
                         "(DIAGNOSTIC ONLY -- decode streams from the hot arena, not this range)",
