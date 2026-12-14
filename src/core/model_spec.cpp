@@ -906,6 +906,16 @@ namespace fnx {
                     const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
                     const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
                     const double q3 = cuda::h2d_bandwidth(b + u - P, P, 32);
+                    // Size sweep: 2 MiB is below the ~64 MB PCIe saturation
+                    // point, so it includes per-copy overhead. If the rate
+                    // climbs with size, 3.29 GB/s was overhead, not the link.
+                    for (size_t mb : {2u, 8u, 32u, 64u, 256u}) {
+                        const size_t B = (size_t)mb << 20;
+                        if (u < 2 * B) continue;
+                        LOGI("arena pin: H2D %3u MiB base %.2f | tail %.2f GB/s",
+                            (unsigned)mb, cuda::h2d_bandwidth(b, B, 50),
+                            cuda::h2d_bandwidth(b + u - B, B, 50));
+                    }
                     LOGI("arena pin: H2D base %.2f | 25%% %.2f | 50%% %.2f | tail %.2f GB/s "
                         "(DIAGNOSTIC ONLY -- decode streams from the hot arena, not this range)",
                         q0, q1, q2, q3);

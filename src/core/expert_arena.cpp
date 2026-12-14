@@ -658,6 +658,33 @@ namespace fnx {
                 // contiguous -- our own correction #16 / Strata F13. One
                 // registration has no internal boundaries to cross.
                 if (true) {
+                    // PRE-FAULT before registering. Strata expert_source.cpp:3974-3994
+                    // takes the pages in 1 GiB steps by ordinary page faults, THEN
+                    // registers: "nothing is allocated then, the driver only pins
+                    // them". We registered untouched VirtualAlloc memory and wrote
+                    // afterwards -- the reverse order. Crovella's repro (NVIDIA forum
+                    // 308105) shows 5.18 s vs 2.37 s for 8 GiB uninit vs init, and
+                    // njuffa (258077) that page mapping differences change copy rate.
+                    // Leading candidate for arena H2D 3.29 vs hot arena 25.4 GB/s.
+                    // FNX_ARENA_PREFAULT=0 restores the old order for the A/B.
+                    {
+                        static const bool pre = [] {
+                            const char* v = getenv("FNX_ARENA_PREFAULT");
+                            return !(v && v[0] == '0');
+                            }();
+                        if (pre) {
+                            const uint64_t STEP = 1ull << 30, PG = 4096;
+                            const auto t0 = std::chrono::steady_clock::now();
+                            for (uint64_t at = 0; at < target; at += PG)
+                                ((volatile uint8_t*)m_data)[at] = 0;
+                            const double s = std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - t0).count();
+                            LOGI("ExpertArena: pre-faulted %.2f GiB in %.1f s (%.2f GiB/s)",
+                                (double)target / 1073741824.0, s,
+                                (double)target / 1073741824.0 / (s > 0 ? s : 1));
+                            (void)STEP;
+                        }
+                    }
                     e = cudaHostRegister(m_data, target,
                         cudaHostRegisterPortable | cudaHostRegisterMapped);
                     if (e == cudaSuccess) { registered = target; slices = 1; }

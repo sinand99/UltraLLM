@@ -1378,6 +1378,16 @@ namespace fnx {
 
     static bool pcie_tier_wanted() {
         static int v = -1;
+        // MEASURED 2026-12-13, two interleaved pairs, 32 steps, 53 ctx:
+        //   tier ON  75.6 / 74.11 ms      tier OFF 72.6 / 72.31 ms
+        //   ids identical in both arms; OFF also yields 1326 vs 1295 experts.
+        // DIAGNOSIS (not a verdict on the design): streaming removes ~120 MB of CPU
+        // traffic (~6.7 ms at 18 GB/s) but only 1.2 ms reaches the wall. Overhead:
+        // submit +0.14, wait +1.4, rest +2.2. f_eff 0.08-0.33 throughout because the
+        // hot arena covers 40.1% of non-resident routes.
+        // ACTION: raise coverage (PadMap hot-set placement) and cut ring `rest`
+        // bookkeeping. Do NOT disable the tier; do NOT skip the hot arena.
+        // The OFF arm is retained as a diagnostic reference only.
         if (v < 0) { const char* e = getenv("FNX_PCIE_TIER"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
