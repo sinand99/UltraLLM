@@ -164,6 +164,7 @@ namespace fnx {
         bool    moe_down_resize(size_t target_budget);
         bool    moe_down_valid();
         size_t  moe_down_capacity();
+        void    vram_mark(const char* tag);
         void* moe_scratch_alloc(size_t bytes);
         bool    moe_scratch_reset();
         bool    moe_scratch_live();

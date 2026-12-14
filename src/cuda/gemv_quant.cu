@@ -3275,6 +3275,21 @@ namespace fnx {
         static size_t* g_moe_boff3 = nullptr;
         static bool    g_moe_pending = false;
 
+        // VRAM census: free/total at a named point. The DELTA between two
+        // marks is the bytes that stage allocated -- no element-size guessing.
+        void vram_mark(const char* tag) {
+            size_t f = 0, t = 0;
+            const cudaError_t e = cudaMemGetInfo(&f, &t);
+            if (e != cudaSuccess) {
+                fprintf(stderr, "vram: %-28s QUERY FAILED %s\n", tag,
+                    cudaGetErrorString(e));
+                cudaGetLastError();
+                return;
+            }
+            fprintf(stderr, "vram: %-28s free %7.1f MB  total %7.1f MB\n",
+                tag, (double)f / 1e6, (double)t / 1e6);
+        }
+
         bool native_mem_info(size_t& fb, size_t& tb) {
             if (!nat_init()) {
                 fprintf(stderr, "native_mem_info: nat_init failed (%s)\n",
@@ -6271,10 +6286,15 @@ namespace fnx {
                 const size_t nx = (size_t)maxT * 6144;
                 const size_t ny = (size_t)12288 * (size_t)maxT;
                 const size_t nh = (size_t)16384 * (size_t)maxT;
+                // Element counts, NOT bytes -- the mark delta gives the bytes.
+                fprintf(stderr, "gt_buf: maxT=%lld elems W=%zu X=%zu Y=%zu H=%zu\n",
+                    (long long)maxT, nw, nx, ny, nh);
+                vram_mark("before gt_buf");
                 if (!gt_buf(nw < 31457280u ? 31457280u : nw,
                     nx < 3145728u ? 3145728u : nx,
                     ny < 6291456u ? 6291456u : ny,
                     nh < 8388608u ? 8388608u : nh)) return false;
+                vram_mark("after gt_buf");
                 // cublasCreate allocates its own workspace -- post-pin it fails.
                 if (!g_gt_cublas) {
                     if (cublasCreate(&g_gt_cublas) != CUBLAS_STATUS_SUCCESS) {

@@ -1258,9 +1258,12 @@ namespace fnx {
     bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
         int64_t max_ctx_for_reserve, std::string& err) {
         if (!cuda::native_available()) { err = "gpu_reserve_all: CUDA unavailable"; return false; }
+        cuda::vram_mark("gpu_reserve_all entry");
         const int nd = dense_prewarm(m);
         if (nd == 0) { err = "gpu_reserve_all: no dense tensor admitted"; return false; }
+        cuda::vram_mark("after dense_prewarm");
         if (!head_preload(m, err)) return false;
+        cuda::vram_mark("after head_preload");
 
         size_t fb = 0, tb = 0;
         if (!cuda::native_mem_info(fb, tb)) { err = "gpu_reserve_all: mem_info"; return false; }
@@ -1285,8 +1288,12 @@ namespace fnx {
             max_ctx_for_reserve)) {
             err = "gpu_reserve_all: reserve_workspaces"; return false;
         }
+        cuda::vram_mark("after rd_buf_reserve");
         if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
+        cuda::vram_mark("after moe_down_init");
+        cuda::vram_mark("after reserve_workspaces");
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
+        cuda::vram_mark("after gl_pool_reserve");
         // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
         // rd_host also cudaHostAlloc's na*4 -- both were post-pin allocations.
         {
