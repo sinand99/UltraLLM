@@ -6269,6 +6269,7 @@ namespace fnx {
                 cudaGetLastError(); return false;
             }
             if (!ev_pool_init(8)) return false;        // events are driver allocs
+            vram_mark("rw: after ev_pool_init");
             if (!probe_buf(2ull << 20)) return false;  // h2d probe destination
             if (!tune_buf())  return false;   // 2 * NAT_PREALLOC * 4
             if (!as_ensure()) return false;   // async submit pinned pair
@@ -6277,6 +6278,7 @@ namespace fnx {
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
             if (!mt_buf((size_t)64 * 10240, (size_t)64 * 16384)) return false;
+            vram_mark("rw: after fixed bufs + mt_buf");
 
             // gemm_t. Floors from native_gemm_t; documented real maxima are
             // maxrows 12288 / C 2560 -> 31.46M weights, attn_output C 6144,
@@ -6307,6 +6309,7 @@ namespace fnx {
             // MoE x4 staging + h/o/y. cap grows to T*NU so a layer is one submit.
             if (!moe_pin_ensure(E, FE, (int64_t)maxT,
                 (int)((size_t)maxT * (size_t)NU))) return false;
+            vram_mark("rw: after moe_pin_ensure");
 
             // MoE batch submit scratch (inline alloc in moe_gu_batch_submit).
             {
@@ -6323,6 +6326,7 @@ namespace fnx {
                     g_moe_bycap = ny;
                 }
             }
+            vram_mark("rw: after moe batch scratch");
 
             // FA2 attention: nq = T*Hq*DH, nk = n_kv*Hkv*DH, nm = T*n_kv,
             // with DH=256 and Hq=Hkv*12 (asserted at the fa2 entry). Hkv=4 is
@@ -6336,7 +6340,10 @@ namespace fnx {
                 if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK, g_faKc, nk) ||
                     !fa_buf(g_faV, g_faVc, nk) || !fa_buf(g_faO, g_faOc, nq) ||
                     !fa_buf(g_faM, g_faMc, nm) || !fa_host(nq)) return false;
+                fprintf(stderr, "fa2: maxT=%lld max_kv=%lld nq=%zu nk=%zu nm=%zu\n",
+                    (long long)maxT, (long long)max_kv, nq, nk, nm);
             }
+            vram_mark("rw: after FA2");
 
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.
             // n_vis <= pools (1025 + 4 open at kpool=4); 2048 is generous.
@@ -6346,6 +6353,7 @@ namespace fnx {
                 if (!qs_buf(g_qsQ, g_qsQc, nq) || !qs_buf(g_qsK, g_qsKc, nk) ||
                     !qs_buf(g_qsS, g_qsSc, ns) || !qs_host(ns)) return false;
             }
+            vram_mark("rw: after QSA scoring");
 
             // HC T-batched chain (native_hc_mix_T). nX = T*Wr, nL = T*lr,
             // nJ = T*hc, nO = T*E; host lands nX and nO+nJ.

@@ -1289,7 +1289,25 @@ namespace fnx {
             err = "gpu_reserve_all: reserve_workspaces"; return false;
         }
         cuda::vram_mark("after rd_buf_reserve");
-        if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
+        // RE-READ free VRAM here. The budget above was computed from fb BEFORE
+        // reserve_workspaces/gl_pool/rd_buf allocated. MEASURED 2026-12-13:
+        // fb 3451 -> 2440 after those (1011 MB), but slab was sized for 3451
+        // and asked for 2684 MB with 2440 free. WDDM sysmem fallback absorbed
+        // the 244 MB excess: part of the expert slab lived in system RAM and
+        // vramFree stayed 0.00 for the whole run.
+        {
+            size_t fb2 = 0, tb2 = 0;
+            if (!cuda::native_mem_info(fb2, tb2)) {
+                err = "gpu_reserve_all: mem_info after workspaces"; return false;
+            }
+            const size_t avail = fb2 > floor_b ? fb2 - floor_b : 0;
+            const size_t slab2 = (avail / SEG) * SEG;   // FLOOR: never exceed free
+            LOGI("gpu_reserve_all: slab re-sized %zu -> %zu MB (free %zu, floor %zu)",
+                slab / (1u << 20), slab2 / (1u << 20),
+                fb2 / (1u << 20), floor_b / (1u << 20));
+            if (slab2 < SEG) { err = "gpu_reserve_all: no room for one segment"; return false; }
+            if (!cuda::moe_down_init(slab2)) { err = "gpu_reserve_all: moe slab"; return false; }
+        }
         cuda::vram_mark("after moe_down_init");
         cuda::vram_mark("after reserve_workspaces");
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
