@@ -5195,8 +5195,16 @@ namespace fnx {
 
         // Hand back. MUST NOT cudaFree: the memory belongs to the slab.
         void moe_grouped_free() {
-            if (!moe_scratch_reset())
-                fprintf(stderr, "moe grp: hand-back REFUSED (cache owns the slab)\n");
+            // Refusal is the EXPECTED state at decode: cfg.need_logits is true,
+            // so this runs every step while the cache owns the slab. Note once.
+            if (!moe_scratch_reset()) {
+                static bool noted = false;
+                if (!noted) {
+                    noted = true;
+                    fprintf(stderr, "moe grp: hand-back skipped, cache owns the slab "
+                        "(normal at decode)\n");
+                }
+            }
             g_gl = GlRegions{};
             g_gl_ncr = -1; g_gl_ebg = 0; g_gl_ebd = 0;
         }
