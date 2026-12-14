@@ -3342,6 +3342,45 @@ namespace fnx {
             return g_moe_segs.size() * MOE_SEG_SIZE;
         }
 
+        // ---- P6c prefill borrow (Strata) -----------------------------------
+        // Strata's log: "expert cache 911 slots, 1.76 GiB" then "the prompt
+        // path borrows 776 CUDA0 cache slots (1.50 GiB)". The prompt scratch
+        // is allocated OUT OF the cache arena and handed back afterwards --
+        // not a second pool, not free/realloc. Our MoeSeg comment already
+        // names P6c as the reason the slab is segmented.
+        //
+        // `used` is the SAME field moe_down_alloc bumps, so the two owners
+        // are mutually exclusive by construction. Reset is legal only while
+        // no cache/ring entry exists (g_moe_off empty).
+        static bool g_moe_scratch_live = false;
+        // Declared HERE, not at gl_pool: moe_scratch_reset must clear it and
+        // the grouped code lives 1800 lines below (standing build check #2).
+        static bool g_gl_ready = false;
+
+        void* moe_scratch_alloc(size_t bytes) {
+            if (bytes == 0 || g_moe_segs.empty()) return nullptr;
+            bytes = (bytes + 255) & ~(size_t)255;      // match gr_al alignment
+            for (auto& s : g_moe_segs) {
+                if (s.used + bytes <= MOE_SEG_SIZE) {
+                    void* p = (uint8_t*)s.ptr + s.used;
+                    s.used += bytes;
+                    g_moe_scratch_live = true;
+                    return p;
+                }
+            }
+            return nullptr;                            // fail-closed, no cudaMalloc
+        }
+
+        bool moe_scratch_reset() {
+            if (!g_moe_off.empty()) return false;      // cache or ring owns the slab
+            for (auto& s : g_moe_segs) s.used = 0;
+            g_moe_scratch_live = false;
+            g_gl_ready = false;
+            return true;
+        }
+
+        bool moe_scratch_live() { return g_moe_scratch_live; }
+
         bool moe_down_init(size_t budget) {
             if (!g_moe_segs.empty()) return true;
             if (!nat_init() || budget < MOE_SEG_SIZE) return false;
@@ -5135,26 +5174,26 @@ namespace fnx {
             }
         }
 
-        static uint8_t* g_glPool = nullptr; static size_t g_glCap = 0;
-        // Released at lend-restore: the pool is ~151 MB and grow-only, and
-        // leaving it allocated took decode vramFree from 0.15 GB to 0.00.
-        void moe_grouped_free() {
-            if (g_glPool) { cudaFree(g_glPool); g_glPool = nullptr; g_glCap = 0; }
-        }
-        static bool gl_pool(size_t need) {
-            if (need <= g_glCap) return true;
-            if (g_glPool) cudaFree(g_glPool);
-            g_glPool = nullptr; g_glCap = 0;
-            if (cudaMalloc(&g_glPool, need) != cudaSuccess) { cudaGetLastError(); return false; }
-            g_glCap = need; return true;
-        }
+        // P6c BORROW: the grouped workspace lives in the expert cache's own
+        // segments (Strata: "the prompt path borrows 776 CUDA0 cache slots
+        // (1.50 GiB)" of a 911-slot / 1.76 GiB cache). No second pool, no
+        // cudaMalloc, no cudaFree -- so nothing is allocated after the 44 GiB
+        // pin and the cache gets every byte back at the hand-back.
+        struct GlRegions {
+            uint8_t* G = nullptr, * U = nullptr, * D = nullptr;
+            __half* X = nullptr, * H = nullptr;
+            float* Yg = nullptr, * Yu = nullptr, * Yd = nullptr, * Cu = nullptr;
+            int32_t* B = nullptr, * Tk = nullptr;
+        };
+        static GlRegions g_gl;
+        static int64_t   g_gl_ncr = -1;
 
-        // Public pre-allocation hook for ExpertArena. Called before the arena
-        // pin so the grouped-MoE workspace is resident when moe_grouped_layer()
-        // first runs. Without this the first cudaMalloc after a large pin is
-        // refused (#243).
-        bool moe_gl_reserve(size_t bytes) {
-            return gl_pool(bytes);
+        // Hand back. MUST NOT cudaFree: the memory belongs to the slab.
+        void moe_grouped_free() {
+            if (!moe_scratch_reset())
+                fprintf(stderr, "moe grp: hand-back REFUSED (cache owns the slab)\n");
+            g_gl = GlRegions{};
+            g_gl_ncr = -1;
         }
 
         // Bit-exact GPU reduce: separate mul and add (__fmul_rn/__fadd_rn),
@@ -5209,7 +5248,9 @@ namespace fnx {
         // budget left for cudaMalloc: MEASURED "nat_upload: cudaMalloc(3 MB)
         // FAILED" on blk.0.hc_attn_down, then "moe grp: pool 46894080 B failed".
         // Strata allocates every device buffer before it registers.
-        bool gl_pool_reserve(size_t bytes) { return gl_pool(bytes); }
+        // No pre-pin reservation needed: the workspace is borrowed from the
+        // slab, which gpu_reserve_all allocates before the pin.
+        bool gl_pool_reserve(size_t bytes) { (void)bytes; return true; }
         bool rd_buf_reserve(size_t na, size_t ns) {
             return rd_buf(g_rdA, g_rdAc, na) && rd_buf(g_rdR, g_rdRc, ns)
                 && rd_buf(g_rdW, g_rdWc, ns) && rd_host(na);
@@ -5250,26 +5291,43 @@ namespace fnx {
 
             const int NG = 16;
             const size_t eb_g = (size_t)FE * rbg, eb_d = (size_t)E * rbd;
-            size_t o = 0;
-            const size_t oG = o; o = gr_al(o + (size_t)NG * eb_g);
-            const size_t oU = o; o = gr_al(o + (size_t)NG * eb_g);
-            const size_t oD = o; o = gr_al(o + (size_t)NG * eb_d);
-            const size_t oX = o; o = gr_al(o + (size_t)ncr * (size_t)E * 2);
-            const size_t oYg = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 4);
-            const size_t oYu = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 4);
-            const size_t oH = o; o = gr_al(o + (size_t)ncr * (size_t)FE * 2);
-            const size_t oYd = o; o = gr_al(o + (size_t)ncr * (size_t)E * 4);
-            const size_t oB = o; o = gr_al(o + ((size_t)NG + 1) * 4);
-            const size_t oTk = o; o = gr_al(o + (size_t)ncr * 4);
-            const size_t oCur = o; o = gr_al(o + (size_t)T * (size_t)E * 4);
-            if (!gl_pool(o)) { fprintf(stderr, "moe grp: pool %zu B failed\n", o); return false; }
-
-            uint8_t* G = g_glPool + oG; uint8_t* U = g_glPool + oU; uint8_t* D = g_glPool + oD;
-            __half* X = (__half*)(g_glPool + oX);
-            float* Yg = (float*)(g_glPool + oYg); float* Yu = (float*)(g_glPool + oYu);
-            __half* H = (__half*)(g_glPool + oH); float* Yd = (float*)(g_glPool + oYd);
-            int32_t* B = (int32_t*)(g_glPool + oB);
-            int32_t* Tk = (int32_t*)(g_glPool + oTk); float* Cu = (float*)(g_glPool + oCur);
+            // ncr is T*NU, constant across layers within a chunk, so the first
+            // layer borrows and the other 47 reuse. A bump allocator called
+            // per layer would exhaust the slab in one layer.
+            if (!g_gl_ready || g_gl_ncr != ncr) {
+                GlRegions r;
+                bool ok = true;
+                auto take = [&](size_t b) -> void* {
+                    void* p = moe_scratch_alloc(b);
+                    if (!p) ok = false;
+                    return p;
+                    };
+                r.G = (uint8_t*)take((size_t)NG * eb_g);
+                r.U = (uint8_t*)take((size_t)NG * eb_g);
+                r.D = (uint8_t*)take((size_t)NG * eb_d);
+                r.X = (__half*)take((size_t)ncr * (size_t)E * 2);
+                r.Yg = (float*)take((size_t)ncr * (size_t)FE * 4);
+                r.Yu = (float*)take((size_t)ncr * (size_t)FE * 4);
+                r.H = (__half*)take((size_t)ncr * (size_t)FE * 2);
+                r.Yd = (float*)take((size_t)ncr * (size_t)E * 4);
+                r.B = (int32_t*)take(((size_t)NG + 1) * 4);
+                r.Tk = (int32_t*)take((size_t)ncr * 4);
+                r.Cu = (float*)take((size_t)T * (size_t)E * 4);
+                if (!ok) {
+                    fprintf(stderr, "moe grp: borrow failed at ncr=%lld "
+                        "(largest region %zu B, segment %zu B)\n",
+                        (long long)ncr, (size_t)ncr * (size_t)E * 4,
+                        (size_t)(256ull << 20));
+                    return false;
+                }
+                g_gl = r; g_gl_ncr = ncr; g_gl_ready = true;
+            }
+            uint8_t* G = g_gl.G; uint8_t* U = g_gl.U; uint8_t* D = g_gl.D;
+            __half* X = g_gl.X;
+            float* Yg = g_gl.Yg; float* Yu = g_gl.Yu;
+            __half* H = g_gl.H; float* Yd = g_gl.Yd;
+            int32_t* B = g_gl.B;
+            int32_t* Tk = g_gl.Tk; float* Cu = g_gl.Cu;
 
             cudaMemcpyAsync(Cu, cur, (size_t)T * (size_t)E * 4, cudaMemcpyHostToDevice, g_natS);
             cudaMemcpyAsync(Tk, tok, (size_t)ncr * 4, cudaMemcpyHostToDevice, g_natS);

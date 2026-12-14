@@ -1276,12 +1276,16 @@ namespace fnx {
         // CEIL, matching moe_down_init's nseg. Floor cost a whole 256 MiB
         // segment: 9 segs / 1162 experts vs 10 segs / 1295 (Δ268.43 MB ÷
         // 2.0465 MB per expert = 131).
-        const size_t slab = ((fb - pool - floor_b + SEG - 1) / SEG) * SEG;
+        // P6c borrow: the grouped workspace is taken FROM the slab, so the
+        // pool must NOT be subtracted. Subtracting it cost 260 experts
+        // (1295 -> 1035) to buy a pool that only prefill uses.
+        const size_t slab = ((fb - floor_b + SEG - 1) / SEG) * SEG;
         if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
             m.hp.n_expert_used, max_core_chunk,
             max_ctx_for_reserve)) {
             err = "gpu_reserve_all: reserve_workspaces"; return false;
         }
+        if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
         // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
         // rd_host also cudaHostAlloc's na*4 -- both were post-pin allocations.
@@ -1290,7 +1294,7 @@ namespace fnx {
             const size_t ns = (size_t)max_core_chunk * (size_t)m.hp.n_expert_used;
             if (!cuda::rd_buf_reserve(na, ns)) { err = "gpu_reserve_all: rd_buf"; return false; }
         }
-        if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
+        
         LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
             nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
         return true;
@@ -1463,6 +1467,10 @@ namespace fnx {
         // from it refused a slab that was sitting empty: MEASURED "skipped, free
         // VRAM 0.51 GB too low" with 2416 MB / 9 segs already allocated, cache
         // empty, hot arena absent, gpu=0 on every decode step (95 ms vs 64 ms).
+        if (cuda::moe_scratch_live()) {
+            LOGW("moe cache: REFUSED, prefill borrow still live -- hand back first");
+            return;
+        }
         const size_t pre = cuda::moe_down_valid() ? cuda::moe_down_capacity() : 0;
         if (!pre && fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
@@ -4673,10 +4681,17 @@ namespace fnx {
                         // shexp down is a plain projection into the residual
                         // (no selection depends on it), so it is the safest
                         // first candidate. DEFAULT OFF; gate on KL + top-1.
+                        // DEFAULT ON 2026-12-13. Clean A/B, chunk 2048, 3416 tok:
+                        //   dense 44488.6 -> 40493.2 ms (-9.0%)
+                        //   prefill wall 67254.4 -> 63363.5 ms (-5.8%), 50.8 -> 53.9 t/s
+                        //   multi_t tiles 61488 -> 40992 (-33%); gemm_t 120 -> 216
+                        //   greedy ids IDENTICAL (1596 1144 4087 1156 579 3296 25 328)
+                        // shexp down is a plain projection into the residual -- no
+                        // selection depends on it. FNX_GEMM_T_SHEXP=0 restores.
                         static int gt_sh = -1;
                         if (gt_sh < 0) {
                             const char* e = getenv("FNX_GEMM_T_SHEXP");
-                            gt_sh = (e && e[0] == '1') ? 1 : 0;
+                            gt_sh = (e && e[0] == '0') ? 0 : 1;
                         }
                         if (gt_sh && T > 1)
                             gemv_gpu_group_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
