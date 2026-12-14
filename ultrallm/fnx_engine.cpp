@@ -47,12 +47,14 @@ namespace ultra {
             for (const auto& p : probs) LOGE("spec: %s", p.c_str());
             return false;
         }
+
         LOGI("engine: step 2b gpu_reserve_all");
-        // 2048, not 512: the chunk ladder can pick 2048, and a pool reserved for
-        // 512 must then grow POST-PIN -- which is the recorded 3416 failure
-        // ("moe grp: pool 346556160 B failed", vramFree 0.00, 132 s CPU fallback).
-        // Reserve for the largest rung the ladder may choose.
-        if (!fnx::gpu_reserve_all(m, 2048, max_ctx, err)) {
+        // 512, NOT 2048. MEASURED 2026-12-13: the T-scaled workspaces cost
+        // +719.4 MB at 2048 (gt_buf +132.1, moe_pin +211.8, FA2 +157.4,
+        // rd_buf/HC-T +218.1), taken directly from the expert cache.
+        // Shrinking the MoE cache is forbidden -- more hits is more speed.
+        // Revisit after P9, by tiling those four buffers, not by shrinking cache.
+        if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
             LOGE("engine: gpu_reserve_all FAILED: %s", err.c_str()); return false;
         }
         LOGI("engine: step 3 arena.init");

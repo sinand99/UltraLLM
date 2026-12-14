@@ -1,4 +1,4 @@
 cd /d D:\dev\proj\personal\UltraLLM
-bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --greedy 8 --max-ctx 4096 > logs\rw2048.txt 2>&1
-findstr /C:"vram:" /C:"gt_buf:" /C:"fa2:" /C:"moe slab:" logs\rw2048.txt
+bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --greedy 8 --max-ctx 4096 > logs\revert512.txt 2>&1
+findstr /C:"moe slab:" /C:"moe cache:" /C:"self-check" /C:"vramFree" /C:"greedy ids" logs\revert512.txt
 pause
