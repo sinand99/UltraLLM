@@ -637,15 +637,15 @@ namespace fnx {
             }
 
             if (target > 0) {
-                // SLICE-FIRST. A monolithic 44 GiB mapping returns cudaSuccess
-                // but cannot be materialised on an 8 GB card: the loader's
-                // first-touch faults force WDDM to build the GPU mapping, which
-                // costs local VRAM. MEASURED: 437 MB free died within the first
-                // 5.4 GB written; 2863 MB free died by the end; cudaMemGetInfo
-                // then returns total=0 and every later CUDA call reports OOM.
-                // Strata registers 46 x ~980 MiB and BREAKS on the first
-                // refusal, keeping a working prefix. Each slice is its own
-                // mapping object, materialised incrementally.
+                // FNX_ARENA_MONOLITHIC=0 skips the single-range attempt entirely
+                // so the existing sliced fallback runs. Do NOT fake a cudaError
+                // to reach it: a synthetic code does not set the CUDA error
+                // state, and the fallback's guard then sees a clean state and
+                // skips -- MEASURED, registered 0.00 GiB in 0 slices.
+                static const bool mono = [] {
+                    const char* v = getenv("FNX_ARENA_MONOLITHIC");
+                    return !(v && v[0] == '0');
+                    }();
                 const size_t slice = arena_slice_bytes();
                 cudaError_t e = cudaSuccess;
                 size_t registered = 0;
@@ -657,7 +657,7 @@ namespace fnx {
                 // with "invalid argument" even though the addresses are
                 // contiguous -- our own correction #16 / Strata F13. One
                 // registration has no internal boundaries to cross.
-                if (true) {
+                if (mono) {
                     // PRE-FAULT before registering. Strata expert_source.cpp:3974-3994
                     // takes the pages in 1 GiB steps by ordinary page faults, THEN
                     // registers: "nothing is allocated then, the driver only pins
@@ -700,13 +700,8 @@ namespace fnx {
                     // Slicing to ~2 GiB may recover expert-sized DMA across the
                     // whole arena. The old "slicing is worse" verdict predates
                     // the working-set fix and is stale (correction #7).
-                    static const bool mono = [] {
-                        const char* v = getenv("FNX_ARENA_MONOLITHIC");
-                        return !(v && v[0] == '0');
-                        }();
-                    e = mono ? cudaHostRegister(m_data, target,
-                        cudaHostRegisterPortable | cudaHostRegisterMapped)
-                        : cudaErrorInvalidValue;
+                    e = cudaHostRegister(m_data, target,
+                        cudaHostRegisterPortable | cudaHostRegisterMapped);
                     if (e == cudaSuccess) { registered = target; slices = 1; }
                 }
                 else {
