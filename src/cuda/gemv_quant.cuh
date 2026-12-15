@@ -182,10 +182,16 @@ namespace fnx {
         void     kv_dev_free();
         void     kv_dev_reset();
         int      kv_stage_cells();
+        size_t   kv_stage_bytes();
+        bool     kv_stage_borrow();
         bool     kv_stage_reserve(int max_cells, int row_bytes);
         bool     fa2_sel_reserve(int maxT, int max_sel);
         bool     fa2_sel_selftest();
         bool     qsa_tau_selftest();
+        bool     qsa_pick_selftest();
+        bool     qsa_score_pick(const float* q, const float* pooled,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            int64_t pos_start, uint32_t kpool, int np, uint32_t* pick_out);
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,

@@ -6420,26 +6420,46 @@ namespace fnx {
         static uint8_t* g_kvStgD = nullptr;
         static uint8_t* g_kvStgH = nullptr;
         static int g_kvStgCap = 0, g_kvStgRb = 0;
+        static int g_kvStgSlot = -1;
         int kv_stage_cells() { return g_kvStgCap; }
+        size_t kv_stage_bytes() {
+            return (size_t)g_kvStgCap * (size_t)g_kvStgRb * 2;
+        }
+        // P9c: the DEVICE stage is borrowed from the expert slab (plan §5),
+        // not a separate cudaMalloc. Only the pinned host mirror is allocated
+        // here -- host memory cannot come from the slab.
         bool kv_stage_reserve(int max_cells, int row_bytes) {
             if (max_cells < 1 || row_bytes < 1) return false;
-            if (g_kvStgD && g_kvStgH && max_cells <= g_kvStgCap &&
-                row_bytes == g_kvStgRb) return true;
-            if (g_kvStgD) { cudaFree(g_kvStgD); g_kvStgD = nullptr; }
+            if (g_kvStgH && max_cells <= g_kvStgCap && row_bytes == g_kvStgRb)
+                return true;
             if (g_kvStgH) { cudaFreeHost(g_kvStgH); g_kvStgH = nullptr; }
+            g_kvStgD = nullptr; g_kvStgSlot = -1;
             g_kvStgCap = 0; g_kvStgRb = 0;
             const size_t need = (size_t)max_cells * (size_t)row_bytes * 2;
-            if (cudaMalloc(&g_kvStgD, need) != cudaSuccess) {
-                cudaGetLastError(); g_kvStgD = nullptr; return false;
-            }
             if (cudaHostAlloc(&g_kvStgH, need, cudaHostAllocDefault) != cudaSuccess) {
-                cudaGetLastError(); cudaFree(g_kvStgD); g_kvStgD = nullptr; return false;
+                cudaGetLastError(); return false;
             }
             g_kvStgCap = max_cells; g_kvStgRb = row_bytes;
             return true;
         }
+        // Carved at cache-build time, BEFORE the resident cache fills the slab
+        // -- the same point and discipline as the PCIe ring. Re-carved after
+        // any moe_slab_release(), which clears g_moe_off.
+        bool kv_stage_borrow() {
+            if (!g_kvStgH || g_kvStgCap < 1 || g_kvStgRb < 1) return false;
+            const int64_t need = (int64_t)kv_stage_bytes();
+            const int slot = moe_down_alloc(need);
+            if (slot < 0) { g_kvStgD = nullptr; g_kvStgSlot = -1; return false; }
+            const int64_t addr = moe_down_offset(slot);
+            if (addr < 0) { g_kvStgD = nullptr; g_kvStgSlot = -1; return false; }
+            g_kvStgD = (uint8_t*)addr;
+            g_kvStgSlot = slot;
+            return true;
+        }
         void kv_stage_free() {
-            if (g_kvStgD) { cudaFree(g_kvStgD); g_kvStgD = nullptr; }
+            // g_kvStgD belongs to the slab. MUST NOT cudaFree -- same rule as
+            // the grouped workspace hand-back.
+            g_kvStgD = nullptr; g_kvStgSlot = -1;
             if (g_kvStgH) { cudaFreeHost(g_kvStgH); g_kvStgH = nullptr; }
             g_kvStgCap = 0; g_kvStgRb = 0;
         }
@@ -7048,6 +7068,190 @@ namespace fnx {
             return true;
         }
 
+        // ---- P9d: two-pass exact top-k, pass 2 -------------------------------
+// Compact candidates >= tau, then bitonic-sort by score_pick's TOTAL
+// ORDER (score desc, index asc). Exactly np indices out per row.
+// Ties are appended in ASCENDING index order by thread 0 and stopped
+// at np, so the selected set is the lowest-index ties -- identical to
+// partial_sort. That scan is per-block and blocks run concurrently.
+        struct QsCand { float s; uint32_t i; };
+        __device__ __forceinline__ bool qs_better(const QsCand& a, const QsCand& b) {
+            if (a.s != b.s) return a.s > b.s;
+            return a.i < b.i;
+        }
+        __global__ void qsa_pick_kernel(const float* __restrict__ s,
+            const float* __restrict__ tau, int nv, int np, int npad,
+            uint32_t* __restrict__ out) {
+            const int t = blockIdx.x;
+            const float* sr = s + (size_t)t * nv;
+            uint32_t* orow = out + (size_t)t * np;
+            const float tv = tau[t];
+            const int tid = threadIdx.x, nth = blockDim.x;
+            __shared__ QsCand c[1024];
+            __shared__ int sh_cnt[256];
+            __shared__ int sh_gt, sh_w;
+            int cnt = 0;
+            for (int i = tid; i < nv; i += nth) if (sr[i] > tv) ++cnt;
+            sh_cnt[tid] = cnt;
+            __syncthreads();
+            for (int h = nth / 2; h > 0; h >>= 1) {
+                if (tid < h) sh_cnt[tid] += sh_cnt[tid + h];
+                __syncthreads();
+            }
+            if (tid == 0) { sh_gt = sh_cnt[0]; sh_w = 0; }
+            __syncthreads();
+            const int gt = sh_gt;
+            for (int i = tid; i < nv; i += nth) {
+                if (sr[i] > tv) {
+                    const int k = atomicAdd(&sh_w, 1);
+                    if (k < gt && k < npad) { c[k].s = sr[i]; c[k].i = (uint32_t)i; }
+                }
+            }
+            __syncthreads();
+            if (tid == 0) {
+                int w = gt;
+                for (int i = 0; i < nv && w < np; ++i)
+                    if (sr[i] == tv) { c[w].s = tv; c[w].i = (uint32_t)i; ++w; }
+                for (int k = w; k < npad; ++k) { c[k].s = -1e30f; c[k].i = 0xFFFFFFFFu; }
+            }
+            __syncthreads();
+            // Bitonic sort ascending under qs_better == our desired order.
+            for (int k = 2; k <= npad; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    for (int i = tid; i < npad; i += nth) {
+                        const int l = i ^ j;
+                        if (l > i) {
+                            const bool up = ((i & k) == 0);
+                            if (qs_better(c[l], c[i]) == up) {
+                                const QsCand tmp = c[i]; c[i] = c[l]; c[l] = tmp;
+                            }
+                        }
+                    }
+                    __syncthreads();
+                }
+            }
+            for (int i = tid; i < np; i += nth) orow[i] = c[i].i;
+        }
+
+        // Gate: GPU pick vs std::partial_sort with the SAME comparator, on
+        // distinct scores, many ties, and all-equal. Index-for-index.
+        bool qsa_pick_selftest() {
+            const int T = 4, NP = 512;
+            const int NVS[3] = { 513, 2562, 8540 };
+            uint32_t sd = 4242u;
+            auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+            for (int mode = 0; mode < 3; ++mode) {
+                for (int k = 0; k < 3; ++k) {
+                    const int nv = NVS[k];
+                    std::vector<float> s((size_t)T * nv), tau((size_t)T);
+                    std::vector<uint32_t> got((size_t)T * NP);
+                    for (int t = 0; t < T; ++t)
+                        for (int i = 0; i < nv; ++i) {
+                            float v;
+                            if (mode == 0) v = (float)(rnd() % 1000000u) / 1000000.0f;
+                            else if (mode == 1) v = (i % 17 == 0) ? 0.25f
+                                : (float)(rnd() % 100000u) / 100000.0f;
+                            else v = 0.5f;                       // all equal
+                            s[(size_t)t * nv + i] = v;
+                        }
+                    if (!qsa_topk_tau(s.data(), T, nv, NP, tau.data())) {
+                        fprintf(stderr, "qsa_pick selftest: tau failed\n"); return false;
+                    }
+                    float* dS = nullptr; float* dT = nullptr; uint32_t* dI = nullptr;
+                    bool ok = false;
+                    do {
+                        if (cudaMalloc(&dS, s.size() * 4) != cudaSuccess) break;
+                        if (cudaMalloc(&dT, tau.size() * 4) != cudaSuccess) break;
+                        if (cudaMalloc(&dI, got.size() * 4) != cudaSuccess) break;
+                        if (cudaMemcpy(dS, s.data(), s.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                        if (cudaMemcpy(dT, tau.data(), tau.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                        qsa_pick_kernel << <(unsigned)T, 256, 0, g_natS >> >
+                            (dS, dT, nv, NP, 512, dI);
+                        if (cudaGetLastError() != cudaSuccess) break;
+                        if (cudaMemcpy(got.data(), dI, got.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                        ok = true;
+                    } while (false);
+                    if (dS) cudaFree(dS);
+                    if (dT) cudaFree(dT);
+                    if (dI) cudaFree(dI);
+                    if (!ok) {
+                        fprintf(stderr, "qsa_pick selftest: launch failed: %s\n",
+                            cudaGetErrorString(cudaGetLastError()));
+                        return false;
+                    }
+                    for (int t = 0; t < T; ++t) {
+                        const float* sr = s.data() + (size_t)t * nv;
+                        auto cmp = [&](uint32_t a, uint32_t b) {
+                            if (sr[a] != sr[b]) return sr[a] > sr[b];
+                            return a < b;
+                            };
+                        std::vector<uint32_t> ref(nv);
+                        for (int i = 0; i < nv; ++i) ref[i] = (uint32_t)i;
+                        std::partial_sort(ref.begin(), ref.begin() + NP, ref.end(), cmp);
+                        for (int i = 0; i < NP; ++i) {
+                            if (got[(size_t)t * NP + i] != ref[i]) {
+                                fprintf(stderr, "qsa_pick selftest: mode=%d nv=%d t=%d "
+                                    "pos=%d got=%u want=%u\n", mode, nv, t, i,
+                                    got[(size_t)t * NP + i], ref[i]);
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            fprintf(stderr, "qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS\n");
+            return true;
+        }
+
+        // float* because qs_buf's signature is (float*&, size_t&, size_t).
+        // Used as ni*4 raw bytes holding uint32 indices; cast at the kernel.
+        static float* g_qsI = nullptr; static size_t g_qsIc = 0;
+        // Fused score -> tau -> pick, entirely on device. Only T*np indices
+        // return. Removes the T*nv D2H, the host memcpy, the T*nv H2D, the CPU
+        // O(nv) scan and the CPU O(np log np) sort in one step.
+        bool qsa_score_pick(const float* q, const float* pooled,
+            int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
+            int64_t pos_start, uint32_t kpool, int np, uint32_t* pick_out) {
+            if (!q || !pooled || !pick_out || T < 1 || n_vis < 1) return false;
+            if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
+            if (np < 1 || np > 1024 || (np & (np - 1)) != 0) return false;
+            if ((int64_t)np >= n_vis) return false;
+            const size_t nq = (size_t)T * (size_t)n_head * (size_t)dim;
+            const size_t nk = (size_t)n_vis * (size_t)dim;
+            const size_t ns = (size_t)T * (size_t)n_vis;
+            const size_t ni = (size_t)T * (size_t)np;
+            if (!qs_buf(g_qsQ, g_qsQc, nq) || !qs_buf(g_qsK, g_qsKc, nk) ||
+                !qs_buf(g_qsS, g_qsSc, ns) ||
+                !qs_buf(g_qsT2, g_qsT2c, (size_t)T) ||
+                !qs_buf(g_qsI, g_qsIc, ni) || !qs_host(ni)) return false;
+            const int64_t tot = (int64_t)T * n_vis;
+            const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+            if (cudaMemcpyAsync(g_qsQ, q, nq * sizeof(float),
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_qsK, pooled, nk * sizeof(float),
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            qsa_score_TM_kernel << <nb, 256, 0, g_natS >> >
+                (g_qsQ, g_qsK, g_qsS, T, n_vis, n_head, dim, scale, pos_start, kpool);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_tau_kernel << <(unsigned)T, 256, 0, g_natS >> >
+                (g_qsS, (int)n_vis, np, g_qsT2);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_pick_kernel << <(unsigned)T, 256, 0, g_natS >> >
+                (g_qsS, g_qsT2, (int)n_vis, np, np, (uint32_t*)g_qsI);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_qsH, g_qsI, ni * sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(pick_out, g_qsH, ni * sizeof(uint32_t));
+            return true;
+        }
+
         bool qsa_score_T(const float* q, const float* pooled,
             int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
             int64_t pos_start, uint32_t kpool, float* s_out) {
@@ -7360,9 +7564,14 @@ namespace fnx {
             // expert count is unchanged. kv_dev_ptr returns nullptr for any
             // other geometry -- fail-closed, the caller keeps the bulk path.
             if (!kv_dev_reserve(12, 4096, 544)) return false;
-            // P9c (b): 2051 cells x 544 B x 2 planes = 2.23 MB device + 2.23 MB
-            // pinned host. Constant at any context.
-            if (!kv_stage_reserve(2051, 544)) return false;
+            // P9c: sized for MAX VERIFY WIDTH, not T=1 (plan 7c.12). Per query
+            // the selected set is <= 2051 cells at ANY context (dense_exact
+            // caps at 2051; above it top_cells + n_tail <= 2048+3). Width 12 is
+            // Strata's largest graph width. 12 x 2051 x 544 x 2 = 26.78 MB
+            // device + the same pinned host. Constant at any context.
+            // The T=1 consumer uses offset 0; the verify-width consumer lands
+            // with P10 and slices [w*2051, (w+1)*2051) per query.
+            if (!kv_stage_reserve(12 * 2051, 544)) return false;
             // P9d.3: gate first, reserve only on PASS. A failed gate leaves
             // g_faC null, so fa2_prefill_sparse refuses and dense is used.
             if (fa2_sel_selftest() && !fa2_sel_reserve(512, 2051)) return false;
@@ -7370,6 +7579,7 @@ namespace fnx {
 
             // P9d two-pass top-k gate. Nothing consumes tau until this passes.
             if (!qsa_tau_selftest()) return false;
+            if (!qsa_pick_selftest()) return false;
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.
             // n_vis <= pools (1025 + 4 open at kpool=4); 2048 is generous.
             {

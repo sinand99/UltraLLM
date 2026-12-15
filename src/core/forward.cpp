@@ -1651,6 +1651,17 @@ namespace fnx {
         else {
             LOGI("moe ring: disabled (FNX_PCIE_TIER=0)");
         }
+        // P9c: KV selected-cell stage, borrowed from the slab BEFORE the
+        // resident cache fills it -- same point and discipline as the ring.
+        // Sized for MAX VERIFY WIDTH (12 x 2051 cells), constant at any
+        // context. Fail-closed: without it fa2_decode_sel refuses and the
+        // compact CPU path runs.
+        {
+            const bool kvb = cuda::kv_stage_borrow();
+            LOGI("kv stage: %s, %.2f MB of slab (12 x 2051 cells x 544 B x 2)",
+                kvb ? "borrowed" : "FAILED -- staged decode disabled",
+                (double)cuda::kv_stage_bytes() / 1e6);
+        }
 
         const int64_t NX = m.hp.n_expert, E = m.hp.n_embd, FE = m.hp.n_ff_exp;
         if (g_moe_route.size() != (size_t)(m.hp.n_layers * NX)) {
@@ -3790,7 +3801,9 @@ namespace fnx {
                             }();
                         static Act qzbuf;
                         static std::vector<float> sbuf;
+                        static std::vector<uint32_t> pickbuf;
                         bool qs_done = false;
+                        bool pick_done = false;
                         uint32_t nvmax = 0;
                         // P9d: T==1 too. Decode scoring was CPU-only, and it is
                         // O(n_visible pools x ID x IH) -- 8.7 ms at 10249,
@@ -3806,11 +3819,29 @@ namespace fnx {
                                     for (int64_t h = 0; h < IH; ++h)
                                         rope(qzbuf.at(t) + h * ID, pos_start + t);
                                 }
-                                sbuf.resize((size_t)T * (size_t)nvmax);
-                                qs_done = cuda::qsa_score_T(qzbuf.at(0), pooled,
+                                // P9d fused path: scores never leave the device.
+                                static const bool fused_want = [] {
+                                    const char* e = getenv("FNX_QSA_FUSED");
+                                    return !(e && e[0] == '0');
+                                    }();
+                                pickbuf.resize((size_t)T* (size_t)np);
+                                pick_done = fused_want && cuda::qsa_score_pick(qzbuf.at(0), pooled,
                                     (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
                                     1.0f / std::sqrt((float)ID), pos_start,
-                                    (uint32_t)KP, sbuf.data());
+                                    (uint32_t)KP, (int)np, pickbuf.data());
+                                if (pick_done) {
+                                    static int pk_ok = 0;
+                                    if (++pk_ok == 1)
+                                        LOGI("qsa topk: FUSED score+tau+pick, T=%d nv=%u np=%u",
+                                            (int)T, nvmax, np);
+                                }
+                                else {
+                                    sbuf.resize((size_t)T * (size_t)nvmax);
+                                    qs_done = cuda::qsa_score_T(qzbuf.at(0), pooled,
+                                        (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, sbuf.data());
+                                }
                                 if (!qs_done) {
                                     static bool said = false;
                                     if (!said) { said = true; LOGW("qsa score: GPU path failed, CPU"); }
@@ -3866,7 +3897,11 @@ namespace fnx {
                                 }
                             }
                             else {
-                                if (qs_done) {
+                                if (pick_done) {
+                                    const uint32_t* pr = pickbuf.data() + (size_t)t * np;
+                                    for (uint32_t i = 0; i < np; ++i) ipick[i] = pr[i];
+                                }
+                                else if (qs_done) {
                                     // Same total order as score_pick: score desc,
                                     // index asc. The comparator is UNCHANGED --
                                     // only the candidate set shrinks. Masked pools
