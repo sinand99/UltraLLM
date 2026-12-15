@@ -1480,6 +1480,53 @@ namespace fnx {
         return it == g_moe_res.end() ? nullptr : &it->second;
     }
 
+    // ---- P3g: external expert calibration profile (Strata STRP v1) ---------
+    // Layout READ from expert_cache.cpp:177-245 and confirmed against the
+    // shipped file's bytes: 24-byte header, uint16 pairs (file order = rank
+    // order), then an int32 reverse table we do not need.
+    // Shipped: 48x512, all 24576 pairs ranked, 196632 B. Rank 0 = (28,288).
+    // This is CALIBRATION data. g_moe_route is the current prompt's prefill
+    // routing, which at 3416 tokens covers 20858 of 24576 pairs -- near-uniform
+    // and carries almost no signal about decode. That is the placement bug.
+    static bool moe_profile_load(const ModelSpec& m,
+        std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err) {
+        const char* e = getenv("FNX_EXPERT_PROFILE");
+        if (!e || !e[0]) { err = "FNX_EXPERT_PROFILE unset"; return false; }
+        const std::string path = e;
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) { err = "cannot open " + path; return false; }
+        char magic[4] = { 0,0,0,0 };
+        uint32_t hdr[5] = { 0,0,0,0,0 };
+        if (fread(magic, 1, 4, f) != 4 || fread(hdr, 4, 5, f) != 5) {
+            fclose(f); err = path + ": short header"; return false;
+        }
+        if (memcmp(magic, "STRP", 4) != 0) { fclose(f); err = path + ": not STRP"; return false; }
+        if (hdr[0] != 1u) { fclose(f); err = path + ": version != 1"; return false; }
+        if ((int64_t)hdr[1] != (int64_t)m.hp.n_layers ||
+            (int64_t)hdr[2] != (int64_t)m.hp.n_expert) {
+            fclose(f); err = path + ": layout mismatch"; return false;
+        }
+        const uint32_t want = hdr[3], nr = hdr[4];
+        if (nr > want) { fclose(f); err = path + ": n_ranked > slots"; return false; }
+        std::vector<uint16_t> raw((size_t)nr * 2);
+        if (nr && fread(raw.data(), 2, (size_t)nr * 2, f) != (size_t)nr * 2) {
+            fclose(f); err = path + ": truncated ranked list"; return false;
+        }
+        fclose(f);
+        ranked.resize(nr);
+        for (uint32_t i = 0; i < nr; ++i) {
+            const int32_t l = (int32_t)raw[(size_t)i * 2];
+            const int32_t ex = (int32_t)raw[(size_t)i * 2 + 1];
+            if (l < 0 || l >= (int32_t)m.hp.n_layers ||
+                ex < 0 || ex >= (int32_t)m.hp.n_expert) {
+                ranked.clear(); err = path + ": pair out of range"; return false;
+            }
+            ranked[i] = { l, ex };
+        }
+        slots = (int64_t)want;
+        return true;
+    }
+
     static void moe_cache_build(const ModelSpec& m) {
         if (g_moe_built) return;
         g_moe_built = true;
@@ -1611,16 +1658,33 @@ namespace fnx {
         }
         struct Cand { uint32_t cnt; uint32_t L; int32_t e; };
         std::vector<Cand> c;
-        for (uint32_t L = 0; L < m.hp.n_layers; ++L)
-            for (int32_t e = 0; e < NX; ++e) {
-                const uint32_t n = g_moe_route[(size_t)L * NX + e];
-                if (n) c.push_back(Cand{ n, L, e });
+        {
+            std::vector<std::pair<int32_t, int32_t>> prof;
+            int64_t pslots = 0; std::string perr;
+            if (moe_profile_load(m, prof, pslots, perr)) {
+                // File order IS rank order -- no sort. cnt is synthetic so the
+                // rest of the fill (capacity skip, ring, adaptive) is unchanged.
+                c.reserve(prof.size());
+                for (size_t r = 0; r < prof.size(); ++r)
+                    c.push_back(Cand{ (uint32_t)(prof.size() - r),
+                        (uint32_t)prof[r].first, prof[r].second });
+                LOGI("moe cache: calibration profile %zu pairs, %lld slots",
+                    prof.size(), (long long)pslots);
             }
-        std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) {
-            if (a.cnt != b.cnt) return a.cnt > b.cnt;
-            if (a.L != b.L)     return a.L < b.L;
-            return a.e < b.e;
-            });
+            else {
+                for (uint32_t L = 0; L < m.hp.n_layers; ++L)
+                    for (int32_t e = 0; e < NX; ++e) {
+                        const uint32_t n = g_moe_route[(size_t)L * NX + e];
+                        if (n) c.push_back(Cand{ n, L, e });
+                    }
+                std::sort(c.begin(), c.end(), [](const Cand& a, const Cand& b) {
+                    if (a.cnt != b.cnt) return a.cnt > b.cnt;
+                    if (a.L != b.L)     return a.L < b.L;
+                    return a.e < b.e;
+                    });
+                LOGI("moe cache: no calibration profile (%s) -- prompt histogram", perr.c_str());
+            }
+        }
 
         int ok = 0; size_t used = 0;
         // P3f: a capacity miss on ONE expert must not abort the whole fill.
@@ -2021,6 +2085,63 @@ namespace fnx {
             std::chrono::steady_clock::now() - c0).count();
         LOGI("spike fa2: CPU %.3f ms | speedup %.2fx | max|diff|=%.6g max_rel=%.6g",
             cms, cms / (rep[3] > 0 ? rep[3] : 1), worst, rel);
+
+        // ---- P9b: split-K decode, parity against the prefill kernel -------
+        // Same q/K/V/mk. `got` is the verified prefill output, so a difference
+        // here is the split/merge association ONLY -- the Q8 dequant and the
+        // d=lane+=32 score order are copied verbatim.
+        // nsplit=1: same cell order; the merge divides where prefill
+        //           multiplies by 1/l, so expect fp32 round-off, not zero.
+        // nsplit=24: the sum is reordered across splits; bounded, not exact.
+        // Q8 image of the same K/V, built with the production quantizer so the
+        // decode kernel reads exactly the bytes forward.cpp stores (3607/3609).
+        const size_t krb = (size_t)(kv_dim / 32) * 34;
+        std::vector<uint8_t> K8((size_t)n_kv * krb), V8((size_t)n_kv * krb);
+        for (int64_t s = 0; s < n_kv; ++s) {
+            fnx::q8_quant_row(K.data() + (size_t)s * kv_dim,
+                K8.data() + (size_t)s * krb, kv_dim);
+            fnx::q8_quant_row(V.data() + (size_t)s * kv_dim,
+                V8.data() + (size_t)s * krb, kv_dim);
+        }
+        for (int ns : { 1, 24 }) {
+            std::vector<float> gd((size_t)T * qd, 0.f);
+            double rp[4] = { 0,0,0,0 };
+            const auto d0 = std::chrono::steady_clock::now();
+            const bool dok = cuda::fa2_decode(q.data(), K.data(), V.data(),
+                nullptr, nullptr, 0, masked ? mk.data() : nullptr,
+                T, n_kv, (int)Hq, (int)Hkv, (int)Dh, pos_start, kqsc,
+                ns, gd.data(), rp);
+            const auto d1 = std::chrono::steady_clock::now();
+            if (!dok) { err = "spike fa2: decode kernel failed"; return false; }
+            const double dms = std::chrono::duration<double, std::milli>(d1 - d0).count();
+            double dw = 0.0, dr = 0.0;
+            for (size_t i = 0; i < gd.size(); ++i) {
+                const double e = fabs((double)gd[i] - (double)got[i]);
+                dw = std::max(dw, e);
+                dr = std::max(dr, e / std::max(fabs((double)got[i]), 1e-6));
+            }
+            LOGI("spike fa2 decode: nsplit=%d %.3f ms (up %.3f kern %.3f m+d %.3f) "
+                "| vs prefill max|diff|=%.6g max_rel=%.6g | vs CPU %.2fx",
+                ns, dms, rp[0], rp[1], rp[2], dw, dr, cms / (dms > 0 ? dms : 1));
+            // Q8 arm: 3.76x fewer KV bytes. Parity is vs the fp32 prefill
+            // output, so this shows the QUANTIZATION error, not a kernel bug.
+            std::vector<float> g8((size_t)T * qd, 0.f);
+            double r8[4] = { 0,0,0,0 };
+            const auto e0 = std::chrono::steady_clock::now();
+            const bool ok8 = cuda::fa2_decode(q.data(), nullptr, nullptr,
+                K8.data(), V8.data(), (int)krb, masked ? mk.data() : nullptr,
+                T, n_kv, (int)Hq, (int)Hkv, (int)Dh, pos_start, kqsc,
+                ns, g8.data(), r8);
+            const auto e1 = std::chrono::steady_clock::now();
+            if (!ok8) { err = "spike fa2: Q8 decode failed"; return false; }
+            const double e8 = std::chrono::duration<double, std::milli>(e1 - e0).count();
+            double qw = 0.0;
+            for (size_t i = 0; i < g8.size(); ++i)
+                qw = std::max(qw, fabs((double)g8[i] - (double)got[i]));
+            LOGI("spike fa2 decode Q8: nsplit=%d %.3f ms (up %.3f kern %.3f m+d %.3f) "
+                "| vs fp32 max|diff|=%.6g | vs CPU %.2fx",
+                ns, e8, r8[0], r8[1], r8[2], qw, cms / (e8 > 0 ? e8 : 1));
+        }
         return true;
     }
 
@@ -2779,6 +2900,20 @@ namespace fnx {
             cuda::moe_slab_release();
             LOGI("moe lend: released %zu experts for prefill T=%lld (slab kept)",
                 nrel, (long long)T);
+        }
+
+        // P9c: the device KV window belongs to ONE context and ONE KV history.
+        // A new context, a switched context, or a park restore all invalidate
+        // it. Fail-closed: kv_dev_ready then refuses until the rows are
+        // re-mirrored, and the bulk path stays in use.
+        {
+            static const fnx::InferContext* s_kvctx = nullptr;
+            static uint64_t s_kvep = 0;
+            const uint64_t ep = ctx ? ctx->kv_epoch : 0;
+            if (ctx != s_kvctx || ep != s_kvep) {
+                cuda::kv_dev_reset();
+                s_kvctx = ctx; s_kvep = ep;
+            }
         }
         if (use_cache)
             ctx->tok_hist.insert(ctx->tok_hist.end(), tokens.begin(), tokens.end());
@@ -3580,6 +3715,15 @@ namespace fnx {
                                         ctx->qsa_k8[qidx].data() + (size_t)cp * krb, kv_dim);
                                     fnx::q8_quant_row(v.at(t),
                                         ctx->qsa_v8[qidx].data() + (size_t)cp * krb, kv_dim);
+                                    // P9c: mirror the row to the device window.
+                                    // Same bytes the host cache holds, so the
+                                    // device and host paths cannot disagree.
+                                    // Outside the window kv_dev_put is a no-op
+                                    // failure and the bulk path stays in use.
+                                    cuda::kv_dev_put(qidx, false, (int)cp,
+                                        ctx->qsa_k8[qidx].data() + (size_t)cp * krb);
+                                    cuda::kv_dev_put(qidx, true, (int)cp,
+                                        ctx->qsa_v8[qidx].data() + (size_t)cp * krb);
                                 }
                                 else {
                                     std::copy(k.at(t), k.at(t) + kv_dim,
@@ -3601,7 +3745,27 @@ namespace fnx {
                 static std::vector<uint32_t> ipick;
                 static qsa::ScoreScratch iscr;
                 const uint8_t* mk = nullptr;
+                // P9d.1: compact selected-cell lists, ASCENDING, one block per t.
+                // Built once for all T instead of 24 heads x 3 passes each.
+                // At 262K the full scan is 128x the selected set (2048 cells).
+                static std::vector<uint32_t> sel;
+                static std::vector<uint32_t> seloff;
+                bool sel_on = false;
                 if (idx_on) {
+                    // P9d.2 gate: fill_cells must equal a scan of fill_mask at
+                    // EVERY rank through the ceiling and all four tail
+                    // remainders, with REVERSED pick order. Runs once.
+                    // Placed here, not inside `if (need)`: at 53 tokens every
+                    // rank is dense_exact, so `need` is false and a gate there
+                    // never executes.
+                    static const bool cells_ok = [] {
+                        std::string w;
+                        const bool ok = qsa::cells_selftest(4, 2048, 8192, w);
+                        if (ok) LOGI("qsa fill_cells: EXACT vs fill_mask over 8192 ranks");
+                        else    LOGE("qsa fill_cells: %s", w.c_str());
+                        return ok;
+                        }();
+                    (void)cells_ok;
                     SubNs _m(P_IDXMASK);
                     const qsa::Grouping igrp{ (uint32_t)KP, hp.idx_top_k };
                     bool need = false;
@@ -3628,7 +3792,10 @@ namespace fnx {
                         static std::vector<float> sbuf;
                         bool qs_done = false;
                         uint32_t nvmax = 0;
-                        if (qs_want && T > 1 && !g_ref.on) {
+                        // P9d: T==1 too. Decode scoring was CPU-only, and it is
+                        // O(n_visible pools x ID x IH) -- 8.7 ms at 10249,
+                        // ~160 ms projected at 262K. Now the dominant term.
+                        if (qs_want && T >= 1 && !g_ref.on) {
                             nvmax = igrp.n_visible(pos_start + T - 1);
                             if (nvmax > np) {
                                 qzbuf.alloc_nz(T, IH * ID);
@@ -3650,8 +3817,19 @@ namespace fnx {
                                 }
                             }
                         }
+                        // P9d.2: skip the dense mask when the hoisted CPU
+                        // attention is the ONLY reader. fa2_prefill (T>1) and
+                        // fa2_decode (window live) both still need mk.
+                        static const bool hoist_want0 = [] {
+                            const char* e = getenv("FNX_QSA_HOIST");
+                            return !(e && e[0] == '0');
+                            }();
+                        const bool skip_mask = hoist_want0 && T == 1 &&
+                            !cuda::kv_dev_ready(qi, (int)n_kv_total);
+                        if (skip_mask) { seloff.resize((size_t)T + 1); sel.clear(); }
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t rank = pos_start + t;
+                            if (skip_mask) seloff[(size_t)t] = (uint32_t)sel.size();
                             // recompute this token's query (D2 left the last one)
                             for (int64_t h = 0; h < IH; ++h)
                                 rms_norm_w(IQr.at(t) + h * ID, iqz.data() + h * ID,
@@ -3661,10 +3839,13 @@ namespace fnx {
                             (void)f16;   // q is never rounded
                             uint8_t* row = imask.data() + (size_t)(t * n_kv_total);
                             if (igrp.dense_exact(rank)) {
-                                std::memset(row, 1, (size_t)(rank + 1));
-                                if (rank + 1 < n_kv_total)
-                                    std::memset(row + rank + 1, 0,
-                                        (size_t)(n_kv_total - rank - 1));
+                                if (skip_mask) qsa::fill_cells(igrp, rank, nullptr, 0, sel);
+                                else {
+                                    std::memset(row, 1, (size_t)(rank + 1));
+                                    if (rank + 1 < n_kv_total)
+                                        std::memset(row + rank + 1, 0,
+                                            (size_t)(n_kv_total - rank - 1));
+                                }
                             }
                             else {
                                 if (qs_done) {
@@ -3689,13 +3870,46 @@ namespace fnx {
                                         igrp.n_visible(rank), (uint32_t)IH,
                                         (uint32_t)ID, np, ipick.data(), iscr);
                                 }
-                                qsa::fill_mask(igrp, rank, ipick.data(), np, row);
-                                if (rank + 1 < n_kv_total)
-                                    std::memset(row + rank + 1, 0,
-                                        (size_t)(n_kv_total - rank - 1));
+                                if (skip_mask) {
+                                    // skip_mask implies T==1, so fill_cells'
+                                    // out.clear() cannot discard another token.
+                                    qsa::fill_cells(igrp, rank, ipick.data(), np, sel);
+                                }
+                                else {
+                                    qsa::fill_mask(igrp, rank, ipick.data(), np, row);
+                                    if (rank + 1 < n_kv_total)
+                                        std::memset(row + rank + 1, 0,
+                                            (size_t)(n_kv_total - rank - 1));
+                                }
                             }
                         }
-                        mk = imask.data();
+                        if (skip_mask) {
+                            seloff[(size_t)T] = (uint32_t)sel.size();
+                            mk = nullptr;
+                            sel_on = true;
+                            static bool said = false;
+                            if (!said) {
+                                said = true;
+                                LOGI("qsa: dense mask SKIPPED, %zu cells direct (n_kv=%lld)",
+                                    sel.size(), (long long)n_kv_total);
+                            }
+                        }
+                        else {
+                            mk = imask.data();
+                            // One scan of the mask replaces 24 heads x 3 scans.
+                            SubNs _s(P_IDXMASK);
+                            seloff.resize((size_t)T + 1);
+                            sel.clear();
+                            for (int64_t t = 0; t < T; ++t) {
+                                seloff[(size_t)t] = (uint32_t)sel.size();
+                                const uint8_t* row = mk + (size_t)(t * n_kv_total);
+                                const int64_t lim = std::min<int64_t>(n_kv_total, pos_start + t + 1);
+                                for (int64_t s = 0; s < lim; ++s)
+                                    if (row[s]) sel.push_back((uint32_t)s);
+                            }
+                            seloff[(size_t)T] = (uint32_t)sel.size();
+                            sel_on = hoist_want0;
+                        }
                     }
                 }
 
@@ -3727,28 +3941,39 @@ namespace fnx {
                     for (int64_t h = tid; h < Hq; h += nth) {
                         const int64_t hk = (g_ref.on && g_ref.qsa_hmap == 1) ? (h % Hkv) : (h / grp);
                     for (int64_t t = 0; t < T; ++t) {
-                        for (int64_t s = 0; s < n_kv_total; ++s) {
-                            if (s > pos_start + t) sc[s] = -1e9f;
-                            else if (mk && !mk[(size_t)(t * n_kv_total) + s]) sc[s] = -1e9f;
-                            else {
-                                const float* ks;
-                                if (use_cache && s < ctx->n_ctx) {
-                                    const int qidx = ctx->qsa_layer_idx[L];
-                                    ks = kv_row_f32(ctx, qidx, false, s, kv_dim, hk * Dh, Dh);
-                                }
-                                else ks = k.at(s - pos_start) + hk * Dh;
-                                sc[s] = (float)qsa_dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
+                        // P9d.1: iterate the SELECTED cells only. sel is ASCENDING,
+                        // so the accumulation order is the full scan's exactly.
+                        // softmax is scalar with a double accumulator, and adding
+                        // 0.0 is exact, so dropping the masked entries is bit-exact.
+                        // sp == nullptr keeps the original full-scan behaviour.
+                        const uint32_t* sp = sel_on ? sel.data() + seloff[(size_t)t] : nullptr;
+                        const int64_t nsc = sel_on
+                            ? (int64_t)(seloff[(size_t)t + 1] - seloff[(size_t)t])
+                            : n_kv_total;
+                        for (int64_t i = 0; i < nsc; ++i) {
+                            const int64_t s = sp ? (int64_t)sp[i] : i;
+                            if (!sp) {
+                                if (s > pos_start + t) { sc[i] = -1e9f; continue; }
+                                if (mk && !mk[(size_t)(t * n_kv_total) + s]) { sc[i] = -1e9f; continue; }
                             }
+                            const float* ks;
+                            if (use_cache && s < ctx->n_ctx) {
+                                const int qidx = ctx->qsa_layer_idx[L];
+                                ks = kv_row_f32(ctx, qidx, false, s, kv_dim, hk * Dh, Dh);
+                            }
+                            else ks = k.at(s - pos_start) + hk * Dh;
+                            sc[i] = (float)qsa_dot(q.at(t) + h * Dh, ks, Dh) * kqsc;
                         }
-                        softmax(sc.data(), n_kv_total);
+                        softmax(sc.data(), nsc);
                         float* o = ao.at(t) + h * Dh;
                         std::fill(o, o + Dh, 0.0f);
-                        for (int64_t s = 0; s < n_kv_total; ++s) {
-                            const float p = sc[s];
+                        for (int64_t i = 0; i < nsc; ++i) {
+                            const float p = sc[i];
                             // masked/future cells: expf(-1e9 - mx) == 0 exactly.
                             // o starts +0.0f; +0.0 + (0.0*finite) == +0.0, so
                             // skipping is bit-identical, not just value-equal.
                             if (p == 0.0f) continue;
+                            const int64_t s = sp ? (int64_t)sp[i] : i;
                             const float* vv;
                             if (use_cache && s < ctx->n_ctx) {
                                 const int qidx = ctx->qsa_layer_idx[L];
@@ -3907,8 +4132,88 @@ namespace fnx {
                         }
                     }
                 }
+                // P9b + P9c: split-K decode over the DEVICE KV window. No bulk
+                // upload -- the KV write mirrored each row (544 B x 2 x 12 =
+                // 13 KB/token instead of 2.23 MB). MEASURED: the upload was
+                // 1.298 of 2.080 ms, so removing it is the whole speed case.
+                // Guard on n_kv: at 8 cells the GPU is 0.22x the CPU, at 2048
+                // it is 1.46x WITH the upload. The crossover with the window
+                // is unmeasured, so 512 is a CONSERVATIVE default, not a
+                // tuned one. FNX_FA2_DEC_MIN tunes it.
+                // Same env as the prefill block's fa2_want, which is scoped to
+                // that block. FNX_FA2=0 disables both paths.
+                static const bool fa2_dec_want = [] {
+                    const char* e = getenv("FNX_FA2");
+                    return !(e && e[0] == '0');
+                    }();
+                if (!fa2_done && fa2_dec_want && T == 1 && !g_ref.on && use_cache &&
+                    qi >= 0 && Dh == 256 && Hq == Hkv * 12) {
+                    static const int dmin = [] {
+                        const char* e = getenv("FNX_FA2_DEC_MIN");
+                        const int v = e ? atoi(e) : 512;
+                        return v > 0 ? v : 512;
+                        }();
+                    if (n_kv_total >= dmin && cuda::kv_dev_ready(qi, (int)n_kv_total)) {
+                        const uint8_t* dK = cuda::kv_dev_ptr(qi, false, 0);
+                        const uint8_t* dV = cuda::kv_dev_ptr(qi, true, 0);
+                        if (dK && dV) {
+                            // 2 kv heads x nsplit blocks; 24 fills 48 SMs.
+                            const int ns = (int)std::min<int64_t>(24,
+                                (n_kv_total + 63) / 64);
+                            double rp[4] = { 0,0,0,0 };
+                            fa2_done = cuda::fa2_decode(q.at(0), nullptr, nullptr,
+                                nullptr, nullptr, (int)ctx->kv_row_bytes(), mk,
+                                (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
+                                pos_start, kqsc, ns > 0 ? ns : 1, ao.at(0),
+                                rp, dK, dV);
+                            const bool rp_ok = true;
+                            static double acc[4] = { 0,0,0,0 };
+                            static int nacc = 0;
+                            if (fa2_done && rp_ok) {
+                                for (int i = 0; i < 4; ++i) acc[i] += rp[i];
+                                if (++nacc >= 12) {   // one QSA sweep per step
+                                    LOGI("fa2 dec: per-layer up %.3f kern %.3f m+d %.3f tot %.3f ms (n=%d)",
+                                        acc[0] / nacc, acc[1] / nacc, acc[2] / nacc,
+                                        acc[3] / nacc, nacc);
+                                    nacc = 0; for (int i = 0; i < 4; ++i) acc[i] = 0;
+                                }
+                            }
+                            static int n_ok = 0, n_bad = 0;
+                            if (fa2_done) { if (++n_ok == 1) LOGI("fa2 dec: device KV window live (n_kv=%lld ns=%d)", (long long)n_kv_total, ns); }
+                            else if (++n_bad == 1) LOGW("fa2 dec: device path REFUSED (n_kv=%lld ns=%d)", (long long)n_kv_total, ns);
+                        }
+                    }
+                }
+                // P9c (b): window declined -> stage the SELECTED cells.
+                // Bounded 2051 rows at any context, so this is the 262K path.
+                if (!fa2_done && fa2_dec_want && T == 1 && !g_ref.on && use_cache &&
+                    qi >= 0 && ctx->kv_q8 && Dh == 256 && Hq == Hkv * 12 &&
+                    sel_on && !sel.empty() && n_kv_total >= 512) {
+                    const int nsc = (int)sel.size();
+                    if (nsc <= cuda::kv_stage_cells()) {
+                        const int ns2 = (int)std::min<int64_t>(24, ((int64_t)nsc + 63) / 64);
+                        fa2_done = cuda::fa2_decode_sel(q.at(0),
+                            ctx->qsa_k8[(size_t)qi].data(),
+                            ctx->qsa_v8[(size_t)qi].data(),
+                            (int)ctx->kv_row_bytes(), sel.data(), nsc,
+                            (int)Hq, (int)Hkv, (int)Dh, kqsc, ns2 > 0 ? ns2 : 1,
+                            ao.at(0), nullptr);
+                        static int s_ok = 0, s_bad = 0;
+                        if (fa2_done) {
+                            if (++s_ok == 1)
+                                LOGI("fa2 dec: STAGED %d cells (n_kv=%lld ns=%d)",
+                                    nsc, (long long)n_kv_total, ns2);
+                        }
+                        else if (++s_bad == 1)
+                            LOGW("fa2 dec: staging REFUSED (n=%d n_kv=%lld)",
+                                nsc, (long long)n_kv_total);
+                    }
+                }
                 if (!fa2_done) {
-                    if (tile_ok) { parallel_for(qnt, qsa_tiled); }
+                    // P9d.1: the compact path is in qsa_body. qsa_tiled is NOT
+                    // hoisted, so selection-active rows take qsa_body. Its grp
+                    // K/V reuse is lost here; that is a follow-up, not a claim.
+                    if (tile_ok && !sel_on) { parallel_for(qnt, qsa_tiled); }
                     else if (qnt == 1) { qsa_body(0, 1); }
                     else { parallel_for(qnt, qsa_body); }
                 }

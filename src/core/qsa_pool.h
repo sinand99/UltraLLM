@@ -44,7 +44,19 @@ struct Grouping {
 // `pick` holds the chosen pool indices (unordered, as ggml_top_k returns);
 // it is ignored when dense_exact(rank), because every visible pool is kept.
 void fill_mask(const Grouping& g, int64_t rank,
-               const uint32_t* pick, uint32_t n_pick, uint8_t* mask);
+    const uint32_t* pick, uint32_t n_pick, uint8_t* mask);
+
+// P9d.2: same selection as fill_mask, emitted as an ASCENDING cell list
+// instead of n_kv bytes. Removes the O(n_kv) mask write + scan from decode.
+// `out` is cleared then filled; capacity is retained (grow-only).
+void fill_cells(const Grouping& g, int64_t rank,
+    const uint32_t* pick, uint32_t n_pick,
+    std::vector<uint32_t>& out);
+
+// Gate: for every rank in [0, n_cells), fill_cells must equal a scan of
+// fill_mask exactly. Reversed pick order exercises the sort.
+bool cells_selftest(uint32_t kpool, uint32_t top_cells, int64_t n_cells,
+    std::string& why);
 
 // Exhaustive structural self-test: no weights, no fp, no reference capture.
 // Checks the two provable identities -- below the ceiling the kept set is

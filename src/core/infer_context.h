@@ -34,6 +34,11 @@ struct InferContext {
     // the scores are unchanged -- Strata's K8V4 shape (layer.cpp:1222).
     // Park header bit4 records it; a mismatched restore is refused.
     bool kv_rot = false;
+    // P9c: bumped by EVERY park_scatter attempt. forward.cpp compares it and
+    // invalidates the device KV window on a change. Covers all four scatter
+    // sites (park_load_file, the probe, the conversation cache, the app's
+    // roundtrip) without giving this CUDA-free TU a CUDA dependency.
+    uint64_t kv_epoch = 0;
     std::vector<std::vector<uint8_t>> qsa_k8;
     std::vector<std::vector<uint8_t>> qsa_v8;
     int64_t kv_dim_ = 0;          // Hkv*Dh, set at allocate

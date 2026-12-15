@@ -1,0 +1,63 @@
+00:43:54.627 [INFO ] [t11108] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+00:43:54.627 [INFO ] [t11108] spec: shard 0 data_off=11024384 (align 32)
+00:43:54.627 [INFO ] [t11108] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+00:43:54.627 [INFO ] [t11108] spec: shard 1 data_off=192 (align 32)
+00:43:54.627 [INFO ] [t11108] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+00:43:54.627 [INFO ] [t11108] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+00:43:54.627 [INFO ] [t11108] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+00:43:54.737 [INFO ] [t11108] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+00:43:54.753 [INFO ] [t11108] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+00:43:54.785 [INFO ] [t11108] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+00:43:54.785 [INFO ] [t11108] native: requant ... (rest suppressed; total in vram census)
+00:43:57.875 [INFO ] [t11108] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+00:43:58.047 [INFO ] [t11108] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=3145728 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3404.7 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3322.9 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3322.9 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk=4194304 nm=2097152
+vram: rw: after FA2 + decode partials free  3234.9 MB  total  8589.4 MB
+vram: rw: after QSA scoring        free  3232.8 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+vram: after rd_buf_reserve         free  3157.3 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free   472.9 MB  total  8589.4 MB
+vram: after reserve_workspaces     free   472.9 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free   472.9 MB  total  8589.4 MB
+00:43:58.084 [INFO ] [t11108] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+00:43:58.084 [INFO ] [t11108] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.37 GB faults=1310638
+00:43:58.190 [INFO ] [t11108] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+00:43:58.190 [INFO ] [t11108] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+00:44:01.151 [INFO ] [t11108] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+00:44:01.151 [INFO ] [t11108] ExpertArena: right after register, before any write: meminfo=no error free=343 MB total=8191 MB
+00:44:14.065 [INFO ] [t11108] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+00:44:14.065 [INFO ] [t11108] spec: pinned 144 expert tensors (50.29 GB) in 12.9 s (3.89 GB/s, 4 readers)
+00:44:14.428 [INFO ] [t11108] spec: 2 views released across registration
+00:44:14.428 [INFO ] [t11108] ExpertArena: after the 50 GB write, before tail lock: no error free=419 MB total=8191 MB
+00:44:15.549 [INFO ] [t11108] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+00:44:15.549 [INFO ] [t11108] ExpertArena: after tail VirtualLock: no error free=419 MB total=8191 MB
+00:44:15.549 [INFO ] [t11108] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.39 GB
+00:44:15.565 [INFO ] [t11108] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.00 GiB, free 2.16 GiB
+00:44:15.565 [INFO ] [t11108] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.31 -> 9.39 GB, page faults +2224
+00:44:15.614 [INFO ] [t11108] ExpertArena: after cudaFreeHost(soft reserve): no error free=419 MB total=8191 MB
+00:44:15.614 [INFO ] [t11108] spec: CUDA error state after registration: no error
+00:44:15.614 [INFO ] [t11108] spec: views restored (all)
+00:44:15.689 [INFO ] [t11108] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+00:44:15.691 [INFO ] [t11108] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+00:44:15.691 [WARN ] [t11108] reference: COMPILED TABLE — provenance unknown, prompt may not match
+00:44:15.691 [INFO ] [t11108] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+00:44:15.691 [INFO ] [t11108] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+00:44:15.693 [INFO ] [t11108] spike fa2: T=1 n_kv=2048 Hq=24 Hkv=2 Dh=256 masked=1
+00:44:15.731 [INFO ] [t11108] spike fa2: upload=5.236 kernel=14.639 d2h=0.025 | total=19.922 ms
+00:44:15.735 [INFO ] [t11108] spike fa2: CPU 2.967 ms | speedup 0.15x | max|diff|=2.02656e-06 max_rel=3.2045e-05
+00:44:15.762 [INFO ] [t11108] spike fa2 decode: nsplit=1 21.673 ms (up 3.489 kern 18.065 m+d 0.119) | vs prefill max|diff|=0 max_rel=0 | vs CPU 0.14x
+00:44:15.779 [INFO ] [t11108] spike fa2 decode Q8: nsplit=1 17.854 ms (up 2.519 kern 15.286 m+d 0.047) | vs fp32 max|diff|=0.000725031 | vs CPU 0.17x
+00:44:15.785 [INFO ] [t11108] spike fa2 decode: nsplit=24 5.218 ms (up 4.141 kern 1.013 m+d 0.064) | vs prefill max|diff|=1.72853e-06 max_rel=1.04358e-05 | vs CPU 0.57x
+00:44:15.787 [INFO ] [t11108] spike fa2 decode Q8: nsplit=24 2.607 ms (up 1.776 kern 0.776 m+d 0.055) | vs fp32 max|diff|=0.000725925 | vs CPU 1.14x

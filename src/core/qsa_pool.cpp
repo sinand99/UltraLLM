@@ -30,8 +30,67 @@ void fill_mask(const Grouping& g, int64_t rank,
     for (uint32_t j = 0; j < nt; ++j) mask[(size_t)(rank - j)] = 1;
 }
 
+void fill_cells(const Grouping& g, int64_t rank,
+    const uint32_t* pick, uint32_t n_pick,
+    std::vector<uint32_t>& out) {
+    out.clear();
+    const uint32_t nt = g.n_tail(rank);
+    if (g.kpool == 0) {                       // no indexer: [0, rank]
+        out.resize((size_t)rank + 1);
+        for (int64_t c = 0; c <= rank; ++c) out[(size_t)c] = (uint32_t)c;
+        return;
+    }
+    const uint32_t nv = g.n_visible(rank);
+    if (nv <= g.top_pool()) {
+        // fill_mask sets [0, nv*kpool) then the tail [rank-nt+1, rank].
+        // nv*kpool == rank+1-nt, so the union is [0, rank] -- already ascending.
+        const size_t n = (size_t)nv * g.kpool;
+        out.resize(n + nt);
+        for (size_t i = 0; i < n; ++i) out[i] = (uint32_t)i;
+        for (uint32_t j = 0; j < nt; ++j) out[n + j] = (uint32_t)(rank - nt + 1 + j);
+        return;
+    }
+    out.reserve((size_t)n_pick * g.kpool + nt);
+    for (uint32_t i = 0; i < n_pick; ++i) {
+        const uint32_t base = pick[i] * g.kpool;
+        for (uint32_t k = 0; k < g.kpool; ++k) out.push_back(base + k);
+    }
+    // The query's own open block. Disjoint from every picked pool: those
+    // cover [0, nv*kpool) and the tail starts exactly at nv*kpool.
+    for (uint32_t j = 0; j < nt; ++j) out.push_back((uint32_t)(rank - nt + 1 + j));
+    std::sort(out.begin(), out.end());        // pick is unordered (score order)
+}
+
+bool cells_selftest(uint32_t kpool, uint32_t top_cells, int64_t n_cells,
+    std::string& why) {
+    Grouping g{ kpool, top_cells };
+    const uint32_t np = g.top_pool();
+    if (np == 0 || n_cells <= 0) { why = "cells: geometry"; return false; }
+    std::vector<uint8_t>  mask((size_t)n_cells, 0);
+    std::vector<uint32_t> pick(np), cells, want;
+    // REVERSED pool order: fill_mask is order-independent, fill_cells must sort.
+    for (uint32_t i = 0; i < np; ++i) pick[i] = np - 1 - i;
+    for (int64_t r = 0; r < n_cells; ++r) {
+        const bool dense = g.dense_exact(r);
+        fill_mask(g, r, pick.data(), dense ? 0 : np, mask.data());
+        fill_cells(g, r, pick.data(), dense ? 0 : np, cells);
+        want.clear();
+        for (int64_t c = 0; c <= r; ++c)
+            if (mask[(size_t)c]) want.push_back((uint32_t)c);
+        if (cells != want) {
+            char buf[192];
+            std::snprintf(buf, sizeof buf,
+                "cells: rank %lld mismatch (%zu vs %zu cells)",
+                (long long)r, cells.size(), want.size());
+            why = buf;
+            return false;
+        }
+    }
+    return true;
+}
+
 bool selftest(uint32_t kpool, uint32_t top_cells, int64_t n_cells,
-              std::string& why) {
+    std::string& why) {
     char buf[256];
     if (kpool < 2 || top_cells == 0 || top_cells % kpool != 0) {
         why = "geometry: kpool must be >1 and divide top_cells";

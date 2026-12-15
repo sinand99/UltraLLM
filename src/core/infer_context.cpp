@@ -559,6 +559,11 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
 }
 
 bool InferContext::park_scatter(const uint8_t* src, size_t bytes) {
+    // P9c: invalidate the device KV window BEFORE any validation. A scatter
+    // rewrites the host KV vectors and the device copy is then stale. Bumping
+    // on refusal too is deliberate: over-invalidation costs a re-mirror,
+    // under-invalidation attends over stale KV silently.
+    ++kv_epoch;
     if (!src || bytes < sizeof(ParkHeader)) return false;
     ParkHeader hdr{};
     memcpy(&hdr, src, sizeof hdr);

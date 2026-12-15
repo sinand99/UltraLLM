@@ -167,6 +167,27 @@ namespace fnx {
         void    vram_mark(const char* tag);
         bool    fwht256_rows(const float* src, float* dst, int64_t n_rows);
         bool    fwht256_selftest();
+        bool    fa2_decode_reserve(int Hq, int nsplit_max);
+        void    fa2_decode_free();
+        bool    fa2_decode(const float* q, const float* K, const float* V,
+            const uint8_t* K8, const uint8_t* V8, int row_bytes,
+            const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
+            int64_t pos_start, float kqsc, int nsplit, float* ao_out,
+            double* rep = nullptr,
+            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr);
+        bool     kv_dev_reserve(int n_layers, int n_cells, int row_bytes);
+        uint8_t* kv_dev_ptr(int qidx, bool is_v, int cell);
+        int      kv_dev_cells();
+        bool     kv_dev_put(int qidx, bool is_v, int cell, const uint8_t* row);
+        void     kv_dev_free();
+        void     kv_dev_reset();
+        int      kv_stage_cells();
+        bool     kv_stage_reserve(int max_cells, int row_bytes);
+        void     kv_stage_free();
+        bool     fa2_decode_sel(const float* q, const uint8_t* hK8, const uint8_t* hV8,
+            int row_bytes, const uint32_t* cells, int n, int Hq, int Hkv, int DH,
+            float kqsc, int nsplit, float* ao_out, double* rep = nullptr);
+        bool     kv_dev_ready(int qidx, int n_kv);
         void* moe_scratch_alloc(size_t bytes);
         bool    moe_scratch_reset();
         bool    moe_scratch_live();

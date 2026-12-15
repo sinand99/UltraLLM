@@ -1463,8 +1463,43 @@ namespace fnx {
         // so: 5 reps, best-of, and cache the decision for the process.
         // FNX_GEMV_R=1 forces the old single-row path for the bit-exactness A/B.
         static int r_pick(int kind, int64_t rows, int64_t cols, const void* dM) {
-            if (kind == 5) return 1;
-            if (kind != 0 && kind != 1) return 1;
+            // kinds 2/3/4/5/6 have NO R-variant kernel: launch_kind_r falls back
+            // to launch_kind for every R. Nothing to tune -- but their bandwidth
+            // has never been REPORTED either, and they are 1437 of 3562 dense MB
+            // (40%). Q8_0 alone is 291 tensors / 681 MB. Measure once at R=1 and
+            // print. Report-only: R is not chosen, no correctness surface.
+            // NOTE: wall-clock around a sync, so launch overhead (~6 us) is
+            // included -- small shapes read LOW. Big shapes are the signal.
+            if (kind != 0 && kind != 1) {
+                static std::map<RKey, bool> rate_seen;
+                const RKey kk(kind, rows, cols);
+                if (!rate_seen.count(kk) && tune_buf() && rows <= (int64_t)NAT_PREALLOC) {
+                    rate_seen[kk] = true;
+                    r_seed_x(cols);
+                    // Discard the first rep: the first syncs in the process carry
+                    // a ~0.12 ms fixed floor (MEASURED: 43 KB and 3.48 MB both
+                    // 0.12 ms), which is driver/clock warm-up, not the kernel.
+                    double best = 1e30;
+                    for (int rep = 0; rep < 4; ++rep) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        launch_kind_r(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, 1, g_natS);
+                        if (cudaStreamSynchronize(g_natS) == cudaSuccess) {
+                            const double ms = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - t0).count();
+                            if (rep > 0 && ms < best) best = ms;
+                        }
+                    }
+                    // Q8_0 row = (cols/32) blocks x 34 B: fp16 scale + 32 int8.
+                    const double by = (kind == 5) ? (double)rows * (double)(cols / 32) * 34.0 : 0.0;
+                    if (by > 0.0 && best < 1e29)
+                        fprintf(stderr, "gemv rate: kind=%d rows=%lld cols=%lld R=1 | %.3f ms | %.1f GB/s\n",
+                            kind, (long long)rows, (long long)cols, best, by / best / 1e6);
+                    else
+                        fprintf(stderr, "gemv rate: kind=%d rows=%lld cols=%lld R=1 | %.3f ms\n",
+                            kind, (long long)rows, (long long)cols, best);
+                }
+                return 1;
+            }
             static int forced = -2;
             if (forced == -2) {
                 const char* e = getenv("FNX_GEMV_R");
@@ -5907,9 +5942,453 @@ namespace fnx {
             return cudaStreamSynchronize(g_natS) == cudaSuccess;
         }
 
+        // ---- P9b: split-K decode attention ---------------------------------
+        // Body COPIED from fa2_prefill_kernel (Q8 dequant, strided d=lane+=32
+        // score, shfl_down 16..1, broadcast lane 0, online softmax, ns-bounded
+        // V fold). Three changes only: the tile range is this split's, the
+        // output is UNNORMALIZED partials, and a merge pass combines them.
+        // grid (Hkv, T, nsplit). At T=1 the prefill grid is (2,1)=2 blocks on
+        // 48 SMs; nsplit=24 gives 48 blocks, one wave.
+        template<int DH, int GRP, int ST, bool Q8>
+        __global__ void fa2_decode_kernel(
+            const float* __restrict__ q, const float* __restrict__ K,
+            const float* __restrict__ V, const uint8_t* __restrict__ mk,
+            int n_kv, int Hkv, int Hq, int64_t pos_start, float kqsc,
+            int nsplit, float* __restrict__ pO,
+            float* __restrict__ pM, float* __restrict__ pL,
+            const uint8_t* __restrict__ K8, const uint8_t* __restrict__ V8,
+            int row_bytes) {
+            const int hk = blockIdx.x, t = blockIdx.y, z = blockIdx.z;
+            const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+            const int kv_dim = Hkv * DH;
+            const int64_t lim = pos_start + t;
+            const int64_t nv = min((int64_t)n_kv, lim + 1);
+            const int nth = blockDim.x;
+            const int slot = (hk * nsplit + z) * GRP + warp;
+
+            extern __shared__ float sm[];
+            float* s_q = sm;
+            float* s_O = s_q + GRP * DH;
+            float* s_K = s_O + GRP * DH;
+            float* s_V = s_K + ST * DH;
+            float* s_m = s_V + ST * DH;
+            float* s_l = s_m + GRP;
+
+            // ST-aligned so every tile but the last is full.
+            const int64_t per = ((nv + nsplit - 1) / nsplit + ST - 1) / ST * ST;
+            const int64_t sb = (int64_t)z * per;
+            const int64_t se = min(nv, sb + per);
+
+            for (int i = tid; i < GRP * DH; i += nth) {
+                const int hh = i / DH, d = i - hh * DH;
+                s_q[i] = q[(size_t)t * Hq * DH + (size_t)(hk * GRP + hh) * DH + d];
+            }
+            for (int i = tid; i < GRP * DH; i += nth) s_O[i] = 0.0f;
+            if (tid < GRP) { s_m[tid] = -1e9f; s_l[tid] = 0.0f; }
+            __syncthreads();
+
+            const uint8_t* mrow = mk ? (mk + (size_t)t * n_kv) : nullptr;
+            const float* qw = s_q + warp * DH;
+            float* Ow = s_O + warp * DH;
+
+            for (int64_t s0 = sb; s0 < se; s0 += ST) {
+                const int ns = (int)min((int64_t)ST, se - s0);
+                for (int i = tid; i < ns * DH; i += nth) {
+                    const int r = i / DH, d = i - r * DH;
+                    if (Q8) {
+                        const size_t base = (size_t)(s0 + r) * (size_t)row_bytes
+                            + (size_t)hk * (DH / 32) * 34;
+                        const size_t bo = base + (size_t)(d >> 5) * 34;
+                        const uint16_t sh = (uint16_t)((uint32_t)K8[bo] | ((uint32_t)K8[bo + 1] << 8));
+                        const uint16_t sv = (uint16_t)((uint32_t)V8[bo] | ((uint32_t)V8[bo + 1] << 8));
+                        s_K[i] = (float)(int8_t)K8[bo + 2 + (d & 31)] * __half2float(__ushort_as_half(sh));
+                        s_V[i] = (float)(int8_t)V8[bo + 2 + (d & 31)] * __half2float(__ushort_as_half(sv));
+                    }
+                    else {
+                        const size_t off = (size_t)(s0 + r) * kv_dim + hk * DH + d;
+                        s_K[i] = K[off];
+                        s_V[i] = V[off];
+                    }
+                }
+                __syncthreads();
+
+                float sc[ST];
+                bool any = false;
+                for (int i = 0; i < ST; ++i) {
+                    if (i >= ns) { sc[i] = -1e9f; continue; }
+                    const int64_t s = s0 + i;
+                    if (mrow && !mrow[s]) { sc[i] = -1e9f; continue; }
+                    float a = 0.0f;
+                    for (int d = lane; d < DH; d += 32) a += qw[d] * s_K[i * DH + d];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        a += __shfl_down_sync(0xffffffffu, a, off);
+                    a = __shfl_sync(0xffffffffu, a, 0);
+                    sc[i] = a * kqsc;
+                    any = true;
+                }
+                if (any) {
+                    float mb = sc[0];
+#pragma unroll
+                    for (int i = 1; i < ST; ++i) mb = fmaxf(mb, sc[i]);
+                    const float mo = s_m[warp];
+                    const float mn = fmaxf(mo, mb);
+                    const float scl = expf(mo - mn);
+                    float p[ST], ps = 0.0f;
+#pragma unroll
+                    for (int i = 0; i < ST; ++i) { p[i] = expf(sc[i] - mn); ps += p[i]; }
+                    __syncwarp();
+                    if (lane == 0) {
+                        s_l[warp] = s_l[warp] * scl + ps;
+                        s_m[warp] = mn;
+                    }
+                    // ns, NOT ST: 0 * uninitialized shared is NaN (C17).
+                    for (int d = lane; d < DH; d += 32) {
+                        float o = Ow[d] * scl;
+                        for (int i = 0; i < ns; ++i) o += p[i] * s_V[i * DH + d];
+                        Ow[d] = o;
+                    }
+                }
+                __syncthreads();
+            }
+            // UNNORMALIZED: the merge divides once, after combining splits.
+            if (lane == 0) { pM[slot] = s_m[warp]; pL[slot] = s_l[warp]; }
+            for (int d = lane; d < DH; d += 32) pO[(size_t)slot * DH + d] = Ow[d];
+        }
+
+        // Merge in split order. Sentinel -1e9f matches the kernel's init, so an
+        // empty split contributes nothing (Strata's m == -FLT_MAX skip).
+        template<int DH, int GRP>
+        __global__ void fa2_merge_kernel(
+            const float* __restrict__ pO, const float* __restrict__ pM,
+            const float* __restrict__ pL, int nsplit, int Hq,
+            float* __restrict__ ao) {
+            const int h = blockIdx.x, t = blockIdx.y, d = threadIdx.x;
+            const int hk = h / GRP, hl = h % GRP;
+            float M = -1e9f;
+            for (int z = 0; z < nsplit; ++z)
+                M = fmaxf(M, pM[(hk * nsplit + z) * GRP + hl]);
+            float L = 0.0f, acc = 0.0f;
+            for (int z = 0; z < nsplit; ++z) {
+                const int slot = (hk * nsplit + z) * GRP + hl;
+                const float m = pM[slot];
+                if (m == -1e9f) continue;
+                const float w = expf(m - M);
+                L += pL[slot] * w;
+                acc += pO[(size_t)slot * DH + d] * w;
+            }
+            ao[(size_t)t * Hq * DH + (size_t)h * DH + d] = L > 0.0f ? acc / L : 0.0f;
+        }
+
+        // ---- P9c step 1: device-resident KV window --------------------------
+        // Layout [(qidx*2 + is_v)][cell][row_bytes]. The KV write uploads ONE
+        // row per plane per layer; decode attention reads the device copy and
+        // uploads nothing. n_kv <= n_cells only -- beyond it the caller keeps
+        // the bulk-upload path (step 2 is demand staging, not this).
+        static uint8_t* g_kvDev = nullptr; static size_t g_kvDevc = 0;
+        static int g_kvNL = 0, g_kvN = 0, g_kvRB = 0;
+        // Contiguous cells mirrored per (qidx, plane). A put at cell == fill
+        // advances it; any gap or failed copy stops it, so readiness can never
+        // claim a row that was not written. Reset on a fresh context AND on
+        // park restore -- scatter rewrites the host vectors and the device
+        // copy is then stale.
+        static std::vector<int64_t> g_kvFill;
+        bool kv_dev_reserve(int n_layers, int n_cells, int row_bytes) {
+            if (n_layers < 1 || n_cells < 1 || row_bytes < 1) return false;
+            const size_t need = (size_t)n_layers * 2 * (size_t)n_cells * (size_t)row_bytes;
+            if (need <= g_kvDevc && n_layers == g_kvNL && n_cells == g_kvN &&
+                row_bytes == g_kvRB) return true;
+            if (g_kvDev) { cudaFree(g_kvDev); g_kvDev = nullptr; g_kvDevc = 0; }
+            if (cudaMalloc(&g_kvDev, need) != cudaSuccess) {
+                cudaGetLastError(); g_kvNL = g_kvN = g_kvRB = 0; return false;
+            }
+            cudaMemset(g_kvDev, 0, need);
+            g_kvDevc = need; g_kvNL = n_layers; g_kvN = n_cells; g_kvRB = row_bytes;
+            g_kvFill.assign((size_t)n_layers * 2, 0);
+            return true;
+        }
+        void kv_dev_reset() { std::fill(g_kvFill.begin(), g_kvFill.end(), 0); }
+        // True only when EVERY (qidx, plane) holds cells [0, n_kv) and the
+        // window is large enough. Fail-closed: the caller keeps the bulk path.
+        // Per-LAYER readiness. Attention for layer L runs BEFORE layers L+1..
+        // write this token's row, so an all-layers check is false for every L
+        // but the last -- it silently limited the window to 1 of 12 layers.
+        bool kv_dev_ready(int qidx, int n_kv) {
+            if (!g_kvDev || n_kv < 1 || n_kv > g_kvN) return false;
+            if (qidx < 0 || qidx >= g_kvNL) return false;
+            if (g_kvFill.size() != (size_t)g_kvNL * 2) return false;
+            return g_kvFill[(size_t)qidx * 2] >= n_kv &&
+                g_kvFill[(size_t)qidx * 2 + 1] >= n_kv;
+        }
+        // nullptr when the geometry was not reserved, or the cell is outside
+        // the window. FAIL-CLOSED: the caller must not read a missing row.
+        uint8_t* kv_dev_ptr(int qidx, bool is_v, int cell) {
+            if (!g_kvDev || qidx < 0 || qidx >= g_kvNL) return nullptr;
+            if (cell < 0 || cell >= g_kvN) return nullptr;
+            return g_kvDev + (((size_t)qidx * 2 + (is_v ? 1 : 0)) * (size_t)g_kvN
+                + (size_t)cell) * (size_t)g_kvRB;
+        }
+        int kv_dev_cells() { return g_kvN; }
+        bool kv_dev_put(int qidx, bool is_v, int cell, const uint8_t* row) {
+            uint8_t* d = kv_dev_ptr(qidx, is_v, cell);
+            if (!d || !row || !g_natS) return false;
+            if (cudaMemcpyAsync(d, row, (size_t)g_kvRB,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const size_t fi = (size_t)qidx * 2 + (is_v ? 1 : 0);
+            if (fi < g_kvFill.size() && g_kvFill[fi] == cell) g_kvFill[fi] = cell + 1;
+            return true;
+        }
+        void kv_dev_free() {
+            if (g_kvDev) { cudaFree(g_kvDev); g_kvDev = nullptr; g_kvDevc = 0; }
+            g_kvNL = g_kvN = g_kvRB = 0;
+        }
+
+        // ---- P9c (b): compact selected-cell staging -------------------------
+        // sel.size() <= 2051 at ANY context (dense_exact caps at 2051; above it
+        // the count is top_cells + n_tail <= 2048+3). So a FIXED stage works at
+        // 262K where a contiguous window never could. One buffer, reused per
+        // layer: fa2_decode ends in a stream sync, so no cross-layer overlap.
+        static uint8_t* g_kvStgD = nullptr;
+        static uint8_t* g_kvStgH = nullptr;
+        static int g_kvStgCap = 0, g_kvStgRb = 0;
+        int kv_stage_cells() { return g_kvStgCap; }
+        bool kv_stage_reserve(int max_cells, int row_bytes) {
+            if (max_cells < 1 || row_bytes < 1) return false;
+            if (g_kvStgD && g_kvStgH && max_cells <= g_kvStgCap &&
+                row_bytes == g_kvStgRb) return true;
+            if (g_kvStgD) { cudaFree(g_kvStgD); g_kvStgD = nullptr; }
+            if (g_kvStgH) { cudaFreeHost(g_kvStgH); g_kvStgH = nullptr; }
+            g_kvStgCap = 0; g_kvStgRb = 0;
+            const size_t need = (size_t)max_cells * (size_t)row_bytes * 2;
+            if (cudaMalloc(&g_kvStgD, need) != cudaSuccess) {
+                cudaGetLastError(); g_kvStgD = nullptr; return false;
+            }
+            if (cudaHostAlloc(&g_kvStgH, need, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); cudaFree(g_kvStgD); g_kvStgD = nullptr; return false;
+            }
+            g_kvStgCap = max_cells; g_kvStgRb = row_bytes;
+            return true;
+        }
+        void kv_stage_free() {
+            if (g_kvStgD) { cudaFree(g_kvStgD); g_kvStgD = nullptr; }
+            if (g_kvStgH) { cudaFreeHost(g_kvStgH); g_kvStgH = nullptr; }
+            g_kvStgCap = 0; g_kvStgRb = 0;
+        }
+
+        // Split partials. nsplit <= 64, Hq <= 24, DH 256 -> 1.57 MB at the cap.
+        // Pre-reserved: a post-pin cudaMalloc is the failure mode we keep hitting.
+        static float* g_fdPO = nullptr; static size_t g_fdPOc = 0;
+        static float* g_fdPM = nullptr; static size_t g_fdPMc = 0;
+        static float* g_fdPL = nullptr; static size_t g_fdPLc = 0;
+        static bool fd_buf(float*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFree(p);
+            p = nullptr; cap = 0;
+            if (cudaMalloc(&p, n * sizeof(float)) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            cap = n; return true;
+        }
+        bool fa2_decode_reserve(int Hq, int nsplit_max) {
+            const size_t npo = (size_t)nsplit_max * (size_t)Hq * 256;
+            const size_t nml = (size_t)nsplit_max * (size_t)Hq;
+            return fd_buf(g_fdPO, g_fdPOc, npo) &&
+                fd_buf(g_fdPM, g_fdPMc, nml) &&
+                fd_buf(g_fdPL, g_fdPLc, nml);
+        }
+        void fa2_decode_free() {
+            if (g_fdPO) { cudaFree(g_fdPO); g_fdPO = nullptr; g_fdPOc = 0; }
+            if (g_fdPM) { cudaFree(g_fdPM); g_fdPM = nullptr; g_fdPMc = 0; }
+            if (g_fdPL) { cudaFree(g_fdPL); g_fdPL = nullptr; g_fdPLc = 0; }
+        }
+
+
+        // Pinned staging for the KV source. FNX_FA2_PIN_SRC=1 copies K8/V8
+        // into a persistent cudaHostAlloc buffer before the H2D. The memcpy
+        // IS counted in the upload time -- it is a real cost of this route.
+        // The alternative (pin the KV vectors at allocate) avoids the copy
+        // entirely; this measures the ceiling of the staging approach.
+        static uint8_t* g_fdPinK = nullptr; static size_t g_fdPinKc = 0;
+        static uint8_t* g_fdPinV = nullptr; static size_t g_fdPinVc = 0;
+        static bool fd_pin(uint8_t*& p, size_t& cap, size_t n) {
+            if (n <= cap) return true;
+            if (p) cudaFreeHost(p);
+            p = nullptr; cap = 0;
+            if (cudaHostAlloc(&p, n, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            cap = n; return true;
+        }
+        static bool fd_pin_src() {
+            static const bool v = [] {
+                const char* e = getenv("FNX_FA2_PIN_SRC");
+                return (e && e[0] == '1');
+                }();
+            return v;
+        }
+        // P9b entry. Same argument shape as fa2_prefill_q8 plus nsplit.
+        // grid (Hkv, T, nsplit): at T=1 the prefill grid is (2,1)=2 blocks on
+        // 48 SMs; nsplit=24 gives 48 blocks, one wave. smem is the prefill
+        // kernel's 41,056 B unchanged, so occupancy is 1 block/SM.
+        // rep[0]=upload rep[1]=kernel rep[2]=merge+d2h rep[3]=total.
+        // Non-null adds two extra stream syncs; production passes nullptr.
+        bool fa2_decode(const float* q, const float* K, const float* V,
+            const uint8_t* K8, const uint8_t* V8, int row_bytes,
+            const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
+            int64_t pos_start, float kqsc, int nsplit, float* ao_out,
+            double* rep, const uint8_t* dK8, const uint8_t* dV8) {
+            const auto tt0 = std::chrono::steady_clock::now();
+            // P9c: device-resident KV. No bulk upload, no g_faK8/g_faV8.
+            const bool dev_kv = (dK8 && dV8);
+            auto mark = [&](int i) {
+                if (!rep) return;
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return; }
+                rep[i] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - tt0).count();
+                };
+            if (!q || !ao_out || T < 1 || n_kv < 1 || nsplit < 1) return false;
+            if (DH != 256 || Hkv < 1 || Hq != Hkv * 12) return false;
+            // dev_kv supplies DEVICE pointers; K8/V8 are null in that mode.
+            // Deriving q8 from the host pointers alone made every device-window
+            // call return false here and fall back to CPU silently.
+            const bool q8 = (K8 && V8) || dev_kv;
+            if (!q8 && (!K || !V)) return false;
+            if (q8 && row_bytes != (Hkv * DH / 32) * 34) return false;
+            if (!g_natS) return false;
+            const size_t nq = (size_t)T * Hq * DH;
+            const size_t nk = q8 ? (size_t)n_kv * (size_t)row_bytes
+                : (size_t)n_kv * (size_t)(Hkv * DH);
+            const size_t nm = (size_t)T * n_kv;
+            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faO, g_faOc, nq) ||
+                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) {
+                size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
+                fprintf(stderr, "fa2_decode: fa_buf FAILED nq=%zu nm=%zu free=%.1f MB err=%s\n",
+                    nq, nm, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            if (q8 && !dev_kv) {
+                if (!fa_buf(g_faK8, g_faK8c, nk) || !fa_buf(g_faV8, g_faV8c, nk)) {
+                    fprintf(stderr, "fa2_decode: K8/V8 buf FAILED nk=%zu err=%s\n",
+                        nk, cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
+            }
+            else if (!q8) {
+                if (!fa_buf(g_faK, g_faKc, nk) || !fa_buf(g_faV, g_faVc, nk)) {
+                    fprintf(stderr, "fa2_decode: K/V buf FAILED nk=%zu err=%s\n",
+                        nk, cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
+            }
+            // dev_kv: the KV is already on the device. Nothing to allocate.
+            if (!fa2_decode_reserve(Hq, nsplit)) {
+                size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
+                fprintf(stderr, "fa2_decode: partials FAILED Hq=%d ns=%d free=%.1f MB err=%s\n",
+                    Hq, nsplit, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            constexpr int GRP = 12, ST = 8;
+            const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
+            const dim3 grid((unsigned)Hkv, (unsigned)T, (unsigned)nsplit);
+            const dim3 blk(GRP * 32);
+            if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (q8 && !dev_kv) {
+                const uint8_t* sk = K8; const uint8_t* sv = V8;
+                if (fd_pin_src()) {
+                    if (!fd_pin(g_fdPinK, g_fdPinKc, nk) || !fd_pin(g_fdPinV, g_fdPinVc, nk))
+                        return false;
+                    memcpy(g_fdPinK, K8, nk); memcpy(g_fdPinV, V8, nk);
+                    sk = g_fdPinK; sv = g_fdPinV;
+                }
+                if (cudaMemcpyAsync(g_faK8, sk, nk, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                    cudaMemcpyAsync(g_faV8, sv, nk, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+            }
+            else if (!q8) {
+                if (cudaMemcpyAsync(g_faK, K, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                    cudaMemcpyAsync(g_faV, V, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+            }
+            if (mk && cudaMemcpyAsync(g_faM, mk, nm, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            mark(0);
+            if (q8)
+                fa2_decode_kernel<256, GRP, ST, true> << <grid, blk, smem, g_natS >> >
+                (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr, n_kv, Hkv, Hq,
+                    pos_start, kqsc, nsplit, g_fdPO, g_fdPM, g_fdPL,
+                    dev_kv ? dK8 : g_faK8, dev_kv ? dV8 : g_faV8, row_bytes);
+            else
+                fa2_decode_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
+                (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr, n_kv, Hkv, Hq,
+                    pos_start, kqsc, nsplit, g_fdPO, g_fdPM, g_fdPL,
+                    nullptr, nullptr, 0);
+            {
+                const cudaError_t le = cudaGetLastError();
+                if (le != cudaSuccess) {
+                    fprintf(stderr, "fa2_decode: LAUNCH failed %s (grid %u,%u,%u smem %zu dev_kv %d)\n",
+                        cudaGetErrorString(le), grid.x, grid.y, grid.z, smem, (int)dev_kv);
+                    return false;
+                }
+            }
+            mark(1);
+            fa2_merge_kernel<256, GRP> << <dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS >> >
+                (g_fdPO, g_fdPM, g_fdPL, nsplit, Hq, g_faO);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(g_faH, g_faO, nq * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(ao_out, g_faH, nq * 4);
+            if (rep) {
+                rep[2] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - tt0).count();
+                rep[3] = rep[2];
+                rep[2] -= rep[1]; rep[1] -= rep[0];
+            }
+            return true;
+        }
+
+        // Gather the n selected rows per plane into the pinned stage, upload
+        // ONCE, then run the split-K decode over the COMPACT rows. mk is not
+        // passed: every staged cell is selected and causally valid already.
+        // pos_start = n-1 with T=1 makes the kernel's nv == n.
+        bool fa2_decode_sel(const float* q, const uint8_t* hK8, const uint8_t* hV8,
+            int row_bytes, const uint32_t* cells, int n, int Hq, int Hkv, int DH,
+            float kqsc, int nsplit, float* ao_out, double* rep) {
+            if (!q || !hK8 || !hV8 || !cells || n < 1 || !ao_out) return false;
+            if (DH != 256 || Hkv < 1 || Hq != Hkv * 12) return false;
+            if (!g_kvStgD || !g_kvStgH || !g_natS) return false;
+            if (n > g_kvStgCap || row_bytes != g_kvStgRb) return false;
+            const size_t rb = (size_t)row_bytes;
+            const size_t plane = (size_t)n * rb;
+            for (int i = 0; i < n; ++i) {
+                const size_t src = (size_t)cells[i] * rb;
+                memcpy(g_kvStgH + (size_t)i * rb, hK8 + src, rb);
+                memcpy(g_kvStgH + plane + (size_t)i * rb, hV8 + src, rb);
+            }
+            if (cudaMemcpyAsync(g_kvStgD, g_kvStgH, plane * 2,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return fa2_decode(q, nullptr, nullptr, nullptr, nullptr, row_bytes,
+                nullptr, 1, n, Hq, Hkv, DH, (int64_t)n - 1, kqsc, nsplit,
+                ao_out, rep, g_kvStgD, g_kvStgD + plane);
+        }
+
         // ~42 MB at T=512/n_kv=3416. Released at the same points as the
         // grouped MoE pool so the cache build sees unchanged free VRAM.
         void fa2_free() {
+            // NOT fa2_decode_free(): the split partials are 1.57 MB, and
+            // freeing them forces a post-pin cudaMalloc at the first decode
+            // step -- the exact failure mode the pre-reservation discipline
+            // exists to avoid. Keep them for the process lifetime.
             if (g_faQ) { cudaFree(g_faQ); g_faQ = nullptr; g_faQc = 0; }
             if (g_faK) { cudaFree(g_faK); g_faK = nullptr; g_faKc = 0; }
             if (g_faV) { cudaFree(g_faV); g_faV = nullptr; g_faVc = 0; }
@@ -6478,7 +6957,19 @@ namespace fnx {
                 fprintf(stderr, "fa2: maxT=%lld max_kv=%lld nq=%zu nk=%zu nm=%zu\n",
                     (long long)maxT, (long long)max_kv, nq, nk, nm);
             }
-            vram_mark("rw: after FA2");
+            // P9b split partials: 64 splits x Hq 24 x 256 = 1.57 MB. Reserved
+            // here because a post-pin cudaMalloc fails on this box.
+            if (!fa2_decode_reserve(24, 64)) return false;
+            // P9c window. OUR geometry: 12 QSA layers, Hkv 2 x Dh 256 ->
+            // kv_dim 512 -> 544 B/row, 4096 cells = 53.5 MB. The slab ceiling
+            // absorbs it (ceil 9.86 and ceil 9.66 both give 10 segs), so the
+            // expert count is unchanged. kv_dev_ptr returns nullptr for any
+            // other geometry -- fail-closed, the caller keeps the bulk path.
+            if (!kv_dev_reserve(12, 4096, 544)) return false;
+            // P9c (b): 2051 cells x 544 B x 2 planes = 2.23 MB device + 2.23 MB
+            // pinned host. Constant at any context.
+            if (!kv_stage_reserve(2051, 544)) return false;
+            vram_mark("rw: after FA2 + decode partials");
 
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.
             // n_vis <= pools (1025 + 4 open at kpool=4); 2048 is generous.
