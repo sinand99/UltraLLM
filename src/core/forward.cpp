@@ -4114,7 +4114,25 @@ namespace fnx {
                     if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
                         Dh == 256 && Hq == Hkv * 12 &&
                         n_kv_total <= ctx->n_max_ctx) {
-                        fa2_done = ctx->kv_q8
+                        // P9d.3: sparse first when the selection is active.
+                        if (ctx->kv_q8 && sel_on && !sel.empty()) {
+                            fa2_done = cuda::fa2_prefill_sel(q.at(0),
+                                ctx->qsa_k8[(size_t)qi].data(),
+                                ctx->qsa_v8[(size_t)qi].data(),
+                                (int)ctx->kv_row_bytes(), sel.data(), seloff.data(),
+                                (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
+                                pos_start, kqsc, ao.at(0));
+                            static int sp_ok = 0, sp_no = 0;
+                            if (fa2_done) {
+                                if (++sp_ok == 1)
+                                    LOGI("fa2 prefill: SPARSE %u cells, T=%d, n_kv=%lld",
+                                        seloff[(size_t)T], (int)T, (long long)n_kv_total);
+                            }
+                            else if (++sp_no == 1)
+                                LOGW("fa2 prefill: sparse refused, dense fallback");
+                        }
+                        if (!fa2_done)
+                            fa2_done = ctx->kv_q8
                             ? cuda::fa2_prefill_q8(q.at(0),
                                 ctx->qsa_k8[(size_t)qi].data(),
                                 ctx->qsa_v8[(size_t)qi].data(),

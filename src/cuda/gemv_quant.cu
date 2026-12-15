@@ -5543,13 +5543,20 @@ namespace fnx {
             int n_kv, int Hkv, int Hq, int64_t pos_start, float kqsc,
             float* __restrict__ ao,
             const uint8_t* __restrict__ K8, const uint8_t* __restrict__ V8,
-            int row_bytes) {
+            int row_bytes,
+            const uint32_t* __restrict__ cells, const uint32_t* __restrict__ coff) {
             const int hk = blockIdx.x, t = blockIdx.y;
             const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
             const int h = hk * GRP + warp;
             const int kv_dim = Hkv * DH;
             const int64_t lim = pos_start + t;
-            const int64_t nv = min((int64_t)n_kv, lim + 1);
+            // P9d.3: cells != null -> attend only this query's selected cells.
+            // sel is ASCENDING, so the cell ORDER matches the dense scan; the
+            // TILE grouping differs, so sparse is NOT bit-exact vs dense.
+            // cells == null keeps every behaviour below identical to before.
+            const uint32_t cb = cells ? coff[t] : 0u;
+            const int64_t nv = cells ? (int64_t)(coff[t + 1] - cb)
+                : min((int64_t)n_kv, lim + 1);
             const int nth = blockDim.x;
 
             extern __shared__ float sm[];
@@ -5576,12 +5583,15 @@ namespace fnx {
                 const int ns = (int)min((int64_t)ST, nv - s0);
                 for (int i = tid; i < ns * DH; i += nth) {
                     const int r = i / DH, d = i - r * DH;
+                    const int64_t row = cells
+                        ? (int64_t)cells[cb + (uint32_t)s0 + (uint32_t)r]
+                        : (s0 + r);
                     if (Q8) {
                         // One head slice is DH/32 blocks of 34 B. Block b of
                         // head hk starts at row*row_bytes + hk*(DH/32)*34 + b*34.
                         // The 32 threads sharing a block read the SAME 2 scale
                         // bytes -> one broadcast transaction, not 32.
-                        const size_t base = (size_t)(s0 + r) * (size_t)row_bytes
+                        const size_t base = (size_t)row * (size_t)row_bytes
                             + (size_t)hk * (DH / 32) * 34;
                         const size_t bo = base + (size_t)(d >> 5) * 34;
                         const uint16_t sh = (uint16_t)((uint32_t)K8[bo] | ((uint32_t)K8[bo + 1] << 8));
@@ -5590,7 +5600,7 @@ namespace fnx {
                         s_V[i] = (float)(int8_t)V8[bo + 2 + (d & 31)] * __half2float(__ushort_as_half(sv));
                     }
                     else {
-                        const size_t off = (size_t)(s0 + r) * kv_dim + hk * DH + d;
+                        const size_t off = (size_t)row * kv_dim + hk * DH + d;
                         s_K[i] = K[off];
                         s_V[i] = V[off];
                     }
@@ -5718,7 +5728,8 @@ namespace fnx {
                 if (tm) cudaEventRecord(ev[1], g_natS);
                 fa2_prefill_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
                     (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
-                        n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0);
+                        n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0,
+                        nullptr, nullptr);
                 if (cudaGetLastError() != cudaSuccess) {
                     fprintf(stderr, "spike fa2: launch failed: %s\n",
                         cudaGetErrorString(cudaGetLastError()));
@@ -5776,7 +5787,8 @@ namespace fnx {
             }
             fa2_prefill_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
                 (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
-                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0);
+                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0,
+                    nullptr, nullptr);
             if (cudaGetLastError() != cudaSuccess) return false;
             if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
@@ -5817,9 +5829,60 @@ namespace fnx {
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
+            fa2_prefill_kernel<256, GRP, ST, false> << <grid, blk, smem, g_natS >> >
+                (g_faQ, g_faK, g_faV, mk ? g_faM : nullptr,
+                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, nullptr, nullptr, 0,
+                    nullptr, nullptr);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(ao_out, g_faH, nq * 4);
+            return true;
+        }
+
+        // ---- P9d.3: sparse FA prefill ---------------------------------------
+        static uint32_t* g_faC = nullptr;  static size_t g_faCc = 0;
+        static uint32_t* g_faCO = nullptr; static size_t g_faCOc = 0;
+        bool fa2_sel_reserve(int maxT, int max_sel) {
+            if (maxT < 1 || max_sel < 1) return false;
+            if (!fa_buf(g_faC, g_faCc, (size_t)maxT * (size_t)max_sel)) return false;
+            if (!fa_buf(g_faCO, g_faCOc, (size_t)maxT + 1)) return false;
+            return true;
+        }
+        bool fa2_prefill_sel(const float* q, const uint8_t* K8, const uint8_t* V8,
+            int row_bytes, const uint32_t* cells, const uint32_t* coff,
+            int T, int n_kv, int Hq, int Hkv, int DH, int64_t pos_start,
+            float kqsc, float* ao_out) {
+            if (!q || !K8 || !V8 || !cells || !coff || !ao_out) return false;
+            if (T < 1 || n_kv < 1) return false;
+            if (DH != 256 || Hkv < 1 || Hq != Hkv * 12) return false;
+            if (row_bytes != (Hkv * DH / 32) * 34) return false;
+            if (!g_natS || !g_faC || !g_faCO) return false;
+            const size_t ncell = (size_t)coff[T];
+            if (ncell > g_faCc || (size_t)(T + 1) > g_faCOc) return false;
+            const size_t nq = (size_t)T * Hq * DH;
+            const size_t nk8 = (size_t)n_kv * (size_t)row_bytes;
+            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faK8, g_faK8c, nk8) ||
+                !fa_buf(g_faV8, g_faV8c, nk8) || !fa_buf(g_faO, g_faOc, nq) ||
+                !fa_host(nq)) return false;
+            constexpr int GRP = 12, ST = 8;
+            const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
+            const dim3 grid((unsigned)Hkv, (unsigned)T), blk(GRP * 32);
+            if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faK8, K8, nk8, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faV8, V8, nk8, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faC, cells, ncell * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_faCO, coff, (size_t)(T + 1) * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
             fa2_prefill_kernel<256, GRP, ST, true> << <grid, blk, smem, g_natS >> >
-                (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr,
-                    n_kv, Hkv, Hq, pos_start, kqsc, g_faO, g_faK8, g_faV8, row_bytes);
+                (g_faQ, nullptr, nullptr, nullptr, n_kv, Hkv, Hq, pos_start, kqsc,
+                    g_faO, g_faK8, g_faV8, row_bytes, g_faC, g_faCO);
             if (cudaGetLastError() != cudaSuccess) return false;
             if (cudaMemcpyAsync(g_faH, g_faO, nq * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
@@ -6969,6 +7032,7 @@ namespace fnx {
             // P9c (b): 2051 cells x 544 B x 2 planes = 2.23 MB device + 2.23 MB
             // pinned host. Constant at any context.
             if (!kv_stage_reserve(2051, 544)) return false;
+            if (!fa2_sel_reserve(512, 2051)) return false;
             vram_mark("rw: after FA2 + decode partials");
 
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.

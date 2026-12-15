@@ -183,6 +183,11 @@ namespace fnx {
         void     kv_dev_reset();
         int      kv_stage_cells();
         bool     kv_stage_reserve(int max_cells, int row_bytes);
+        bool     fa2_sel_reserve(int maxT, int max_sel);
+        bool     fa2_prefill_sel(const float* q, const uint8_t* K8, const uint8_t* V8,
+            int row_bytes, const uint32_t* cells, const uint32_t* coff,
+            int T, int n_kv, int Hq, int Hkv, int DH, int64_t pos_start,
+            float kqsc, float* ao_out);
         void     kv_stage_free();
         bool     fa2_decode_sel(const float* q, const uint8_t* hK8, const uint8_t* hV8,
             int row_bytes, const uint32_t* cells, int n, int Hq, int Hkv, int DH,
