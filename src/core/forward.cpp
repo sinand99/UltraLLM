@@ -3817,6 +3817,24 @@ namespace fnx {
                                 }
                             }
                         }
+                        // P9d two-pass exact top-k, pass 1: tau[t] is the np-th
+                        // largest score of row t. Collecting >= tau[t] yields
+                        // np + ties, so pass 2 sorts O(np log np) instead of
+                        // O(nvmax log np). One GPU launch per layer, grid(T).
+                        static std::vector<float> taur;
+                        bool tau_ok = false;
+                        if (qs_done) {
+                            taur.resize((size_t)T);
+                            tau_ok = cuda::qsa_topk_tau(sbuf.data(), (int)T,
+                                (int)nvmax, (int)np, taur.data());
+                            if (!tau_ok) {
+                                static bool said2 = false;
+                                if (!said2) {
+                                    said2 = true;
+                                    LOGW("qsa topk: tau failed, full sort");
+                                }
+                            }
+                        }
                         // P9d.2: skip the dense mask when the hoisted CPU
                         // attention is the ONLY reader. fa2_prefill (T>1) and
                         // fa2_decode (window live) both still need mk.
@@ -3850,13 +3868,31 @@ namespace fnx {
                             else {
                                 if (qs_done) {
                                     // Same total order as score_pick: score desc,
-                                    // index asc. Sorting the full nvmax with -1e9
-                                    // tails gives the identical top-np.
+                                    // index asc. The comparator is UNCHANGED --
+                                    // only the candidate set shrinks. Masked pools
+                                    // score -1e9 and tau >= 0, so they never enter.
                                     const float* sr = sbuf.data() + (size_t)t * nvmax;
-                                    iscr.idx.resize((size_t)nvmax);
-                                    for (uint32_t i = 0; i < nvmax; ++i) iscr.idx[i] = i;
+                                    if (tau_ok) {
+                                        const float tv = taur[(size_t)t];
+                                        iscr.idx.clear();
+                                        for (uint32_t i = 0; i < nvmax; ++i)
+                                            if (sr[i] >= tv) iscr.idx.push_back(i);
+                                        if (iscr.idx.size() < (size_t)np) {
+                                            // Unreachable for a correct tau; the
+                                            // selftest proves ge >= np. Fail safe
+                                            // rather than let partial_sort run
+                                            // past end().
+                                            iscr.idx.resize((size_t)nvmax);
+                                            for (uint32_t i = 0; i < nvmax; ++i)
+                                                iscr.idx[i] = i;
+                                        }
+                                    }
+                                    else {
+                                        iscr.idx.resize((size_t)nvmax);
+                                        for (uint32_t i = 0; i < nvmax; ++i) iscr.idx[i] = i;
+                                    }
                                     std::partial_sort(iscr.idx.begin(),
-                                        iscr.idx.begin() + np, iscr.idx.begin() + nvmax,
+                                        iscr.idx.begin() + np, iscr.idx.end(),
                                         [&](uint32_t a, uint32_t b) {
                                             const float sa = sr[a], sb = sr[b];
                                             if (sa != sb) return sa > sb;
