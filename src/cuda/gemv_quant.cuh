@@ -184,6 +184,12 @@ namespace fnx {
         int      kv_stage_cells();
         bool     kv_stage_reserve(int max_cells, int row_bytes);
         bool     fa2_sel_reserve(int maxT, int max_sel);
+        bool     fa2_sel_selftest();
+        bool     qsa_tau_selftest();
+        bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
+        bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
+            int row_bytes, const uint32_t* cells, const uint32_t* coff,
+            int T, int n_kv, int Hq, int Hkv, int DH, float kqsc, float* ao_out);
         bool     fa2_prefill_sel(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,
             int T, int n_kv, int Hq, int Hkv, int DH, int64_t pos_start,

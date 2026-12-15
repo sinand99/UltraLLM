@@ -1,0 +1,885 @@
+21:40:52.514 [INFO ] [t17096] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+21:40:52.514 [INFO ] [t17096] spec: shard 0 data_off=11024384 (align 32)
+21:40:52.514 [INFO ] [t17096] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+21:40:52.514 [INFO ] [t17096] spec: shard 1 data_off=192 (align 32)
+21:40:52.514 [INFO ] [t17096] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+21:40:52.514 [INFO ] [t17096] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+21:40:52.514 [INFO ] [t17096] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+21:40:52.609 [INFO ] [t17096] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+21:40:52.625 [INFO ] [t17096] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+21:40:52.641 [INFO ] [t17096] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+21:40:52.641 [INFO ] [t17096] native: requant ... (rest suppressed; total in vram census)
+21:40:55.749 [INFO ] [t17096] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+21:40:55.908 [INFO ] [t17096] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=3145728 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3404.7 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3322.9 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3322.9 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=11264 nq=6291456 nk8=6127616 nk=4194304 nm=5767168
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+vram: rw: after FA2 + decode partials free  3153.1 MB  total  8589.4 MB
+vram: rw: after QSA scoring        free  3151.0 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=11264 (E=2560 FE=640 NU=10)
+vram: after rd_buf_reserve         free  3075.5 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free   391.1 MB  total  8589.4 MB
+vram: after reserve_workspaces     free   391.1 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free   391.1 MB  total  8589.4 MB
+21:40:55.955 [INFO ] [t17096] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+21:40:55.955 [INFO ] [t17096] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.53 GB faults=1311988
+21:40:56.051 [INFO ] [t17096] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+21:40:56.051 [INFO ] [t17096] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+21:40:59.349 [INFO ] [t17096] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+21:40:59.349 [INFO ] [t17096] ExpertArena: right after register, before any write: meminfo=no error free=352 MB total=8191 MB
+21:41:12.037 [INFO ] [t17096] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+21:41:12.037 [INFO ] [t17096] spec: pinned 144 expert tensors (50.29 GB) in 12.7 s (3.96 GB/s, 4 readers)
+21:41:12.392 [INFO ] [t17096] spec: 2 views released across registration
+21:41:12.392 [INFO ] [t17096] ExpertArena: after the 50 GB write, before tail lock: no error free=352 MB total=8191 MB
+21:41:13.624 [INFO ] [t17096] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+21:41:13.624 [INFO ] [t17096] ExpertArena: after tail VirtualLock: no error free=352 MB total=8191 MB
+21:41:13.624 [INFO ] [t17096] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.62 GB
+21:41:13.624 [INFO ] [t17096] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.01 GiB, free 2.16 GiB
+21:41:13.624 [INFO ] [t17096] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.53 -> 9.62 GB, page faults +1243
+21:41:13.671 [INFO ] [t17096] ExpertArena: after cudaFreeHost(soft reserve): no error free=269 MB total=8191 MB
+21:41:13.671 [INFO ] [t17096] spec: CUDA error state after registration: no error
+21:41:13.671 [INFO ] [t17096] spec: views restored (all)
+21:41:13.750 [INFO ] [t17096] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+21:41:13.750 [INFO ] [t17096] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+21:41:13.750 [INFO ] [t17096] prompt: 10248 ids from probe_long\long8k_ids.txt
+21:41:13.750 [WARN ] [t17096] reference: COMPILED TABLE — provenance unknown, prompt may not match
+21:41:13.750 [INFO ] [t17096] fwd: 10248 tokens, gdn_map=interleaved, max_rms=0.0500
+21:41:13.750 [INFO ] [t17096] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+21:41:13.750 [INFO ] [t17096] === greedy continuation (8 steps, CACHED) ===
+21:41:13.766 [INFO ] [t17096] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+21:41:13.782 [INFO ] [t17096] InferContext: allocated for max_ctx=11264, 36 GDN layers, 12 QSA layers
+21:41:13.782 [INFO ] [t17096]   GDN state: 36 x 786432 floats (113.2 MB)
+21:41:13.782 [INFO ] [t17096]   GDN conv:  36 x 30720 floats (4.4 MB)
+21:41:13.782 [INFO ] [t17096]   QSA KV:    12 x 2 x 11264 rows x 544 B Q8_0 (147.1 MB)
+21:41:13.782 [INFO ] [t17096]   PLE conv:  92160 floats (0.4 MB)
+21:41:13.782 [INFO ] [t17096]   QSA index: 12 x (2817 pools + 4 open) x 128 floats (17.3 MB), kpool=4
+21:41:13.782 [INFO ] [t17096] cached: prefill 10248 tokens, chunk=0, max_ctx=11264
+21:41:13.782 [INFO ] [t17096] fwd: core chunk 10248 tokens into 512-token passes (FNX_CORE_CHUNK)
+21:41:13.782 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+21:41:13.782 [INFO ] [t17096] cpu probe: 702 ns (entry)
+gemv rate: kind=5 rows=320 cols=10240 R=1 | 0.125 ms | 27.9 GB/s
+gemv rate: kind=5 rows=4 cols=10240 R=1 | 0.120 ms | 0.4 GB/s
+gemv rate: kind=5 rows=10240 cols=320 R=1 | 0.112 ms | 31.0 GB/s
+21:41:14.082 [INFO ] [t17096] gemm_t: warm-up done (rows=10240 cols=2560 T=512)
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 288.5 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 170.7 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.015 ms
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.029 ms
+21:41:14.271 [INFO ] [t17096] moe x4: bit-exact self-check OK (type=18)
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 540.8 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 468.3 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+21:41:14.634 [INFO ] [t17096] moe x4: bit-exact self-check OK (type=22)
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 140.6 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 83.6 GB/s
+21:41:15.046 [INFO ] [t17096] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.016 ms
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.052 ms
+21:41:18.137 [INFO ] [t17096] moe x4: bit-exact self-check OK (type=21)
+gemv rate: kind=4 rows=2560 cols=6144 R=1 | 0.055 ms
+pool: slow wake 4.20 ms (nth=11 spin=20000 region=20.80 ms)
+21:41:24.684 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:41:24.684 [INFO ] [t17096] fwd: step dense=5996.6 moe=2516.4 gdn=621.1 head=0.0 sum=9134.1 wall=10902.5 gap=1768.3 | ok=338944 gpu=245760 str=0
+21:41:24.684 [INFO ] [t17096] fwd: layerloop=10638.9 ms of gap 1768.3 ms (602%) -- rest is outside the loop
+21:41:24.684 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:41:24.684 [INFO ] [t17096] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+21:41:24.684 [INFO ] [t17096] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+21:41:24.684 [INFO ] [t17096] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+21:41:24.684 [INFO ] [t17096] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+21:41:24.684 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:41:24.684 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:41:24.684 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:41:24.684 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=191488 pinned=0
+21:41:24.684 [INFO ] [t17096] fwd: gemv multi: merged=512 launches_saved=512
+21:41:24.684 [INFO ] [t17096] fwd: sub ms: weights=9.15 hc_norm=0.0 hc_comb=0.0 hc_inj=84.8
+21:41:24.684 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2516.4
+21:41:24.684 [INFO ] [t17096] fwd: sub ms: moe plan=12.78 submit=0.00 wait=0.00 shexp=163.27 | wall=10902.5 gap=1768.3
+21:41:24.684 [INFO ] [t17096] fwd: sub ms: gdn ab=90.5 conv=79.3 epi=219.6 | qsa att=339.3
+21:41:24.684 [INFO ] [t17096] fwd: sub ms: router=73.86 embed=0.66 ple=49.78 | NX=512 NU=10 FS=640
+21:41:24.684 [INFO ] [t17096] fwd: gap ms: alloc=113.0 copy=11.4 norm=104.2 rope=43.5 idxmask=0.0 kvwrite=125.5
+21:41:24.684 [INFO ] [t17096] fwd: moe staging: 32.77 GB, 15990 experts -> 13.0 GB/s of moe wall
+21:41:24.684 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:41:24.684 [INFO ] [t17096] fwd: gemv ms/step: h2d=120.71 launch=172.27 d2h=1487.22 sync=134.48 (over 1 passes, n=191488 groups=6764)
+21:41:24.684 [INFO ] [t17096] fwd: hc fused calls=0
+21:41:24.684 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:41:24.684 [INFO ] [t17096] cpu probe: 747 ns (exit)
+21:41:24.684 [INFO ] [t17096] fwd: mem: faults=14185199 (+268020) ws=5072 MB (+581) peak=55539 MB availPhys=10.26 GB vramFree=0.47 GB cpu=17734.4 ms
+21:41:24.684 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:41:24.684 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+21:41:34.920 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:41:34.920 [INFO ] [t17096] fwd: step dense=5727.6 moe=2215.2 gdn=620.3 head=0.0 sum=8563.1 wall=10228.7 gap=1665.7 | ok=338944 gpu=245760 str=0
+21:41:34.920 [INFO ] [t17096] fwd: layerloop=9984.4 ms of gap 1665.7 ms (599%) -- rest is outside the loop
+21:41:34.920 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:41:34.920 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:41:34.920 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:41:34.920 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:41:34.920 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=382976 pinned=0
+21:41:34.920 [INFO ] [t17096] fwd: gemv multi: merged=1024 launches_saved=1024
+21:41:34.920 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=86.4
+21:41:34.920 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2215.2
+21:41:34.920 [INFO ] [t17096] fwd: sub ms: moe plan=9.18 submit=0.00 wait=0.00 shexp=162.94 | wall=10228.7 gap=1665.7
+21:41:34.920 [INFO ] [t17096] fwd: sub ms: gdn ab=90.2 conv=80.6 epi=219.0 | qsa att=405.7
+21:41:34.920 [INFO ] [t17096] fwd: sub ms: router=73.72 embed=0.55 ple=45.39 | NX=512 NU=10 FS=640
+21:41:34.920 [INFO ] [t17096] fwd: gap ms: alloc=68.6 copy=11.4 norm=104.7 rope=44.0 idxmask=0.0 kvwrite=125.8
+21:41:34.920 [INFO ] [t17096] fwd: moe staging: 28.97 GB, 14109 experts -> 13.1 GB/s of moe wall
+21:41:34.920 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:41:34.920 [INFO ] [t17096] fwd: gemv ms/step: h2d=119.37 launch=122.63 d2h=1474.81 sync=138.60 (over 1 passes, n=382976 groups=13528)
+21:41:34.920 [INFO ] [t17096] fwd: hc fused calls=0
+21:41:34.920 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:41:34.920 [INFO ] [t17096] cpu probe: 750 ns (exit)
+21:41:34.920 [INFO ] [t17096] fwd: mem: faults=14313209 (+128010) ws=5072 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.47 GB cpu=17437.5 ms
+21:41:34.920 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:41:34.920 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+pool: slow wake 4.46 ms (nth=11 spin=20000 region=21.93 ms)
+21:41:45.330 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:41:45.330 [INFO ] [t17096] fwd: step dense=5734.5 moe=2317.3 gdn=627.2 head=0.0 sum=8678.9 wall=10407.6 gap=1728.7 | ok=338944 gpu=245760 str=0
+21:41:45.330 [INFO ] [t17096] fwd: layerloop=10157.0 ms of gap 1728.7 ms (588%) -- rest is outside the loop
+21:41:45.330 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:41:45.330 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:41:45.330 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:41:45.330 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:41:45.330 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=574464 pinned=0
+21:41:45.330 [INFO ] [t17096] fwd: gemv multi: merged=1536 launches_saved=1536
+21:41:45.330 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.8
+21:41:45.330 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2317.3
+21:41:45.330 [INFO ] [t17096] fwd: sub ms: moe plan=9.34 submit=0.00 wait=0.00 shexp=162.58 | wall=10407.6 gap=1728.7
+21:41:45.330 [INFO ] [t17096] fwd: sub ms: gdn ab=92.6 conv=80.8 epi=216.9 | qsa att=474.2
+21:41:45.330 [INFO ] [t17096] fwd: sub ms: router=73.89 embed=0.53 ple=45.34 | NX=512 NU=10 FS=640
+21:41:45.330 [INFO ] [t17096] fwd: gap ms: alloc=64.3 copy=11.3 norm=104.1 rope=44.3 idxmask=0.0 kvwrite=126.4
+21:41:45.330 [INFO ] [t17096] fwd: moe staging: 30.48 GB, 14824 experts -> 13.2 GB/s of moe wall
+21:41:45.330 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:41:45.330 [INFO ] [t17096] fwd: gemv ms/step: h2d=119.16 launch=121.79 d2h=1479.19 sync=138.38 (over 1 passes, n=574464 groups=20292)
+21:41:45.330 [INFO ] [t17096] fwd: hc fused calls=0
+21:41:45.330 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:41:45.330 [INFO ] [t17096] cpu probe: 750 ns (exit)
+21:41:45.330 [INFO ] [t17096] fwd: mem: faults=14441153 (+127944) ws=5073 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.47 GB cpu=16187.5 ms
+21:41:45.330 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:41:45.330 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+pool: slow wake 11.55 ms (nth=11 spin=20000 region=28.01 ms)
+21:41:55.794 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:41:55.794 [INFO ] [t17096] fwd: step dense=5737.7 moe=2303.9 gdn=631.8 head=0.0 sum=8673.4 wall=10467.0 gap=1793.6 | ok=338944 gpu=245760 str=0
+21:41:55.794 [INFO ] [t17096] fwd: layerloop=10215.1 ms of gap 1793.6 ms (570%) -- rest is outside the loop
+21:41:55.794 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:41:55.794 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:41:55.794 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:41:55.794 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:41:55.794 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=765952 pinned=0
+21:41:55.794 [INFO ] [t17096] fwd: gemv multi: merged=2048 launches_saved=2048
+21:41:55.794 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.8
+21:41:55.794 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2303.9
+21:41:55.794 [INFO ] [t17096] fwd: sub ms: moe plan=9.38 submit=0.00 wait=0.00 shexp=162.80 | wall=10467.0 gap=1793.6
+21:41:55.794 [INFO ] [t17096] fwd: sub ms: gdn ab=91.2 conv=79.8 epi=217.1 | qsa att=541.6
+21:41:55.794 [INFO ] [t17096] fwd: sub ms: router=73.87 embed=0.53 ple=45.20 | NX=512 NU=10 FS=640
+21:41:55.794 [INFO ] [t17096] fwd: gap ms: alloc=63.7 copy=11.3 norm=104.7 rope=45.1 idxmask=0.0 kvwrite=125.6
+21:41:55.794 [INFO ] [t17096] fwd: moe staging: 30.30 GB, 14732 experts -> 13.2 GB/s of moe wall
+21:41:55.794 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:41:55.794 [INFO ] [t17096] fwd: gemv ms/step: h2d=119.25 launch=123.34 d2h=1474.34 sync=138.28 (over 1 passes, n=765952 groups=27056)
+21:41:55.794 [INFO ] [t17096] fwd: hc fused calls=0
+21:41:55.794 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:41:55.794 [INFO ] [t17096] cpu probe: 751 ns (exit)
+21:41:55.794 [INFO ] [t17096] fwd: mem: faults=14569016 (+127863) ws=5073 MB (+0) peak=55539 MB availPhys=10.25 GB vramFree=0.47 GB cpu=16890.6 ms
+21:41:55.794 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:41:55.794 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+21:41:56.694 [INFO ] [t17096] fa2 prefill: SPARSE 1049344 cells, T=512, n_kv=2560
+21:42:06.614 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:42:06.614 [INFO ] [t17096] fwd: step dense=5743.9 moe=2373.3 gdn=621.6 head=0.0 sum=8738.8 wall=10808.2 gap=2069.5 | ok=338944 gpu=245760 str=0
+21:42:06.614 [INFO ] [t17096] fwd: layerloop=10531.9 ms of gap 2069.5 ms (509%) -- rest is outside the loop
+21:42:06.614 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:42:06.614 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:42:06.614 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:42:06.614 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:42:06.614 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=957440 pinned=0
+21:42:06.614 [INFO ] [t17096] fwd: gemv multi: merged=2560 launches_saved=2560
+21:42:06.614 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.3
+21:42:06.614 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2373.3
+21:42:06.614 [INFO ] [t17096] fwd: sub ms: moe plan=9.62 submit=0.00 wait=0.00 shexp=163.14 | wall=10808.2 gap=2069.5
+21:42:06.614 [INFO ] [t17096] fwd: sub ms: gdn ab=94.6 conv=80.6 epi=217.2 | qsa att=583.7
+21:42:06.614 [INFO ] [t17096] fwd: sub ms: router=74.00 embed=0.53 ple=45.69 | NX=512 NU=10 FS=640
+21:42:06.614 [INFO ] [t17096] fwd: gap ms: alloc=72.0 copy=11.7 norm=104.7 rope=45.5 idxmask=233.7 kvwrite=125.8
+21:42:06.614 [INFO ] [t17096] fwd: moe staging: 31.30 GB, 15222 experts -> 13.2 GB/s of moe wall
+21:42:06.614 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:42:06.614 [INFO ] [t17096] fwd: gemv ms/step: h2d=120.82 launch=117.78 d2h=1484.16 sync=137.96 (over 1 passes, n=957440 groups=33820)
+21:42:06.614 [INFO ] [t17096] fwd: hc fused calls=0
+21:42:06.614 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:42:06.614 [INFO ] [t17096] cpu probe: 751 ns (exit)
+21:42:06.614 [INFO ] [t17096] fwd: mem: faults=14701100 (+132084) ws=5085 MB (+12) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=16843.8 ms
+21:42:06.614 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:42:06.614 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+pool: slow wake 16.86 ms (nth=11 spin=20000 region=18.77 ms)
+21:42:17.416 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:42:17.416 [INFO ] [t17096] fwd: step dense=5728.5 moe=2338.6 gdn=623.0 head=0.0 sum=8690.2 wall=10811.9 gap=2121.7 | ok=338944 gpu=245760 str=0
+21:42:17.416 [INFO ] [t17096] fwd: layerloop=10535.8 ms of gap 2121.7 ms (497%) -- rest is outside the loop
+21:42:17.416 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:42:17.416 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:42:17.416 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:42:17.416 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:42:17.416 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=1148928 pinned=0
+21:42:17.416 [INFO ] [t17096] fwd: gemv multi: merged=3072 launches_saved=3072
+21:42:17.416 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=84.4
+21:42:17.416 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2338.6
+21:42:17.416 [INFO ] [t17096] fwd: sub ms: moe plan=9.56 submit=0.00 wait=0.00 shexp=163.21 | wall=10811.9 gap=2121.7
+21:42:17.416 [INFO ] [t17096] fwd: sub ms: gdn ab=108.7 conv=79.7 epi=218.3 | qsa att=586.4
+21:42:17.416 [INFO ] [t17096] fwd: sub ms: router=74.10 embed=0.54 ple=45.69 | NX=512 NU=10 FS=640
+21:42:17.416 [INFO ] [t17096] fwd: gap ms: alloc=70.9 copy=11.7 norm=104.9 rope=46.6 idxmask=271.1 kvwrite=125.3
+21:42:17.416 [INFO ] [t17096] fwd: moe staging: 30.79 GB, 14980 experts -> 13.2 GB/s of moe wall
+21:42:17.416 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:42:17.416 [INFO ] [t17096] fwd: gemv ms/step: h2d=120.47 launch=119.69 d2h=1480.53 sync=138.19 (over 1 passes, n=1148928 groups=40584)
+21:42:17.416 [INFO ] [t17096] fwd: hc fused calls=0
+21:42:17.416 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:42:17.416 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:42:17.416 [INFO ] [t17096] fwd: mem: faults=14829741 (+128641) ws=5086 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=16765.6 ms
+21:42:17.416 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:42:17.416 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+21:42:28.698 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:42:28.698 [INFO ] [t17096] fwd: step dense=5734.3 moe=2764.9 gdn=623.0 head=0.0 sum=9122.2 wall=11268.4 gap=2146.2 | ok=338944 gpu=245760 str=0
+21:42:28.698 [INFO ] [t17096] fwd: layerloop=10973.3 ms of gap 2146.2 ms (511%) -- rest is outside the loop
+21:42:28.698 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:42:28.698 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:42:28.698 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:42:28.698 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:42:28.698 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=1340416 pinned=0
+21:42:28.698 [INFO ] [t17096] fwd: gemv multi: merged=3584 launches_saved=3584
+21:42:28.698 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=85.0
+21:42:28.698 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2764.9
+21:42:28.698 [INFO ] [t17096] fwd: sub ms: moe plan=9.95 submit=0.00 wait=0.00 shexp=163.07 | wall=11268.4 gap=2146.2
+21:42:28.698 [INFO ] [t17096] fwd: sub ms: gdn ab=92.8 conv=81.1 epi=218.6 | qsa att=589.9
+21:42:28.698 [INFO ] [t17096] fwd: sub ms: router=74.39 embed=0.60 ple=45.89 | NX=512 NU=10 FS=640
+21:42:28.698 [INFO ] [t17096] fwd: gap ms: alloc=72.0 copy=11.8 norm=104.8 rope=46.8 idxmask=306.0 kvwrite=125.8
+21:42:28.698 [INFO ] [t17096] fwd: moe staging: 36.79 GB, 17999 experts -> 13.3 GB/s of moe wall
+21:42:28.698 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:42:28.698 [INFO ] [t17096] fwd: gemv ms/step: h2d=121.58 launch=120.20 d2h=1480.92 sync=138.92 (over 1 passes, n=1340416 groups=47348)
+21:42:28.698 [INFO ] [t17096] fwd: hc fused calls=0
+21:42:28.698 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:42:28.698 [INFO ] [t17096] cpu probe: 754 ns (exit)
+21:42:28.698 [INFO ] [t17096] fwd: mem: faults=14958172 (+128431) ws=5089 MB (+2) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=17718.8 ms
+21:42:28.698 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:42:28.700 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3584
+21:42:39.662 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:42:39.662 [INFO ] [t17096] fwd: step dense=5771.4 moe=2401.1 gdn=623.2 head=0.0 sum=8795.7 wall=10971.9 gap=2176.2 | ok=338944 gpu=245760 str=0
+21:42:39.662 [INFO ] [t17096] fwd: layerloop=10681.0 ms of gap 2176.2 ms (491%) -- rest is outside the loop
+21:42:39.662 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:42:39.662 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:42:39.662 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:42:39.662 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:42:39.662 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=1531904 pinned=0
+21:42:39.662 [INFO ] [t17096] fwd: gemv multi: merged=4096 launches_saved=4096
+21:42:39.662 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.4
+21:42:39.662 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2401.1
+21:42:39.662 [INFO ] [t17096] fwd: sub ms: moe plan=9.51 submit=0.00 wait=0.00 shexp=163.31 | wall=10971.9 gap=2176.2
+21:42:39.662 [INFO ] [t17096] fwd: sub ms: gdn ab=92.5 conv=80.9 epi=219.5 | qsa att=588.5
+21:42:39.662 [INFO ] [t17096] fwd: sub ms: router=74.25 embed=0.53 ple=45.33 | NX=512 NU=10 FS=640
+21:42:39.662 [INFO ] [t17096] fwd: gap ms: alloc=68.2 copy=11.6 norm=103.9 rope=47.6 idxmask=341.0 kvwrite=125.7
+21:42:39.662 [INFO ] [t17096] fwd: moe staging: 31.72 GB, 15472 experts -> 13.2 GB/s of moe wall
+21:42:39.662 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:42:39.662 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.69 launch=117.13 d2h=1500.05 sync=138.97 (over 1 passes, n=1531904 groups=54112)
+21:42:39.662 [INFO ] [t17096] fwd: hc fused calls=0
+21:42:39.662 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:42:39.662 [INFO ] [t17096] cpu probe: 751 ns (exit)
+21:42:39.662 [INFO ] [t17096] fwd: mem: faults=15087333 (+129161) ws=5091 MB (+3) peak=55539 MB availPhys=10.26 GB vramFree=0.46 GB cpu=16656.2 ms
+21:42:39.662 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:42:39.662 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=4096
+pool: slow wake 12.80 ms (nth=11 spin=20000 region=14.93 ms)
+pool: slow wake 16.07 ms (nth=11 spin=20000 region=17.98 ms)
+21:42:50.545 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:42:50.545 [INFO ] [t17096] fwd: step dense=5753.3 moe=2355.9 gdn=624.0 head=0.0 sum=8733.3 wall=10878.4 gap=2145.1 | ok=338944 gpu=245760 str=0
+21:42:50.545 [INFO ] [t17096] fwd: layerloop=10594.3 ms of gap 2145.1 ms (494%) -- rest is outside the loop
+21:42:50.545 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:42:50.545 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:42:50.545 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:42:50.545 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:42:50.545 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=1723392 pinned=0
+21:42:50.545 [INFO ] [t17096] fwd: gemv multi: merged=4608 launches_saved=4608
+21:42:50.545 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.1
+21:42:50.545 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2355.9
+21:42:50.545 [INFO ] [t17096] fwd: sub ms: moe plan=9.57 submit=0.00 wait=0.00 shexp=163.43 | wall=10878.4 gap=2145.1
+21:42:50.545 [INFO ] [t17096] fwd: sub ms: gdn ab=121.4 conv=80.5 epi=219.9 | qsa att=592.5
+21:42:50.545 [INFO ] [t17096] fwd: sub ms: router=74.33 embed=0.53 ple=45.43 | NX=512 NU=10 FS=640
+21:42:50.545 [INFO ] [t17096] fwd: gap ms: alloc=70.5 copy=11.7 norm=105.0 rope=47.9 idxmask=379.8 kvwrite=23.5
+21:42:50.545 [INFO ] [t17096] fwd: moe staging: 30.98 GB, 15084 experts -> 13.1 GB/s of moe wall
+21:42:50.545 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:42:50.545 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.46 launch=120.69 d2h=1489.16 sync=138.66 (over 1 passes, n=1723392 groups=60876)
+21:42:50.545 [INFO ] [t17096] fwd: hc fused calls=0
+21:42:50.545 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:42:50.545 [INFO ] [t17096] cpu probe: 751 ns (exit)
+21:42:50.545 [INFO ] [t17096] fwd: mem: faults=15216080 (+128747) ws=5094 MB (+3) peak=55539 MB availPhys=10.24 GB vramFree=0.46 GB cpu=17562.5 ms
+21:42:50.545 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:42:50.545 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=4608
+21:43:01.388 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:01.388 [INFO ] [t17096] fwd: step dense=5751.8 moe=2311.6 gdn=625.2 head=0.0 sum=8688.6 wall=10836.8 gap=2148.2 | ok=338944 gpu=245760 str=0
+21:43:01.388 [INFO ] [t17096] fwd: layerloop=10552.3 ms of gap 2148.2 ms (491%) -- rest is outside the loop
+21:43:01.388 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:01.388 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:01.388 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:01.388 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:01.388 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=1914880 pinned=0
+21:43:01.388 [INFO ] [t17096] fwd: gemv multi: merged=5120 launches_saved=5120
+21:43:01.388 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=84.3
+21:43:01.388 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2311.6
+21:43:01.388 [INFO ] [t17096] fwd: sub ms: moe plan=9.48 submit=0.00 wait=0.00 shexp=163.58 | wall=10836.8 gap=2148.2
+21:43:01.388 [INFO ] [t17096] fwd: sub ms: gdn ab=95.1 conv=80.3 epi=217.7 | qsa att=593.6
+21:43:01.388 [INFO ] [t17096] fwd: sub ms: router=74.48 embed=0.53 ple=45.27 | NX=512 NU=10 FS=640
+21:43:01.388 [INFO ] [t17096] fwd: gap ms: alloc=71.2 copy=11.8 norm=104.8 rope=47.2 idxmask=412.6 kvwrite=23.4
+21:43:01.388 [INFO ] [t17096] fwd: moe staging: 30.42 GB, 14825 experts -> 13.2 GB/s of moe wall
+21:43:01.388 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:01.388 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.39 launch=119.24 d2h=1490.35 sync=138.13 (over 1 passes, n=1914880 groups=67640)
+21:43:01.388 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:01.388 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:01.388 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:43:01.388 [INFO ] [t17096] fwd: mem: faults=15344860 (+128780) ws=5094 MB (+1) peak=55539 MB availPhys=10.24 GB vramFree=0.46 GB cpu=17171.9 ms
+21:43:01.388 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:01.392 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=5120
+21:43:12.229 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:12.229 [INFO ] [t17096] fwd: step dense=5746.0 moe=2294.9 gdn=626.0 head=0.0 sum=8666.9 wall=10838.5 gap=2171.5 | ok=338944 gpu=245760 str=0
+21:43:12.229 [INFO ] [t17096] fwd: layerloop=10554.4 ms of gap 2171.5 ms (486%) -- rest is outside the loop
+21:43:12.229 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:12.229 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:12.229 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:12.229 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:12.229 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=2106368 pinned=0
+21:43:12.229 [INFO ] [t17096] fwd: gemv multi: merged=5632 launches_saved=5632
+21:43:12.229 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=83.8
+21:43:12.229 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2294.9
+21:43:12.229 [INFO ] [t17096] fwd: sub ms: moe plan=9.48 submit=0.00 wait=0.00 shexp=163.22 | wall=10838.5 gap=2171.5
+21:43:12.229 [INFO ] [t17096] fwd: sub ms: gdn ab=92.8 conv=80.1 epi=219.3 | qsa att=590.0
+21:43:12.229 [INFO ] [t17096] fwd: sub ms: router=74.57 embed=0.53 ple=45.22 | NX=512 NU=10 FS=640
+21:43:12.229 [INFO ] [t17096] fwd: gap ms: alloc=70.2 copy=11.6 norm=105.9 rope=47.7 idxmask=442.0 kvwrite=23.5
+21:43:12.229 [INFO ] [t17096] fwd: moe staging: 30.20 GB, 14729 experts -> 13.2 GB/s of moe wall
+21:43:12.229 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:12.229 [INFO ] [t17096] fwd: gemv ms/step: h2d=121.44 launch=122.54 d2h=1488.31 sync=138.44 (over 1 passes, n=2106368 groups=74404)
+21:43:12.229 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:12.229 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:12.229 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:43:12.229 [INFO ] [t17096] fwd: mem: faults=15473625 (+128765) ws=5095 MB (+0) peak=55539 MB availPhys=10.24 GB vramFree=0.47 GB cpu=17718.8 ms
+21:43:12.229 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:12.229 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=5632
+pool: slow wake 2.47 ms (nth=11 spin=20000 region=18.29 ms)
+21:43:23.100 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:23.100 [INFO ] [t17096] fwd: step dense=5754.7 moe=2284.9 gdn=626.0 head=0.0 sum=8665.6 wall=10878.2 gap=2212.6 | ok=338944 gpu=245760 str=0
+21:43:23.100 [INFO ] [t17096] fwd: layerloop=10591.5 ms of gap 2212.6 ms (479%) -- rest is outside the loop
+21:43:23.100 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:23.100 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:23.100 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:23.100 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:23.100 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=2297856 pinned=0
+21:43:23.100 [INFO ] [t17096] fwd: gemv multi: merged=6144 launches_saved=6144
+21:43:23.100 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=85.5
+21:43:23.100 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2284.9
+21:43:23.100 [INFO ] [t17096] fwd: sub ms: moe plan=9.49 submit=0.00 wait=0.00 shexp=163.09 | wall=10878.2 gap=2212.6
+21:43:23.100 [INFO ] [t17096] fwd: sub ms: gdn ab=93.1 conv=80.7 epi=222.0 | qsa att=592.1
+21:43:23.100 [INFO ] [t17096] fwd: sub ms: router=74.45 embed=0.53 ple=45.22 | NX=512 NU=10 FS=640
+21:43:23.100 [INFO ] [t17096] fwd: gap ms: alloc=67.9 copy=11.8 norm=104.7 rope=48.4 idxmask=476.8 kvwrite=23.4
+21:43:23.100 [INFO ] [t17096] fwd: moe staging: 30.03 GB, 14642 experts -> 13.1 GB/s of moe wall
+21:43:23.100 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:23.100 [INFO ] [t17096] fwd: gemv ms/step: h2d=121.61 launch=121.38 d2h=1486.70 sync=138.30 (over 1 passes, n=2297856 groups=81168)
+21:43:23.100 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:23.100 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:23.100 [INFO ] [t17096] cpu probe: 756 ns (exit)
+21:43:23.100 [INFO ] [t17096] fwd: mem: faults=15603775 (+130150) ws=5096 MB (+1) peak=55539 MB availPhys=10.24 GB vramFree=0.47 GB cpu=17203.1 ms
+21:43:23.100 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:23.111 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=6144
+21:43:33.977 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:33.977 [INFO ] [t17096] fwd: step dense=5739.3 moe=2288.9 gdn=623.5 head=0.0 sum=8651.7 wall=10879.5 gap=2227.7 | ok=338944 gpu=245760 str=0
+21:43:33.977 [INFO ] [t17096] fwd: layerloop=10590.6 ms of gap 2227.7 ms (475%) -- rest is outside the loop
+21:43:33.977 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:33.977 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:33.977 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:33.977 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:33.977 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=2489344 pinned=0
+21:43:33.977 [INFO ] [t17096] fwd: gemv multi: merged=6656 launches_saved=6656
+21:43:33.977 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=84.1
+21:43:33.977 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2288.9
+21:43:33.977 [INFO ] [t17096] fwd: sub ms: moe plan=9.42 submit=0.00 wait=0.00 shexp=163.21 | wall=10879.5 gap=2227.7
+21:43:33.977 [INFO ] [t17096] fwd: sub ms: gdn ab=93.5 conv=79.8 epi=216.8 | qsa att=594.5
+21:43:33.977 [INFO ] [t17096] fwd: sub ms: router=74.57 embed=0.53 ple=45.75 | NX=512 NU=10 FS=640
+21:43:33.977 [INFO ] [t17096] fwd: gap ms: alloc=68.3 copy=11.8 norm=104.8 rope=48.3 idxmask=498.2 kvwrite=23.5
+21:43:33.977 [INFO ] [t17096] fwd: moe staging: 30.08 GB, 14667 experts -> 13.1 GB/s of moe wall
+21:43:33.977 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:33.977 [INFO ] [t17096] fwd: gemv ms/step: h2d=120.84 launch=123.19 d2h=1481.61 sync=138.01 (over 1 passes, n=2489344 groups=87932)
+21:43:33.977 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:33.977 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:33.977 [INFO ] [t17096] cpu probe: 750 ns (exit)
+21:43:33.977 [INFO ] [t17096] fwd: mem: faults=15732479 (+128704) ws=5096 MB (+1) peak=55539 MB availPhys=10.24 GB vramFree=0.46 GB cpu=17078.1 ms
+21:43:33.977 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:33.977 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=6656
+pool: slow wake 14.68 ms (nth=11 spin=20000 region=31.06 ms)
+pool: slow wake 10.47 ms (nth=11 spin=20000 region=27.10 ms)
+21:43:45.289 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:45.289 [INFO ] [t17096] fwd: step dense=5745.5 moe=2687.6 gdn=645.9 head=0.0 sum=9079.0 wall=11311.5 gap=2232.5 | ok=338944 gpu=245760 str=0
+21:43:45.289 [INFO ] [t17096] fwd: layerloop=11005.0 ms of gap 2232.5 ms (493%) -- rest is outside the loop
+21:43:45.289 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:45.289 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:45.289 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:45.289 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:45.289 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=2680832 pinned=0
+21:43:45.289 [INFO ] [t17096] fwd: gemv multi: merged=7168 launches_saved=7168
+21:43:45.289 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=85.1
+21:43:45.289 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2687.6
+21:43:45.289 [INFO ] [t17096] fwd: sub ms: moe plan=9.86 submit=0.00 wait=0.00 shexp=163.82 | wall=11311.5 gap=2232.5
+21:43:45.289 [INFO ] [t17096] fwd: sub ms: gdn ab=92.6 conv=81.6 epi=218.7 | qsa att=595.7
+21:43:45.289 [INFO ] [t17096] fwd: sub ms: router=74.54 embed=0.55 ple=45.78 | NX=512 NU=10 FS=640
+21:43:45.289 [INFO ] [t17096] fwd: gap ms: alloc=68.8 copy=11.6 norm=104.9 rope=48.3 idxmask=498.3 kvwrite=23.5
+21:43:45.289 [INFO ] [t17096] fwd: moe staging: 35.72 GB, 17518 experts -> 13.3 GB/s of moe wall
+21:43:45.289 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:45.289 [INFO ] [t17096] fwd: gemv ms/step: h2d=121.21 launch=121.20 d2h=1479.32 sync=138.71 (over 1 passes, n=2680832 groups=94696)
+21:43:45.289 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:45.289 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:45.289 [INFO ] [t17096] cpu probe: 751 ns (exit)
+21:43:45.289 [INFO ] [t17096] fwd: mem: faults=15861185 (+128706) ws=5097 MB (+1) peak=55539 MB availPhys=10.24 GB vramFree=0.47 GB cpu=17500.0 ms
+21:43:45.289 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:45.304 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=7168
+21:43:56.288 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:43:56.288 [INFO ] [t17096] fwd: step dense=5749.5 moe=2354.8 gdn=625.4 head=0.0 sum=8729.7 wall=10994.8 gap=2265.1 | ok=338944 gpu=245760 str=0
+21:43:56.288 [INFO ] [t17096] fwd: layerloop=10699.9 ms of gap 2265.1 ms (472%) -- rest is outside the loop
+21:43:56.288 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:43:56.288 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:43:56.288 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:43:56.288 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:43:56.288 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=2872320 pinned=0
+21:43:56.288 [INFO ] [t17096] fwd: gemv multi: merged=7680 launches_saved=7680
+21:43:56.288 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=85.4
+21:43:56.288 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2354.8
+21:43:56.288 [INFO ] [t17096] fwd: sub ms: moe plan=9.48 submit=0.00 wait=0.00 shexp=163.48 | wall=10994.8 gap=2265.1
+21:43:56.288 [INFO ] [t17096] fwd: sub ms: gdn ab=92.3 conv=80.7 epi=217.7 | qsa att=595.3
+21:43:56.288 [INFO ] [t17096] fwd: sub ms: router=74.48 embed=0.53 ple=45.08 | NX=512 NU=10 FS=640
+21:43:56.288 [INFO ] [t17096] fwd: gap ms: alloc=70.3 copy=11.7 norm=104.3 rope=48.3 idxmask=538.1 kvwrite=23.5
+21:43:56.288 [INFO ] [t17096] fwd: moe staging: 31.01 GB, 15127 experts -> 13.2 GB/s of moe wall
+21:43:56.288 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:43:56.288 [INFO ] [t17096] fwd: gemv ms/step: h2d=121.56 launch=121.93 d2h=1491.02 sync=138.33 (over 1 passes, n=2872320 groups=101460)
+21:43:56.288 [INFO ] [t17096] fwd: hc fused calls=0
+21:43:56.288 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:43:56.288 [INFO ] [t17096] cpu probe: 760 ns (exit)
+21:43:56.288 [INFO ] [t17096] fwd: mem: faults=15989889 (+128704) ws=5097 MB (+1) peak=55539 MB availPhys=10.24 GB vramFree=0.47 GB cpu=17031.2 ms
+21:43:56.288 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:43:56.288 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=7680
+pool: slow wake 13.94 ms (nth=11 spin=20000 region=30.50 ms)
+21:44:07.363 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:44:07.363 [INFO ] [t17096] fwd: step dense=5759.4 moe=2365.7 gdn=638.4 head=0.0 sum=8763.6 wall=11063.4 gap=2299.8 | ok=338944 gpu=245760 str=0
+21:44:07.363 [INFO ] [t17096] fwd: layerloop=10769.1 ms of gap 2299.8 ms (468%) -- rest is outside the loop
+21:44:07.363 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:07.363 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:44:07.363 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:07.363 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:44:07.363 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3063808 pinned=0
+21:44:07.363 [INFO ] [t17096] fwd: gemv multi: merged=8192 launches_saved=8192
+21:44:07.363 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=85.1
+21:44:07.363 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2365.7
+21:44:07.363 [INFO ] [t17096] fwd: sub ms: moe plan=9.41 submit=0.00 wait=0.00 shexp=163.41 | wall=11063.4 gap=2299.8
+21:44:07.363 [INFO ] [t17096] fwd: sub ms: gdn ab=92.2 conv=81.0 epi=217.9 | qsa att=595.5
+21:44:07.363 [INFO ] [t17096] fwd: sub ms: router=74.69 embed=0.53 ple=45.31 | NX=512 NU=10 FS=640
+21:44:07.363 [INFO ] [t17096] fwd: gap ms: alloc=71.6 copy=11.7 norm=104.7 rope=49.3 idxmask=570.2 kvwrite=23.5
+21:44:07.363 [INFO ] [t17096] fwd: moe staging: 31.16 GB, 15193 experts -> 13.2 GB/s of moe wall
+21:44:07.363 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:07.363 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.24 launch=118.28 d2h=1492.26 sync=138.52 (over 1 passes, n=3063808 groups=108224)
+21:44:07.363 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:07.363 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:07.363 [INFO ] [t17096] cpu probe: 754 ns (exit)
+21:44:07.363 [INFO ] [t17096] fwd: mem: faults=16118595 (+128706) ws=5098 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.47 GB cpu=18062.5 ms
+21:44:07.363 [WARN ] [t17096] fwd: VRAM residency risk: 0.47 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:07.366 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=8192
+pool: slow wake 2.99 ms (nth=11 spin=20000 region=17.77 ms)
+pool: slow wake 17.03 ms (nth=11 spin=20000 region=33.61 ms)
+21:44:18.407 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:44:18.407 [INFO ] [t17096] fwd: step dense=5749.6 moe=2334.7 gdn=639.8 head=0.0 sum=8724.1 wall=11046.8 gap=2322.7 | ok=338944 gpu=245760 str=0
+21:44:18.407 [INFO ] [t17096] fwd: layerloop=10750.3 ms of gap 2322.7 ms (463%) -- rest is outside the loop
+21:44:18.407 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:18.407 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:44:18.407 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:18.407 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:44:18.407 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3255296 pinned=0
+21:44:18.407 [INFO ] [t17096] fwd: gemv multi: merged=8704 launches_saved=8704
+21:44:18.407 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=84.6
+21:44:18.407 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2334.7
+21:44:18.407 [INFO ] [t17096] fwd: sub ms: moe plan=9.33 submit=0.00 wait=0.00 shexp=163.59 | wall=11046.8 gap=2322.7
+21:44:18.407 [INFO ] [t17096] fwd: sub ms: gdn ab=93.3 conv=81.0 epi=217.4 | qsa att=596.3
+21:44:18.407 [INFO ] [t17096] fwd: sub ms: router=74.62 embed=0.53 ple=45.11 | NX=512 NU=10 FS=640
+21:44:18.407 [INFO ] [t17096] fwd: gap ms: alloc=71.6 copy=11.7 norm=104.7 rope=48.6 idxmask=594.8 kvwrite=23.5
+21:44:18.407 [INFO ] [t17096] fwd: moe staging: 30.68 GB, 14952 experts -> 13.1 GB/s of moe wall
+21:44:18.407 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:18.407 [INFO ] [t17096] fwd: gemv ms/step: h2d=122.89 launch=122.33 d2h=1486.66 sync=138.11 (over 1 passes, n=3255296 groups=114988)
+21:44:18.407 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:18.407 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:18.407 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:44:18.407 [INFO ] [t17096] fwd: mem: faults=16249942 (+131347) ws=5100 MB (+3) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=16671.9 ms
+21:44:18.407 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:18.407 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=8704
+21:44:29.501 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:44:29.501 [INFO ] [t17096] fwd: step dense=5751.9 moe=2380.0 gdn=626.6 head=0.0 sum=8758.5 wall=11100.1 gap=2341.7 | ok=338944 gpu=245760 str=0
+21:44:29.501 [INFO ] [t17096] fwd: layerloop=10801.1 ms of gap 2341.7 ms (461%) -- rest is outside the loop
+21:44:29.501 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:29.501 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:44:29.501 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:29.501 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:44:29.501 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3446784 pinned=0
+21:44:29.501 [INFO ] [t17096] fwd: gemv multi: merged=9216 launches_saved=9216
+21:44:29.501 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=85.0
+21:44:29.501 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2380.0
+21:44:29.501 [INFO ] [t17096] fwd: sub ms: moe plan=9.41 submit=0.00 wait=0.00 shexp=163.85 | wall=11100.1 gap=2341.7
+21:44:29.501 [INFO ] [t17096] fwd: sub ms: gdn ab=93.8 conv=80.6 epi=218.7 | qsa att=596.2
+21:44:29.501 [INFO ] [t17096] fwd: sub ms: router=74.73 embed=0.53 ple=45.35 | NX=512 NU=10 FS=640
+21:44:29.501 [INFO ] [t17096] fwd: gap ms: alloc=69.0 copy=11.6 norm=104.8 rope=48.7 idxmask=613.9 kvwrite=23.4
+21:44:29.501 [INFO ] [t17096] fwd: moe staging: 31.38 GB, 15289 experts -> 13.2 GB/s of moe wall
+21:44:29.501 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:29.501 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.26 launch=121.47 d2h=1495.27 sync=137.99 (over 1 passes, n=3446784 groups=121752)
+21:44:29.501 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:29.501 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:29.501 [INFO ] [t17096] cpu probe: 758 ns (exit)
+21:44:29.501 [INFO ] [t17096] fwd: mem: faults=16379221 (+129279) ws=5101 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=16718.8 ms
+21:44:29.501 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:29.501 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=9216
+pool: slow wake 2.57 ms (nth=11 spin=20000 region=19.61 ms)
+21:44:40.580 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:44:40.580 [INFO ] [t17096] fwd: step dense=5755.6 moe=2328.3 gdn=627.5 head=0.0 sum=8711.3 wall=11078.6 gap=2367.3 | ok=338944 gpu=245760 str=0
+21:44:40.580 [INFO ] [t17096] fwd: layerloop=10781.8 ms of gap 2367.3 ms (455%) -- rest is outside the loop
+21:44:40.580 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:40.580 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:44:40.580 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:40.580 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:44:40.580 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3638272 pinned=0
+21:44:40.580 [INFO ] [t17096] fwd: gemv multi: merged=9728 launches_saved=9728
+21:44:40.580 [INFO ] [t17096] fwd: sub ms: weights=0.16 hc_norm=0.0 hc_comb=0.0 hc_inj=85.0
+21:44:40.580 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2328.3
+21:44:40.580 [INFO ] [t17096] fwd: sub ms: moe plan=9.39 submit=0.00 wait=0.00 shexp=163.73 | wall=11078.6 gap=2367.3
+21:44:40.580 [INFO ] [t17096] fwd: sub ms: gdn ab=92.8 conv=80.5 epi=220.8 | qsa att=602.2
+21:44:40.580 [INFO ] [t17096] fwd: sub ms: router=74.70 embed=0.53 ple=45.59 | NX=512 NU=10 FS=640
+21:44:40.580 [INFO ] [t17096] fwd: gap ms: alloc=71.9 copy=11.7 norm=105.4 rope=49.7 idxmask=632.3 kvwrite=23.4
+21:44:40.580 [INFO ] [t17096] fwd: moe staging: 30.60 GB, 14924 experts -> 13.1 GB/s of moe wall
+21:44:40.580 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:40.580 [INFO ] [t17096] fwd: gemv ms/step: h2d=123.11 launch=122.75 d2h=1495.55 sync=138.50 (over 1 passes, n=3638272 groups=128516)
+21:44:40.580 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:40.580 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:40.580 [INFO ] [t17096] cpu probe: 759 ns (exit)
+21:44:40.580 [INFO ] [t17096] fwd: mem: faults=16508521 (+129300) ws=5101 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.38 GB cpu=17359.4 ms
+21:44:40.580 [WARN ] [t17096] fwd: VRAM residency risk: 0.38 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:40.596 [INFO ] [t17096] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=9728
+21:44:51.781 [INFO ] [t17096] fwd: head skipped (non-final chunk, 512 tokens)
+21:44:51.781 [INFO ] [t17096] fwd: step dense=5752.3 moe=2448.8 gdn=626.1 head=0.0 sum=8827.2 wall=11198.1 gap=2370.9 | ok=338944 gpu=245760 str=0
+21:44:51.781 [INFO ] [t17096] fwd: layerloop=10890.8 ms of gap 2370.9 ms (459%) -- rest is outside the loop
+21:44:51.781 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=338944 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:51.781 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+21:44:51.781 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:51.781 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+21:44:51.781 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3829760 pinned=0
+21:44:51.781 [INFO ] [t17096] fwd: gemv multi: merged=10240 launches_saved=10240
+21:44:51.781 [INFO ] [t17096] fwd: sub ms: weights=0.17 hc_norm=0.0 hc_comb=0.0 hc_inj=84.9
+21:44:51.781 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2448.8
+21:44:51.781 [INFO ] [t17096] fwd: sub ms: moe plan=9.62 submit=0.00 wait=0.00 shexp=164.12 | wall=11198.1 gap=2370.9
+21:44:51.781 [INFO ] [t17096] fwd: sub ms: gdn ab=94.2 conv=81.0 epi=218.5 | qsa att=598.1
+21:44:51.781 [INFO ] [t17096] fwd: sub ms: router=74.55 embed=0.55 ple=45.47 | NX=512 NU=10 FS=640
+21:44:51.781 [INFO ] [t17096] fwd: gap ms: alloc=69.0 copy=11.8 norm=104.8 rope=48.1 idxmask=645.1 kvwrite=23.4
+21:44:51.781 [INFO ] [t17096] fwd: moe staging: 32.31 GB, 15767 experts -> 13.2 GB/s of moe wall
+21:44:51.781 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:51.781 [INFO ] [t17096] fwd: gemv ms/step: h2d=122.94 launch=121.91 d2h=1485.45 sync=139.08 (over 1 passes, n=3829760 groups=135280)
+21:44:51.781 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:51.781 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:51.781 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:44:51.781 [INFO ] [t17096] fwd: mem: faults=16637793 (+129272) ws=5102 MB (+1) peak=55539 MB availPhys=10.25 GB vramFree=0.46 GB cpu=17015.6 ms
+21:44:51.781 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:51.781 [INFO ] [t17096] fwd: T=8 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10240
+21:44:52.255 [INFO ] [t17096] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.46 GB)
+21:44:52.255 [INFO ] [t17096] moe cache: VRAM free 0.46 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+21:44:52.255 [INFO ] [t17096] moe slab: host availPhys 10.29 -> 10.29 GB (delta 0.00 GB) for 2.68 GB of VRAM
+21:44:52.255 [INFO ] [t17096] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+21:44:52.255 [INFO ] [t17096] moe cache: no calibration profile (FNX_EXPERT_PROFILE unset) -- prompt histogram
+21:44:52.396 [INFO ] [t17096] moe cache: 1299 experts resident (gate+up+down), 2.62 GB of 2.68 GB (22269 candidates)
+21:44:52.396 [INFO ] [t17096] moe cache fill: skipped 20551 on capacity, 0 on upload error | experts 2624.18 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+21:44:52.396 [INFO ] [t17096] moe cache: adaptive admission armed (interval=64, decay=0.97)
+21:44:52.396 [INFO ] [t17096] moe cache: self-check worst_abs=2.547e-11 OK
+21:44:52.411 [INFO ] [t17096] hot arena: physical available 10.30 GB, reserve 2.50 GB, cap 7.80 GB
+21:44:53.235 [INFO ] [t17096] hot arena: 1051 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.82 s
+21:44:53.235 [INFO ] [t17096] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+21:44:53.235 [INFO ] [t17096] hot arena: route coverage 23.3% of non-resident routes (717438/3078417)
+21:44:53.316 [INFO ] [t17096] pcie tier: probed H2D 25.61 GB/s (2 MB x32) from hot arena
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=0 rows=248320 cols=2560 -> R=1 (cached) | 376.0 GB/s
+21:44:53.330 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.330 [INFO ] [t17096] fwd: step dense=134.6 moe=249.0 gdn=13.2 head=7.3 sum=404.1 wall=1537.0 gap=1132.9 | ok=5299 gpu=3840 str=0
+21:44:53.330 [INFO ] [t17096] fwd: layerloop=447.0 ms of gap 1132.9 ms (39%) -- rest is outside the loop
+21:44:53.330 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=5299 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.330 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=3840 fused=3840 cpu=0 streamed=0 (0.0 MB)
+21:44:53.330 [INFO ] [t17096] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 7680 rows | cpu_now=0.0 GB/s (n/a, T>1)
+21:44:53.330 [INFO ] [t17096] fwd: pcie f_eff=0.000 of 3840 misses vs f=0.523  <-- coverage-bound
+21:44:53.330 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3832755 pinned=0
+21:44:53.330 [INFO ] [t17096] fwd: gemv multi: merged=10248 launches_saved=10248
+21:44:53.330 [INFO ] [t17096] fwd: sub ms: weights=1.43 hc_norm=0.0 hc_comb=0.0 hc_inj=0.5
+21:44:53.330 [INFO ] [t17096] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=249.0
+21:44:53.330 [INFO ] [t17096] fwd: sub ms: moe plan=0.43 submit=0.00 wait=0.00 shexp=5.65 | wall=1537.0 gap=1132.9
+21:44:53.330 [INFO ] [t17096] fwd: sub ms: gdn ab=3.1 conv=1.4 epi=3.5 | qsa att=39.3
+21:44:53.330 [INFO ] [t17096] fwd: sub ms: router=1.25 embed=0.01 ple=0.74 | NX=512 NU=10 FS=640
+21:44:53.330 [INFO ] [t17096] fwd: gap ms: alloc=0.3 copy=0.1 norm=1.8 rope=0.7 idxmask=11.7 kvwrite=0.4
+21:44:53.330 [INFO ] [t17096] fwd: moe staging: 3.29 GB, 1604 experts -> 13.2 GB/s of moe wall
+21:44:53.330 [INFO ] [t17096] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+21:44:53.330 [INFO ] [t17096] fwd: gemv ms/step: h2d=3.22 launch=7.62 d2h=25.32 sync=40.42 (over 1 passes, n=3832755 groups=135492)
+21:44:53.330 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.330 [INFO ] [t17096] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+21:44:53.330 [INFO ] [t17096] cpu probe: 755 ns (exit)
+21:44:53.330 [INFO ] [t17096] fwd: mem: faults=17655996 (+1018203) ws=9226 MB (+4124) peak=55539 MB availPhys=8.16 GB vramFree=0.46 GB cpu=1546.9 ms
+21:44:53.330 [WARN ] [t17096] fwd: VRAM residency risk: 0.46 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+launch sites (prefill): total 20499
+  multi_t : 122976 tiles, launch 2135.1 ms | kind_t 267372 calls, 0 fallback (0 cols) -> 267372 batched
+  gemm_t  : 2268 calls, 7056 launches, launch 262.4 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  rows=10240   cols=2560   kind=1  n=10248      50.0%
+  rows=2560    cols=2560   kind=1  n=10248      50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+21:44:53.330 [INFO ] [t17096]   greedy step  0: id=  1596 'We'
+21:44:53.330 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10248
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 346.2 GB/s
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 0.049 ms
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 0.079 ms
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 331.6 GB/s
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 0.149 ms
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 0.286 ms
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached) | 131.2 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+21:44:53.345 [INFO ] [t17096] qsa: dense mask SKIPPED, 2049 cells direct (n_kv=10249)
+21:44:53.345 [INFO ] [t17096] fa2 dec: STAGED 2049 cells (n_kv=10249 ns=24)
+gemv multi: kind=0 n=2 cols=2560 -> MERGED
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 0.027 ms
+gemv rate: kind=2 rows=12288 cols=2560 R=1 | 0.087 ms
+gemv rate: kind=4 rows=512 cols=2560 R=1 | 0.015 ms
+gemv rate: kind=2 rows=10240 cols=2560 R=1 | 0.075 ms
+gemv rate: kind=4 rows=6144 cols=2560 R=1 | 0.051 ms
+gemv rate: kind=4 rows=12288 cols=2560 R=1 | 0.091 ms
+gemv R table: kind=0 rows=12288 cols=2560 -> R=1 (cached) | 353.3 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+gemv rate: kind=3 rows=10240 cols=2560 R=1 | 0.237 ms
+21:44:53.473 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.473 [INFO ] [t17096] fwd: step dense=43.6 moe=77.8 gdn=3.0 head=1.5 sum=125.9 wall=143.9 gap=18.1 | ok=665 gpu=47 str=21
+21:44:53.473 [INFO ] [t17096] fwd: layerloop=137.6 ms of gap 18.1 ms (761%) -- rest is outside the loop
+21:44:53.473 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.473 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=47 fused=433 cpu=0 streamed=21 (44.7 MB)
+21:44:53.473 [INFO ] [t17096] fwd: moe split: resident=5.4% streamed=4.4% cpu=90.2% of 480 rows | cpu_now=11.7 GB/s
+21:44:53.473 [INFO ] [t17096] fwd: pcie f_eff=0.046 of 454 misses vs f=0.523  <-- coverage-bound
+21:44:53.473 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:53.473 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3833420 pinned=0
+21:44:53.473 [INFO ] [t17096] fwd: gemv multi: merged=10370 launches_saved=10375
+21:44:53.473 [INFO ] [t17096] fwd: sub ms: weights=0.08 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:53.473 [INFO ] [t17096] fwd: sub ms: moe A=43.6 B=32.1 reduce=0.6 rest=1.5
+21:44:53.473 [INFO ] [t17096] fwd: sub ms: moe plan=0.24 submit=0.78 wait=0.16 shexp=0.27 | wall=143.9 gap=18.1
+21:44:53.473 [INFO ] [t17096] fwd: sub ms: gdn ab=1.1 conv=0.3 epi=0.5 | qsa att=7.8
+21:44:53.473 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.15 ple=2.30 | NX=512 NU=10 FS=640
+21:44:53.473 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.0 kvwrite=0.1
+21:44:53.473 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:53.473 [INFO ] [t17096] fwd: moe cpu traffic=883.3 MB, A+B=75.7 ms -> 11.7 GB/s effective
+21:44:53.473 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.48 launch=6.17 d2h=7.89 sync=10.33 (over 1 passes, n=3833420 groups=135697)
+21:44:53.473 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.473 [INFO ] [t17096] fwd: hc dev calls=96 graphs=96 (expect 96 prefixes) asub=8
+21:44:53.473 [INFO ] [t17096] cpu probe: 758 ns (exit)
+21:44:53.473 [INFO ] [t17096] fwd: mem: faults=17856410 (+200414) ws=10047 MB (+821) peak=55539 MB availPhys=8.16 GB vramFree=0.45 GB cpu=1484.4 ms
+21:44:53.473 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:53.473 [INFO ] [t17096]   greedy step  1: id=  1144 'Ġneed'
+21:44:53.473 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10249
+21:44:53.574 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.574 [INFO ] [t17096] fwd: step dense=25.4 moe=53.2 gdn=3.0 head=1.5 sum=83.1 wall=98.7 gap=15.6 | ok=665 gpu=47 str=23
+21:44:53.574 [INFO ] [t17096] fwd: layerloop=92.3 ms of gap 15.6 ms (591%) -- rest is outside the loop
+21:44:53.574 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.574 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=47 fused=433 cpu=0 streamed=23 (47.0 MB)
+21:44:53.574 [INFO ] [t17096] fwd: moe split: resident=5.0% streamed=4.8% cpu=90.2% of 480 rows | cpu_now=17.3 GB/s
+21:44:53.574 [INFO ] [t17096] fwd: pcie f_eff=0.050 of 456 misses vs f=0.523  <-- coverage-bound
+21:44:53.574 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:53.574 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3834085 pinned=0
+21:44:53.574 [INFO ] [t17096] fwd: gemv multi: merged=10396 launches_saved=10406
+21:44:53.574 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:53.574 [INFO ] [t17096] fwd: sub ms: moe A=31.5 B=19.6 reduce=0.5 rest=1.5
+21:44:53.574 [INFO ] [t17096] fwd: sub ms: moe plan=0.23 submit=0.83 wait=0.15 shexp=0.26 | wall=98.7 gap=15.6
+21:44:53.574 [INFO ] [t17096] fwd: sub ms: gdn ab=0.9 conv=0.3 epi=0.5 | qsa att=5.5
+21:44:53.574 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.18 ple=2.50 | NX=512 NU=10 FS=640
+21:44:53.574 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.0 kvwrite=0.1
+21:44:53.574 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:53.574 [INFO ] [t17096] fwd: moe cpu traffic=884.5 MB, A+B=51.1 ms -> 17.3 GB/s effective
+21:44:53.574 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.39 launch=6.55 d2h=7.92 sync=9.53 (over 1 passes, n=3834085 groups=135902)
+21:44:53.574 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.574 [INFO ] [t17096] fwd: hc dev calls=192 graphs=96 (expect 96 prefixes) asub=16
+21:44:53.574 [INFO ] [t17096] cpu probe: 763 ns (exit)
+21:44:53.574 [INFO ] [t17096] fwd: mem: faults=17944222 (+87812) ws=10407 MB (+360) peak=55539 MB availPhys=8.16 GB vramFree=0.45 GB cpu=406.2 ms
+21:44:53.574 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:53.574 [INFO ] [t17096]   greedy step  2: id=  4087 'Ġanswer'
+21:44:53.574 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10250
+pool: slow wake 57.02 ms (nth=11 spin=20000 region=57.36 ms)
+21:44:53.727 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.727 [INFO ] [t17096] fwd: step dense=25.6 moe=107.2 gdn=3.0 head=1.5 sum=137.3 wall=153.7 gap=16.4 | ok=665 gpu=65 str=29
+21:44:53.727 [INFO ] [t17096] fwd: layerloop=147.2 ms of gap 16.4 ms (898%) -- rest is outside the loop
+21:44:53.727 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.727 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=65 fused=415 cpu=0 streamed=29 (61.6 MB)
+21:44:53.727 [INFO ] [t17096] fwd: moe split: resident=7.5% streamed=6.0% cpu=86.5% of 480 rows | cpu_now=8.1 GB/s
+21:44:53.727 [INFO ] [t17096] fwd: pcie f_eff=0.065 of 444 misses vs f=0.523  <-- coverage-bound
+21:44:53.727 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:53.727 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3834750 pinned=0
+21:44:53.727 [INFO ] [t17096] fwd: gemv multi: merged=10422 launches_saved=10437
+21:44:53.727 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:53.727 [INFO ] [t17096] fwd: sub ms: moe A=86.9 B=17.9 reduce=0.5 rest=1.9
+21:44:53.727 [INFO ] [t17096] fwd: sub ms: moe plan=0.24 submit=1.02 wait=0.17 shexp=0.29 | wall=153.7 gap=16.4
+21:44:53.727 [INFO ] [t17096] fwd: sub ms: gdn ab=0.9 conv=0.5 epi=0.5 | qsa att=5.5
+21:44:53.727 [INFO ] [t17096] fwd: sub ms: router=0.19 embed=0.00 ple=2.67 | NX=512 NU=10 FS=640
+21:44:53.727 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.5 kvwrite=0.1
+21:44:53.727 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:53.727 [INFO ] [t17096] fwd: moe cpu traffic=845.2 MB, A+B=104.8 ms -> 8.1 GB/s effective
+21:44:53.727 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.41 launch=6.68 d2h=7.93 sync=9.56 (over 1 passes, n=3834750 groups=136107)
+21:44:53.727 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.727 [INFO ] [t17096] fwd: hc dev calls=288 graphs=96 (expect 96 prefixes) asub=24
+21:44:53.727 [INFO ] [t17096] cpu probe: 758 ns (exit)
+21:44:53.727 [INFO ] [t17096] fwd: mem: faults=18018591 (+74369) ws=10711 MB (+305) peak=55539 MB availPhys=8.16 GB vramFree=0.45 GB cpu=906.2 ms
+21:44:53.727 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:53.727 [INFO ] [t17096]   greedy step  3: id=  1156 'Ġuser'
+21:44:53.727 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10251
+21:44:53.834 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.834 [INFO ] [t17096] fwd: step dense=25.6 moe=56.7 gdn=3.0 head=1.5 sum=86.8 wall=103.2 gap=16.3 | ok=665 gpu=65 str=33
+21:44:53.834 [INFO ] [t17096] fwd: layerloop=96.5 ms of gap 16.3 ms (591%) -- rest is outside the loop
+21:44:53.834 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.834 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=65 fused=415 cpu=0 streamed=33 (65.8 MB)
+21:44:53.834 [INFO ] [t17096] fwd: moe split: resident=6.7% streamed=6.9% cpu=86.5% of 480 rows | cpu_now=15.7 GB/s
+21:44:53.834 [INFO ] [t17096] fwd: pcie f_eff=0.074 of 448 misses vs f=0.523  <-- coverage-bound
+21:44:53.834 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:53.834 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3835415 pinned=0
+21:44:53.834 [INFO ] [t17096] fwd: gemv multi: merged=10448 launches_saved=10468
+21:44:53.834 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:53.834 [INFO ] [t17096] fwd: sub ms: moe A=33.6 B=20.7 reduce=0.5 rest=1.9
+21:44:53.834 [INFO ] [t17096] fwd: sub ms: moe plan=0.23 submit=1.05 wait=0.17 shexp=0.31 | wall=103.2 gap=16.3
+21:44:53.834 [INFO ] [t17096] fwd: sub ms: gdn ab=1.0 conv=0.4 epi=0.5 | qsa att=5.5
+21:44:53.834 [INFO ] [t17096] fwd: sub ms: router=0.19 embed=0.19 ple=2.63 | NX=512 NU=10 FS=640
+21:44:53.834 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.4 kvwrite=0.1
+21:44:53.834 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:53.834 [INFO ] [t17096] fwd: moe cpu traffic=850.1 MB, A+B=54.3 ms -> 15.7 GB/s effective
+21:44:53.834 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.40 launch=6.71 d2h=7.91 sync=9.53 (over 1 passes, n=3835415 groups=136312)
+21:44:53.834 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.834 [INFO ] [t17096] fwd: hc dev calls=384 graphs=96 (expect 96 prefixes) asub=32
+21:44:53.834 [INFO ] [t17096] cpu probe: 762 ns (exit)
+21:44:53.834 [INFO ] [t17096] fwd: mem: faults=18118616 (+100025) ws=11121 MB (+410) peak=55539 MB availPhys=8.16 GB vramFree=0.45 GB cpu=1281.2 ms
+21:44:53.834 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:53.834 [INFO ] [t17096]   greedy step  4: id=   579 ''s'
+21:44:53.834 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10252
+21:44:53.929 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:53.929 [INFO ] [t17096] fwd: step dense=25.5 moe=48.0 gdn=3.0 head=1.5 sum=78.1 wall=93.7 gap=15.6 | ok=665 gpu=95 str=45
+21:44:53.929 [INFO ] [t17096] fwd: layerloop=87.3 ms of gap 15.6 ms (558%) -- rest is outside the loop
+21:44:53.929 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:53.929 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=95 fused=385 cpu=0 streamed=45 (91.3 MB)
+21:44:53.929 [INFO ] [t17096] fwd: moe split: resident=10.4% streamed=9.4% cpu=80.2% of 480 rows | cpu_now=17.3 GB/s
+21:44:53.929 [INFO ] [t17096] fwd: pcie f_eff=0.105 of 430 misses vs f=0.523  <-- coverage-bound
+21:44:53.929 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:53.929 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3836080 pinned=0
+21:44:53.929 [INFO ] [t17096] fwd: gemv multi: merged=10474 launches_saved=10499
+21:44:53.929 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:53.929 [INFO ] [t17096] fwd: sub ms: moe A=28.3 B=17.2 reduce=0.5 rest=2.0
+21:44:53.929 [INFO ] [t17096] fwd: sub ms: moe plan=0.24 submit=1.11 wait=0.18 shexp=0.27 | wall=93.7 gap=15.6
+21:44:53.929 [INFO ] [t17096] fwd: sub ms: gdn ab=0.9 conv=0.3 epi=0.5 | qsa att=5.5
+21:44:53.929 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.18 ple=2.54 | NX=512 NU=10 FS=640
+21:44:53.929 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.0 kvwrite=0.1
+21:44:53.929 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:53.929 [INFO ] [t17096] fwd: moe cpu traffic=787.4 MB, A+B=45.5 ms -> 17.3 GB/s effective
+21:44:53.929 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.32 launch=6.53 d2h=7.92 sync=9.75 (over 1 passes, n=3836080 groups=136517)
+21:44:53.929 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:53.929 [INFO ] [t17096] fwd: hc dev calls=480 graphs=96 (expect 96 prefixes) asub=40
+21:44:53.929 [INFO ] [t17096] cpu probe: 762 ns (exit)
+21:44:53.929 [INFO ] [t17096] fwd: mem: faults=18190918 (+72302) ws=11417 MB (+296) peak=55539 MB availPhys=8.17 GB vramFree=0.45 GB cpu=937.5 ms
+21:44:53.929 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:53.929 [INFO ] [t17096]   greedy step  5: id=  3296 'Ġquestion'
+21:44:53.929 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10253
+21:44:54.024 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:54.024 [INFO ] [t17096] fwd: step dense=26.1 moe=47.1 gdn=3.1 head=1.5 sum=77.8 wall=93.7 gap=15.9 | ok=665 gpu=80 str=35
+21:44:54.024 [INFO ] [t17096] fwd: layerloop=87.1 ms of gap 15.9 ms (547%) -- rest is outside the loop
+21:44:54.024 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:54.024 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=80 fused=400 cpu=0 streamed=35 (69.9 MB)
+21:44:54.024 [INFO ] [t17096] fwd: moe split: resident=9.4% streamed=7.3% cpu=83.3% of 480 rows | cpu_now=18.4 GB/s
+21:44:54.024 [INFO ] [t17096] fwd: pcie f_eff=0.080 of 435 misses vs f=0.523  <-- coverage-bound
+21:44:54.024 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:54.024 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3836745 pinned=0
+21:44:54.024 [INFO ] [t17096] fwd: gemv multi: merged=10500 launches_saved=10530
+21:44:54.024 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:54.024 [INFO ] [t17096] fwd: sub ms: moe A=28.3 B=16.2 reduce=0.5 rest=2.1
+21:44:54.024 [INFO ] [t17096] fwd: sub ms: moe plan=0.24 submit=1.21 wait=0.19 shexp=0.25 | wall=93.7 gap=15.9
+21:44:54.024 [INFO ] [t17096] fwd: sub ms: gdn ab=1.1 conv=0.3 epi=0.5 | qsa att=5.5
+21:44:54.024 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.20 ple=2.64 | NX=512 NU=10 FS=640
+21:44:54.024 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.0 kvwrite=0.1
+21:44:54.024 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:54.024 [INFO ] [t17096] fwd: moe cpu traffic=818.6 MB, A+B=44.5 ms -> 18.4 GB/s effective
+21:44:54.024 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.34 launch=6.66 d2h=8.48 sync=9.61 (over 1 passes, n=3836745 groups=136722)
+21:44:54.024 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:54.024 [INFO ] [t17096] fwd: hc dev calls=576 graphs=96 (expect 96 prefixes) asub=48
+21:44:54.024 [INFO ] [t17096] cpu probe: 767 ns (exit)
+21:44:54.024 [INFO ] [t17096] fwd: mem: faults=18252779 (+61861) ws=11670 MB (+253) peak=55539 MB availPhys=8.17 GB vramFree=0.34 GB cpu=937.5 ms
+21:44:54.024 [WARN ] [t17096] fwd: VRAM residency risk: 0.34 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:54.024 [INFO ] [t17096]   greedy step  6: id=    25 ':'
+21:44:54.024 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10254
+21:44:54.119 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:54.119 [INFO ] [t17096] fwd: step dense=25.9 moe=50.6 gdn=3.1 head=1.5 sum=81.0 wall=97.2 gap=16.1 | ok=665 gpu=52 str=20
+21:44:54.119 [INFO ] [t17096] fwd: layerloop=90.0 ms of gap 16.1 ms (558%) -- rest is outside the loop
+21:44:54.119 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:54.119 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=52 fused=428 cpu=0 streamed=20 (41.3 MB)
+21:44:54.119 [INFO ] [t17096] fwd: moe split: resident=6.7% streamed=4.2% cpu=89.2% of 480 rows | cpu_now=18.1 GB/s
+21:44:54.119 [INFO ] [t17096] fwd: pcie f_eff=0.045 of 448 misses vs f=0.523  <-- coverage-bound
+21:44:54.119 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:54.119 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3837410 pinned=0
+21:44:54.119 [INFO ] [t17096] fwd: gemv multi: merged=10526 launches_saved=10561
+21:44:54.119 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:54.119 [INFO ] [t17096] fwd: sub ms: moe A=30.6 B=17.7 reduce=0.6 rest=1.6
+21:44:54.119 [INFO ] [t17096] fwd: sub ms: moe plan=0.23 submit=0.95 wait=0.15 shexp=0.27 | wall=97.2 gap=16.1
+21:44:54.119 [INFO ] [t17096] fwd: sub ms: gdn ab=0.9 conv=0.3 epi=0.5 | qsa att=5.5
+21:44:54.119 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.00 ple=3.10 | NX=512 NU=10 FS=640
+21:44:54.119 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.0 kvwrite=0.1
+21:44:54.119 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:54.119 [INFO ] [t17096] fwd: moe cpu traffic=873.8 MB, A+B=48.4 ms -> 18.1 GB/s effective
+21:44:54.119 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.39 launch=6.70 d2h=8.18 sync=9.61 (over 1 passes, n=3837410 groups=136927)
+21:44:54.119 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:54.119 [INFO ] [t17096] fwd: hc dev calls=672 graphs=96 (expect 96 prefixes) asub=56
+21:44:54.119 [INFO ] [t17096] cpu probe: 762 ns (exit)
+21:44:54.119 [INFO ] [t17096] fwd: mem: faults=18323346 (+70567) ws=11959 MB (+289) peak=55539 MB availPhys=8.17 GB vramFree=0.36 GB cpu=765.6 ms
+21:44:54.119 [WARN ] [t17096] fwd: VRAM residency risk: 0.36 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:54.119 [INFO ] [t17096]   greedy step  7: id=   328 'Ġ"'
+21:44:54.119 [INFO ] [t17096] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=10255
+21:44:54.223 [INFO ] [t17096] fwd: logits computed for last position (248320 vocab)
+21:44:54.223 [INFO ] [t17096] fwd: step dense=27.6 moe=53.0 gdn=3.1 head=1.8 sum=85.5 wall=102.7 gap=17.2 | ok=665 gpu=84 str=35
+21:44:54.223 [INFO ] [t17096] fwd: layerloop=95.3 ms of gap 17.2 ms (554%) -- rest is outside the loop
+21:44:54.223 [INFO ] [t17096] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+21:44:54.223 [INFO ] [t17096] fwd: MoE down: uploads=0 gpu=84 fused=396 cpu=0 streamed=35 (70.9 MB)
+21:44:54.223 [INFO ] [t17096] fwd: moe split: resident=10.2% streamed=7.3% cpu=82.5% of 480 rows | cpu_now=16.1 GB/s
+21:44:54.223 [INFO ] [t17096] fwd: pcie f_eff=0.081 of 431 misses vs f=0.523  <-- coverage-bound
+21:44:54.223 [INFO ] [t17096] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.6 GB/s
+21:44:54.223 [INFO ] [t17096] fwd: graph: builds=0 replays=0 direct=3838075 pinned=0
+21:44:54.223 [INFO ] [t17096] fwd: gemv multi: merged=10552 launches_saved=10592
+21:44:54.223 [INFO ] [t17096] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+21:44:54.223 [INFO ] [t17096] fwd: sub ms: moe A=31.1 B=19.3 reduce=0.5 rest=2.0
+21:44:54.223 [INFO ] [t17096] fwd: sub ms: moe plan=0.23 submit=1.15 wait=0.23 shexp=0.24 | wall=102.7 gap=17.2
+21:44:54.223 [INFO ] [t17096] fwd: sub ms: gdn ab=1.1 conv=0.3 epi=0.5 | qsa att=5.8
+21:44:54.223 [INFO ] [t17096] fwd: sub ms: router=0.18 embed=0.18 ple=3.01 | NX=512 NU=10 FS=640
+21:44:54.223 [INFO ] [t17096] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.2 rope=0.1 idxmask=4.6 kvwrite=0.1
+21:44:54.223 [INFO ] [t17096] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+21:44:54.223 [INFO ] [t17096] fwd: moe cpu traffic=809.9 MB, A+B=50.4 ms -> 16.1 GB/s effective
+21:44:54.223 [INFO ] [t17096] fwd: gemv ms/step: h2d=2.45 launch=6.84 d2h=8.97 sync=10.63 (over 1 passes, n=3838075 groups=137132)
+21:44:54.223 [INFO ] [t17096] fwd: hc fused calls=0
+21:44:54.223 [INFO ] [t17096] fwd: hc dev calls=768 graphs=96 (expect 96 prefixes) asub=64
+21:44:54.223 [INFO ] [t17096] cpu probe: 793 ns (exit)
+21:44:54.223 [INFO ] [t17096] fwd: mem: faults=18408622 (+85276) ws=12309 MB (+349) peak=55539 MB availPhys=8.17 GB vramFree=0.45 GB cpu=1093.8 ms
+21:44:54.223 [WARN ] [t17096] fwd: VRAM residency risk: 0.45 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+21:44:54.228 [INFO ] [t17096] greedy ids: 1596 1144 4087 1156 579 3296 25 328
+
+=== greedy continuation (8 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+  step  2: id=  4087  'Ġanswer'
+  step  3: id=  1156  'Ġuser'
+  step  4: id=   579  ''s'
+  step  5: id=  3296  'Ġquestion'
+  step  6: id=    25  ':'
+  step  7: id=   328  'Ġ"'
+
+ours ids: 1596 1144 4087 1156 579 3296 25 328

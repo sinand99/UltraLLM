@@ -4114,14 +4114,15 @@ namespace fnx {
                     if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
                         Dh == 256 && Hq == Hkv * 12 &&
                         n_kv_total <= ctx->n_max_ctx) {
-                        // P9d.3: sparse first when the selection is active.
+                        // P9d.3: sparse when the selection is active. Falls
+                        // back to dense on any refusal (fail-closed).
                         if (ctx->kv_q8 && sel_on && !sel.empty()) {
-                            fa2_done = cuda::fa2_prefill_sel(q.at(0),
+                            fa2_done = cuda::fa2_prefill_sparse(q.at(0),
                                 ctx->qsa_k8[(size_t)qi].data(),
                                 ctx->qsa_v8[(size_t)qi].data(),
                                 (int)ctx->kv_row_bytes(), sel.data(), seloff.data(),
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
-                                pos_start, kqsc, ao.at(0));
+                                kqsc, ao.at(0));
                             static int sp_ok = 0, sp_no = 0;
                             if (fa2_done) {
                                 if (++sp_ok == 1)
