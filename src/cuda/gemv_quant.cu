@@ -776,6 +776,39 @@ namespace fnx {
             if (g_gb_n < 1024) cudaEventRecord(g_gb[g_gb_n++], s);
             else ++g_gb_drop;
         }
+        // ROOT CAUSE candidate. Strata's CapturedGraph::wait_ms spins on
+        // cudaEventQuery + cpu_pause, NEVER cudaStreamSynchronize. On WDDM the
+        // latter is a kernel-mode fence wait; the former is a user-mode poll.
+        // MEASURED here: GPU-busy 7.95 ms / 124 launches = 64 us, d2h 7.50/124
+        // = 60 us (the pageable D2H already blocks for the kernel), yet sync
+        // costs 9.65/124 = 78 us MORE -- paid after the GPU is idle.
+        // The query IS the driver call that flushes submission; a pure pause
+        // spin would hang. Bounded by a real clock, not a pause count.
+        static bool spin_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_SPIN_SYNC"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
+        static cudaEvent_t g_doneEv = nullptr;
+        static bool nat_sync(cudaStream_t s) {
+            if (!spin_wanted()) return cudaStreamSynchronize(s) == cudaSuccess;
+            if (!g_doneEv) {
+                if (cudaEventCreateWithFlags(&g_doneEv, cudaEventDisableTiming) != cudaSuccess) {
+                    cudaGetLastError(); g_doneEv = nullptr;
+                    return cudaStreamSynchronize(s) == cudaSuccess;
+                }
+            }
+            if (cudaEventRecord(g_doneEv, s) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+            for (;;) {
+                const cudaError_t q = cudaEventQuery(g_doneEv);
+                if (q == cudaSuccess) return true;
+                if (q != cudaErrorNotReady) { cudaGetLastError(); return false; }
+                if (std::chrono::steady_clock::now() >= deadline) return false;
+                for (int i = 0; i < 64; ++i) _mm_pause();
+            }
+        }
+
         void native_gpu_busy_report(int passes) {
             if (!g_gb_ready || !gb_wanted()) { g_gb_n = 0; return; }
             const double sp = (double)(passes > 0 ? passes : 1);
@@ -2404,7 +2437,7 @@ namespace fnx {
                 return false;
             const auto t3 = std::chrono::steady_clock::now();
 
-            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+            if (!nat_sync(g_natS)) {
                 static bool w = false;
                 if (!w) { fprintf(stderr, "native exec: %s\n", cudaGetErrorString(cudaGetLastError())); w = true; }
                 return false;
@@ -2622,7 +2655,7 @@ namespace fnx {
             if (cudaMemcpyAsync(land, g_natY, (size_t)tot * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
             const auto t3 = std::chrono::steady_clock::now();
-            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (!nat_sync(g_natS)) { cudaGetLastError(); return false; }
             const auto t4 = std::chrono::steady_clock::now();
 
             // offs[i] is the same cumulative row offset the old `off` accumulator
