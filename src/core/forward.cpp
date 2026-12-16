@@ -4502,7 +4502,16 @@ namespace fnx {
                     SubNs _t(P_MOE_PLAN);
                     for (int32_t e : active) {
                         const MoeRes* r = (guk >= 0 && dk >= 0) ? moe_lookup(L, e) : nullptr;
-                        if (!r) { active_cpu.push_back(e); continue; }
+                        // MOE_MAX_BATCH caps PAIRS, not experts. At k>=24 a layer
+                        // has T*NU pairs and the resident share exceeds 64, so the
+                        // submit was refused AFTER rowmap had already assigned those
+                        // rows to GPU -- they then took the slow gslot per-row
+                        // fallback. MEASURED: moe 1338 -> 5114 ms at k=64.
+                        // Assign whole experts only while they fit; the overflow
+                        // stays in active_cpu and takes the fast cr path.
+                        if (!r || gs.size() + bucket[e].size() > (size_t)cuda::MOE_MAX_BATCH) {
+                            active_cpu.push_back(e); continue;
+                        }
                         for (auto& tw : bucket[e]) {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
