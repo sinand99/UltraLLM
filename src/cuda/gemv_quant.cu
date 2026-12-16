@@ -1411,8 +1411,13 @@ namespace fnx {
         static bool g_gev_ready = false;
         static int g_gev_n = 0;
         static double g_gev_copy = 0.0, g_gev_gemm = 0.0;
+        // Per-LAYER: only the event index. The accumulators are per-STEP and
+        // are cleared in moe_grp_reset -- resetting them here wiped them 48
+        // times per chunk and reported the LAST LAYER only. MEASURED: copy 60.6
+        // + gemm 23.7 = 84.3 ms against a 2424.8 ms driver wall, and gemm
+        // implied 102 TFLOP/s on a 43 TFLOP/s card.
         static void grp_ev_begin() {
-            g_gev_n = 0; g_gev_copy = 0.0; g_gev_gemm = 0.0;
+            g_gev_n = 0;
             if (!grp_ev_wanted()) return;
             if (!g_gev_ready) {
                 for (int i = 0; i < 128; ++i)
@@ -1439,6 +1444,7 @@ namespace fnx {
         void moe_grp_reset() {
             g_grp_bytes.store(0); g_grp_experts.store(0);
             for (int i = 0; i < G_COUNT; ++i) g_grp_ns[i].store(0);
+            g_gev_copy = 0.0; g_gev_gemm = 0.0;
         }
 
         static const uint8_t* g_pin_lo = nullptr;
