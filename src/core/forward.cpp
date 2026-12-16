@@ -5440,6 +5440,11 @@ namespace fnx {
             // and cancelled the entire dense gain. Never gate a gate-metric.
             LOGI("fwd: gemv multi: merged=%lld launches_saved=%lld",
                 (long long)cuda::native_multi_calls(), (long long)cuda::native_multi_saved());
+            // P1b: the per-shape census was recorded at every nat_run / multi /
+            // per-column fallback site but printed ONLY for prefill (2862,
+            // is_last). The decode BIG/SMALL split is what decides between
+            // merging sites (P4c, 0.5 d) and whole-step capture (P10a, 8 d).
+            cuda::native_site_report("step");
 
             // Deep diagnostics. Reached only on a sampled pass (early return
             // above), so this is a plain scope, not a second predicate.
