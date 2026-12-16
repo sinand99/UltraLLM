@@ -374,9 +374,29 @@ P10b — probes
         NC=8 multi-column, break-even cap is ~8-16, NOT the plan's 24-64.
         cap16 ratio 2 < 2.187 marginal; cap24 3 > 2.409; cap64 8 > 2.967.
         Cause: 84.4% of positions accept nothing.
-  [ ] 2a cost sweep forward_ms(T=k), k in {1,2,4,8,16,24,32,48,64}, FIXED context
-        via park_save/park_load between widths. Reads requested.
-  [ ] 2c greedy exact-match acceptance + host prefix loop
+  [x] 2a cost sweep DONE. base_ctx=13760, 9 widths x 3 reps, park restore verified.
+        k=1 83.61ms | k=2 421.76 | k=4 487.44 | k=8 667.11 | k=16 993.14
+        k=24 1298.33 | k=32 1586.48 | k=48 1988.66 | k=64 2477.63
+  [x] 2a VERDICT: NO width pays. ratio 5.04 at k=2 vs E[L] ~2; 29.63 at k=64 vs
+        2.967. P10c is DEAD as specified. My k=8-16 break-even prediction was
+        optimistic -- it assumed NC=8 multi-column that does not exist.
+  [x] 2a THE REAL BLOCKER: ~500 ms FIXED cost per T>1 call + ~31 ms/row
+        (DERIVED, fit k=16..64: slope 30.93, intercept 498.2). The whole T=1 step
+        is 83.61 ms, so T>1 spends 6x a decode step before doing work.
+        Multi-column attacks the 31 ms/row term, NOT the 500 ms.
+  [x] 2a design waste: reused the 13760-token corpus. The sweep is 64 s; prefill
+        was 275 s. A 3416 prompt gives the same answer 4x faster.
+  [x] FIX: probe prefill loop now sets cfg.need_logits per chunk (FwdConfig's
+        documented contract). ZERO moe lend during prefill, was 7. Prefill
+        73.5 -> 71.9 s; chunk-0 gap 3199 -> 1756 ms.
+  [x] Window churn CONFIRMED architectural: 32 lends, one per k>=2 call.
+        T>1 && need_logits cannot be distinguished from a last prefill chunk.
+  [x] k=1 BASELINE STILL NOT CONVERGED. Four calls 380.1/197.3/167.6/100.5,
+        monotone; head resident only at rep 3. Median 167.6 vs steady ~100.5
+        (13-12 records 110.9 at 3416). ONE warm-up is insufficient -- I wrote
+        that rule into the plan and then violated it in my own probe.
+  [x] Reported ratios were OPTIMISTIC. Against converged k=1: k2 3.97, k8 6.80,
+        k16 9.94, k64 22.93. Still no break-even cap reported.
 
 P10d + P6d — multi-column
   [ ] read native_mmvq.hpp / quantize_act.hpp; resolve block_q8_1 byte layout

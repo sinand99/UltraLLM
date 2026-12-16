@@ -2892,6 +2892,13 @@ namespace fnx {
         const bool use_cache = (ctx != nullptr);
         const int64_t pos_start = use_cache ? ctx->n_ctx : 0;
 
+        // Phase label for every line this call emits. T>1 reads PREFILL because
+        // that is what the engine DOES today -- the MoE lend and the cache
+        // rebuild are both gated on T>1. A speculative VERIFY window is also
+        // T>1, so it will read PREFILL until an explicit phase exists. That is
+        // the defect made VISIBLE, not a labelling bug.
+        LOG_STAGE(T > 1 ? "PREFILL" : "DECODE");
+
         // P6c LEND, at prefill ENTRY. The grouped path needs the slab and the
         // cache owns it after the first build. Without this, every prefill
         // after the first found all segments full and fell back to CPU on all

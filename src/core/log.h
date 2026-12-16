@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <mutex>
 #include <chrono>
+#include <atomic>
 
 namespace fnx {
 enum class LogLevel { Trace=0, Debug=1, Info=2, Warn=3, Error=4 };
@@ -13,6 +14,11 @@ public:
     static Log& inst();
     void open(const std::string& app, const std::string& dir = "logs");
     void set_level(LogLevel l) { level_ = l; }
+    // Phase label, emitted between the level and the thread id. Must point at a
+    // string LITERAL (static lifetime). Atomic because write() formats OUTSIDE
+    // m_ -- the existing code already reads level_ unlocked; a relaxed pointer
+    // load is sufficient and costs nothing.
+    void set_stage(const char* s) { stage_.store(s ? s : "-", std::memory_order_relaxed); }
     void write(LogLevel l, const char* fmt, ...);
     std::vector<std::string> tail(size_t n);
     const std::string& path() const { return path_; }
@@ -23,6 +29,7 @@ private:
     FILE* f_ = nullptr;
     std::string path_;
     LogLevel level_ = LogLevel::Debug;
+    std::atomic<const char*> stage_{ "STARTUP" };
     std::vector<std::string> ring_;
     size_t ring_head_ = 0;
     static constexpr size_t kRing = 400;
@@ -48,3 +55,4 @@ double now_ms();
 #define LOGI(...) ::fnx::Log::inst().write(::fnx::LogLevel::Info,  __VA_ARGS__)
 #define LOGW(...) ::fnx::Log::inst().write(::fnx::LogLevel::Warn,  __VA_ARGS__)
 #define LOGE(...) ::fnx::Log::inst().write(::fnx::LogLevel::Error, __VA_ARGS__)
+#define LOG_STAGE(s) ::fnx::Log::inst().set_stage(s)

@@ -31,9 +31,10 @@ void Log::write(LogLevel l, const char* fmt, ...) {
     SYSTEMTIME st; GetLocalTime(&st);
     static const char* tag[] = {"TRACE","DEBUG","INFO ","WARN ","ERROR"};
     char line[4600];
-    snprintf(line, sizeof(line), "%02d:%02d:%02d.%03d [%s] [t%lu] %s",
-             st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-             tag[(int)l], GetCurrentThreadId(), buf);
+    snprintf(line, sizeof(line), "%02d:%02d:%02d.%03d [%s] [%-11s] [t%lu] %s",
+        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+        tag[(int)l], stage_.load(std::memory_order_relaxed),
+        GetCurrentThreadId(), buf);
     std::lock_guard<std::mutex> g(m_);
     fprintf(stderr, "%s\n", line);
     if (f_) { fprintf(f_, "%s\n", line); fflush(f_); }

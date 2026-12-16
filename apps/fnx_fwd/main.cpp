@@ -638,6 +638,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--spike-fa2-kv"))   ++i;
         else if (!strcmp(argv[i], "--spike-fa2-mask")) ++i;
         else if (!strcmp(argv[i], "--spike-grp-scan")) {}   // no value; consumed
+        else if (!strcmp(argv[i], "--synth-cost")) {}       // no value; P10b.2a
         else if (!strcmp(argv[i], "--spike-grp"))      ++i;
         else if (!strcmp(argv[i], "--spike-grp-ng"))   ++i;
         else if (!strcmp(argv[i], "--spike-grp-k"))    ++i;
@@ -668,6 +669,7 @@ int main(int argc, char** argv) {
     // rd_buf/HC-T +218.1), taken directly from the expert cache.
     // Shrinking the MoE cache is forbidden -- more hits is more speed.
     // Revisit after P9, by tiling those four buffers, not by shrinking cache.
+    LOG_STAGE("RESERVE");
     if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
         LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
     }
@@ -1289,7 +1291,133 @@ int main(int argc, char** argv) {
         return (agree >= (int)tf.size() - 1) ? 0 : 6;
     }
 
-    // ------------------------------------------------------------ greedy mode
+    // ---- P10b.2a: verify-window COST sweep --------------------------------
+    // Self-contained, own argv scan, same convention as the other spikes.
+    // Measures forward_ms(T=k) at a FIXED context so k is the only variable.
+    // Acceptance is measured separately (fnx_bench --ngram-rate); cost is
+    // independent of L, so one sweep plus arithmetic replaces k*(k+1) runs.
+    //
+    //   A window pays iff  forward_ms(k) / forward_ms(1)  <  E[L](k)
+    //
+    // RESTORE MUST BE A PARK, NOT n_ctx REWIND. GDN state, conv history and
+    // the PLE hash window are running state; truncating n_ctx does not restore
+    // them, so width k+1 would start from width k's recurrence.
+{
+    bool sc_want = false;
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--synth-cost")) sc_want = true;
+    if (sc_want) {
+        const int KS[9] = { 1, 2, 4, 8, 16, 24, 32, 48, 64 };
+        const int NK = 9, REPS = 3, WARM_CAP = 12;
+        if (tok.size() < 64) {
+            LOGE("synth-cost: need >= 64 prompt tokens (have %zu)", tok.size());
+            Log::inst().close(); return 2;
+        }
+        if ((int64_t)tok.size() + 64 > max_ctx) {
+            LOGE("synth-cost: prompt %zu + 64 > max_ctx %lld",
+                tok.size(), (long long)max_ctx);
+            Log::inst().close(); return 2;
+        }
+        InferContext sc;
+        if (!sc.allocate(m, max_ctx)) {
+            LOGE("synth-cost: allocate failed"); Log::inst().close(); return 2;
+        }
+        // Per-block locals, per the spike convention at --spike-moe:
+        // "Self-contained: locals + its own argv scan." FwdOutput is NOT
+        // function-scope -- the tf block and the greedy block each declare
+        // their own. Shadows nothing; there is no outer `fo`.
+        FwdOutput fo;
+        bool ok = true;
+        if (chunk > 0 && (int)tok.size() > chunk) {
+            for (size_t off = 0; off < tok.size(); off += (size_t)chunk) {
+                const size_t n = std::min((size_t)chunk, tok.size() - off);
+                const std::vector<int> part(tok.begin() + off, tok.begin() + off + n);
+                // FwdConfig's contract: "Core-chunk wrapper sets this false for
+                // every chunk but the last." A CALLER-side chunk loop must do the
+                // same. With the default true, every chunk looks like the last:
+                // moe_cache_build + head_preload + grouped_free + fa2_free per
+                // chunk. MEASURED 16-12: 7 lend/rebuild cycles on a 7-chunk
+                // prompt, and head=13.6ms (pageable reload) instead of 1.5.
+                cfg.need_logits = (off + n >= tok.size());
+                if (!forward_run(m, part, cfg, fo, err, &sc)) { ok = false; break; }
+            }
+            cfg.need_logits = true;   // windows need logits for every row
+        }
+        else ok = forward_run(m, tok, cfg, fo, err, &sc);
+        if (!ok) {
+            LOGE("synth-cost: prefill failed: %s", err.c_str());
+            Log::inst().close(); return 2;
+        }
+        const int64_t base_ctx = sc.n_ctx;
+        // One fixed 64-token block from the prompt tail. Every window is a
+        // PREFIX of it, so routing is nested across widths. Different tokens
+        // would route to different experts and confound cost with hit rate.
+        const std::vector<int> block(tok.end() - 64, tok.end());
+        const std::string pf = "synth_cost_baseline.park";
+        if (!park_save_file(sc, pf, err)) {
+            LOGE("synth-cost: park_save failed: %s", err.c_str());
+            Log::inst().close(); return 2;
+        }
+        LOGI("synth-cost: base_ctx=%lld, %d widths x %d reps (+1 warm-up each)",
+            (long long)base_ctx, NK, REPS);
+        double base_ms = 0.0;
+        for (int ki = 0; ki < NK; ++ki) {
+            const int k = KS[ki];
+            const std::vector<int> win(block.begin(), block.begin() + k);
+            auto one = [&](double& out_ms) -> bool {
+                if (!park_load_file(sc, pf, err)) {
+                    LOGE("synth-cost: park_load failed k=%d: %s", k, err.c_str());
+                    return false;
+                }
+                if (sc.n_ctx != base_ctx) {
+                    LOGE("synth-cost: restore gave n_ctx=%lld, want %lld",
+                        (long long)sc.n_ctx, (long long)base_ctx);
+                    return false;
+                }
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool wok = forward_run(m, win, cfg, fo, err, &sc);
+                out_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+                if (!wok) LOGE("synth-cost: forward failed k=%d: %s", k, err.c_str());
+                return wok;
+                };
+            // Warm up until TWO CONSECUTIVE calls agree within 5%, cap 12.
+            // MEASURED 16-12: k=1 fell 380.1/197.3/167.6/100.5 across four
+            // calls -- monotone, head resident only at rep 3. One discarded
+            // warm-up left the median at 167.6 against a converged ~100.5,
+            // which INFLATED every ratio. A fixed warm-up count is not a
+            // convergence criterion.
+            double prev = 0.0, el = 0.0;
+            int warm = 0; bool conv = false;
+            for (; warm < WARM_CAP; ++warm) {
+                if (!one(el)) { Log::inst().close(); return 2; }
+                const double d = el > prev ? el - prev : prev - el;
+                if (prev > 0.0 && d <= 0.05 * prev) { conv = true; ++warm; break; }
+                prev = el;
+            }
+            std::vector<double> ms;
+            for (int r = 0; r < REPS; ++r) {
+                if (!one(el)) { Log::inst().close(); return 2; }
+                ms.push_back(el);
+            }
+            std::sort(ms.begin(), ms.end());
+            const double med = ms[ms.size() / 2];
+            if (k == 1) base_ms = med;
+            const double ratio = base_ms > 0.0 ? med / base_ms : 0.0;
+            LOG_STAGE("SYNTH-COST");
+            LOGI("synth-cost k=%2d | wall %8.2f ms (min %8.2f max %8.2f) | "
+                "%7.2f ms/row | ratio %6.2f | warm %2d %s | PAYS IF E[L] > %6.2f",
+                k, med, ms.front(), ms.back(), med / (double)k, ratio,
+                warm, conv ? "conv" : "CAP", ratio);
+        }
+        LOGI("synth-cost: compare PAYS IF against fnx_bench --ngram-rate E[L]");
+        remove(pf.c_str());
+        Log::inst().close();
+        return 0;
+    }
+    }
+
+// ------------------------------------------------------------ greedy mode
     // P1's gate is greedy-token parity, which top-20 overlap does not test.
     // Cacheless: every step re-prefills prompt + generated from position 0,
     // so GDN state / QSA KV / PLE window are rebuilt. Removes cache correctness

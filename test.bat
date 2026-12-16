@@ -1,7 +1,6 @@
-bin\fnx_tok.exe "%S1%" --encode probe_long\code_a.txt probe_long\code_real_ids.txt
-bin\fnx_tok.exe "%S1%" --encode probe_long\code_b.txt probe_long\code_dup_ids.txt
-bin\fnx_bench.exe --ngram-rate probe_long\code_real_ids.txt
-echo A_EXIT=%ERRORLEVEL%
-bin\fnx_bench.exe --ngram-rate probe_long\code_dup_ids.txt
-echo B_EXIT=%ERRORLEVEL%
+cd /d D:\dev\proj\personal\UltraLLM
+set FNX_DIAG=1
+bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --ids-file probe_long\long_prompt_ids.txt --synth-cost --max-ctx 4096 --chunk 512 > logs\synthfix.txt 2>&1
+set FNX_DIAG=
+findstr /C:"synth-cost" /C:"moe lend" /C:"step dense=" logs\synthfix.txt
 pause
