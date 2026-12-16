@@ -1360,9 +1360,16 @@ namespace fnx {
         // Declared HERE, beside g_grp_bytes, NOT at the driver 4300 lines below:
         // moe_grp_reset must see this array. Same reason the P4d async-group
         // state is declared at the top of the file.
+        // G_REDUCE split: it measured 1887.8 ms of a 2508.6 ms MoE phase while
+        // SYNC was only 18.3, and copy submission ran at 67.7 GB/s against a
+        // 25.55 GB/s link -- so the copies QUEUE and something later blocks.
+        // These four separate "the host blocked here" from "this step costs".
+        // rdA is the pageable Act H2D (5.24 MB/layer); rdH is pinned.
         enum GrpStage {
             G_GATHER = 0, G_COPY, G_BCOPY, G_GEMM_GU,
-            G_SWIGLU, G_GEMM_DN, G_REDUCE, G_SYNC, G_COUNT
+            G_SWIGLU, G_GEMM_DN,
+            G_RD_A, G_RD_MAP, G_RD_KERN, G_RD_D2H,
+            G_SYNC, G_COUNT
         };
         static std::atomic<int64_t> g_grp_ns[G_COUNT] = {};
         struct GrpNs {
@@ -5846,11 +5853,17 @@ namespace fnx {
                     return false;
                 }
                 {
-                    GrpNs _rd(G_REDUCE);
+                    GrpNs _a(G_RD_A);
                     cudaMemcpyAsync(g_rdA, acc_io, na * 4, cudaMemcpyHostToDevice, g_natS);
+                }
+                {
+                    GrpNs _m(G_RD_MAP);
                     cudaMemcpyAsync(g_rdR, rowmap, ns * sizeof(uint64_t),
                         cudaMemcpyHostToDevice, g_natS);
                     cudaMemcpyAsync(g_rdW, sw, ns * 4, cudaMemcpyHostToDevice, g_natS);
+                }
+                {
+                    GrpNs _k(G_RD_KERN);
                     const int nb = (int)std::min<size_t>((na + 255) / 256, 65535);
                     moe_reduce_kernel << <nb, 256, 0, g_natS >> >
                         (Yd, g_rdR, g_rdW, g_rdA, (int64_t)T, E, NU);
@@ -5859,6 +5872,9 @@ namespace fnx {
                             cudaGetErrorString(cudaGetLastError()));
                         return false;
                     }
+                }
+                {
+                    GrpNs _d(G_RD_D2H);
                     cudaMemcpyAsync(g_rdH, g_rdA, na * 4, cudaMemcpyDeviceToHost, g_natS);
                 }
                 const bool sync_ok = [&] { GrpNs _sy(G_SYNC);

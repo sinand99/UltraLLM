@@ -5459,10 +5459,11 @@ namespace fnx {
                 // are HOST time; sync absorbs all GPU execution. If sync >> sum
                 // of the others, MoE is GPU/PCIe-bound, not submission-bound.
                 {
-                    double gv[8]; double sub = 0.0;
-                    for (int i = 0; i < 8; ++i) { gv[i] = cuda::moe_grp_ms(i); if (i != 7) sub += gv[i]; }
-                    LOGI("fwd: grp ms: gather=%.1f copy=%.1f bcopy=%.1f gemm_gu=%.1f swiglu=%.1f gemm_dn=%.1f reduce=%.1f | SUBMIT=%.1f SYNC=%.1f",
-                        gv[0], gv[1], gv[2], gv[3], gv[4], gv[5], gv[6], sub, gv[7]);
+                    double gv[11]; double sub = 0.0;
+                    for (int i = 0; i < 11; ++i) { gv[i] = cuda::moe_grp_ms(i); if (i != 10) sub += gv[i]; }
+                    LOGI("fwd: grp ms: gather=%.1f copy=%.1f bcopy=%.1f gemm_gu=%.1f swiglu=%.1f gemm_dn=%.1f | rdA=%.1f rdMap=%.1f rdKern=%.1f rdD2H=%.1f | SUBMIT=%.1f SYNC=%.1f",
+                        gv[0], gv[1], gv[2], gv[3], gv[4], gv[5],
+                        gv[6], gv[7], gv[8], gv[9], sub, gv[10]);
                 }
 
                 LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
