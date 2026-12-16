@@ -1368,9 +1368,20 @@ namespace fnx {
         enum GrpStage {
             G_GATHER = 0, G_COPY, G_BCOPY, G_GEMM_GU,
             G_SWIGLU, G_GEMM_DN,
-            G_RD_A, G_RD_MAP, G_RD_KERN, G_RD_D2H,
+            G_RD_A, G_RD_MAP, G_RD_KERN, G_RD_D2H, G_RD_PIN,
             G_SYNC, G_COUNT
         };
+        // rdA measured 1886.4 ms of a 1888 ms reduce, moving 251.66 MB/chunk
+        // = 133 MB/s -- 20-45x below pageable H2D rate. So it is either the
+        // pageable source blocking, or the first submission after ~1000 queued
+        // ops blocking on a full command buffer. This flag separates them:
+        // stage through the ALREADY-PINNED g_rdH so the H2D source is pinned.
+        // FNX_RD_PIN_SRC=0 restores the exact old call.
+        static bool rd_pin_src() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_RD_PIN_SRC"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
         static std::atomic<int64_t> g_grp_ns[G_COUNT] = {};
         struct GrpNs {
             int i; std::chrono::steady_clock::time_point t0;
@@ -5852,9 +5863,15 @@ namespace fnx {
                     fprintf(stderr, "moe grp: reduce buffers failed\n");
                     return false;
                 }
+                const float* rsrc = acc_io;
+                if (rd_pin_src()) {
+                    GrpNs _p(G_RD_PIN);
+                    memcpy(g_rdH, acc_io, na * 4);   // host -> pinned, ~5.24 MB
+                    rsrc = g_rdH;
+                }
                 {
                     GrpNs _a(G_RD_A);
-                    cudaMemcpyAsync(g_rdA, acc_io, na * 4, cudaMemcpyHostToDevice, g_natS);
+                    cudaMemcpyAsync(g_rdA, rsrc, na * 4, cudaMemcpyHostToDevice, g_natS);
                 }
                 {
                     GrpNs _m(G_RD_MAP);
