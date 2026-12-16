@@ -2809,6 +2809,14 @@ namespace fnx {
             }
             return v;
         }
+        // P10d: separate flag from gemv_t_wanted() so the Q8_0 A/B is ONE
+        // variable. FNX_MC_Q8=0 restores the T-loop exactly.
+        static bool mc_q8_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_MC_Q8"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
+
         // P5b census: multi_t's per-tile entry. T-kernel paths issue ONE launch
         // for T columns; the fallback issues T. Counters declared at the top.
         static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
@@ -2829,6 +2837,26 @@ namespace fnx {
                 else
                     gemv_q6k_T_kernel<8> << <grd, blk, 0, st >> > (
                         (const block_q6_K*)dM, dX, dY, rows, cols);
+                return;
+            }
+            // P10d: Q8_0 TRUE multi-column. The kind-5 case below is a T-LOOP:
+            // it re-stages s_x and re-reads the weights for every column. This
+            // shares ONE weight load across T columns, the Q6_K pattern above.
+            // 681.35 MB of the pack (19%), the largest T-loop kind.
+            // GATE: gemv_q8MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
+            // smem 0 -- x is read from global, so no staging and no barriers.
+            if (kind == 5 && mc_q8_wanted() && (T == 2 || T == 4 || T == 8)) {
+                const int wpb = 8;
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                if (T == 2)
+                    gemv_q8_0_MC_kernel<2> << <grd, blk, 0, st >> > (
+                        (const block_q8_0*)dM, dX, dY, rows, cols);
+                else if (T == 4)
+                    gemv_q8_0_MC_kernel<4> << <grd, blk, 0, st >> > (
+                        (const block_q8_0*)dM, dX, dY, rows, cols);
+                else
+                    gemv_q8_0_MC_kernel<8> << <grd, blk, 0, st >> > (
+                        (const block_q8_0*)dM, dX, dY, rows, cols);
                 return;
             }
             // BF16: T columns in one launch, bit-exact. cols*4 of shared
