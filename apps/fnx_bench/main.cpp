@@ -12,6 +12,9 @@
 #include <random>
 #include <cstring>
 #include <immintrin.h>
+#include <vector>
+#include <unordered_map>
+#include <fstream>
 
 using namespace fnx;
 
@@ -124,11 +127,183 @@ static void bench_ple_random(const std::string& file, int seconds) {
     for (auto& r:reqs){ VirtualFree(r.buf,0,MEM_RELEASE); CloseHandle(r.ov.hEvent);} CloseHandle(iocp); CloseHandle(h);
 }
 
-int main(int argc,char**argv){
+// ---- P10b.2: n-gram acceptance-rate probe --------------------------------
+// Offline. No model, no GPU, no live path. Measures E[L] for a lookup drafter
+// on a REAL token stream -- the number that decides whether P10c is built.
+// The cost probe (--synth-width/--synth-accept) ASSUMES L; nothing else in the
+// engine measures it. Two independent reports found n-gram gave ~nothing on
+// code, incl. the exact n=24/48/64 config MAIN_PLAN recommends, so the plan's
+// 2.5-3.5x is VENDOR and NOT established here.
+//
+// Semantics (ik_llama.cpp n-gram / Strata prompt lookup): at position i take
+// the n tokens ending at i-1, find the MOST RECENT earlier occurrence of that
+// n-gram, propose the tokens that followed it, accept the longest prefix equal
+// to the real continuation. The bonus token is free, so E[L] = 1 + mean(acc).
+struct NgramStat {
+    int n = 0, cap = 0;
+    uint64_t pos = 0, hits = 0, acc = 0;
+    std::vector<uint64_t> hist;
+    double eL()     const { return pos ? 1.0 + (double)acc / (double)pos : 1.0; }
+    double hitpct() const { return pos ? 100.0 * (double)hits / (double)pos : 0.0; }
+};
+
+static NgramStat ngram_probe(const std::vector<int>& ids, int n, int cap) {
+    NgramStat st; st.n = n; st.cap = cap; st.hist.assign((size_t)cap + 1, 0);
+    const int64_t N = (int64_t)ids.size();
+    if (n < 1 || cap < 1 || N <= n) return st;
+    std::unordered_map<uint64_t, int64_t> last;   // key -> latest start
+    last.reserve((size_t)N * 2);
+    auto hash_at = [&](int64_t s) {
+        uint64_t h = 1469598103934665603ull;
+        for (int64_t k = 0; k < n; ++k) {
+            h ^= (uint64_t)(uint32_t)ids[(size_t)(s + k)];
+            h *= 1099511628211ull;
+        }
+        return h;
+        };
+    int64_t inserted = 0;
+    for (int64_t i = n; i < N; ++i) {
+        // Insert every start STRICTLY before i-n. Two consequences: the current
+        // key can never match itself, and the match's continuation always begins
+        // before i. Latest wins, which is the "most recent occurrence" rule.
+        while (inserted < i - n) { last[hash_at(inserted)] = inserted; ++inserted; }
+        const int64_t cur = i - n;
+        const uint64_t h = hash_at(cur);
+        ++st.pos;
+        int a = 0;
+        auto it = last.find(h);
+        if (it != last.end()) {
+            const int64_t s = it->second;
+            bool eq = true;
+            for (int64_t k = 0; k < n; ++k)
+                if (ids[(size_t)(s + k)] != ids[(size_t)(cur + k)]) { eq = false; break; }
+            if (eq) {
+                ++st.hits;
+                const int64_t from = s + n;
+                // THREE bounds, all required:
+                //   cap    the drafter's configured maximum
+                //   N - i  tokens remaining to compare against
+                //   i-from the draft may only read HISTORY. from < i, and a
+                //          drafter cannot propose tokens at positions >= i.
+                //          Omitting this reads the future and compares it to
+                //          itself, which inflates acceptance without bound on
+                //          repetitive text. Measured 16-12: E[L] 40.07 vs the
+                //          VENDOR 2.5-3.5 -- the tell that found this bug.
+                const int64_t lim = std::min<int64_t>((int64_t)cap,
+                    std::min<int64_t>(N - i, i - from));
+                while (a < lim && ids[(size_t)(from + a)] == ids[(size_t)(i + a)]) ++a;
+            }
+        }
+        st.acc += (uint64_t)a;
+        st.hist[(size_t)a] += 1;
+    }
+    return st;
+}
+
+// Gate. Exact integers, derived by hand, not fitted to the implementation.
+//   period-5 stream, n=3, cap=4, N=400:
+//     pos  = N-n = 397            (i = 3..399)
+//     a match needs start i-n-5 >= 0 -> i >= 8, so hits = 399-8+1 = 392
+//     hist[0] = i=3..7 = 5        (no prior occurrence yet)
+//     a=4 for i=8..396 = 389; tail i=397,398,399 give a=3,2,1
+//   all-distinct stream: no n-gram ever repeats -> hits 0, E[L] 1.0
+static bool ngram_selftest() {
+    std::vector<int> per(400), uniq(400);
+    for (int i = 0; i < 400; ++i) { per[i] = (i % 5) + 1; uniq[i] = 1000 + i; }
+    const NgramStat p = ngram_probe(per, 3, 4);
+    const NgramStat u = ngram_probe(uniq, 3, 4);
+    bool ok = true;
+    if (p.pos != 397 || p.hits != 392 || p.hist[0] != 5 || p.hist[4] != 389) {
+        LOGE("ngram selftest PERIODIC: pos=%llu hits=%llu h0=%llu h4=%llu "
+            "(want 397/392/5/389)", (unsigned long long)p.pos,
+            (unsigned long long)p.hits, (unsigned long long)p.hist[0],
+            (unsigned long long)p.hist[4]); ok = false;
+    }
+    if (u.hits != 0 || u.acc != 0 || u.pos != 397) {
+        LOGE("ngram selftest DISTINCT: pos=%llu hits=%llu acc=%llu (want 397/0/0)",
+            (unsigned long long)u.pos, (unsigned long long)u.hits,
+            (unsigned long long)u.acc); ok = false;
+    }
+    // SHORT PERIOD: period 3 < cap 8. This is the case the periodic test above
+    // CANNOT catch, because there period 5 > cap 4 and the history bound never
+    // binds. Derivation, n=2 cap=8 N=100:
+    //   pos = N-n = 98            (i = 2..99)
+    //   match needs start i-n-3 >= 0 -> i >= 5, hits = 99-5+1 = 95
+    //   from = i-3, so i-from = 3 -> a = 3 for i = 5..97 = 93 positions
+    //   tail i=98 -> a=2, i=99 -> a=1
+    //   hist[0] = i=2,3,4 = 3     hist[8] MUST be 0
+    // Without the i-from bound hist[8] = 93 and hist[3] = 0.
+    std::vector<int> shortp(100);
+    for (int i = 0; i < 100; ++i) shortp[i] = (i % 3) + 1;
+    const NgramStat sp = ngram_probe(shortp, 2, 8);
+    if (sp.pos != 98 || sp.hits != 95 || sp.hist[0] != 3 ||
+        sp.hist[3] != 93 || sp.hist[8] != 0) {
+        LOGE("ngram selftest SHORT-PERIOD: pos=%llu hits=%llu h0=%llu h3=%llu h8=%llu "
+            "(want 98/95/3/93/0)", (unsigned long long)sp.pos,
+            (unsigned long long)sp.hits, (unsigned long long)sp.hist[0],
+            (unsigned long long)sp.hist[3], (unsigned long long)sp.hist[8]); ok = false;
+    }
+    LOGI("ngram selftest: %s | periodic E[L]=%.4f | distinct E[L]=%.4f | "
+        "short-period E[L]=%.4f h8=%llu (must be 0)",
+        ok ? "PASS" : "FAIL", p.eL(), u.eL(), sp.eL(),
+        (unsigned long long)sp.hist[8]);
+    return ok;
+}
+
+static int run_ngram_rate(const std::string& file, int only_n, int only_cap) {
+    if (!ngram_selftest()) return 2;
+    std::ifstream f(file);
+    if (!f) { LOGE("ngram-rate: cannot open %s", file.c_str()); return 2; }
+    std::vector<int> ids; int v;
+    while (f >> v) ids.push_back(v);
+    if (ids.size() < 64) { LOGE("ngram-rate: %zu tokens, need >= 64", ids.size()); return 2; }
+    LOGI("ngram-rate: %s, %zu tokens", file.c_str(), ids.size());
+
+    const int NS[4] = { 8, 16, 24, 32 };
+    const int CS[4] = { 16, 24, 48, 64 };
+    double best = 1.0; int bn = 0, bc = 0;
+    for (int ni = 0; ni < 4; ++ni) {
+        if (only_n > 0 && NS[ni] != only_n) continue;
+        for (int ci = 0; ci < 4; ++ci) {
+            if (only_cap > 0 && CS[ci] != only_cap) continue;
+            const NgramStat s = ngram_probe(ids, NS[ni], CS[ci]);
+            LOGI("ngram n=%2d cap=%2d | match %5.1f%% | E[L] %.3f | "
+                "a=0 %5.1f%% | a=cap %5.1f%%",
+                s.n, s.cap, s.hitpct(), s.eL(),
+                s.pos ? 100.0 * (double)s.hist[0] / (double)s.pos : 0.0,
+                s.pos ? 100.0 * (double)s.hist[(size_t)s.cap] / (double)s.pos : 0.0);
+            if (s.eL() > best) { best = s.eL(); bn = s.n; bc = s.cap; }
+        }
+    }
+    LOGI("ngram-rate BEST: n=%d cap=%d E[L]=%.3f  -> %s", bn, bc, best,
+        best >= 2.0 ? "P10c GATE PASS" : "P10c GATE FAIL -- do not build the drafter");
+    // Honesty check on the CORPUS, not the algorithm. A tiled prompt repeats
+    // every n-gram, so match% near 100 means the number is an artifact of the
+    // file, not evidence about the workload.
+    // Corpus validity. match% is the WRONG tell: a synthetic file whose sections
+    // differ only in a number keeps match at 75% while acceptance runs to 40.
+    // Use the acceptance distribution itself. VENDOR claims 2.5-3.5x, i.e.
+    // E[L] 2.5-3.5; real code/prose gives ~2-5. Either condition disqualifies.
+    const NgramStat r = ngram_probe(ids, 24, 64);
+    uint64_t long_acc = 0;
+    for (size_t a = 32; a < r.hist.size(); ++a) long_acc += r.hist[a];
+    const double longpct = r.pos ? 100.0 * (double)long_acc / (double)r.pos : 0.0;
+    if (best > 8.0 || longpct > 10.0) {
+        LOGW("ngram-rate: CORPUS INVALID -- best E[L]=%.2f, a>=32 %.1f%% at n=24. "
+            "Real code/prose gives E[L] ~2-5. This stream is synthetic or "
+            "repetitive: the number describes the FILE, not the workload. "
+            "Re-run on a real file-reproduction or agent-edit trace.", best, longpct);
+        return 3;
+    }
+    return best >= 2.0 ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
     Log::inst().open("bench"); Log::inst().set_level(LogLevel::Debug);
     LOGI("fnx_bench P0 | log: %s", Log::inst().path().c_str());
     int port=8090; uint64_t ram_gb=3, pcie_mb=256, disk_gb=8; std::string model; int ple_s=0;
-    bool gpu=true, unlock=false;
+    bool gpu = true, unlock = false;
+    std::string ngram_file; int ngram_n = 0, ngram_cap = 0;
     for(int i=1;i<argc;++i){
         if(!strcmp(argv[i],"--port")&&i+1<argc) port=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--ram-gb")&&i+1<argc) ram_gb=atoll(argv[++i]);
@@ -138,9 +313,19 @@ int main(int argc,char**argv){
         else if(!strcmp(argv[i],"--ple-seconds")&&i+1<argc) ple_s=atoi(argv[++i]);
         else if(!strcmp(argv[i],"--gpu")) gpu=true;
         else if(!strcmp(argv[i],"--no-gpu")) gpu=false;
-        else if(!strcmp(argv[i],"--unlock-check")) unlock=true;
+        else if (!strcmp(argv[i], "--unlock-check")) unlock = true;
+        else if (!strcmp(argv[i], "--ngram-rate") && i + 1 < argc) ngram_file = argv[++i];
+        else if (!strcmp(argv[i], "--ngram-n") && i + 1 < argc) ngram_n = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ngram-cap") && i + 1 < argc) ngram_cap = atoi(argv[++i]);
     }
-    SysInfo si=collect_sysinfo(); log_sysinfo(si);
+    // P10b.2: offline probe. Returns BEFORE SysInfo/Dashboard/sampler so it does
+    // not fall into the `while (run) Sleep(500)` dashboard loop at the end of main.
+    if (!ngram_file.empty()) {
+        const int rc = run_ngram_rate(ngram_file, ngram_n, ngram_cap);
+        Log::inst().close();
+        return rc;
+    }
+    SysInfo si = collect_sysinfo(); log_sysinfo(si);
     Dashboard dash; dash.start(port);
     std::atomic<bool> run{true}; std::thread samp(sampler_thread,std::ref(run));
     Metrics::inst().ctx_max=262144;

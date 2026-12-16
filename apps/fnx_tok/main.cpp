@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <fstream>
+#include <iterator>
 
 using namespace fnx;
 
@@ -36,7 +39,11 @@ static std::string hexdump(const std::string& s, size_t lim = 24) {
 
 int main(int argc, char** argv) {
     Log::inst().open("tok");
-    if (argc < 2) { printf("usage: fnx_tok <shard1.gguf>\n"); return 1; }
+    if (argc < 2) {
+        printf("usage: fnx_tok <shard1.gguf>\n"
+            "       fnx_tok <shard1.gguf> --encode <text-file> <out-ids>\n");
+        return 1;
+    }
 
     Tokenizer tok;
     std::string err;
@@ -44,6 +51,55 @@ int main(int argc, char** argv) {
         LOGE("load failed: %s", err.c_str());
         return 2;
     }
+    // ---- P10b.2 corpus builder -------------------------------------------
+    // fnx_tok <shard1.gguf> --encode <text-file> <out-ids>
+    // Produces a REAL token stream for the n-gram acceptance probe. The
+    // synthetic section-repeating probe files give E[L]=40 with 48% of
+    // positions accepting 32+ tokens; that describes the FILE, not the
+    // workload, and is not a valid P10c gate.
+    //
+    // BINARY read is required: text-mode CRLF->LF translation would encode
+    // different bytes than the file holds, and the round-trip would compare
+    // against the translated text and pass silently.
+    //
+    // FAIL-CLOSED on round-trip: ids that do not decode back to the exact
+    // input are not a faithful sample, so they are not written at all.
+    for (int i = 2; i + 2 < argc; ++i) {
+        if (strcmp(argv[i], "--encode") != 0) continue;
+        const char* src = argv[i + 1];
+        const char* dst = argv[i + 2];
+        std::ifstream in(src, std::ios::binary);
+        if (!in) { LOGE("encode: cannot open %s", src); Log::inst().close(); return 2; }
+        std::string text((std::istreambuf_iterator<char>(in)),
+            std::istreambuf_iterator<char>());
+        in.close();
+        if (text.empty()) {
+            LOGE("encode: %s is empty", src); Log::inst().close(); return 2;
+        }
+        const std::vector<int> ids = tok.encode(text);
+        if (ids.empty()) {
+            LOGE("encode: produced 0 tokens"); Log::inst().close(); return 2;
+        }
+        const std::string back = tok.decode(ids);
+        const bool rt = (back == text);
+        LOGI("encode: %s  %zu bytes -> %zu tokens (%.2f bytes/token)  round-trip %s",
+            src, text.size(), ids.size(),
+            (double)text.size() / (double)ids.size(), rt ? "OK" : "MISMATCH");
+        if (!rt) {
+            LOGE("encode: ROUND-TRIP MISMATCH -- %zu bytes in, %zu out. "
+                "Refusing to write unfaithful ids.", text.size(), back.size());
+            Log::inst().close(); return 3;
+        }
+        std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+        if (!out) { LOGE("encode: cannot write %s", dst); Log::inst().close(); return 2; }
+        for (size_t k = 0; k < ids.size(); ++k) { if (k) out << ' '; out << ids[k]; }
+        out << '\n';
+        out.close();
+        LOGI("encode: wrote %s", dst);
+        Log::inst().close();
+        return 0;
+    }
+
     LOGI("bos=%d eos=%d pad=%d add_bos=%d model=%s pre=%s",
         tok.bos_id, tok.eos_id, tok.pad_id, (int)tok.add_bos,
         tok.model_type.c_str(), tok.pre.c_str());
