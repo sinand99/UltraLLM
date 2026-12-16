@@ -1085,6 +1085,44 @@ namespace fnx {
             }
         }
 
+        // P10d/P6d: TRUE multi-column Q8_0. The existing gemv_q8_0_T_kernel is a
+        // T-LOOP -- it re-stages s_x and re-reads the weights for every column.
+        // This shares ONE weight load across T columns, the gemv_q6k_T_kernel
+        // pattern. Per column the expression is (d * q) * x in the same order
+        // and the 5-step shuffle tree is unchanged => BIT-IDENTICAL.
+        // x from global: s_x[i] was a verbatim copy of x[i], so the values match
+        // and smem drops to 0. No barriers, so the early return is safe (it is
+        // also warp-uniform: every lane of a warp shares row).
+        template<int T>
+        __global__ void gemv_q8_0_MC_kernel(const block_q8_0* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK8_0;
+            const block_q8_0* rp = M + (size_t)row * nb;
+            float acc[T];
+#pragma unroll
+            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q8_0* bk = rp + b;
+                const float d = __half2float(__ushort_as_half(bk->d));
+                const float w = d * (float)bk->qs[lane];
+                const int eidx = b * QK8_0 + lane;
+#pragma unroll
+                for (int t = 0; t < T; ++t)
+                    acc[t] += w * x[(size_t)t * cols + eidx];
+            }
+#pragma unroll
+            for (int t = 0; t < T; ++t) {
+                float a = acc[t];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0) y[(size_t)t * rows + row] = a;
+            }
+        }
+
         // IQ4_NL: the reduction is PER BLOCK inside the loop, not once at the
         // end. Preserved verbatim. `row` is warp-uniform so all 32 lanes enter
         // the guard together and the in-loop shuffle is well-defined.
@@ -2684,6 +2722,80 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_GEMV_T"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
+        // P10d gate: MC<T> vs the EXISTING gemv_q8_0_T_kernel(..., T) loop, which
+        // is already documented bit-exact per column. Stronger than comparing to
+        // T single-column calls -- it pins both families to each other.
+        // PLACED HERE, below both kernel definitions: MC is a TEMPLATE, so its
+        // body must be visible at the instantiation site. A forward declaration
+        // does not suffice (the .cuh's call-ordering trick works only for
+        // non-template functions).
+        // Shapes: the real HC ones plus rows NOT a multiple of 8 (333, 7).
+        // Scales are 2^-k, exact in FP16, so no host f16 rounding enters.
+        template<int T>
+        static bool q8MC_case(int rows, int cols, cudaStream_t st) {
+            const size_t nb = (size_t)cols / QK8_0;
+            const size_t nw = (size_t)rows * nb;
+            std::vector<block_q8_0> hw(nw);
+            std::vector<float> hx((size_t)T * cols), hy((size_t)T * rows), hr((size_t)T * rows);
+            uint32_t sd = 12345u;
+            auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+            for (size_t i = 0; i < nw; ++i) {
+                hw[i].d = (uint16_t)((15 - (int)(rnd() % 8 + 1)) << 10);
+                for (int j = 0; j < QK8_0; ++j) hw[i].qs[j] = (int8_t)((int)(rnd() % 255) - 127);
+            }
+            for (size_t i = 0; i < hx.size(); ++i)
+                hx[i] = (float)((int)(rnd() % 20001) - 10000) / 10000.0f;
+            block_q8_0* dM = nullptr; float* dX = nullptr; float* dY = nullptr;
+            bool ok = false;
+            do {
+                if (cudaMalloc(&dM, nw * sizeof(block_q8_0)) != cudaSuccess) break;
+                if (cudaMalloc(&dX, hx.size() * 4) != cudaSuccess) break;
+                if (cudaMalloc(&dY, hy.size() * 4) != cudaSuccess) break;
+                if (cudaMemcpy(dM, hw.data(), nw * sizeof(block_q8_0), cudaMemcpyHostToDevice) != cudaSuccess) break;
+                if (cudaMemcpy(dX, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                const int wpb = 8;
+                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                gemv_q8_0_MC_kernel<T> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hy.data(), dY, hy.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                gemv_q8_0_T_kernel << <grd, blk, (size_t)cols * 4, st >> >
+                    (dM, dX, dY, rows, cols, T);
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hr.data(), dY, hr.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                ok = true;
+            } while (false);
+            if (dM) cudaFree(dM);
+            if (dX) cudaFree(dX);
+            if (dY) cudaFree(dY);
+            if (!ok) { fprintf(stderr, "q8MC: launch/copy failed T=%d %dx%d\n", T, rows, cols); return false; }
+            if (memcmp(hy.data(), hr.data(), hy.size() * 4) != 0) {
+                for (size_t i = 0; i < hy.size(); ++i)
+                    if (hy[i] != hr[i]) {
+                        fprintf(stderr, "q8MC: DIFF T=%d %dx%d at %zu got %.9g want %.9g\n",
+                            T, rows, cols, i, hy[i], hr[i]);
+                        break;
+                    }
+                return false;
+            }
+            return true;
+        }
+
+        bool gemv_q8MC_selftest() {
+            if (!iq_init()) return false;
+            cudaStream_t st = nullptr;
+            if (cudaStreamCreate(&st) != cudaSuccess) { cudaGetLastError(); return false; }
+            const int SH[5][2] = { { 320,10240 },{ 4,10240 },{ 10240,320 },{ 333,1024 },{ 7,320 } };
+            bool ok = true;
+            for (int i = 0; i < 5 && ok; ++i)
+                ok = q8MC_case<2>(SH[i][0], SH[i][1], st)
+                && q8MC_case<4>(SH[i][0], SH[i][1], st)
+                && q8MC_case<8>(SH[i][0], SH[i][1], st);
+            cudaStreamDestroy(st);
+            fprintf(stderr, "gemv_q8MC selftest: T=2/4/8 x 5 shapes %s\n",
+                ok ? "BIT-EXACT PASS" : "FAIL");
+            return ok;
+        }
+
         // Columns per multi-column launch. MEASURED step2: T=8 gave only 1.15x
         // on the converted kernel time vs 4-5x predicted from unpack amortisation.
         // Hypothesis: dropping s_x turned 8 shared loads into 64 global loads per
@@ -7580,6 +7692,7 @@ namespace fnx {
             // P9d two-pass top-k gate. Nothing consumes tau until this passes.
             if (!qsa_tau_selftest()) return false;
             if (!qsa_pick_selftest()) return false;
+            if (!gemv_q8MC_selftest()) return false;
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.
             // n_vis <= pools (1025 + 4 open at kpool=4); 2048 is generous.
             {
