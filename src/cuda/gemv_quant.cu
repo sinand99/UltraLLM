@@ -1346,7 +1346,41 @@ namespace fnx {
         static std::atomic<uint64_t> g_grp_experts{ 0 };
         uint64_t moe_grp_bytes() { return g_grp_bytes.load(); }
         uint64_t moe_grp_experts() { return g_grp_experts.load(); }
-        void moe_grp_reset() { g_grp_bytes.store(0); g_grp_experts.store(0); }
+        // P10d DIAGNOSTIC: the grouped driver does ALL T>1 MoE work and was
+        // entirely untimed. MEASURED 16-12 at T=512: moe A=B=reduce=0,
+        // rest=2516.1 ms, plan 13.6 + submit 0 + wait 0 + shexp 179.6, so
+        // 2322.9 ms sat outside every timer. P_MOE_SUBMIT/WAIT read zero
+        // because their SubNs are inside the `if (false)` block disabled 12-04.
+        //
+        // HOST submission times. Every call in the driver is async on g_natS
+        // from the PINNED arena, so GPU execution accumulates in G_SYNC. That
+        // split answers submission-bound vs GPU-bound; host clocks alone cannot
+        // separate the individual GPU stages. g_grp_bytes gives copy volume.
+        //
+        // Declared HERE, beside g_grp_bytes, NOT at the driver 4300 lines below:
+        // moe_grp_reset must see this array. Same reason the P4d async-group
+        // state is declared at the top of the file.
+        enum GrpStage {
+            G_GATHER = 0, G_COPY, G_BCOPY, G_GEMM_GU,
+            G_SWIGLU, G_GEMM_DN, G_REDUCE, G_SYNC, G_COUNT
+        };
+        static std::atomic<int64_t> g_grp_ns[G_COUNT] = {};
+        struct GrpNs {
+            int i; std::chrono::steady_clock::time_point t0;
+            explicit GrpNs(int k) : i(k), t0(std::chrono::steady_clock::now()) {}
+            ~GrpNs() {
+                g_grp_ns[i].fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count());
+            }
+        };
+        double moe_grp_ms(int i) {
+            return (i >= 0 && i < G_COUNT) ? (double)g_grp_ns[i].load() / 1e6 : 0.0;
+        }
+
+        void moe_grp_reset() {
+            g_grp_bytes.store(0); g_grp_experts.store(0);
+            for (int i = 0; i < G_COUNT; ++i) g_grp_ns[i].store(0);
+        }
 
         static const uint8_t* g_pin_lo = nullptr;
         static size_t         g_pin_n = 0;
@@ -5722,17 +5756,21 @@ namespace fnx {
             int32_t* B = g_gl.B;
             int32_t* Tk = g_gl.Tk; float* Cu = g_gl.Cu;
 
-            cudaMemcpyAsync(Cu, cur, (size_t)T * (size_t)E * 4, cudaMemcpyHostToDevice, g_natS);
-            cudaMemcpyAsync(Tk, tok, (size_t)ncr * 4, cudaMemcpyHostToDevice, g_natS);
             {
-                const int64_t tot = ncr * E;
-                const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
-                moe_gather_f16_kernel << <nb, 256, 0, g_natS >> > (Cu, Tk, X, ncr, E);
+                GrpNs _g(G_GATHER);
+                cudaMemcpyAsync(Cu, cur, (size_t)T * (size_t)E * 4, cudaMemcpyHostToDevice, g_natS);
+                cudaMemcpyAsync(Tk, tok, (size_t)ncr * 4, cudaMemcpyHostToDevice, g_natS);
+                {
+                    const int64_t tot = ncr * E;
+                    const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+                    moe_gather_f16_kernel << <nb, 256, 0, g_natS >> > (Cu, Tk, X, ncr, E);
+                }
             }
             std::vector<int32_t> bh((size_t)NG + 1);
             for (int j0 = 0; j0 < n_experts; j0 += NG) {
                 const int nx = std::min(NG, n_experts - j0);
                 for (int q = 0; q < nx; ++q) {
+                    GrpNs _c(G_COPY);
                     const int32_t e = experts[j0 + q];
                     const cudaError_t c1 = copy_host_split(G + (size_t)q * eb_g,
                         gbase + (size_t)e * gstride, eb_g, g_natS);
@@ -5755,38 +5793,48 @@ namespace fnx {
                         fprintf(stderr, "moe grp: copy D err=%s e=%d off=%zu bytes=%zu\n",
                             cudaGetErrorString(c3), e, (size_t)e * dstride, eb_d);
                 }
-                for (int i = 0; i <= nx; ++i) bh[(size_t)i] = cstart[j0 + i];
-                const cudaError_t cb = cudaMemcpyAsync(B, bh.data(), ((size_t)nx + 1) * 4,
-                    cudaMemcpyHostToDevice, g_natS);
-                if (cb != cudaSuccess)
-                    fprintf(stderr, "moe grp: copy B err=%s nx=%d\n", cudaGetErrorString(cb), nx);
+                {
+                    GrpNs _b(G_BCOPY);
+                    for (int i = 0; i <= nx; ++i) bh[(size_t)i] = cstart[j0 + i];
+                    const cudaError_t cb = cudaMemcpyAsync(B, bh.data(), ((size_t)nx + 1) * 4,
+                        cudaMemcpyHostToDevice, g_natS);
+                    if (cb != cudaSuccess)
+                        fprintf(stderr, "moe grp: copy B err=%s nx=%d\n", cudaGetErrorString(cb), nx);
+                }
                 const int r0 = cstart[j0], nr = cstart[j0 + nx] - r0;
                 int maxr = 0;
                 for (int i = 0; i < nx; ++i)
                     maxr = std::max(maxr, cstart[j0 + i + 1] - cstart[j0 + i]);
-                if (!moe_grouped_gemm(gu_ty, G, eb_g, rbg, (int)FE, (int)E,
-                    X, (int)E, B, nx, maxr, Yg, (int)FE, g_natS)) {
-                    fprintf(stderr, "moe grp: GEMM gate failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
-                        gu_ty, j0, nx, maxr, rbg);
-                    return false;
-                }
-                if (!moe_grouped_gemm(gu_ty, U, eb_g, rbg, (int)FE, (int)E,
-                    X, (int)E, B, nx, maxr, Yu, (int)FE, g_natS)) {
-                    fprintf(stderr, "moe grp: GEMM up failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
-                        gu_ty, j0, nx, maxr, rbg);
-                    return false;
+                {
+                    GrpNs _gu(G_GEMM_GU);
+                    if (!moe_grouped_gemm(gu_ty, G, eb_g, rbg, (int)FE, (int)E,
+                        X, (int)E, B, nx, maxr, Yg, (int)FE, g_natS)) {
+                        fprintf(stderr, "moe grp: GEMM gate failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
+                            gu_ty, j0, nx, maxr, rbg);
+                        return false;
+                    }
+                    if (!moe_grouped_gemm(gu_ty, U, eb_g, rbg, (int)FE, (int)E,
+                        X, (int)E, B, nx, maxr, Yu, (int)FE, g_natS)) {
+                        fprintf(stderr, "moe grp: GEMM up failed gu=%d j0=%d nx=%d maxr=%d rbg=%zu\n",
+                            gu_ty, j0, nx, maxr, rbg);
+                        return false;
+                    }
                 }
                 {
+                    GrpNs _sw(G_SWIGLU);
                     const size_t n = (size_t)nr * (size_t)FE;
                     const int nb = (int)((n + 255) / 256);
                     moe_swiglu_f16_kernel << <nb, 256, 0, g_natS >> >
                         (Yg + (size_t)r0 * FE, Yu + (size_t)r0 * FE, H + (size_t)r0 * FE, n);
                 }
-                if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,
-                    H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) {
-                    fprintf(stderr, "moe grp: GEMM down failed dn=%d j0=%d nx=%d maxr=%d rbd=%zu\n",
-                        dn_ty, j0, nx, maxr, rbd);
-                    return false;
+                {
+                    GrpNs _dn(G_GEMM_DN);
+                    if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,
+                        H, (int)FE, B, nx, maxr, Yd, (int)E, g_natS)) {
+                        fprintf(stderr, "moe grp: GEMM down failed dn=%d j0=%d nx=%d maxr=%d rbd=%zu\n",
+                            dn_ty, j0, nx, maxr, rbd);
+                        return false;
+                    }
                 }
             }
             if (acc_io && rowmap && sw && NU > 0) {
@@ -5797,20 +5845,25 @@ namespace fnx {
                     fprintf(stderr, "moe grp: reduce buffers failed\n");
                     return false;
                 }
-                cudaMemcpyAsync(g_rdA, acc_io, na * 4, cudaMemcpyHostToDevice, g_natS);
-                cudaMemcpyAsync(g_rdR, rowmap, ns * sizeof(uint64_t),
-                    cudaMemcpyHostToDevice, g_natS);
-                cudaMemcpyAsync(g_rdW, sw, ns * 4, cudaMemcpyHostToDevice, g_natS);
-                const int nb = (int)std::min<size_t>((na + 255) / 256, 65535);
-                moe_reduce_kernel << <nb, 256, 0, g_natS >> >
-                    (Yd, g_rdR, g_rdW, g_rdA, (int64_t)T, E, NU);
-                if (cudaGetLastError() != cudaSuccess) {
-                    fprintf(stderr, "moe grp: reduce launch failed: %s\n",
-                        cudaGetErrorString(cudaGetLastError()));
-                    return false;
+                {
+                    GrpNs _rd(G_REDUCE);
+                    cudaMemcpyAsync(g_rdA, acc_io, na * 4, cudaMemcpyHostToDevice, g_natS);
+                    cudaMemcpyAsync(g_rdR, rowmap, ns * sizeof(uint64_t),
+                        cudaMemcpyHostToDevice, g_natS);
+                    cudaMemcpyAsync(g_rdW, sw, ns * 4, cudaMemcpyHostToDevice, g_natS);
+                    const int nb = (int)std::min<size_t>((na + 255) / 256, 65535);
+                    moe_reduce_kernel << <nb, 256, 0, g_natS >> >
+                        (Yd, g_rdR, g_rdW, g_rdA, (int64_t)T, E, NU);
+                    if (cudaGetLastError() != cudaSuccess) {
+                        fprintf(stderr, "moe grp: reduce launch failed: %s\n",
+                            cudaGetErrorString(cudaGetLastError()));
+                        return false;
+                    }
+                    cudaMemcpyAsync(g_rdH, g_rdA, na * 4, cudaMemcpyDeviceToHost, g_natS);
                 }
-                cudaMemcpyAsync(g_rdH, g_rdA, na * 4, cudaMemcpyDeviceToHost, g_natS);
-                if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                const bool sync_ok = [&] { GrpNs _sy(G_SYNC);
+                return cudaStreamSynchronize(g_natS) == cudaSuccess; }();
+                if (!sync_ok) {
                     fprintf(stderr, "moe grp: reduce sync failed: %s\n",
                         cudaGetErrorString(cudaGetLastError()));
                     return false;

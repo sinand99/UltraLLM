@@ -12,6 +12,9 @@ namespace fnx {
         bool iq4_nl_available();
         bool gemv_q8MC_selftest();
         bool gemv_q5MC_selftest();
+        // P10d grouped-driver stage times (ms), HOST submission except G_SYNC.
+        // 0 gather, 1 copy, 2 bcopy, 3 gemm_gu, 4 swiglu, 5 gemm_dn, 6 reduce, 7 sync
+        double moe_grp_ms(int i);
         bool iq4_nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
         bool iq4_nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
         void iq4_nl_shutdown();

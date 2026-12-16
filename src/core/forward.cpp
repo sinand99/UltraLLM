@@ -2943,6 +2943,7 @@ namespace fnx {
         g_gpu_upload_count.store(0);
         g_moe_upload_count.store(0);
         g_moe_gpu_count.store(0);
+        cuda::moe_grp_reset();
         g_ns_layerloop.store(0);
         cuda::moe_grp_reset();
         g_moe_fused_count.store(0);
@@ -5454,6 +5455,15 @@ namespace fnx {
                 LOGI("fwd: sub ms: moe plan=%.2f submit=%.2f wait=%.2f shexp=%.2f | wall=%.1f gap=%.1f",
                     sm(P_MOE_PLAN), sm(P_MOE_SUBMIT), sm(P_MOE_WAIT), sm(P_SHEXP),
                     wall, wall - (dms + mms + gms + hms));
+                // P10d: the grouped driver's eight stages. Submit-side buckets
+                // are HOST time; sync absorbs all GPU execution. If sync >> sum
+                // of the others, MoE is GPU/PCIe-bound, not submission-bound.
+                {
+                    double gv[8]; double sub = 0.0;
+                    for (int i = 0; i < 8; ++i) { gv[i] = cuda::moe_grp_ms(i); if (i != 7) sub += gv[i]; }
+                    LOGI("fwd: grp ms: gather=%.1f copy=%.1f bcopy=%.1f gemm_gu=%.1f swiglu=%.1f gemm_dn=%.1f reduce=%.1f | SUBMIT=%.1f SYNC=%.1f",
+                        gv[0], gv[1], gv[2], gv[3], gv[4], gv[5], gv[6], sub, gv[7]);
+                }
 
                 LOGI("fwd: sub ms: gdn ab=%.1f conv=%.1f epi=%.1f | qsa att=%.1f",
                     sm(P_GDN_AB), sm(P_GDN_CONV), sm(P_GDN_EPI), sm(P_QSA_ATT));
