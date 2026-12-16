@@ -82,6 +82,11 @@ namespace fnx {
         // GPU-busy ms/step on nat_run + gemv_group, from event pairs. Prints and resets.
         void native_gpu_busy_report(int passes);
 
+        // P5a: MoE router on device. Port of Strata router_top10_kernel, bit-exact
+        // to the CPU softmax+partial_sort path. Hardcoded 512 experts / top-10.
+        // Returns false on any CUDA error; caller should fall back to CPU.
+        bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights);
+
         // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
         // + ONE stream wait, instead of N of each. Kernels and their order are
         // unchanged -> bit-identical to N separate calls.

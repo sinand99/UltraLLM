@@ -8220,5 +8220,133 @@ namespace fnx {
             return true;
         }
 
+        // ---- P5a: MoE router on device ----
+        // Port of Strata router_top10_kernel (bit-exact to CPU softmax+partial_sort).
+        // 512 experts, top-10, 256 threads. Smem: 512 (taken) + 4096 (s_ex) + 2048 (s_p) = 6656 bytes.
+        static constexpr int RT_NT = 256;
+        static constexpr int RT_N = 512;
+        static constexpr int RT_K = 10;
+
+        __global__ void fnx_router_top10_kernel(const float* __restrict__ logits,
+            int* __restrict__ ids, float* __restrict__ weights) {
+            extern __shared__ unsigned char s_raw[];
+            const size_t taken_bytes = ((size_t)RT_N + 15u) & ~(size_t)15u;
+            unsigned char* s_taken = s_raw;
+            double* s_ex = (double*)(s_raw + taken_bytes);
+            __shared__ float s_red[RT_NT / 32];
+            __shared__ int s_rid[RT_NT / 32];
+            __shared__ double s_sum;
+
+            const int tid = threadIdx.x;
+            const float* l = logits;
+
+            // max via fmaxf tree (exact, order-independent)
+            float mx = -INFINITY;
+            for (int e = tid; e < RT_N; e += RT_NT) mx = fmaxf(mx, l[e]);
+            for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_down_sync(0xffffffffu, mx, off));
+            if ((tid & 31) == 0) s_red[tid >> 5] = mx;
+            __syncthreads();
+            if (tid < 32) {
+                const int nw = RT_NT / 32;
+                float v = (tid < nw) ? s_red[tid] : -INFINITY;
+                for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, off));
+                if (tid == 0) s_red[0] = v;
+            }
+            __syncthreads();
+            mx = s_red[0];
+
+            // exp in double, parallel
+            for (int e = tid; e < RT_N; e += RT_NT) s_ex[e] = exp((double)l[e] - (double)mx);
+            __syncthreads();
+
+            // sum on one thread (matches CPU reference)
+            if (tid == 0) {
+                double sum = 0.0;
+                for (int e = 0; e < RT_N; ++e) sum += s_ex[e];
+                s_sum = sum;
+            }
+            __syncthreads();
+            const float inv = (float)(1.0 / s_sum);
+
+            // probabilities once
+            float* s_p = (float*)(s_ex + RT_N);
+            for (int e = tid; e < RT_N; e += RT_NT) s_p[e] = (float)(s_ex[e] * inv);
+            __syncthreads();
+
+            // k passes of argmax, strict > keeps lowest index on tie
+            for (int e = tid; e < RT_N; e += RT_NT) s_taken[e] = 0;
+            __syncthreads();
+
+            for (int i = 0; i < RT_K; ++i) {
+                float bv = -INFINITY;
+                int bi = RT_N;
+                for (int e = tid; e < RT_N; e += RT_NT) {
+                    if (s_taken[e]) continue;
+                    const float pe = s_p[e];
+                    if (pe > bv) { bv = pe; bi = e; }
+                }
+                for (int off = 16; off > 0; off >>= 1) {
+                    const float ov = __shfl_down_sync(0xffffffffu, bv, off);
+                    const int oi = __shfl_down_sync(0xffffffffu, bi, off);
+                    if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+                }
+                if ((tid & 31) == 0) { s_red[tid >> 5] = bv; s_rid[tid >> 5] = bi; }
+                __syncthreads();
+                if (tid < 32) {
+                    const int nw = RT_NT / 32;
+                    float v = (tid < nw) ? s_red[tid] : -INFINITY;
+                    int ix = (tid < nw) ? s_rid[tid] : RT_N;
+                    for (int off = 16; off > 0; off >>= 1) {
+                        const float ov = __shfl_down_sync(0xffffffffu, v, off);
+                        const int oi = __shfl_down_sync(0xffffffffu, ix, off);
+                        if (ov > v || (ov == v && oi < ix)) { v = ov; ix = oi; }
+                    }
+                    if (tid == 0 && ix < RT_N) {
+                        ids[i] = ix;
+                        weights[i] = v;
+                        s_taken[ix] = 1;
+                    }
+                }
+                __syncthreads();
+            }
+
+            // renormalize with 2^-14 clamp
+            if (tid == 0) {
+                double s = 0.0;
+                for (int i = 0; i < RT_K; ++i) s += (double)weights[i];
+                const double sc = fmax(s, 6.103515625e-05);
+                for (int i = 0; i < RT_K; ++i) weights[i] = (float)((double)weights[i] / sc);
+            }
+        }
+
+        static float* g_rt_d_logits = nullptr;
+        static int* g_rt_d_ids = nullptr;
+        static float* g_rt_d_weights = nullptr;
+        static bool g_rt_ready = false;
+
+        static bool router_ensure() {
+            if (g_rt_ready) return true;
+            if (cudaMalloc(&g_rt_d_logits, RT_N * 4) != cudaSuccess) return false;
+            if (cudaMalloc(&g_rt_d_ids, RT_K * 4) != cudaSuccess) return false;
+            if (cudaMalloc(&g_rt_d_weights, RT_K * 4) != cudaSuccess) return false;
+            g_rt_ready = true;
+            return true;
+        }
+
+        bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights) {
+            if (!router_ensure()) return false;
+            if (!g_natS) return false;
+            const size_t smem = 512 + RT_N * 8 + RT_N * 4;  // taken + s_ex + s_p
+            if (cudaMemcpyAsync(g_rt_d_logits, h_logits, RT_N * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+                return false;
+            fnx_router_top10_kernel << <1, RT_NT, smem, g_natS >> > (g_rt_d_logits, g_rt_d_ids, g_rt_d_weights);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(h_ids, g_rt_d_ids, RT_K * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+                return false;
+            if (cudaMemcpyAsync(h_weights, g_rt_d_weights, RT_K * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+                return false;
+            return true;  // caller syncs g_natS via existing path
+        }
+
 } // namespace cuda
 } // namespace fnx

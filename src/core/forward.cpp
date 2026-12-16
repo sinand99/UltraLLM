@@ -4427,18 +4427,30 @@ namespace fnx {
                     {
                         SubNs _rt(P_ROUTER);
                         float* const pr = prv;   // shadows the outer vector; body unchanged
-                        softmax(pr, NX);
-                    std::vector<int32_t> idx((size_t)NX);
-                    std::iota(idx.begin(), idx.end(), 0);
-                    std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
-                        [&](int32_t a, int32_t b) { return pr[a] > pr[b]; });
-                    double sum = 0.0;
-                    for (int64_t j = 0; j < NU; ++j) sum += pr[idx[j]];
-                    const float inv = (float)(1.0 / std::max(sum, (double)6.103515625e-5f));
-                    for (int64_t j = 0; j < NU; ++j) {
-                        sel[(size_t)(t * NU + j)] = idx[j];
-                        sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
-                    }
+                        // P5a: device router path, gated on FNX_DEV_ROUTER=1 and T=1 decode only.
+                        // Bit-exact to the CPU path below (same softmax, same argsort).
+                        static const bool dev_rt = []() {
+                            const char* e = getenv("FNX_DEV_ROUTER");
+                            return e && e[0] == '1';
+                            }();
+                        bool rt_done = false;
+                        if (dev_rt && T == 1 && NX == 512 && NU == 10) {
+                            rt_done = cuda::native_router_top10(pr, sel.data(), sw.data());
+                        }
+                        if (!rt_done) {
+                            softmax(pr, NX);
+                            std::vector<int32_t> idx((size_t)NX);
+                            std::iota(idx.begin(), idx.end(), 0);
+                            std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
+                                [&](int32_t a, int32_t b) { return pr[a] > pr[b]; });
+                            double sum = 0.0;
+                            for (int64_t j = 0; j < NU; ++j) sum += pr[idx[j]];
+                            const float inv = (float)(1.0 / std::max(sum, (double)6.103515625e-5f));
+                            for (int64_t j = 0; j < NU; ++j) {
+                                sel[(size_t)(t * NU + j)] = idx[j];
+                                sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
+                            }
+                        }
                     }   // SubNs(P_ROUTER)
                 }
 
