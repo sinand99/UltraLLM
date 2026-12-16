@@ -1395,6 +1395,47 @@ namespace fnx {
             return (i >= 0 && i < G_COUNT) ? (double)g_grp_ns[i].load() / 1e6 : 0.0;
         }
 
+        // GPU-side split of the driver wall. Everything is on ONE stream, so
+        // copies and GEMMs cannot overlap -- that is a code fact. The unknown is
+        // min(copy, gemm), which is what perfect overlap would save. Host clocks
+        // cannot see it: with a pinned source all GPU time lands in the sync.
+        // 3 events per group (copy start, copy end / gemm start, gemm end),
+        // n_experts <= 512 -> <= 32 groups -> 97 events. Read AFTER the existing
+        // sync, so no added serialisation. FNX_GRP_EVENTS=1 to enable.
+        static bool grp_ev_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_GRP_EVENTS"); v = (e && e[0] == '1') ? 1 : 0; }
+            return v != 0;
+        }
+        static cudaEvent_t g_gev[128];
+        static bool g_gev_ready = false;
+        static int g_gev_n = 0;
+        static double g_gev_copy = 0.0, g_gev_gemm = 0.0;
+        static void grp_ev_begin() {
+            g_gev_n = 0; g_gev_copy = 0.0; g_gev_gemm = 0.0;
+            if (!grp_ev_wanted()) return;
+            if (!g_gev_ready) {
+                for (int i = 0; i < 128; ++i)
+                    if (cudaEventCreate(&g_gev[i]) != cudaSuccess) { cudaGetLastError(); return; }
+                g_gev_ready = true;
+            }
+        }
+        static void grp_ev_mark() {
+            if (g_gev_ready && grp_ev_wanted() && g_gev_n < 128)
+                cudaEventRecord(g_gev[g_gev_n++], g_natS);
+        }
+        static void grp_ev_collect() {
+            if (!g_gev_ready || !grp_ev_wanted()) return;
+            for (int k = 0; k + 2 < g_gev_n; k += 3) {
+                float a = 0.f, b = 0.f;
+                if (cudaEventElapsedTime(&a, g_gev[k], g_gev[k + 1]) == cudaSuccess) g_gev_copy += a;
+                if (cudaEventElapsedTime(&b, g_gev[k + 1], g_gev[k + 2]) == cudaSuccess) g_gev_gemm += b;
+            }
+            g_gev_n = 0;
+        }
+        double moe_grp_gpu_copy_ms() { return g_gev_copy; }
+        double moe_grp_gpu_gemm_ms() { return g_gev_gemm; }
+
         void moe_grp_reset() {
             g_grp_bytes.store(0); g_grp_experts.store(0);
             for (int i = 0; i < G_COUNT; ++i) g_grp_ns[i].store(0);
@@ -5785,8 +5826,10 @@ namespace fnx {
                 }
             }
             std::vector<int32_t> bh((size_t)NG + 1);
+            grp_ev_begin();
             for (int j0 = 0; j0 < n_experts; j0 += NG) {
                 const int nx = std::min(NG, n_experts - j0);
+                grp_ev_mark();                       // copy start
                 for (int q = 0; q < nx; ++q) {
                     GrpNs _c(G_COPY);
                     const int32_t e = experts[j0 + q];
@@ -5819,6 +5862,7 @@ namespace fnx {
                     if (cb != cudaSuccess)
                         fprintf(stderr, "moe grp: copy B err=%s nx=%d\n", cudaGetErrorString(cb), nx);
                 }
+                grp_ev_mark();                       // copy end / gemm start
                 const int r0 = cstart[j0], nr = cstart[j0 + nx] - r0;
                 int maxr = 0;
                 for (int i = 0; i < nx; ++i)
@@ -5854,6 +5898,7 @@ namespace fnx {
                         return false;
                     }
                 }
+                grp_ev_mark();                       // gemm end
             }
             if (acc_io && rowmap && sw && NU > 0) {
                 const size_t na = (size_t)T * (size_t)E;
@@ -5896,6 +5941,7 @@ namespace fnx {
                 }
                 const bool sync_ok = [&] { GrpNs _sy(G_SYNC);
                 return cudaStreamSynchronize(g_natS) == cudaSuccess; }();
+                grp_ev_collect();
                 if (!sync_ok) {
                     fprintf(stderr, "moe grp: reduce sync failed: %s\n",
                         cudaGetErrorString(cudaGetLastError()));
