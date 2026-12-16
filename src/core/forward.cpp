@@ -4489,9 +4489,12 @@ namespace fnx {
                 std::vector<int32_t> active_cpu;
                 std::vector<int> gs, us, ds;
                 std::vector<size_t> gslot;                       // batch idx -> router slot (fallback only)
+                std::vector<int> gtok;                             // batch idx -> x row (ts for the submit)
                 std::vector<size_t> rowmap((size_t)(T* NU), 0);
                 int guk = -1, dk = -1;
-                if (g_moe_on && T == 1 && tg && tu && tdn && tg->type == tu->type) {
+                // P10d: the batch API takes ts[i] (x row per pair) and nx, so
+                // the resident cache serves k verify rows, not just T=1.
+                if (g_moe_on && tg && tu && tdn && tg->type == tu->type) {
                     guk = moe_gu_kind(tg->type);
                     dk = moe_dn_kind(tdn->type);
                 }
@@ -4504,6 +4507,7 @@ namespace fnx {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
                             gslot.push_back(sl);
+                            gtok.push_back((int)(sl / (size_t)NU));
                             gs.push_back(r->g); us.push_back(r->u); ds.push_back(r->d);
                         }
                     }
@@ -4518,7 +4522,7 @@ namespace fnx {
                 // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
                 // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
                 // parity baseline never sees this.
-                if (g_ring_ok && guk >= 0 && dk >= 0 && T == 1 && m.hot_base()) {
+                if (g_ring_ok && guk >= 0 && dk >= 0 && m.hot_base()) {
                     for (auto& c : g_ring_cls) c.used = 0;
                     std::vector<int32_t> hot, cold;
                     for (int32_t e : active_cpu) {
@@ -4564,6 +4568,7 @@ namespace fnx {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
                             gslot.push_back(sl);
+                            gtok.push_back((int)(sl / (size_t)NU));
                             gs.push_back(s.g); us.push_back(s.u); ds.push_back(s.d);
                         }
                         streamed.push_back(hot[i]);
@@ -4611,9 +4616,14 @@ namespace fnx {
                 bool gpu_ok = false;
                 if (ngpu > 0 && ngpu <= cuda::MOE_MAX_BATCH) {
                     SubNs _t(P_MOE_SUBMIT);
+                    // T==1 passes the exact old defaults (ts=nullptr, nx=1),
+                    // so decode stays bit-identical. T>1 stages all T x rows
+                    // and ts selects per pair. cur is contiguous T*E -- the
+                    // grouped driver already memcpy's T*E*4 from cur.at(0).
                     gpu_ok = cuda::moe_gu_batch_submit(guk, dk,
                         gs.data(), us.data(), ds.data(),
-                        ngpu, E, FE, cur.at(0), part.at(0));
+                        ngpu, E, FE, cur.at(0), part.at(0),
+                        T == 1 ? nullptr : gtok.data(), T);
                 }
 
                 static Act hb; if (ncr) hb.alloc_nz((int)ncr, FE);   // indexed by CPU row
@@ -4659,7 +4669,10 @@ namespace fnx {
                 // pool and needs neither the slab, the cache nor the profile,
                 // so chunks 0 and 6 can use it too. MEASURED: they were the
                 // last two CPU chunks at 7483 and 5171 ms.
-                if (pf_want && T > 1 && ncr > 0 &&
+                // Verify keeps the cache resident, so the slab has ~0.67 MB
+                // free and the grouped borrow cannot fit. Skip it instead of
+                // failing 48 borrows and logging 48 lines per window.
+                if (pf_want && ph != FwdPhase::Verify && T > 1 && ncr > 0 &&
                     tg && tu && tdn && tg->type == tu->type &&
                     tg->ne[0] == E && tg->ne[1] == FE &&
                     tu->ne[0] == E && tu->ne[1] == FE &&

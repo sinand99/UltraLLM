@@ -397,6 +397,25 @@ P10b — probes
         that rule into the plan and then violated it in my own probe.
   [x] Reported ratios were OPTIMISTIC. Against converged k=1: k2 3.97, k8 6.80,
         k16 9.94, k64 22.93. Still no break-even cap reported.
+  [x] FwdPhase enum added (Auto/Prefill/Decode/Verify), Auto preserves all callers.
+        Lend now gated on phase; prefill churn ZERO (was 7 per prompt).
+  [x] FAILURE: Verify has NO COMPUTE PATH. The T>1 grouped MoE streams expert
+        weights THROUGH the slab (30.65 GB / 15021 experts per T=512 chunk); the
+        slab IS its streaming buffer, not scratch. Resident cache starves it ->
+        alloc=1 -> CPU on all 48 layers. I named the failure wrong (predicted
+        "re-borrow REFUSED") and shipped without building the path.
+  [x] Measured both columns: Verify wins k<=16 (k2 191.6 vs 400.9), loses k>=24
+        (k64 2794 vs 2294). Crossover k~16-24. Neither acceptable.
+  [x] Probe reverted to Auto. Enum kept.
+  [x] alloc=1 IS A CONSTANT. The only writer of alloc_ok=false is behind
+        `if (false)` (upload loop DISABLED 2026-12-04). The fallback log prints
+        a dead value. Two of my diagnoses were built on it.
+  [x] FALLBACK IS EXACTLY moe_grouped_layer(...) == false. Nothing else in the
+        block can fail. Slab confirmed irrelevant: upload loop disabled, guard
+        comment "slab unused: the grouped driver owns its pool".
+  [x] My "slab IS its streaming buffer" claim: WRONG, contradicted by the code.
+        13-12 O12 explicitly said "Do not assert redundancy" about this exact
+        relationship; I asserted a dependency in the opposite direction.
 
 P10d + P6d — multi-column
   [ ] read native_mmvq.hpp / quantize_act.hpp; resolve block_q8_1 byte layout

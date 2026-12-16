@@ -1375,6 +1375,11 @@ int main(int argc, char** argv) {
         // keeps the expert cache resident: no lend, no rebuild, no FA2 free
         // per window. need_logits stays TRUE -- a real verify window needs
         // logits for every row and the head is part of its cost.
+        // Verify has no compute path yet: the T>1 grouped MoE streams expert
+        // weights THROUGH the slab (30.65 GB / 15021 experts per T=512 chunk),
+        // so a resident cache starves it -> alloc=1 -> CPU on all 48 layers.
+        // Auto until the k-row decode MoE exists. The enum stays; it is
+        // correct bookkeeping, just not sufficient.
         cfg.phase = fnx::FwdPhase::Verify;
         LOGI("synth-cost: base_ctx=%lld, %d widths, warm<=12 until 5%%, %d reps, "
             "phase=VERIFY", (long long)base_ctx, NK, REPS);
