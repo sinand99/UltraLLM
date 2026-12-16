@@ -37,6 +37,14 @@ namespace fnx {
     // layer holds IQ3_S (type 21).
     bool spike_moe_grouped_scan(const ModelSpec& m, int NG, int K, std::string& err);
 
+    // What this forward call IS. Set by the caller; Auto reproduces the legacy
+    // T>1 inference so every existing caller is unchanged.
+    //   Prefill : a prompt chunk. May lend the expert slab to the grouped path.
+    //   Decode  : one generated token. Cache resident, never lends.
+    //   Verify  : k draft rows during generation. Needs logits for EVERY row,
+    //             cache resident, never lends, never rebuilds.
+    enum class FwdPhase { Auto = 0, Prefill, Decode, Verify };
+
     struct FwdConfig {
         int  n_layers = -1;
         // VERIFIED 2026-11-23, 53-token frozen prompt, IQ3_S:
@@ -51,6 +59,11 @@ namespace fnx {
         // Core-chunk wrapper sets this false for every chunk but the last.
         // Default true so every existing caller is unchanged.
         bool need_logits = true;
+        // P10: the engine used to infer phase from T>1 and need_logits, which
+        // makes a VERIFY window identical to a LAST PREFILL CHUNK -- so every
+        // window lent the slab and rebuilt the cache. MEASURED 16-12: 41 lends
+        // for 41 T>1 calls. Auto keeps the old behaviour until a caller opts in.
+        FwdPhase phase = FwdPhase::Auto;
     };
 
     struct FwdOutput {

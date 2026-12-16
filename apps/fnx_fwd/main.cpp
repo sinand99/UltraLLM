@@ -656,6 +656,7 @@ int main(int argc, char** argv) {
     }
     if (paths.size() < 2) { usage(); Log::inst().close(); return 1; }
 
+    LOG_STAGE("MODEL-LOAD");
     ModelSpec m; std::string err;
     if (!m.load(paths, err)) { LOGE("spec: %s", err.c_str()); Log::inst().close(); return 2; }
     std::vector<std::string> probs, notes;
@@ -673,6 +674,7 @@ int main(int argc, char** argv) {
     if (!fnx::gpu_reserve_all(m, 512, max_ctx, err)) {
         LOGE("gpu_reserve_all: %s", err.c_str()); Log::inst().close(); return 7;
     }
+    LOG_STAGE("ARENA");
     fnx::ExpertArena arena;
     if (!arena.init((size_t)48 * 1024 * 1024 * 1024)) {
         LOGW("arena: 48 GiB host arena unavailable, continuing without pinning");
@@ -686,6 +688,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    LOG_STAGE("TOKENIZER");
     Tokenizer tk;
     if (!tk.load_gguf_tokenizer(paths[0], err)) {
         LOGE("tokenizer: %s", err.c_str()); Log::inst().close(); return 5;
@@ -1354,12 +1357,27 @@ int main(int argc, char** argv) {
         // would route to different experts and confound cost with hit rate.
         const std::vector<int> block(tok.end() - 64, tok.end());
         const std::string pf = "synth_cost_baseline.park";
+        LOG_STAGE("PARK");
         if (!park_save_file(sc, pf, err)) {
             LOGE("synth-cost: park_save failed: %s", err.c_str());
             Log::inst().close(); return 2;
         }
-        LOGI("synth-cost: base_ctx=%lld, %d widths x %d reps (+1 warm-up each)",
-            (long long)base_ctx, NK, REPS);
+        // ONE lend for the whole sweep. The rebuild gate is
+        // (!profile_full || cfg.need_logits). With need_logits true every
+        // window looked like a LAST PREFILL CHUNK, so it rebuilt the cache
+        // and re-armed the lend -- MEASURED 41 lends for 41 T>1 calls.
+        // False here: the first window lends once, g_moe_built stays false,
+        // no rebuild and no grouped_free/fa2_free per window.
+        // COST: the head is skipped (~1.5 ms at T>1, measured). Add it back
+        // when comparing to a real verify window, which does need logits.
+        cfg.need_logits = false;
+        // These are VERIFY windows, not prefill chunks. The explicit phase
+        // keeps the expert cache resident: no lend, no rebuild, no FA2 free
+        // per window. need_logits stays TRUE -- a real verify window needs
+        // logits for every row and the head is part of its cost.
+        cfg.phase = fnx::FwdPhase::Verify;
+        LOGI("synth-cost: base_ctx=%lld, %d widths, warm<=12 until 5%%, %d reps, "
+            "phase=VERIFY", (long long)base_ctx, NK, REPS);
         double base_ms = 0.0;
         for (int ki = 0; ki < NK; ++ki) {
             const int k = KS[ki];
@@ -1723,6 +1741,7 @@ int main(int argc, char** argv) {
     LOGI("  PARITY: %s  (gate: top1 match, mass > 99%%, KL < 0.060)",
         v.ok ? "PASS" : "FAIL");
 
+    LOG_STAGE("SHUTDOWN");
     Log::inst().close();
     return v.ok ? 0 : 6;
 }

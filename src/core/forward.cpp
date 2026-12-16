@@ -2892,12 +2892,12 @@ namespace fnx {
         const bool use_cache = (ctx != nullptr);
         const int64_t pos_start = use_cache ? ctx->n_ctx : 0;
 
-        // Phase label for every line this call emits. T>1 reads PREFILL because
-        // that is what the engine DOES today -- the MoE lend and the cache
-        // rebuild are both gated on T>1. A speculative VERIFY window is also
-        // T>1, so it will read PREFILL until an explicit phase exists. That is
-        // the defect made VISIBLE, not a labelling bug.
-        LOG_STAGE(T > 1 ? "PREFILL" : "DECODE");
+        // P10: resolve the phase ONCE, here. Auto reproduces the legacy
+        // inference exactly, so no existing caller changes behaviour.
+        const FwdPhase ph = (cfg.phase != FwdPhase::Auto) ? cfg.phase
+            : (T > 1 ? FwdPhase::Prefill : FwdPhase::Decode);
+        LOG_STAGE(ph == FwdPhase::Prefill ? "PREFILL"
+            : ph == FwdPhase::Verify ? "VERIFY" : "DECODE");
 
         // P6c LEND, at prefill ENTRY. The grouped path needs the slab and the
         // cache owns it after the first build. Without this, every prefill
@@ -2908,7 +2908,8 @@ namespace fnx {
         // freed, so there is no post-pin allocation. g_moe_built=false also
         // re-arms route accumulation (gated on !g_moe_built at the router),
         // so the rebuild ranks the WHOLE prompt instead of chunk 0 only.
-        if (T > 1 && g_moe_built) {
+        // ONE lend per prompt cycle. Decode and Verify keep the cache resident.
+        if (ph == FwdPhase::Prefill && g_moe_built) {
             const size_t nrel = g_moe_res.size();
             g_moe_res.clear();
             g_ring_cls.clear();
@@ -5249,7 +5250,13 @@ namespace fnx {
         if (use_cache && NL == (int64_t)hp.n_layers &&
             (!profile_full || cfg.need_logits))
             moe_cache_build(m);
-        if (cfg.need_logits) { cuda::moe_grouped_free(); cuda::fa2_free(); }
+        // Only a PREFILL chunk hands the grouped pool and FA2 buffers back.
+        // Doing this on a VERIFY window freed the FA2 buffers every window and
+        // forced a post-pin reallocation on the next. The last prefill chunk
+        // already freed them, so skipping at Decode/Verify is a no-op.
+        if (cfg.need_logits && ph == FwdPhase::Prefill) {
+            cuda::moe_grouped_free(); cuda::fa2_free();
+        }
         if (use_cache) ctx->n_ctx += T;
 
         auto log_diag = [&]() {
