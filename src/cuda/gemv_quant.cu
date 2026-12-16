@@ -5249,8 +5249,7 @@ namespace fnx {
         // Lane-cooperative superblock dequant into shared. Transcribed from
         // moe_gu_swiglu_kernel's kind 0/1/2 branches (element = t*32 + lane),
         // which the one-expert spike validated at max|diff| 5-9e-5.
-        __device__ __forceinline__ void dq3xxs_s(const void* vx, int64_t ib, __half* y, int lane,
-            const uint32_t* sg = nullptr, const uint8_t* sk = nullptr) {
+        __device__ __forceinline__ void dq3xxs_s(const void* vx, int64_t ib, __half* y, int lane) {
             const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 98;
             const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
             const uint8_t* qs = p + 2; const uint8_t* ss = qs + 64;
@@ -5260,15 +5259,14 @@ namespace fnx {
                 uint32_t aux; memcpy(&aux, ss + 4 * t, 4);
                 const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
                 const int gi = 8 * t + 2 * l + (j >> 2);
-                const uint32_t gw = sg ? sg[qs[gi]] : d_iq3xxs_grid[qs[gi]];
+                const uint32_t gw = d_iq3xxs_grid[qs[gi]];
                 int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
-                const uint8_t sb = sk ? sk[(aux >> (7 * l)) & 127] : d_ksigns[(aux >> (7 * l)) & 127];
+                const uint8_t sb = d_ksigns[(aux >> (7 * l)) & 127];
                 if (sb & (1u << j)) v = -v;
                 y[t * 32 + lane] = __float2half(db * (float)v);
             }
         }
-        __device__ __forceinline__ void dq2s_s(const void* vx, int64_t ib, __half* y, int lane,
-            const uint64_t* sg = nullptr) {
+        __device__ __forceinline__ void dq2s_s(const void* vx, int64_t ib, __half* y, int lane) {
             const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 82;
             const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
             const uint8_t* qs = p + 2; const uint8_t* qh = p + 66; const uint8_t* sc = p + 74;
@@ -5278,16 +5276,14 @@ namespace fnx {
                 const int nib = (l < 2) ? (sc[t] & 15) : (sc[t] >> 4);
                 const float db = d * (0.5f + (float)nib) * 0.25f;
                 const uint32_t hi = ((uint32_t)qh[t] << (8 - 2 * l)) & 0x300u;
-                const uint32_t gix = (uint32_t)qs[4 * t + l] | hi;
-                const uint64_t g8 = sg ? sg[gix] : d_iq2s_grid[gix];
+                const uint64_t g8 = d_iq2s_grid[(uint32_t)qs[4 * t + l] | hi];
                 int v = (int)((g8 >> (8 * j)) & 0xFFull);
                 const uint8_t sb = qs[32 + 4 * t + l];
                 if (sb & (1u << j)) v = -v;
                 y[t * 32 + lane] = __float2half(db * (float)v);
             }
         }
-        __device__ __forceinline__ void dq3s_s(const void* vx, int64_t ib, __half* y, int lane,
-            const uint32_t* stab = nullptr) {
+        __device__ __forceinline__ void dq3s_s(const void* vx, int64_t ib, __half* y, int lane) {
             const uint8_t* p = (const uint8_t*)vx + (size_t)ib * 110;
             const float d = __half2float(__ushort_as_half(*(const uint16_t*)p));
             const uint8_t* qs = p + 2; const uint8_t* qh = p + 66;
@@ -5304,7 +5300,7 @@ namespace fnx {
                 const int qb = 16 * pr + 8 * hf;
                 const uint32_t wi = (j < 4) ? ((uint32_t)qs[qb + 2 * l] | h1)
                     : ((uint32_t)qs[qb + 2 * l + 1] | h2);
-                const uint32_t gw = stab ? stab[wi] : d_iq3s_grid[wi];
+                const uint32_t gw = d_iq3s_grid[wi];
                 int v = (int)((gw >> (8 * (j & 3))) & 0xFFu);
                 const uint8_t sb = sg[8 * pr + 4 * hf + l];
                 if (sb & (1u << j)) v = -v;
@@ -5356,7 +5352,7 @@ namespace fnx {
             int ty, const uint8_t* __restrict__ W, size_t expert_bytes, size_t row_bytes,
             int K, const __half* __restrict__ X, int ldx,
             const int32_t* __restrict__ bounds, int ch_per_e,
-            float* __restrict__ Y, int ldy, bool rowguard, bool stage) {
+            float* __restrict__ Y, int ldy, bool rowguard) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
             using namespace nvcuda;
             constexpr int LDW = WK + 8, LDX = WG_XK + 8;
@@ -5371,33 +5367,6 @@ namespace fnx {
             const int n0 = blockIdx.x * WG_BN;
             const uint8_t* we = W + (size_t)e * expert_bytes;
             const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-            // P10d: stage the dequant grids into shared. They are __device__
-            // GLOBAL (only c_iq4nl_values[16] is __constant__), and the lookup
-            // is a per-lane SCATTERED gather -- 32 lanes, up to 32 L1 lines.
-            // moe_gu_swiglu_kernel already does this (s_g64/s_g32/s_ksg, STAGE);
-            // the grouped transcription dropped it. Tables live past sx; the
-            // `so` output reuse spans only 33792 B, so no alias.
-            const size_t wbase = (size_t)WG_BN * LDW * 2 + (size_t)WG_BM * LDX * 2;
-            uint64_t* s_g64 = nullptr; uint32_t* s_g32 = nullptr;
-            uint32_t* s_g3x = nullptr; uint8_t* s_ksg = nullptr;
-            if (stage) {
-                unsigned char* tb = wg_smem + wbase;
-                if (ty == 22) {
-                    s_g64 = reinterpret_cast<uint64_t*>(tb);
-                    for (int i = tid; i < 1024; i += WG_THREADS) s_g64[i] = d_iq2s_grid[i];
-                }
-                else if (ty == 21) {
-                    s_g32 = reinterpret_cast<uint32_t*>(tb);
-                    for (int i = tid; i < 512; i += WG_THREADS) s_g32[i] = d_iq3s_grid[i];
-                }
-                else if (ty == 18) {
-                    s_g3x = reinterpret_cast<uint32_t*>(tb);
-                    s_ksg = tb + 1024;
-                    for (int i = tid; i < 256; i += WG_THREADS) s_g3x[i] = d_iq3xxs_grid[i];
-                    for (int i = tid; i < 128; i += WG_THREADS) s_ksg[i] = d_ksigns[i];
-                }
-                __syncthreads();
-            }
             const int wm = warp >> 2, wn = warp & 3;
             wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[WG_MT][2][2];
 #pragma unroll
@@ -5443,9 +5412,9 @@ namespace fnx {
                     for (int r = warp; r < WG_BN; r += WG_THREADS / 32) {
                         const uint8_t* rp = we + (size_t)(n0 + r) * row_bytes;
                         __half* yp = sw + r * LDW;
-                        if (ty == 18)      dq3xxs_s(rp, k0 / 256, yp, lane, s_g3x, s_ksg);
-                        else if (ty == 22) dq2s_s(rp, k0 / 256, yp, lane, s_g64);
-                        else if (ty == 21) dq3s_s(rp, k0 / 256, yp, lane, s_g32);
+                        if (ty == 18)      dq3xxs_s(rp, k0 / 256, yp, lane);
+                        else if (ty == 22) dq2s_s(rp, k0 / 256, yp, lane);
+                        else if (ty == 21) dq3s_s(rp, k0 / 256, yp, lane);
                         else               dq4xs_s(rp, k0 / 256, yp, lane);
                     }
                 }
@@ -5527,15 +5496,8 @@ namespace fnx {
 #endif
         }
 
-        // +8192 for the staged grid tables (largest is d_iq2s_grid, 1024 x 8).
-        // 84992 + 8192 = 93184 B = 91.0 KiB, under sm_86's 99 KiB opt-in.
         static size_t wg_smem_bytes(int wk) {
-            return (size_t)WG_BN * (wk + 8) * 2 + (size_t)WG_BM * (WG_XK + 8) * 2 + 8192;
-        }
-        static bool mc_stage_wanted() {
-            static int v = -1;
-            if (v < 0) { const char* e = getenv("FNX_MC_STAGE"); v = (e && e[0] == '0') ? 0 : 1; }
-            return v != 0;
+            return (size_t)WG_BN * (wk + 8) * 2 + (size_t)WG_BM * (WG_XK + 8) * 2;
         }
 
         // W: n_experts contiguous, stride expert_bytes. X/Y rows grouped by
@@ -5569,16 +5531,15 @@ namespace fnx {
                 attr[dev] = true;
             }
             const bool rowguard = mc_rowguard();
-            const bool stage = mc_stage_wanted();
             if (q20)
                 moe_grouped_kernel<128, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard, stage);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             else if (nl)
                 moe_grouped_kernel<128, false, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard, stage);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             else
                 moe_grouped_kernel<256, false> << <grid, WG_THREADS, wg_smem_bytes(256), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard, stage);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             const cudaError_t le = cudaGetLastError();
             if (le != cudaSuccess) {
                 fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d maxr=%d n_out=%d K=%d ldx=%d ldy=%d\n",
