@@ -4,6 +4,7 @@
 #include "thread_pool.h"
 #include "fnx_conv.h"
 #include "../cuda/moe_stream.cuh"
+#include "expert_arena.h"   // ExpertArena is only forward-declared via model_spec.h
 #include "../cuda/gpu_mat.cuh"
 #include "../cuda/gemv_quant.cuh"
 #include "qsa_pool.h"
@@ -1852,6 +1853,23 @@ namespace fnx {
             // autotune-only branch. 64 MB of copies, ~3 ms, once.
             const size_t PROBE = 2ull * 1024 * 1024;   // ~ one expert's g|u|d
             g_pcie_bw_gbs = cuda::h2d_bandwidth(m.hot_base(), PROBE, 32);
+            // Is the MAIN arena as fast a DMA source as the hot arena? The
+            // finalize-time probe read 3.29 GB/s at 2 MiB but 26.3 at 32/64 MiB;
+            // its own comment says a small probe into a freshly grown device
+            // buffer measures the DESTINATION's first touch, not the link.
+            // Re-probe HERE: same size, reps and warm destination as the hot
+            // probe above, so the two numbers are directly comparable.
+            if (m.arena_ptr) {
+                ExpertArena* ar = m.arena_ptr;
+                const uint8_t* ab = ar->base();
+                const size_t reg = ar->pin_stats().reg_bytes;
+                if (ab && reg >= 2 * PROBE) {
+                    const double vb = cuda::h2d_bandwidth(ab, PROBE, 32);
+                    const double vt = cuda::h2d_bandwidth(ab + reg - PROBE, PROBE, 32);
+                    LOGI("pcie tier: main arena 2MB x32 base %.2f | reg-tail %.2f GB/s (hot %.2f)",
+                        vb, vt, g_pcie_bw_gbs);
+                }
+            }
             if (forced >= 0.0) {
                 g_pcie_f = std::max(0.0, std::min(1.0, forced));
                 g_f_tuned = true;
@@ -4532,20 +4550,68 @@ namespace fnx {
                 // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
                 // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
                 // parity baseline never sees this.
-                if (g_ring_ok && guk >= 0 && dk >= 0 && m.hot_base()) {
+                // P3c MAIN-ARENA STREAM: the main arena is registered at 44 GiB
+                // (one slice, 25.6 GB/s -- same as the hot arena), so it is a
+                // valid DMA source for every expert within the registered span.
+                // The hot arena covered only 25.8% of misses because its ranking
+                // was the cap, not the link. The main arena gives full coverage
+                // of the registered range; experts in the unregistered 2906 MiB
+                // tail fall through to CPU.
+                //
+                // Three DMA copies per expert (gate, up, down) instead of one
+                // packed, because the main arena stores experts in TENSOR ORDER
+                // -- not contiguous -- so the sources are at three different
+                // addresses. The destination slot still packs g|u|d contiguously.
+                //
+                // FNX_MAIN_STREAM=0 reverts to hot-arena-only for A/B.
+                static const bool main_stream_wanted = [] {
+                    const char* e = getenv("FNX_MAIN_STREAM");
+                    return !(e && e[0] == '0');
+                    }();
+
+                if (g_ring_ok && guk >= 0 && dk >= 0 && m.arena_ptr && main_stream_wanted) {
                     for (auto& c : g_ring_cls) c.used = 0;
                     std::vector<int32_t> hot, cold;
+                    struct Src {
+                        const uint8_t* gp; const uint8_t* up; const uint8_t* dp;
+                        int64_t gb, ub, db;
+                    };
+                    std::vector<Src> srcs;
+                    srcs.reserve(active_cpu.size());
+
+                    const auto* tg = m.blk(L, "ffn_gate_exps.weight");
+                    const auto* tu = m.blk(L, "ffn_up_exps.weight");
+                    const auto* td = m.blk(L, "ffn_down_exps.weight");
+                    ExpertArena* ar = m.arena_ptr;
+                    const uint8_t* ab = ar->base();
+                    const size_t reg = ar->pin_stats().reg_bytes;
+                    auto dma_ok = [&](const uint8_t* p, size_t n) {
+                        return ab && p >= ab && (size_t)(p - ab) + n <= reg;
+                        };
+
                     for (int32_t e : active_cpu) {
-                        const ModelSpec::HotEntry* he = m.hot_find(L, e);
-                        bool ok = false;
-                        if (he) {
-                            for (const auto& c : g_ring_cls)
-                                if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
-                                    c.db == (int64_t)he->db) {
-                                    ok = true; break;
-                                }
+                        if (!tg || !tu || !td) { cold.push_back(e); continue; }
+                        const uint8_t* gp = m.row(*tg, 0, e);
+                        const uint8_t* up = m.row(*tu, 0, e);
+                        const uint8_t* dp = m.row(*td, 0, e);
+                        if (!gp || !up || !dp) { cold.push_back(e); continue; }
+                        const size_t gb = (size_t)tg->row_bytes * (size_t)tg->ne[1];
+                        const size_t ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
+                        const size_t db = (size_t)td->row_bytes * (size_t)td->ne[1];
+                        if (!dma_ok(gp, gb) || !dma_ok(up, ub) || !dma_ok(dp, db)) {
+                            cold.push_back(e); continue;
                         }
-                        if (ok) hot.push_back(e); else cold.push_back(e);
+                        bool ok = false;
+                        for (const auto& c : g_ring_cls)
+                            if (c.gb == (int64_t)gb && c.ub == (int64_t)ub &&
+                                c.db == (int64_t)db) {
+                                ok = true; break;
+                            }
+                        if (ok) {
+                            hot.push_back(e);
+                            srcs.push_back({ gp, up, dp, (int64_t)gb, (int64_t)ub, (int64_t)db });
+                        }
+                        else cold.push_back(e);
                     }
                     const int mc = (int)active_cpu.size();
                     const int sc = (int)hot.size();
@@ -4554,26 +4620,24 @@ namespace fnx {
                     int k = (int)((double)mc * g_pcie_f + 0.5);
                     if (k > sc) k = sc;
 
-                    // ONE copy per expert: the class slot's g|u|d are contiguous
-                    // and the hot arena's source is contiguous, so a single
-                    // cudaMemcpyAsync of gb+ub+db lands all three correctly.
+                    // Three DMA copies per expert: gate, up, down from the
+                    // main arena's three tensors into the slot's packed g|u|d.
                     std::vector<int32_t> streamed;
                     for (int i = 0; i < k; ++i) {
-                        const ModelSpec::HotEntry* he = m.hot_find(L, hot[i]);
+                        const Src& S = srcs[i];
                         RingClass* pc = nullptr;
                         for (auto& c : g_ring_cls)
-                            if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
-                                c.db == (int64_t)he->db) {
+                            if (c.gb == S.gb && c.ub == S.ub && c.db == S.db) {
                                 pc = &c; break;
                             }
                         if (!pc || pc->used >= 4) continue;
                         RingSlot& s = pc->s[pc->used];
                         if (!s.contig) continue;
-                        const size_t total = (size_t)(pc->gb + pc->ub + pc->db);
-                        if (!cuda::moe_down_upload_async(s.g, m.hot_base() + he->off, (int64_t)total))
-                            continue;
+                        if (!cuda::moe_down_upload_async(s.g, S.gp, S.gb)) continue;
+                        if (!cuda::moe_down_upload_async(s.u, S.up, S.ub)) continue;
+                        if (!cuda::moe_down_upload_async(s.d, S.dp, S.db)) continue;
                         ++pc->used;
-                        g_moe_stream_bytes.fetch_add((int64_t)total);
+                        g_moe_stream_bytes.fetch_add((int64_t)(S.gb + S.ub + S.db));
                         for (auto& tw : bucket[hot[i]]) {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
