@@ -260,11 +260,14 @@ static int run_ngram_rate(const std::string& file, int only_n, int only_cap) {
     LOGI("ngram-rate: %s, %zu tokens", file.c_str(), ids.size());
 
     const int NS[4] = { 8, 16, 24, 32 };
-    const int CS[4] = { 16, 24, 48, 64 };
+    // Small caps FIRST. The cost sweep says the only widths that can pay are
+    // k=2..8 (ratio 1.68/2.53/3.92); the plan's 24-64 cost 15-50x. Measuring
+    // E[L] only at 16..64 left the viable range unmeasured.
+    const int CS[7] = { 2, 4, 8, 16, 24, 48, 64 };
     double best = 1.0; int bn = 0, bc = 0;
     for (int ni = 0; ni < 4; ++ni) {
         if (only_n > 0 && NS[ni] != only_n) continue;
-        for (int ci = 0; ci < 4; ++ci) {
+        for (int ci = 0; ci < 7; ++ci) {
             if (only_cap > 0 && CS[ci] != only_cap) continue;
             const NgramStat s = ngram_probe(ids, NS[ni], CS[ci]);
             LOGI("ngram n=%2d cap=%2d | match %5.1f%% | E[L] %.3f | "
@@ -275,8 +278,12 @@ static int run_ngram_rate(const std::string& file, int only_n, int only_cap) {
             if (s.eL() > best) { best = s.eL(); bn = s.n; bc = s.cap; }
         }
     }
-    LOGI("ngram-rate BEST: n=%d cap=%d E[L]=%.3f  -> %s", bn, bc, best,
-        best >= 2.0 ? "P10c GATE PASS" : "P10c GATE FAIL -- do not build the drafter");
+    // E[L] alone is NOT a gate. MEASURED 16-12: E[L] 2.967 at cap 64 looked like
+    // a pass while the cost ratio there was 50.22. The gate is the COMPARISON.
+    LOGI("ngram-rate BEST: n=%d cap=%d E[L]=%.3f (acceptance only, not a verdict)",
+        bn, bc, best);
+    LOGI("ngram-rate a width k pays iff E[L](k) > forward_ms(k)/forward_ms(1)");
+    LOGI("ngram-rate get the cost side from: fnx_fwd --synth-cost");
     // Honesty check on the CORPUS, not the algorithm. A tiled prompt repeats
     // every n-gram, so match% near 100 means the number is an artifact of the
     // file, not evidence about the workload.
