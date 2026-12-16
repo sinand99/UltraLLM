@@ -5520,6 +5520,7 @@ namespace fnx {
                     stage_passes,
                     (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls());
                 cuda::native_size_report((int)sp);
+                cuda::native_gpu_busy_report((int)sp);
                 stage_passes = 0;
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());

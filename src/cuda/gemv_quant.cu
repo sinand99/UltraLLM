@@ -749,6 +749,46 @@ namespace fnx {
             }
         }
 
+        // GPU-busy on the two launch choke points. Strata times stages with
+        // cudaEventRecord (layer.cpp st_begin/st_end) and reports the attention
+        // block as 55% of a 26.6 ms token = 14.6 ms of GPU time. Our 28.6 ms for
+        // the same block is HOST WALL including ~160 stream syncs. Comparing the
+        // two has been the error behind every failed attribution this session.
+        // Pair: A queued after the H2D, B after the launches -> elapsed is the
+        // kernel span alone. Every call syncs, so all events are complete when
+        // the report reads them. FNX_GPU_BUSY=1 to enable (2 records/call).
+        static bool gb_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_GPU_BUSY"); v = (e && e[0] == '1') ? 1 : 0; }
+            return v != 0;
+        }
+        static cudaEvent_t g_gb[1024];
+        static bool g_gb_ready = false;
+        static int g_gb_n = 0;
+        static uint64_t g_gb_drop = 0;
+        static void gb_mark(cudaStream_t s) {
+            if (!gb_wanted()) return;
+            if (!g_gb_ready) {
+                for (int i = 0; i < 1024; ++i)
+                    if (cudaEventCreate(&g_gb[i]) != cudaSuccess) { cudaGetLastError(); return; }
+                g_gb_ready = true;
+            }
+            if (g_gb_n < 1024) cudaEventRecord(g_gb[g_gb_n++], s);
+            else ++g_gb_drop;
+        }
+        void native_gpu_busy_report(int passes) {
+            if (!g_gb_ready || !gb_wanted()) { g_gb_n = 0; return; }
+            const double sp = (double)(passes > 0 ? passes : 1);
+            double ms = 0.0; int pairs = 0;
+            for (int k = 0; k + 1 < g_gb_n; k += 2) {
+                float e = 0.f;
+                if (cudaEventElapsedTime(&e, g_gb[k], g_gb[k + 1]) == cudaSuccess) { ms += e; ++pairs; }
+            }
+            fprintf(stderr, "gemv GPU-busy/step: %.2f ms over %d launches (dropped %llu)\n",
+                ms / sp, (int)((double)pairs / sp), (unsigned long long)g_gb_drop);
+            g_gb_n = 0; g_gb_drop = 0;
+        }
+
         // Must cover the LARGEST tensor we ever run: output.weight has 248320 rows.
         // Pre-sizing means nat_xy()/pin_xy() never reallocate, so captured graphs
         // (when enabled) are never invalidated mid-run.
@@ -2348,6 +2388,7 @@ namespace fnx {
             if (cudaMemcpyAsync(g_natX, xsrc, xb, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
+            gb_mark(g_natS);
 
             launch_kind_r(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, R, g_natS);
             const cudaError_t le = cudaGetLastError();
@@ -2356,6 +2397,7 @@ namespace fnx {
                 if (!w) { fprintf(stderr, "native launch: %s\n", cudaGetErrorString(le)); w = true; }
                 return false;
             }
+            gb_mark(g_natS);
             const auto t2 = std::chrono::steady_clock::now();
 
             if (cudaMemcpyAsync(ydst, g_natY, yb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
@@ -2535,6 +2577,7 @@ namespace fnx {
             if (cudaMemcpyAsync(g_natX, x, (size_t)xc * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
+            gb_mark(g_natS);
 
             // P4c: one merged launch when every member shares kind and cols.
             // Covers GDN qkv+gate (both Q6_K, cols 2560) and PLE key+value
@@ -2571,6 +2614,7 @@ namespace fnx {
                 if (!w) { fprintf(stderr, "native group launch: %s\n", cudaGetErrorString(le)); w = true; }
                 return false;
             }
+            gb_mark(g_natS);
             const auto t2 = std::chrono::steady_clock::now();
 
             // ONE pageable D2H for the whole group. It blocks until complete, which is
