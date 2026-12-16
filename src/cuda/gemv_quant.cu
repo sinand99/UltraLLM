@@ -1407,10 +1407,16 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_GRP_EVENTS"); v = (e && e[0] == '1') ? 1 : 0; }
             return v != 0;
         }
-        static cudaEvent_t g_gev[128];
+        static cudaEvent_t g_gev[160];
         static bool g_gev_ready = false;
         static int g_gev_n = 0;
         static double g_gev_copy = 0.0, g_gev_gemm = 0.0;
+        // W2 covers ONLY ty22 (IQ2_S gate/up) and ty20 (IQ4_NL down). Split the
+        // gemm time by type so the port's ceiling is measured, not projected.
+        // 4 marks/group: copy start, copy end, gu+swiglu end, dn end.
+        static int g_gev_gu[40], g_gev_dn[40];
+        static double g_gev_gu_el = 0.0, g_gev_gu_ot = 0.0;
+        static double g_gev_dn_el = 0.0, g_gev_dn_ot = 0.0;
         // Per-LAYER: only the event index. The accumulators are per-STEP and
         // are cleared in moe_grp_reset -- resetting them here wiped them 48
         // times per chunk and reported the LAST LAYER only. MEASURED: copy 60.6
@@ -1418,26 +1424,39 @@ namespace fnx {
         // implied 102 TFLOP/s on a 43 TFLOP/s card.
         static void grp_ev_begin() {
             g_gev_n = 0;
-            if (!grp_ev_wanted()) return;
             if (!g_gev_ready) {
-                for (int i = 0; i < 128; ++i)
+                for (int i = 0; i < 160; ++i)
                     if (cudaEventCreate(&g_gev[i]) != cudaSuccess) { cudaGetLastError(); return; }
                 g_gev_ready = true;
             }
         }
         static void grp_ev_mark() {
-            if (g_gev_ready && grp_ev_wanted() && g_gev_n < 128)
+            if (g_gev_ready && grp_ev_wanted() && g_gev_n < 160)
                 cudaEventRecord(g_gev[g_gev_n++], g_natS);
+        }
+        static void grp_ev_types(int gu, int dn) {
+            const int g = g_gev_n / 4;
+            if (g < 40) { g_gev_gu[g] = gu; g_gev_dn[g] = dn; }
         }
         static void grp_ev_collect() {
             if (!g_gev_ready || !grp_ev_wanted()) return;
-            for (int k = 0; k + 2 < g_gev_n; k += 3) {
-                float a = 0.f, b = 0.f;
+            for (int k = 0; k + 3 < g_gev_n; k += 4) {
+                const int g = k / 4;
+                float a = 0.f, b = 0.f, c = 0.f;
                 if (cudaEventElapsedTime(&a, g_gev[k], g_gev[k + 1]) == cudaSuccess) g_gev_copy += a;
-                if (cudaEventElapsedTime(&b, g_gev[k + 1], g_gev[k + 2]) == cudaSuccess) g_gev_gemm += b;
+                if (cudaEventElapsedTime(&b, g_gev[k + 1], g_gev[k + 2]) == cudaSuccess) {
+                    g_gev_gemm += b;
+                    if (g_gev_gu[g] == 22) g_gev_gu_el += b; else g_gev_gu_ot += b;
+                }
+                if (cudaEventElapsedTime(&c, g_gev[k + 2], g_gev[k + 3]) == cudaSuccess) {
+                    g_gev_gemm += c;
+                    if (g_gev_dn[g] == 20) g_gev_dn_el += c; else g_gev_dn_ot += c;
+                }
             }
             g_gev_n = 0;
         }
+        double moe_grp_w2_elig_ms() { return g_gev_gu_el + g_gev_dn_el; }
+        double moe_grp_w2_other_ms() { return g_gev_gu_ot + g_gev_dn_ot; }
         double moe_grp_gpu_copy_ms() { return g_gev_copy; }
         double moe_grp_gpu_gemm_ms() { return g_gev_gemm; }
 
@@ -1445,6 +1464,7 @@ namespace fnx {
             g_grp_bytes.store(0); g_grp_experts.store(0);
             for (int i = 0; i < G_COUNT; ++i) g_grp_ns[i].store(0);
             g_gev_copy = 0.0; g_gev_gemm = 0.0;
+            g_gev_gu_el = g_gev_gu_ot = g_gev_dn_el = g_gev_dn_ot = 0.0;
         }
 
         static const uint8_t* g_pin_lo = nullptr;
@@ -5835,6 +5855,7 @@ namespace fnx {
             grp_ev_begin();
             for (int j0 = 0; j0 < n_experts; j0 += NG) {
                 const int nx = std::min(NG, n_experts - j0);
+                grp_ev_types(gu_ty, dn_ty);
                 grp_ev_mark();                       // copy start
                 for (int q = 0; q < nx; ++q) {
                     GrpNs _c(G_COPY);
@@ -5895,6 +5916,7 @@ namespace fnx {
                     moe_swiglu_f16_kernel << <nb, 256, 0, g_natS >> >
                         (Yg + (size_t)r0 * FE, Yu + (size_t)r0 * FE, H + (size_t)r0 * FE, n);
                 }
+                grp_ev_mark();                       // gu+swiglu end
                 {
                     GrpNs _dn(G_GEMM_DN);
                     if (!moe_grouped_gemm(dn_ty, D, eb_d, rbd, (int)E, (int)FE,

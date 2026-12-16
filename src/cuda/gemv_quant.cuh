@@ -18,6 +18,8 @@ namespace fnx {
         double moe_grp_ms(int i);
         double moe_grp_gpu_copy_ms();
         double moe_grp_gpu_gemm_ms();
+        double moe_grp_w2_elig_ms();
+        double moe_grp_w2_other_ms();
         bool iq4_nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
         bool iq4_nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
         void iq4_nl_shutdown();
