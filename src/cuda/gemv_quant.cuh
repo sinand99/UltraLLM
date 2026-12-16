@@ -11,6 +11,7 @@ namespace fnx {
         static constexpr int IQ4NL_MAX_SLOTS = 64;
         bool iq4_nl_available();
         bool gemv_q8MC_selftest();
+        bool gemv_q5MC_selftest();
         bool iq4_nl_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
         bool iq4_nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
         void iq4_nl_shutdown();

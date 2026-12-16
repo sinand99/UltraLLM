@@ -1054,6 +1054,71 @@ namespace fnx {
             }
         }
 
+        // P10d/P6d: TRUE multi-column Q5_K. gemv_q5k_T_kernel is a T-loop: it
+        // re-stages s_x, re-reads AND RE-UNPACKS the weights per column. Q5_K's
+        // unpack is ~15-20 ops/element (q4k_scale_min x2, four exponent tricks,
+        // nibble+high-bit extract) versus Q8_0's 2, and four of its six shapes
+        // are 10.8-21.6 MB -- over the 4 MB L2. Both costs are shared here.
+        // Per column the expression is (d*sf*q - dm*mf) * x in the same order,
+        // g ascending with low half before high, and the 5-step shuffle tree is
+        // unchanged => BIT-IDENTICAL. ql/qh are loaded once per group instead of
+        // twice; same bytes, same values.
+        template<int T>
+        __global__ void gemv_q5k_MC_kernel(const block_q5_k* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
+            const int row = blockIdx.x * blockDim.y + threadIdx.y;
+            if (row >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK_K;
+            const block_q5_k* rp = M + (size_t)row * nb;
+            float acc[T];
+#pragma unroll
+            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const block_q5_k* bk = rp + b;
+                const float d = __half2float(__ushort_as_half(bk->d));
+                const float dm = __half2float(__ushort_as_half(bk->dmin));
+                const int xb0 = b * QK_K;
+#pragma unroll
+                for (int g = 0; g < 4; ++g) {
+                    int sc0, m0, sc1, m1;
+                    q4k_scale_min(2 * g, bk->scales, sc0, m0);
+                    q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
+                    const float d1 = d * (__int_as_float(0x4B400000 + sc0) - 12582912.0f);
+                    const float m1f = dm * (__int_as_float(0x4B400000 + m0) - 12582912.0f);
+                    const float d2 = d * (__int_as_float(0x4B400000 + sc1) - 12582912.0f);
+                    const float m2f = dm * (__int_as_float(0x4B400000 + m1) - 12582912.0f);
+                    const int ql_base = 32 * g, ebase = 64 * g;
+                    const uint8_t ql_byte = bk->qs[ql_base + lane];
+                    const uint8_t qh_byte = bk->qh[lane];
+                    {
+                        const int q5 = (ql_byte & 0x0F) + ((qh_byte >> (2 * g)) & 1) * 16;
+                        const float w = d1 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m1f;
+                        const int xi = xb0 + ebase + lane;
+#pragma unroll
+                        for (int t = 0; t < T; ++t)
+                            acc[t] += w * x[(size_t)t * cols + xi];
+                    }
+                    {
+                        const int q5 = (ql_byte >> 4) + ((qh_byte >> (2 * g + 1)) & 1) * 16;
+                        const float w = d2 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m2f;
+                        const int xi = xb0 + ebase + 32 + lane;
+#pragma unroll
+                        for (int t = 0; t < T; ++t)
+                            acc[t] += w * x[(size_t)t * cols + xi];
+                    }
+                }
+            }
+#pragma unroll
+            for (int t = 0; t < T; ++t) {
+                float a = acc[t];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0) y[(size_t)t * rows + row] = a;
+            }
+        }
+
         __global__ void gemv_q8_0_T_kernel(const block_q8_0* __restrict__ M,
             const float* __restrict__ x, float* __restrict__ y,
             int rows, int cols, int T) {
@@ -2800,6 +2865,77 @@ namespace fnx {
         // on the converted kernel time vs 4-5x predicted from unpack amortisation.
         // Hypothesis: dropping s_x turned 8 shared loads into 64 global loads per
         // lane per block, and load issue cancelled the saving. Sweep to find out.
+        // P10d gate: Q5_K MC<T> vs the EXISTING gemv_q5k_T_kernel(..., T) loop.
+        // Real shapes from the rate table, plus rows NOT a multiple of 8.
+        // Scales 2^-k exact in FP16; dmin likewise, so no host f16 rounding.
+        template<int T>
+        static bool q5MC_case(int rows, int cols, cudaStream_t st) {
+            const size_t nb = (size_t)cols / QK_K;
+            const size_t nw = (size_t)rows * nb;
+            std::vector<block_q5_k> hw(nw);
+            std::vector<float> hx((size_t)T * cols), hy((size_t)T * rows), hr((size_t)T * rows);
+            uint32_t sd = 987654321u;
+            auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+            for (size_t i = 0; i < nw; ++i) {
+                hw[i].d = (uint16_t)((15 - (int)(rnd() % 8 + 1)) << 10);
+                hw[i].dmin = (uint16_t)((15 - (int)(rnd() % 8 + 1)) << 10);
+                for (int j = 0; j < 12; ++j) hw[i].scales[j] = (uint8_t)(rnd() & 0xFF);
+                for (int j = 0; j < 32; ++j) hw[i].qh[j] = (uint8_t)(rnd() & 0xFF);
+                for (int j = 0; j < 128; ++j) hw[i].qs[j] = (uint8_t)(rnd() & 0xFF);
+            }
+            for (size_t i = 0; i < hx.size(); ++i)
+                hx[i] = (float)((int)(rnd() % 20001) - 10000) / 10000.0f;
+            block_q5_k* dM = nullptr; float* dX = nullptr; float* dY = nullptr;
+            bool ok = false;
+            do {
+                if (cudaMalloc(&dM, nw * sizeof(block_q5_k)) != cudaSuccess) break;
+                if (cudaMalloc(&dX, hx.size() * 4) != cudaSuccess) break;
+                if (cudaMalloc(&dY, hy.size() * 4) != cudaSuccess) break;
+                if (cudaMemcpy(dM, hw.data(), nw * sizeof(block_q5_k), cudaMemcpyHostToDevice) != cudaSuccess) break;
+                if (cudaMemcpy(dX, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                const int wpb = 8;
+                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                gemv_q5k_MC_kernel<T> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hy.data(), dY, hy.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                gemv_q5k_T_kernel << <grd, blk, (size_t)cols * 4, st >> >
+                    (dM, dX, dY, rows, cols, T);
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hr.data(), dY, hr.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                ok = true;
+            } while (false);
+            if (dM) cudaFree(dM);
+            if (dX) cudaFree(dX);
+            if (dY) cudaFree(dY);
+            if (!ok) { fprintf(stderr, "q5MC: launch/copy failed T=%d %dx%d\n", T, rows, cols); return false; }
+            if (memcmp(hy.data(), hr.data(), hy.size() * 4) != 0) {
+                for (size_t i = 0; i < hy.size(); ++i)
+                    if (hy[i] != hr[i]) {
+                        fprintf(stderr, "q5MC: DIFF T=%d %dx%d at %zu got %.9g want %.9g\n",
+                            T, rows, cols, i, hy[i], hr[i]);
+                        break;
+                    }
+                return false;
+            }
+            return true;
+        }
+
+        bool gemv_q5MC_selftest() {
+            if (!iq_init()) return false;
+            cudaStream_t st = nullptr;
+            if (cudaStreamCreate(&st) != cudaSuccess) { cudaGetLastError(); return false; }
+            const int SH[5][2] = { { 640,2560 },{ 2560,6144 },{ 10240,2560 },{ 333,2560 },{ 7,512 } };
+            bool ok = true;
+            for (int i = 0; i < 5 && ok; ++i)
+                ok = q5MC_case<2>(SH[i][0], SH[i][1], st)
+                && q5MC_case<4>(SH[i][0], SH[i][1], st)
+                && q5MC_case<8>(SH[i][0], SH[i][1], st);
+            cudaStreamDestroy(st);
+            fprintf(stderr, "gemv_q5MC selftest: T=2/4/8 x 5 shapes %s\n",
+                ok ? "BIT-EXACT PASS" : "FAIL");
+            return ok;
+        }
+
         static int gemv_t_tile() {
             static int v = -1;
             if (v < 0) {
@@ -7721,6 +7857,7 @@ namespace fnx {
             if (!qsa_tau_selftest()) return false;
             if (!qsa_pick_selftest()) return false;
             if (!gemv_q8MC_selftest()) return false;
+            if (!gemv_q5MC_selftest()) return false;
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.
             // n_vis <= pools (1025 + 4 open at kpool=4); 2048 is generous.
             {
