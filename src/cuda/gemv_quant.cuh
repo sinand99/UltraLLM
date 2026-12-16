@@ -77,6 +77,8 @@ namespace fnx {
 
         // Per-forward stage breakdown, in nanoseconds. Reading RESETS the counters.
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync);
+        // P1b: per-size-class calls/elems/ms, per-step. Prints AND resets.
+        void native_size_report(int passes);
 
         // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
         // + ONE stream wait, instead of N of each. Kernels and their order are

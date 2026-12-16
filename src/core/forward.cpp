@@ -5519,6 +5519,7 @@ namespace fnx {
                     (double)nd / 1e6 / sp, (double)nsy / 1e6 / sp,
                     stage_passes,
                     (long long)cuda::native_direct_calls(), (long long)cuda::native_group_calls());
+                cuda::native_size_report((int)sp);
                 stage_passes = 0;
 
                 LOGI("fwd: hc fused calls=%lld", cuda::native_hc_fused_calls());

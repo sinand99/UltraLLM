@@ -716,6 +716,39 @@ namespace fnx {
             g_ns_h2d = g_ns_launch = g_ns_d2h = g_ns_sync = 0;
         }
 
+        // P1b BIG/SMALL. The exact-shape census above SATURATES at 64 buckets:
+        // decode records +257/step against +665 direct calls, so 408 are dropped
+        // silently, and LaunchSite holds no bytes or time. Size classes hold
+        // calls / elements / ns for EVERY call. Printed and reset together so
+        // the figures are per-step, matching native_stage_take's discipline.
+        enum { SZ_N = 5 };
+        static uint64_t g_sz_calls[SZ_N] = {}, g_sz_elem[SZ_N] = {}, g_sz_ns[SZ_N] = {};
+        static int sz_class(int64_t rows, int64_t cols) {
+            const int64_t e = rows * cols;
+            if (e < 65536)    return 0;      // < 64K elems
+            if (e < 262144)   return 1;      // < 256K
+            if (e < 1048576)  return 2;      // < 1M
+            if (e < 4194304)  return 3;      // < 4M
+            return 4;                        // >= 4M
+        }
+        void native_size_report(int passes) {
+            const double sp = (double)(passes > 0 ? passes : 1);
+            static const char* nm[SZ_N] = { "<64K", "<256K", "<1M", "<4M", ">=4M" };
+            uint64_t tc = 0, tn = 0;
+            for (int i = 0; i < SZ_N; ++i) { tc += g_sz_calls[i]; tn += g_sz_ns[i]; }
+            fprintf(stderr, "gemv size/step: calls=%llu total=%.2f ms\n",
+                (unsigned long long)(tc / (uint64_t)sp), (double)tn / 1e6 / sp);
+            for (int i = 0; i < SZ_N; ++i) {
+                if (!g_sz_calls[i]) continue;
+                fprintf(stderr, "  %-6s calls=%-7llu elems=%-12llu ms=%7.2f  %5.1f%% of time\n",
+                    nm[i], (unsigned long long)(g_sz_calls[i] / (uint64_t)sp),
+                    (unsigned long long)(g_sz_elem[i] / (uint64_t)sp),
+                    (double)g_sz_ns[i] / 1e6 / sp,
+                    tn ? 100.0 * (double)g_sz_ns[i] / (double)tn : 0.0);
+                g_sz_calls[i] = g_sz_elem[i] = g_sz_ns[i] = 0;
+            }
+        }
+
         // Must cover the LARGEST tensor we ever run: output.weight has 248320 rows.
         // Pre-sizing means nat_xy()/pin_xy() never reallocate, so captured graphs
         // (when enabled) are never invalidated mid-run.
@@ -2343,6 +2376,12 @@ namespace fnx {
             g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
             g_ns_d2h += std::chrono::duration_cast<ns_t>(t3 - t2).count();
             g_ns_sync += std::chrono::duration_cast<ns_t>(t4 - t3).count();
+            {
+                const int c = sz_class(rows, cols);
+                ++g_sz_calls[c];
+                g_sz_elem[c] += (uint64_t)rows * (uint64_t)cols;
+                g_sz_ns[c] += std::chrono::duration_cast<ns_t>(t4 - t0).count();
+            }
             ++g_direct_calls;
             site_note(rows, cols, kind, 1);
             return true;
