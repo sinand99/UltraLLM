@@ -5331,6 +5331,20 @@ namespace fnx {
             }
         }
 
+        // P10d: Strata's gemm_iq_f16_w2_kernel guards the mma at TWO
+        // granularities -- `if (wc*32 < ncol)` (warp-uniform) and
+        // `if (wc*32 + fa*16 >= ncol) break` (16-row fragment). Ours has NEITHER:
+        // at T=512 crow~15 against a 64-row tile, so all four wm=1 warps compute
+        // rows 32..63 of zeros. MEASURED: gemm 944.8 ms = 2.57 TFLOP/s = 3.8% of
+        // the card's 68.16 TFLOP/s FP16 peak; 15/64 = 23.4% useful.
+        // Skipped fragments stay 0 and the store copies only `rows` to Y, so
+        // rows >= crow are never read => BIT-IDENTICAL. FNX_MC_ROWGUARD=0 restores.
+        static bool mc_rowguard() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_MC_ROWGUARD"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
+
         // ty: 18 IQ3_XXS, 22 IQ2_S, 21 IQ3_S, 23 IQ4_XS (WK=256);
         //     42 Q2_0, 20 IQ4_NL (WK=128)
         template<int WK, bool Q20, bool IQNL = false>
@@ -5338,7 +5352,7 @@ namespace fnx {
             int ty, const uint8_t* __restrict__ W, size_t expert_bytes, size_t row_bytes,
             int K, const __half* __restrict__ X, int ldx,
             const int32_t* __restrict__ bounds, int ch_per_e,
-            float* __restrict__ Y, int ldy) {
+            float* __restrict__ Y, int ldy, bool rowguard) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
             using namespace nvcuda;
             constexpr int LDW = WK + 8, LDX = WG_XK + 8;
@@ -5433,20 +5447,27 @@ namespace fnx {
                         }
                         __syncthreads();
                         if (it + 1 < total) load_x(it + 1);
+                        // Warp-uniform: warps whose 32 token rows start past crow
+                        // contribute nothing that the store will read. Barriers
+                        // above are OUTSIDE this guard, so every thread reaches them.
+                        if (!rowguard || wm * 32 < crow) {
 #pragma unroll
-                        for (int kk = 0; kk < WG_XK; kk += 16) {
-                            wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a[2];
-                            wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b[2];
+                            for (int kk = 0; kk < WG_XK; kk += 16) {
+                                wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a[2];
+                                wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b[2];
 #pragma unroll
-                            for (int f = 0; f < 2; ++f) {
-                                wmma::load_matrix_sync(a[f], sx + (wm * 32 + f * 16) * LDX + kk, LDX);
-                                wmma::load_matrix_sync(b[f], sw + (wn * 32 + f * 16) * LDW + xh * WG_XK + kk, LDW);
+                                for (int f = 0; f < 2; ++f) {
+                                    wmma::load_matrix_sync(a[f], sx + (wm * 32 + f * 16) * LDX + kk, LDX);
+                                    wmma::load_matrix_sync(b[f], sw + (wn * 32 + f * 16) * LDW + xh * WG_XK + kk, LDW);
+                                }
+#pragma unroll
+                                for (int fa = 0; fa < 2; ++fa) {
+                                    if (rowguard && wm * 32 + fa * 16 >= crow) break;
+#pragma unroll
+                                    for (int fb = 0; fb < 2; ++fb)
+                                        wmma::mma_sync(acc[t][fa][fb], a[fa], b[fb], acc[t][fa][fb]);
+                                }
                             }
-#pragma unroll
-                            for (int fa = 0; fa < 2; ++fa)
-#pragma unroll
-                                for (int fb = 0; fb < 2; ++fb)
-                                    wmma::mma_sync(acc[t][fa][fb], a[fa], b[fb], acc[t][fa][fb]);
                         }
                     }
                 }
@@ -5509,15 +5530,16 @@ namespace fnx {
                 (void)cudaGetLastError();
                 attr[dev] = true;
             }
+            const bool rowguard = mc_rowguard();
             if (q20)
                 moe_grouped_kernel<128, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             else if (nl)
                 moe_grouped_kernel<128, false, true> << <grid, WG_THREADS, wg_smem_bytes(128), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             else
                 moe_grouped_kernel<256, false> << <grid, WG_THREADS, wg_smem_bytes(256), s >> >
-                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy);
+                (ty, (const uint8_t*)W, expert_bytes, row_bytes, K, (const __half*)X, ldx, bounds, mt, Y, ldy, rowguard);
             const cudaError_t le = cudaGetLastError();
             if (le != cudaSuccess) {
                 fprintf(stderr, "moe grp: launch err=%s ty=%d ne=%d maxr=%d n_out=%d K=%d ldx=%d ldy=%d\n",
