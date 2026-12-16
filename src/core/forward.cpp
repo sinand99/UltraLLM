@@ -4550,31 +4550,31 @@ namespace fnx {
                 // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
                 // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
                 // parity baseline never sees this.
-                // P3c MAIN-ARENA STREAM: the main arena is registered at 44 GiB
-                // (one slice, 25.6 GB/s -- same as the hot arena), so it is a
-                // valid DMA source for every expert within the registered span.
-                // The hot arena covered only 25.8% of misses because its ranking
-                // was the cap, not the link. The main arena gives full coverage
-                // of the registered range; experts in the unregistered 2906 MiB
-                // tail fall through to CPU.
+                // P3c STREAM PRIORITY: the HOT ARENA is the intended DMA source --
+                // a page-locked copy of the hottest non-resident experts, ranked
+                // by the prefill routing profile. It is consulted FIRST.
                 //
-                // Three DMA copies per expert (gate, up, down) instead of one
-                // packed, because the main arena stores experts in TENSOR ORDER
-                // -- not contiguous -- so the sources are at three different
-                // addresses. The destination slot still packs g|u|d contiguously.
+                // The MAIN arena (registered, 44 GiB, one slice, 25.6 GB/s) is a
+                // FALLBACK ONLY, for experts the hot arena does not hold. Because
+                // the main arena stores experts in TENSOR ORDER (not contiguous),
+                // a fallback expert needs three DMA copies (gate, up, down)
+                // instead of one packed copy.
                 //
-                // FNX_MAIN_STREAM=0 reverts to hot-arena-only for A/B.
+                // FNX_MAIN_STREAM=0 disables the fallback (hot-arena-only).
                 static const bool main_stream_wanted = [] {
                     const char* e = getenv("FNX_MAIN_STREAM");
                     return !(e && e[0] == '0');
                     }();
 
-                if (g_ring_ok && guk >= 0 && dk >= 0 && m.arena_ptr && main_stream_wanted) {
+                if (g_ring_ok && guk >= 0 && dk >= 0 && (m.hot_base() || m.arena_ptr)) {
                     for (auto& c : g_ring_cls) c.used = 0;
                     std::vector<int32_t> hot, cold;
                     struct Src {
-                        const uint8_t* gp; const uint8_t* up; const uint8_t* dp;
-                        int64_t gb, ub, db;
+                        bool from_hot;
+                        const uint8_t* src;                 // hot arena packed source
+                        const uint8_t* gp; const uint8_t* up; const uint8_t* dp;  // main arena
+                        int64_t total;                      // hot arena packed total
+                        int64_t gb, ub, db;                 // ring-class match sizes
                     };
                     std::vector<Src> srcs;
                     srcs.reserve(active_cpu.size());
@@ -4583,14 +4583,33 @@ namespace fnx {
                     const auto* tu = m.blk(L, "ffn_up_exps.weight");
                     const auto* td = m.blk(L, "ffn_down_exps.weight");
                     ExpertArena* ar = m.arena_ptr;
-                    const uint8_t* ab = ar->base();
-                    const size_t reg = ar->pin_stats().reg_bytes;
+                    const uint8_t* ab = ar ? ar->base() : nullptr;
+                    const size_t reg = ar ? ar->pin_stats().reg_bytes : 0;
                     auto dma_ok = [&](const uint8_t* p, size_t n) {
                         return ab && p >= ab && (size_t)(p - ab) + n <= reg;
                         };
 
                     for (int32_t e : active_cpu) {
-                        if (!tg || !tu || !td) { cold.push_back(e); continue; }
+                        // 1) HOT ARENA FIRST: hottest experts win the ring slots.
+                        const ModelSpec::HotEntry* he = m.hot_find(L, e);
+                        if (he) {
+                            bool ok = false;
+                            for (const auto& c : g_ring_cls)
+                                if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
+                                    c.db == (int64_t)he->db) {
+                                    ok = true; break;
+                                }
+                            if (ok) {
+                                hot.push_back(e);
+                                srcs.push_back({ true, m.hot_base() + he->off,
+                                    nullptr, nullptr, nullptr,
+                                    (int64_t)he->gb + (int64_t)he->ub + (int64_t)he->db,
+                                    (int64_t)he->gb, (int64_t)he->ub, (int64_t)he->db });
+                                continue;
+                            }
+                        }
+                        // 2) MAIN ARENA FALLBACK: only if the hot arena missed.
+                        if (!main_stream_wanted || !tg || !tu || !td) { cold.push_back(e); continue; }
                         const uint8_t* gp = m.row(*tg, 0, e);
                         const uint8_t* up = m.row(*tu, 0, e);
                         const uint8_t* dp = m.row(*td, 0, e);
@@ -4601,15 +4620,16 @@ namespace fnx {
                         if (!dma_ok(gp, gb) || !dma_ok(up, ub) || !dma_ok(dp, db)) {
                             cold.push_back(e); continue;
                         }
-                        bool ok = false;
+                        bool ok2 = false;
                         for (const auto& c : g_ring_cls)
                             if (c.gb == (int64_t)gb && c.ub == (int64_t)ub &&
                                 c.db == (int64_t)db) {
-                                ok = true; break;
+                                ok2 = true; break;
                             }
-                        if (ok) {
+                        if (ok2) {
                             hot.push_back(e);
-                            srcs.push_back({ gp, up, dp, (int64_t)gb, (int64_t)ub, (int64_t)db });
+                            srcs.push_back({ false, nullptr, gp, up, dp, 0,
+                                (int64_t)gb, (int64_t)ub, (int64_t)db });
                         }
                         else cold.push_back(e);
                     }
@@ -4620,8 +4640,6 @@ namespace fnx {
                     int k = (int)((double)mc * g_pcie_f + 0.5);
                     if (k > sc) k = sc;
 
-                    // Three DMA copies per expert: gate, up, down from the
-                    // main arena's three tensors into the slot's packed g|u|d.
                     std::vector<int32_t> streamed;
                     for (int i = 0; i < k; ++i) {
                         const Src& S = srcs[i];
@@ -4633,9 +4651,16 @@ namespace fnx {
                         if (!pc || pc->used >= 4) continue;
                         RingSlot& s = pc->s[pc->used];
                         if (!s.contig) continue;
-                        if (!cuda::moe_down_upload_async(s.g, S.gp, S.gb)) continue;
-                        if (!cuda::moe_down_upload_async(s.u, S.up, S.ub)) continue;
-                        if (!cuda::moe_down_upload_async(s.d, S.dp, S.db)) continue;
+                        if (S.from_hot) {
+                            // ONE packed copy from the hot arena.
+                            if (!cuda::moe_down_upload_async(s.g, S.src, S.total)) continue;
+                        }
+                        else {
+                            // Three copies from the main arena's three tensors.
+                            if (!cuda::moe_down_upload_async(s.g, S.gp, S.gb)) continue;
+                            if (!cuda::moe_down_upload_async(s.u, S.up, S.ub)) continue;
+                            if (!cuda::moe_down_upload_async(s.d, S.dp, S.db)) continue;
+                        }
                         ++pc->used;
                         g_moe_stream_bytes.fetch_add((int64_t)(S.gb + S.ub + S.db));
                         for (auto& tw : bucket[hot[i]]) {
