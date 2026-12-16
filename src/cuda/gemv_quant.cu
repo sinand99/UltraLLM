@@ -2952,6 +2952,12 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_MC_Q8"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
+        // Separate flag so the Q5_K A/B is ONE variable with Q8_0 held constant.
+        static bool mc_q5_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_MC_Q5"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
 
         // P5b census: multi_t's per-tile entry. T-kernel paths issue ONE launch
         // for T columns; the fallback issues T. Counters declared at the top.
@@ -2993,6 +2999,27 @@ namespace fnx {
                 else
                     gemv_q8_0_MC_kernel<8> << <grd, blk, 0, st >> > (
                         (const block_q8_0*)dM, dX, dY, rows, cols);
+                return;
+            }
+            // P10d: Q5_K TRUE multi-column. Four of its six shapes are
+            // 10.8-21.6 MB, OVER the 4 MB L2, and its unpack is ~15-20
+            // ops/element (q4k_scale_min x2, four exponent tricks, nibble+high
+            // bit) versus Q8_0's 2. So BOTH the redundant read and the redundant
+            // unpack are shared here. Q8_0 had neither -- L2-resident at 2.34
+            // MB/tensor and a trivial unpack -- and gave only 0.65% of dense.
+            // GATE: gemv_q5MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
+            if (kind == 4 && mc_q5_wanted() && (T == 2 || T == 4 || T == 8)) {
+                const int wpb = 8;
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                if (T == 2)
+                    gemv_q5k_MC_kernel<2> << <grd, blk, 0, st >> > (
+                        (const block_q5_k*)dM, dX, dY, rows, cols);
+                else if (T == 4)
+                    gemv_q5k_MC_kernel<4> << <grd, blk, 0, st >> > (
+                        (const block_q5_k*)dM, dX, dY, rows, cols);
+                else
+                    gemv_q5k_MC_kernel<8> << <grd, blk, 0, st >> > (
+                        (const block_q5_k*)dM, dX, dY, rows, cols);
                 return;
             }
             // BF16: T columns in one launch, bit-exact. cols*4 of shared

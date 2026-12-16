@@ -1,4 +1,11 @@
 cd /d D:\dev\proj\personal\UltraLLM
-bin\fnx_fwd.exe "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf" "G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf" --threads 11 --greedy 8 --max-ctx 4096 > logs\q5mc.txt 2>&1
-findstr /C:"selftest" /C:"greedy ids" logs\q5mc.txt
+set S1=G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf
+set S2=G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
+set FNX_DIAG=1
+set FNX_MC_Q5=0
+bin\fnx_fwd.exe "%S1%" "%S2%" --threads 11 --ids-file probe_long\long_prompt_ids.txt --greedy 32 --max-ctx 4096 --chunk 512 > logs\mcq5_off.txt 2>&1
+set FNX_MC_Q5=
+bin\fnx_fwd.exe "%S1%" "%S2%" --threads 11 --ids-file probe_long\long_prompt_ids.txt --greedy 32 --max-ctx 4096 --chunk 512 > logs\mcq5_on.txt 2>&1
+set FNX_DIAG=
+findstr /C:"step dense=" /C:"greedy ids" logs\mcq5_off.txt logs\mcq5_on.txt
 pause
