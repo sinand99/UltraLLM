@@ -1105,6 +1105,11 @@ namespace fnx {
         }
 
         // ---- P10a.4 GDN device workspace -------------------------------------
+        // Defined below; invoked from gdn_dev_reserve so its cudaMalloc runs
+        // BEFORE the arena pin. Post-pin it fails and silently refuses the
+        // kernel forever -- correction #3's failure class.
+        static bool gdn_selftest();
+        static int g_gd_verified = -1;
         struct GdnDev {
             float* state = nullptr; size_t st = 0;
             float* hist = nullptr;  size_t hi = 0;
@@ -1165,6 +1170,7 @@ namespace fnx {
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
             g_gd.n = n_gdn; g_gd.ok = true;
+            g_gd_verified = gdn_selftest() ? 1 : 0;
             fprintf(stderr, "gdn_dev: %d layers | state %.1f MB hist %.1f MB "
                 "wT %.1f MB const %.2f MB scratch %.2f MB | total %.1f MB\n",
                 n_gdn, (double)bs / 1e6, (double)bh / 1e6, (double)bw / 1e6,
@@ -1233,12 +1239,12 @@ namespace fnx {
             int st_row_stride, int st_head_stride, int tiled) {
             if (!g_natS || h_k <= 0 || h_v <= 0 || h_v > 65535 || h_v % h_k != 0) return false;
             if (!d_state || !d_q || !d_k || !d_v || !d_a || !d_beta || !d_out) return false;
-            static int verified = -1;
-            if (verified < 0) {
+            if (g_gd_verified < 0) {
                 const char* e = getenv("FNX_GDN_SELFTEST");
-                verified = (e && e[0] == '0') ? 1 : (gdn_selftest() ? 1 : 0);
+                if (e && e[0] == '0') g_gd_verified = 1;
+                else return false;   // reserve never gated it -- refuse
             }
-            if (verified != 1) return false;
+            if (g_gd_verified != 1) return false;
             fnx_gdn_step_kernel << <dim3(h_v, 1, GDN_S / 4), dim3(32, 4), 0, g_natS >> > (
                 d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, tiled);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }

@@ -3265,11 +3265,50 @@ namespace fnx {
                 const Mat* Wb = small_mat(m, L_name(L, "ssm_beta.weight"), err);
                 if (!Wa || !Wb) return false;
 
+                // P10a.4: device GDN chain. T=1, cached, default arithmetic only.
+                // qkv/gate land in DEVICE buffers; conv/l2/step/epi run on device
+                // after the alpha/beta dots; only o returns to the host.
+                // OPT-IN until the park hook exists -- device state is authoritative
+                // once this runs, and park_gather would serialise stale host state.
+                bool gdn_dev = false;
+                int gdn_gidx = -1;
+                {
+                    static const bool want = [] {
+                        const char* e = getenv("FNX_GDN_DEV");
+                        return (e && e[0] == '1');
+                        }();
+                    if (want && T == 1 && use_cache && ctx && !g_ref.on &&
+                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_ready()) {
+                        const int gi = ctx->gdn_layer_idx[L];
+                        NativeEntry e0, e1;
+                        if (gi >= 0 &&
+                            native_resolve(m, L_name(L, "attn_qkv.weight"), e0) &&
+                            native_resolve(m, L_name(L, "attn_gate.weight"), e1) &&
+                            e0.cols == E && e1.cols == E &&
+                            e0.rows == qkvD && e1.rows == inner) {
+                            const int sl[2] = { e0.slot, e1.slot };
+                            const int kd[2] = { e0.kind, e1.kind };
+                            const int64_t rr[2] = { e0.rows, e1.rows };
+                            const int64_t cc[2] = { e0.cols, e1.cols };
+                            float* dy[2] = { cuda::gdn_dev_qkv(), cuda::gdn_dev_z() };
+                            float* dx = cuda::gdn_dev_x();
+                            if (dx && dy[0] && dy[1] &&
+                                cudaMemcpyAsync(dx, cur.at(0), (size_t)E * 4,
+                                    cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess) {
+                                ScopedNs _t(g_ns_dense);
+                                gdn_dev = cuda::native_gemv_group_dev(2, sl, kd, rr, cc, dx, dy);
+                            }
+                            if (gdn_dev) { gdn_gidx = gi; g_native_ok_count.fetch_add(2); }
+                            else cudaGetLastError();
+                        }
+                    }
+                }
+
                 // P4d: submit the qkv/gate group async, then run the CPU alpha/beta dots
                 // inside its GPU execution window. Falls back to the blocking path if the
                 // submit is refused for any reason.
                 bool gdn_async = false;
-                if (T == 1 && gdn_overlap_wanted()) {
+                if (!gdn_dev && T == 1 && gdn_overlap_wanted()) {
                     NativeEntry e0, e1;
                     if (native_resolve(m, L_name(L, "attn_qkv.weight"), e0) &&
                         native_resolve(m, L_name(L, "attn_gate.weight"), e1)) {
@@ -3283,7 +3322,7 @@ namespace fnx {
                         if (gdn_async) g_native_ok_count.fetch_add(2);   // submit bypasses gemv_gpu_group's counter
                     }
                 }
-                if (!gdn_async) {
+                if (!gdn_async && !gdn_dev) {
                     const std::string gn[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
                     float* gy[2] = { qkv.at(0), z.at(0) };
                     const int64_t ys2[2] = { qkvD, inner };
@@ -3330,7 +3369,50 @@ namespace fnx {
                 const std::vector<float>* pwT = cached_convT(m, L_name(L, "ssm_conv1d.weight"),
                     qkvD, kern, err);
                 if (!pwT) return false;
-                {
+                if (gdn_dev) {
+                    float* dgg = cuda::gdn_dev_gg();
+                    float* dbe = cuda::gdn_dev_be();
+                    float* dq = cuda::gdn_dev_qn();
+                    float* dk = cuda::gdn_dev_kn();
+                    float* dc = cuda::gdn_dev_conv();
+                    float* dov = cuda::gdn_dev_o();
+                    float* dst = cuda::gdn_dev_state(gdn_gidx);
+                    float* dhi = cuda::gdn_dev_hist(gdn_gidx);
+                    float* dwt = cuda::gdn_dev_wT(gdn_gidx);
+                    float* dsn = cuda::gdn_dev_sn(gdn_gidx);
+                    cudaStream_t s = cuda::native_stream();
+                    bool ok = dgg && dbe && dq && dk && dc && dov && dst && dhi && dwt && dsn;
+                    if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
+                        sn.data(), &dt[0], &sa[0]);
+                    if (ok) ok =
+                        cudaMemcpyAsync(dgg, gg.at(0), (size_t)Hv * 4, cudaMemcpyHostToDevice, s) == cudaSuccess &&
+                        cudaMemcpyAsync(dbe, be.at(0), (size_t)Hv * 4, cudaMemcpyHostToDevice, s) == cudaSuccess;
+                    if (ok) ok = cuda::native_gdn_conv_silu(dhi, cuda::gdn_dev_qkv(), dwt, dc, (int)qkvD);
+                    // q/k are the first two Hk*Sk slices of conv. l2 is in-place on
+                    // its own buffer, so copy them out first (8 KB each, D2D).
+                    if (ok) ok =
+                        cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4, cudaMemcpyDeviceToDevice, s) == cudaSuccess &&
+                        cudaMemcpyAsync(dk, dc + (size_t)(Hk * Sk), (size_t)(Hk * Sk) * 4, cudaMemcpyDeviceToDevice, s) == cudaSuccess;
+                    if (ok) ok = cuda::native_gdn_l2(dq, (int)Hk, eps, 1.0f / sqrtf((float)Sk));
+                    if (ok) ok = cuda::native_gdn_l2(dk, (int)Hk, eps, 1.0f);
+                    if (ok) ok = cuda::native_gdn_step(dst, dq, dk,
+                        dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov,
+                        (int)Hk, (int)Hv, 0, 0, cfg.gdn_tiled ? 1 : 0);
+                    if (ok) ok = cuda::native_gdn_epi(dov, cuda::gdn_dev_z(), dsn, (int)Hv, eps);
+                    if (ok) ok =
+                        cudaMemcpyAsync(o.at(0), dov, (size_t)inner * 4, cudaMemcpyDeviceToHost, s) == cudaSuccess &&
+                        cudaStreamSynchronize(s) == cudaSuccess;
+                    if (!ok) {
+                        // Fail closed: recompute qkv/z on host and let every
+                        // guarded block below run the CPU path unchanged.
+                        cudaGetLastError();
+                        gdn_dev = false;
+                        const std::string gn2[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
+                        float* gy2[2] = { qkv.at(0), z.at(0) };
+                        gemv_gpu_group(m, gn2, 2, cur.at(0), gy2, err);
+                    }
+                }
+                if (!gdn_dev) {
                     SubNs _t(P_GDN_CONV);
                     const int gidx = use_cache ? ctx->gdn_layer_idx[L] : -1;
                     for (int64_t t = 0; t < T; ++t) {
@@ -3349,7 +3431,7 @@ namespace fnx {
                     }
                 }
 
-                if (use_cache) {
+                if (use_cache && !gdn_dev) {
                     const int gidx = ctx->gdn_layer_idx[L];
                     if (gidx >= 0) {
                         for (int64_t i = 0; i < conv_hist - T && i < conv_hist; ++i)
@@ -3365,11 +3447,12 @@ namespace fnx {
 
                 // 10240 contiguous floats per token -> one 8-wide pass instead of 10240
                 // scalar expf inside the channel/tap loop. Same values, same order.
-                for (int64_t t = 0; t < T; ++t) silu_inplace(conv.at(t), qkvD);
+                if (!gdn_dev)
+                    for (int64_t t = 0; t < T; ++t) silu_inplace(conv.at(t), qkvD);
 
                 const float qsc = (g_ref.on && g_ref.gdn_qsc == 1)
                     ? 1.0f : 1.0f / sqrtf((float)Sk);
-                for (int64_t t = 0; t < T; ++t) {
+                for (int64_t t = 0; !gdn_dev && t < T; ++t) {
                     SubNs _n(P_NORM);
                     for (int64_t h = 0; h < Hk; ++h) {
                         l2_norm(conv.at(t) + h * Sk, qn.at(t) + h * Sk, Sk, eps);
@@ -3397,7 +3480,7 @@ namespace fnx {
                 // Heads are independent (disjoint Sh and o ranges); kv/d MUST be
                 // per-thread. Bit-identical to the serial h-inner/t-outer order.
                 const int64_t grp = Hv / Hk;
-                {
+                if (!gdn_dev) {
                     ScopedNs _timer(g_ns_gdn);
                     const int gnt = (int)std::min<int64_t>((int64_t)nt, Hv);
                     auto gdn_body = [&](int tid, int nth) {
@@ -3463,16 +3546,8 @@ namespace fnx {
                     parallel_for(gnt, gdn_body);
                 }
 
-                // state was updated in place — no write-back needed
-                /*
-                if (use_cache) {
-                    const int gidx = ctx->gdn_layer_idx[L];
-                    if (gidx >= 0) ctx->gdn_state[gidx] = S;
-                }
-                */
-
                 // epilogue stays SERIAL: gemv_gpu uses shared native x/y scratch
-                for (int64_t t = 0; t < T; ++t) {
+                for (int64_t t = 0; !gdn_dev && t < T; ++t) {
                     for (int64_t h = 0; h < Hv; ++h) {
                         SubNs _epi(P_GDN_EPI);
                         float tmp[512];
