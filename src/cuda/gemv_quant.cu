@@ -1330,6 +1330,7 @@ namespace fnx {
         }
 
         bool gdn_dev_ready() { return g_gd.ok; }
+        int  gdn_dev_maxT() { return g_gd.ok ? g_gd.maxT : 0; }
         float* gdn_dev_state(int i) {
             return (g_gd.ok && i >= 0 && i < g_gd.n) ? g_gd.state + (size_t)i * g_gd.st : nullptr;
         }

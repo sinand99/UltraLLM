@@ -3278,8 +3278,9 @@ namespace fnx {
                         const char* e = getenv("FNX_GDN_DEV");
                         return (e && e[0] == '1');
                         }();
-                    if (want && T == 1 && use_cache && ctx && !g_ref.on &&
-                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_verified()) {
+                    if (want && use_cache && ctx && !g_ref.on &&
+                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_verified() &&
+                        T <= (int64_t)cuda::gdn_dev_maxT()) {
                         const int gi = ctx->gdn_layer_idx[L];
                         NativeEntry e0, e1;
                         if (gi >= 0 &&
@@ -3293,11 +3294,16 @@ namespace fnx {
                             const int64_t cc[2] = { e0.cols, e1.cols };
                             float* dy[2] = { cuda::gdn_dev_qkv(), cuda::gdn_dev_z() };
                             float* dx = cuda::gdn_dev_x();
+                            // cur is a contiguous T x E block. T=1 uses the GEMV
+                            // group; T>1 uses the device-output GEMM (one weight
+                            // read per chunk, cuBLAS writes straight to d_ys).
                             if (dx && dy[0] && dy[1] &&
-                                cudaMemcpyAsync(dx, cur.at(0), (size_t)E * 4,
+                                cudaMemcpyAsync(dx, cur.at(0), (size_t)(T * E) * 4,
                                     cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess) {
                                 ScopedNs _t(g_ns_dense);
-                                gdn_dev = cuda::native_gemv_group_dev(2, sl, kd, rr, cc, dx, dy);
+                                gdn_dev = (T == 1)
+                                    ? cuda::native_gemv_group_dev(2, sl, kd, rr, cc, dx, dy)
+                                    : cuda::native_gemm_t_dev(2, sl, kd, rr, cc, dx, E, dy, (int)T);
                             }
                             if (gdn_dev) { gdn_gidx = gi; g_native_ok_count.fetch_add(2); }
                             else cudaGetLastError();
@@ -3388,10 +3394,15 @@ namespace fnx {
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
                     ScopedNs _gd(g_ns_gdn);
-                    if (ok) ok = cuda::native_gdn_chain(gdn_gidx,
-                        (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
-                        eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
-                        gg.at(0), be.at(0), o.at(0));
+                    if (ok) ok = (T == 1)
+                        ? cuda::native_gdn_chain(gdn_gidx,
+                            (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
+                            eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
+                            gg.at(0), be.at(0), o.at(0))
+                        : cuda::native_gdn_chain_T(gdn_gidx,
+                            (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner, (int)T,
+                            eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
+                            gg.at(0), be.at(0), o.at(0));
                     if (!ok) {
                         // Fail closed: recompute qkv/z on host and let every
                         // guarded block below run the CPU path unchanged.
@@ -3399,7 +3410,8 @@ namespace fnx {
                         gdn_dev = false;
                         const std::string gn2[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
                         float* gy2[2] = { qkv.at(0), z.at(0) };
-                        gemv_gpu_group(m, gn2, 2, cur.at(0), gy2, err);
+                        const int64_t ys2b[2] = { qkvD, inner };
+                        gemv_gpu_group_t(m, gn2, 2, cur.at(0), E, gy2, ys2b, (int)T, err);
                     }
                 }
                 if (!gdn_dev) {

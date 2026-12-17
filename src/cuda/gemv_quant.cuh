@@ -137,6 +137,7 @@ namespace fnx {
         bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
             int qkvD, int inner, int kern, int maxT);
         bool   gdn_dev_ready();
+        int    gdn_dev_maxT();
         float* gdn_dev_state(int gidx);   // [Hv][Sk][Sk], zeroed at reserve
         float* gdn_dev_hist(int gidx);    // [kern-1][qkvD] RAW qkv, zeroed
         float* gdn_dev_wT(int gidx);      // [kern][qkvD] transposed conv pack
