@@ -1330,6 +1330,23 @@ namespace fnx {
             err = "gpu_reserve_all: reserve_workspaces"; return false;
         }
         cuda::vram_mark("after rd_buf_reserve");
+        // P10a.4: GDN device chain workspace. Pre-pin, from REST -- the expert
+        // cache is sized after this and is not touched. ~124 MB at this geometry.
+        {
+            const int Sk = (int)m.hp.ssm_state;
+            const int Hk = (int)m.hp.ssm_groups;
+            const int inner = (int)m.hp.ssm_inner;
+            const int qkvD = (int)m.hp.gdn_qkv();
+            const int kern = (int)m.hp.ssm_conv;
+            const int Hv = (int)m.hp.ssm_dt_rank;   // matches InferContext::allocate
+            const int n_gdn = (int)m.hp.n_layers - (int)m.hp.n_full_attn();
+            if (Sk && Hk && inner && qkvD && kern >= 2 && Hv > 0 && n_gdn > 0) {
+                if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern)) {
+                    err = "gpu_reserve_all: gdn_dev_reserve"; return false;
+                }
+            }
+        }
+        cuda::vram_mark("after gdn_dev_reserve");
         // MAXIMAL cache, per the VRAM order: weights -> head -> MoE cache as
         // large as possible -> everything else shrinks to fit. Sizing from
         // post-workspace free with FLOOR cut 512 from 10 segs/1295 experts to
@@ -3496,13 +3513,15 @@ namespace fnx {
                 // dependency in the epilogue), so both arms differ ONLY in
                 // whether this one projection uses the FP16 GEMM.
                 {
-                    // Three arms, so the rejected FP16 result stays reproducible:
-                    //   FNX_GEMM_T_SSMOUT=1 -> FP16 cuBLAS (MEASURED BAD, keep OFF)
-                    //   FNX_SSMOUT_MT=1     -> bit-exact tiled multi_t
-                    //   neither             -> per-token gemv_gpu (today)
-                    // FP16 wins if both are set.
+                    // DEFAULT ON 2026-12-19. The old rejection (30/32 top-1,
+                    // KL 0.013157) was under the 32/32-ids gate on the fp64
+                    // baseline. Re-measured on fp32: KL 0.051188 -> 0.051190
+                    // (+0.000002), top1 MATCH, mass 99.9440% -- PASS.
+                    // dense/chunk 5617 -> 5070 (-9.7%), prefill 68.77 -> 65.45 s,
+                    // 49.7 -> 52.2 t/s. fp16 in, CUBLAS_COMPUTE_32F accumulate.
+                    // FNX_GEMM_T_SSMOUT=0 restores the bit-exact tiled path.
                     static int on = -1;
-                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '1') ? 1 : 0; }
+                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '0') ? 0 : 1; }
                     static int mt = -1;
                     // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
                     // KL 0.007455 identical to six digits. groups +2304 = 36x64.

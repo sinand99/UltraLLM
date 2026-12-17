@@ -115,6 +115,46 @@ namespace fnx {
         bool native_gdn_epi(float* d_o, const float* d_z, const float* d_sn,
             int nrows, float eps);
 
+        // P10a.4 workspace. MUST be called from gpu_reserve_all, BEFORE the
+        // arena is registered: cudaMalloc fails after the 44 GiB pin.
+        // ~124 MB for this geometry, taken from REST, never from the expert cache.
+        // Once reserved, the DEVICE state is authoritative -- ctx->gdn_state is
+        // a staging copy and park_gather must D2H before reading it.
+        bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
+            int qkvD, int inner, int kern);
+        bool   gdn_dev_ready();
+        float* gdn_dev_state(int gidx);   // [Hv][Sk][Sk], zeroed at reserve
+        float* gdn_dev_hist(int gidx);    // [kern-1][qkvD] RAW qkv, zeroed
+        float* gdn_dev_wT(int gidx);      // [kern][qkvD] transposed conv pack
+        float* gdn_dev_sn(int gidx);      // [Sk]
+        float* gdn_dev_dt(int gidx);      // [Hv]
+        float* gdn_dev_sa(int gidx);      // [Hv]
+        float* gdn_dev_qkv();             // T=1 scratch, [qkvD]
+        float* gdn_dev_z();               // [inner]
+        float* gdn_dev_conv();            // [qkvD]
+        float* gdn_dev_qn();              // [Hk*Sk]
+        float* gdn_dev_kn();              // [Hk*Sk]
+        float* gdn_dev_o();               // [inner]
+        float* gdn_dev_al();              // [Hv]
+        float* gdn_dev_be();              // [Hv]
+        float* gdn_dev_gg();              // [Hv]
+        void   gdn_dev_free();
+
+        // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
+        // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
+        // park_scatter needs gdn_dev_state_put. ctx->gdn_state is staging only.
+        bool   gdn_dev_ready();
+        bool   gdn_dev_reserve(int n_layers, int Hv, int Hk, int Sk, int qkvD, int inner);
+        float* gdn_dev_state(int idx);
+        float* gdn_dev_hist(int idx);
+        float* gdn_dev_wT(int idx);
+        float* gdn_dev_const(int idx);   // [sn Sk][dt Hv][sa Hv]
+        float* gdn_dev_buf(int which);   // 0 qkv 1 z 2 conv 3 qn 4 kn 5 o 6 al 7 be 8 gg
+        bool   gdn_dev_upload(int idx, const float* h_wT, const float* h_sn,
+            const float* h_dt, const float* h_sa);
+        bool   gdn_dev_state_get(int idx, float* h_dst);
+        bool   gdn_dev_state_put(int idx, const float* h_src);
+
         // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
         // + ONE stream wait, instead of N of each. Kernels and their order are
         // unchanged -> bit-identical to N separate calls.
@@ -349,6 +389,14 @@ namespace fnx {
         bool spike_fa2(const float* q, const float* K, const float* V,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, float* ao_out, double* rep);
+
+        // GDN preprocessing: conv_silu, l2_norm, beta_gate, gate, out_norm
+        bool native_gdn_l2_norm(float* d_rows, int rows, float eps, float scale_after);
+        bool native_gdn_beta_gate(float* d_beta, int count);
+        bool native_gdn_gate(const float* d_alpha, const float* d_dt, const float* d_ssm_a,
+            float* d_gate, int count);
+        bool native_gdn_out_norm(const float* d_input, const float* d_z, const float* d_gamma,
+            float* d_output, int heads, float eps);
 
     } // namespace cuda
 } // namespace fnx

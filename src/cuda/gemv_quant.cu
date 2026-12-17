@@ -1023,6 +1023,182 @@ namespace fnx {
             return true;
         }
 
+        // ---- GDN device workspace. ALL of it reserved PRE-PIN: after
+        // cudaHostRegister maps 44 GiB, cudaMalloc fails (measured 3 MB fail).
+        // State is DEVICE-AUTHORITATIVE. ctx->gdn_state is park staging only;
+        // park_gather must D2H it, park_scatter must H2D it.
+        static float* g_gdState = nullptr;  static size_t g_gdStatePer = 0;
+        static float* g_gdHist = nullptr;   static size_t g_gdHistPer = 0;
+        static float* g_gdWT = nullptr;     static size_t g_gdWtPer = 0;
+        static float* g_gdConst = nullptr;  static size_t g_gdConstPer = 0;
+        static float* g_gdBuf[9] = { nullptr };
+        static int g_gdLayers = 0, g_gdHv = 0, g_gdHk = 0, g_gdSk = 0;
+        static bool g_gdReady = false;
+
+        bool gdn_dev_reserve(int n_layers, int Hv, int Hk, int Sk, int qkvD, int inner) {
+            if (g_gdReady) return true;
+            if (n_layers <= 0 || Hv <= 0 || Hk <= 0 || Sk <= 0 || qkvD <= 0 || inner <= 0)
+                return false;
+            g_gdStatePer = (size_t)Hv * Sk * Sk;
+            g_gdHistPer = (size_t)3 * qkvD;
+            g_gdWtPer = (size_t)4 * qkvD;
+            g_gdConstPer = (size_t)(Sk + 2 * Hv);
+            const size_t scr[9] = { (size_t)qkvD, (size_t)inner, (size_t)qkvD,
+                (size_t)Hk * Sk, (size_t)Hk * Sk, (size_t)Hv * Sk,
+                (size_t)Hv, (size_t)Hv, (size_t)Hv };
+            bool ok = cudaMalloc(&g_gdState, g_gdStatePer * n_layers * 4) == cudaSuccess
+                && cudaMalloc(&g_gdHist, g_gdHistPer * n_layers * 4) == cudaSuccess
+                && cudaMalloc(&g_gdWT, g_gdWtPer * n_layers * 4) == cudaSuccess
+                && cudaMalloc(&g_gdConst, g_gdConstPer * n_layers * 4) == cudaSuccess;
+            for (int i = 0; ok && i < 9; ++i)
+                ok = cudaMalloc(&g_gdBuf[i], scr[i] * 4) == cudaSuccess;
+            if (!ok) {
+                cudaGetLastError();
+                if (g_gdState) { cudaFree(g_gdState); g_gdState = nullptr; }
+                if (g_gdHist) { cudaFree(g_gdHist); g_gdHist = nullptr; }
+                if (g_gdWT) { cudaFree(g_gdWT); g_gdWT = nullptr; }
+                if (g_gdConst) { cudaFree(g_gdConst); g_gdConst = nullptr; }
+                for (int i = 0; i < 9; ++i)
+                    if (g_gdBuf[i]) { cudaFree(g_gdBuf[i]); g_gdBuf[i] = nullptr; }
+                return false;
+            }
+            // state and history start zeroed, exactly as ctx->allocate does
+            cudaMemset(g_gdState, 0, g_gdStatePer * n_layers * 4);
+            cudaMemset(g_gdHist, 0, g_gdHistPer * n_layers * 4);
+            g_gdLayers = n_layers; g_gdHv = Hv; g_gdHk = Hk; g_gdSk = Sk;
+            g_gdReady = true;
+            fprintf(stderr, "gdn_dev: %d layers, state %.1f MB hist %.1f MB wT %.1f MB\n",
+                n_layers, (double)(g_gdStatePer * n_layers * 4) / 1e6,
+                (double)(g_gdHistPer * n_layers * 4) / 1e6,
+                (double)(g_gdWtPer * n_layers * 4) / 1e6);
+            return true;
+        }
+
+        float* gdn_dev_const(int idx) {
+            return (g_gdReady && idx >= 0 && idx < g_gdLayers)
+                ? g_gdConst + (size_t)idx * g_gdConstPer : nullptr;
+        }
+        // 0 qkv, 1 z, 2 conv, 3 qn, 4 kn, 5 o, 6 al, 7 be, 8 gg
+        float* gdn_dev_buf(int which) {
+            return (g_gdReady && which >= 0 && which < 9) ? g_gdBuf[which] : nullptr;
+        }
+        bool gdn_dev_upload(int idx, const float* h_wT, const float* h_sn,
+            const float* h_dt, const float* h_sa) {
+            if (!g_gdReady || idx < 0 || idx >= g_gdLayers || !h_wT || !h_sn || !h_dt || !h_sa)
+                return false;
+            float* c = gdn_dev_const(idx);
+            return cudaMemcpy(gdn_dev_wT(idx), h_wT, g_gdWtPer * 4, cudaMemcpyHostToDevice) == cudaSuccess
+                && cudaMemcpy(c, h_sn, (size_t)g_gdSk * 4, cudaMemcpyHostToDevice) == cudaSuccess
+                && cudaMemcpy(c + g_gdSk, h_dt, (size_t)g_gdHv * 4, cudaMemcpyHostToDevice) == cudaSuccess
+                && cudaMemcpy(c + g_gdSk + g_gdHv, h_sa, (size_t)g_gdHv * 4, cudaMemcpyHostToDevice) == cudaSuccess;
+        }
+        // park hooks: state is device-authoritative
+        bool gdn_dev_state_get(int idx, float* h_dst) {
+            if (!g_gdReady || idx < 0 || idx >= g_gdLayers || !h_dst) return false;
+            return cudaMemcpy(h_dst, gdn_dev_state(idx), g_gdStatePer * 4,
+                cudaMemcpyDeviceToHost) == cudaSuccess;
+        }
+        bool gdn_dev_state_put(int idx, const float* h_src) {
+            if (!g_gdReady || idx < 0 || idx >= g_gdLayers || !h_src) return false;
+            return cudaMemcpy(gdn_dev_state(idx), h_src, g_gdStatePer * 4,
+                cudaMemcpyHostToDevice) == cudaSuccess;
+        }
+
+        // ---- P10a.4 GDN device workspace -------------------------------------
+        struct GdnDev {
+            float* state = nullptr; size_t st = 0;
+            float* hist = nullptr;  size_t hi = 0;
+            float* wT = nullptr;    size_t wt = 0;
+            float* cons = nullptr;  size_t co = 0;
+            float* scr = nullptr;
+            size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
+            int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0;
+            bool ok = false;
+        };
+        static GdnDev g_gd;
+
+        void gdn_dev_free() {
+            if (g_gd.state) { cudaFree(g_gd.state); g_gd.state = nullptr; }
+            if (g_gd.hist) { cudaFree(g_gd.hist);  g_gd.hist = nullptr; }
+            if (g_gd.wT) { cudaFree(g_gd.wT);    g_gd.wT = nullptr; }
+            if (g_gd.cons) { cudaFree(g_gd.cons);  g_gd.cons = nullptr; }
+            if (g_gd.scr) { cudaFree(g_gd.scr);   g_gd.scr = nullptr; }
+            g_gd.ok = false; g_gd.n = 0;
+            cudaGetLastError();
+        }
+
+        bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
+            int qkvD, int inner, int kern) {
+            if (g_gd.ok) return true;
+            if (n_gdn <= 0 || Hv <= 0 || Hk <= 0 || Sk <= 0 ||
+                qkvD <= 0 || inner <= 0 || kern < 2) return false;
+            g_gd.Hv = Hv; g_gd.Hk = Hk; g_gd.Sk = Sk;
+            g_gd.qkvD = qkvD; g_gd.inner = inner;
+            g_gd.st = (size_t)Hv * Sk * Sk;
+            g_gd.hi = (size_t)(kern - 1) * qkvD;
+            g_gd.wt = (size_t)kern * qkvD;
+            g_gd.co = (size_t)(Sk + 2 * Hv);
+            size_t o = 0;
+            g_gd.oq = o; o += (size_t)qkvD;
+            g_gd.oz = o; o += (size_t)inner;
+            g_gd.oc = o; o += (size_t)qkvD;
+            g_gd.oqn = o; o += (size_t)Hk * Sk;
+            g_gd.okn = o; o += (size_t)Hk * Sk;
+            g_gd.oo = o; o += (size_t)inner;
+            g_gd.oa = o; o += (size_t)Hv;
+            g_gd.ob = o; o += (size_t)Hv;
+            g_gd.og = o; o += (size_t)Hv;
+            const size_t nscr = o;
+            const size_t bs = (size_t)n_gdn * g_gd.st * 4;
+            const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
+            const size_t bw = (size_t)n_gdn * g_gd.wt * 4;
+            const size_t bc = (size_t)n_gdn * g_gd.co * 4;
+            const bool alloc = cudaMalloc(&g_gd.state, bs) == cudaSuccess
+                && cudaMalloc(&g_gd.hist, bh) == cudaSuccess
+                && cudaMalloc(&g_gd.wT, bw) == cudaSuccess
+                && cudaMalloc(&g_gd.cons, bc) == cudaSuccess
+                && cudaMalloc(&g_gd.scr, nscr * 4) == cudaSuccess;
+            if (!alloc) { cudaGetLastError(); gdn_dev_free(); return false; }
+            cudaMemset(g_gd.state, 0, bs);
+            cudaMemset(g_gd.hist, 0, bh);
+            g_gd.n = n_gdn; g_gd.ok = true;
+            fprintf(stderr, "gdn_dev: %d layers | state %.1f MB hist %.1f MB "
+                "wT %.1f MB const %.2f MB scratch %.2f MB | total %.1f MB\n",
+                n_gdn, (double)bs / 1e6, (double)bh / 1e6, (double)bw / 1e6,
+                (double)bc / 1e6, (double)(nscr * 4) / 1e6,
+                (double)(bs + bh + bw + bc + nscr * 4) / 1e6);
+            return true;
+        }
+
+        bool gdn_dev_ready() { return g_gd.ok; }
+        float* gdn_dev_state(int i) {
+            return (g_gd.ok && i >= 0 && i < g_gd.n) ? g_gd.state + (size_t)i * g_gd.st : nullptr;
+        }
+        float* gdn_dev_hist(int i) {
+            return (g_gd.ok && i >= 0 && i < g_gd.n) ? g_gd.hist + (size_t)i * g_gd.hi : nullptr;
+        }
+        float* gdn_dev_wT(int i) {
+            return (g_gd.ok && i >= 0 && i < g_gd.n) ? g_gd.wT + (size_t)i * g_gd.wt : nullptr;
+        }
+        float* gdn_dev_sn(int i) {
+            return (g_gd.ok && i >= 0 && i < g_gd.n) ? g_gd.cons + (size_t)i * g_gd.co : nullptr;
+        }
+        float* gdn_dev_dt(int i) {
+            float* p = gdn_dev_sn(i); return p ? p + g_gd.Sk : nullptr;
+        }
+        float* gdn_dev_sa(int i) {
+            float* p = gdn_dev_sn(i); return p ? p + g_gd.Sk + g_gd.Hv : nullptr;
+        }
+        float* gdn_dev_qkv() { return g_gd.ok ? g_gd.scr + g_gd.oq : nullptr; }
+        float* gdn_dev_z() { return g_gd.ok ? g_gd.scr + g_gd.oz : nullptr; }
+        float* gdn_dev_conv() { return g_gd.ok ? g_gd.scr + g_gd.oc : nullptr; }
+        float* gdn_dev_qn() { return g_gd.ok ? g_gd.scr + g_gd.oqn : nullptr; }
+        float* gdn_dev_kn() { return g_gd.ok ? g_gd.scr + g_gd.okn : nullptr; }
+        float* gdn_dev_o() { return g_gd.ok ? g_gd.scr + g_gd.oo : nullptr; }
+        float* gdn_dev_al() { return g_gd.ok ? g_gd.scr + g_gd.oa : nullptr; }
+        float* gdn_dev_be() { return g_gd.ok ? g_gd.scr + g_gd.ob : nullptr; }
+        float* gdn_dev_gg() { return g_gd.ok ? g_gd.scr + g_gd.og : nullptr; }
+
         bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta,
             float* d_out, int h_k, int h_v,
@@ -1039,6 +1215,88 @@ namespace fnx {
                 d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, tiled);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             return true;
+        }
+
+        // ---- GDN preprocessing: conv_silu, l2_norm, beta_gate, gate, out_norm ----
+        // Ported from Strata native_gdn_preprocess.cu, adapted to our stream/layout.
+
+        __global__ void fnx_gdn_l2_norm_kernel(float* __restrict__ input, int rows,
+            float eps, float scale_after) {
+            const int col = threadIdx.x;
+            const int row = blockIdx.x;
+            if (row >= rows) return;
+            input += (size_t)row * GDN_S;
+            const float value = col < GDN_S ? input[col] : 0.0f;
+            float partial = 0.0f;
+            if (col < GDN_S) partial += value * value;
+            partial = fnx_gdn_wsum(partial);
+            const float scale = rsqrtf(partial + eps);
+            if (col < GDN_S) {
+                const float normalized = __fmul_rn(scale, value);
+                input[col] = __fmaf_rn(normalized, scale_after, 0.0f);
+            }
+        }
+
+        __global__ void fnx_gdn_beta_gate_kernel(float* __restrict__ beta, int count) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < count) beta[i] = 1.0f / (1.0f + expf(-beta[i]));
+        }
+
+        __global__ void fnx_gdn_gate_kernel(const float* __restrict__ alpha,
+            const float* __restrict__ dt, const float* __restrict__ ssm_a,
+            float* __restrict__ gate, int count) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= count) return;
+            const float value = __fadd_rn(alpha[i], dt[i]);
+            const float softplus = value > 20.0f ? value : log1pf(expf(value));
+            gate[i] = softplus * ssm_a[i];
+        }
+
+        __global__ void fnx_gdn_out_norm_kernel(const float* __restrict__ input,
+            const float* __restrict__ z, const float* __restrict__ gamma,
+            float* __restrict__ output, int heads, float eps) {
+            const int col = threadIdx.x;
+            const int head = blockIdx.x;
+            if (head >= heads) return;
+            const size_t offset = (size_t)head * GDN_S;
+            const float value = col < GDN_S ? input[offset + col] : 0.0f;
+            float partial = 0.0f;
+            if (col < GDN_S) partial += value * value;
+            partial = fnx_gdn_wsum(partial);
+            const float scale = rsqrtf(partial / (float)GDN_S + eps);
+            if (col < GDN_S) {
+                const float weighted = __fmul_rn(__fmul_rn(scale, value), gamma[col]);
+                const float sigmoid_z = 1.0f / (1.0f + expf(-z[offset + col]));
+                output[offset + col] = weighted * sigmoid_z;
+            }
+        }
+
+        bool native_gdn_l2_norm(float* d_rows, int rows, float eps, float scale_after) {
+            if (!g_natS || rows <= 0 || !d_rows) return false;
+            fnx_gdn_l2_norm_kernel << <rows, 128, 0, g_natS >> > (d_rows, rows, eps, scale_after);
+            return cudaGetLastError() == cudaSuccess;
+        }
+
+        bool native_gdn_beta_gate(float* d_beta, int count) {
+            if (!g_natS || count <= 0 || !d_beta) return false;
+            fnx_gdn_beta_gate_kernel << <(count + 255) / 256, 256, 0, g_natS >> > (d_beta, count);
+            return cudaGetLastError() == cudaSuccess;
+        }
+
+        bool native_gdn_gate(const float* d_alpha, const float* d_dt, const float* d_ssm_a,
+            float* d_gate, int count) {
+            if (!g_natS || count <= 0 || !d_alpha || !d_dt || !d_ssm_a || !d_gate) return false;
+            fnx_gdn_gate_kernel << <(count + 255) / 256, 256, 0, g_natS >> > (
+                d_alpha, d_dt, d_ssm_a, d_gate, count);
+            return cudaGetLastError() == cudaSuccess;
+        }
+
+        bool native_gdn_out_norm(const float* d_input, const float* d_z, const float* d_gamma,
+            float* d_output, int heads, float eps) {
+            if (!g_natS || heads <= 0 || !d_input || !d_z || !d_gamma || !d_output) return false;
+            fnx_gdn_out_norm_kernel << <heads, 128, 0, g_natS >> > (
+                d_input, d_z, d_gamma, d_output, heads, eps);
+            return cudaGetLastError() == cudaSuccess;
         }
 
         cudaStream_t native_stream() { return g_natS; }
@@ -3864,12 +4122,32 @@ namespace fnx {
             int64_t off[8];
             { int64_t a = 0; for (int i = 0; i < n; ++i) { off[i] = a; a += rows[i] * T; } }
 
+            // P1b: split dequant GPU time from GEMM GPU time. Host timers cannot
+            // do this -- both launches are async and land in the same bucket.
+            // Three events per tensor: before deq, after deq, after gemm.
+            static cudaEvent_t evA[8], evB[8], evC[8];
+            static bool ev_ok = false;
+            static double gt_deq_ms = 0.0, gt_gemm_ms = 0.0;
+            static int64_t gt_deq_elems = 0;
+            const bool timing = (getenv("FNX_GT_SPLIT") != nullptr);
+            if (timing && !ev_ok) {
+                ev_ok = true;
+                for (int i = 0; i < 8; ++i) {
+                    if (cudaEventCreate(&evA[i]) != cudaSuccess) ev_ok = false;
+                    if (cudaEventCreate(&evB[i]) != cudaSuccess) ev_ok = false;
+                    if (cudaEventCreate(&evC[i]) != cudaSuccess) ev_ok = false;
+                }
+                if (!ev_ok) cudaGetLastError();
+            }
+            const bool split = timing && ev_ok;
             for (int i = 0; i < n; ++i) {
                 const int64_t nw = rows[i] * C;
                 const int db = (int)((nw + 255) / 256);
+                if (split) cudaEventRecord(evA[i], g_natS);
                 gt_deq_kernel << <db, 256, 0, g_natS >> > (
                     kinds[i], g_nat[slots[i]].dM, g_gtW, rows[i], C);
                 if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                if (split) { cudaEventRecord(evB[i], g_natS); gt_deq_elems += nw; }
                 // Row-major W[rows x C] == col-major [C x rows], ld=C.
                 // Row-major X[T x C]    == col-major [C x T],    ld=C.
                 // C col-major [rows x T], ld=rows == row-major [T x rows],
@@ -3880,6 +4158,7 @@ namespace fnx {
                     g_gtXf, CUDA_R_16F, (int)C,
                     &beta, g_gtY, CUDA_R_32F, (int)rows[i],
                     CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) return false;
+                if (split) cudaEventRecord(evC[i], g_natS);
                 // Same stream: this D2H completes before tensor i+1
                 // overwrites g_gtW / g_gtY. Pinned, so truly async.
                 if (cudaMemcpyAsync(g_gtHy + off[i], g_gtY,
@@ -3894,6 +4173,23 @@ namespace fnx {
                 memcpy(ys[i], g_gtHy + off[i], (size_t)(rows[i] * T) * 4);
             const auto t4 = std::chrono::steady_clock::now();
 
+            if (split) {
+                for (int i = 0; i < n; ++i) {
+                    float a = 0.0f, b = 0.0f;
+                    if (cudaEventElapsedTime(&a, evA[i], evB[i]) == cudaSuccess) gt_deq_ms += a;
+                    if (cudaEventElapsedTime(&b, evB[i], evC[i]) == cudaSuccess) gt_gemm_ms += b;
+                }
+                static int64_t reps = 0;
+                if ((++reps % 256) == 0) {
+                    fprintf(stderr,
+                        "  gt split: deq %.1f ms (%.2f Gelem, %.1f Gelem/s) | "
+                        "gemm %.1f ms | deq share %.1f%%\n",
+                        gt_deq_ms, (double)gt_deq_elems / 1e9,
+                        (double)gt_deq_elems / 1e6 / (gt_deq_ms > 0 ? gt_deq_ms : 1),
+                        gt_gemm_ms,
+                        100.0 * gt_deq_ms / (gt_deq_ms + gt_gemm_ms > 0 ? gt_deq_ms + gt_gemm_ms : 1));
+                }
+            }
             g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
             g_ns_launch += std::chrono::duration_cast<ns_t>(t2 - t1).count();
             g_ns_sync += std::chrono::duration_cast<ns_t>(t3 - t2).count();
