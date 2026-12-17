@@ -72,6 +72,11 @@ namespace fnx {
         }
     }
 
+    GraphRegistry& GraphRegistry::instance() {
+        static GraphRegistry registry;
+        return registry;
+    }
+
     bool GraphRegistry::record(GraphPhase phase, int n_tokens,
         const std::function<void()>& body,
         std::string& err) {

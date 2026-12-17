@@ -36,6 +36,8 @@ namespace fnx {
         GraphRegistry();
         ~GraphRegistry();
 
+        static GraphRegistry& instance();
+
         bool record(GraphPhase phase, int n_tokens,
             const std::function<void()>& body,
             std::string& err);

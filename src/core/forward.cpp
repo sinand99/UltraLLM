@@ -145,17 +145,20 @@ namespace fnx {
     }
 
     // ================================================================== P10a: Graph Capture Helper
-    // Captures a graph for the given computation body.
-    // Returns true if capture succeeded, false otherwise.
+    // Uses GraphRegistry API: record(phase, n_tokens, body, err),
+    // find(phase, n_tokens) -> const GraphState* or nullptr,
+    // launch(phase, n_tokens, stream, timeout_ms, err)
     static bool try_capture_graph(GraphPhase phase, int n_tokens,
         const std::function<void()>& body,
         std::string& err) {
         auto& registry = GraphRegistry::instance();
 
-        if (registry.find(phase, n_tokens)) {
+        // Check if already captured — find() returns pointer or nullptr
+        if (registry.find(phase, n_tokens) != nullptr) {
             return true;  // Already have it
         }
 
+        // Attempt capture
         if (!registry.record(phase, n_tokens, body, err)) {
             LOGW("graph: capture failed for %s n=%d: %s",
                 to_string(phase), n_tokens, err.c_str());
@@ -164,10 +167,12 @@ namespace fnx {
         return true;
     }
 
-    static bool try_replay_graph(GraphPhase phase, int n_tokens, std::string& err) {
+    static bool try_replay_graph(GraphPhase phase, int n_tokens,
+        cudaStream_t stream, std::string& err) {
         auto& registry = GraphRegistry::instance();
 
-        if (!registry.launch(phase, n_tokens, 5000, err)) {
+        // launch() takes 5 args: phase, n_tokens, stream, timeout_ms, err
+        if (!registry.launch(phase, n_tokens, stream, 5000, err)) {
             LOGW("graph: replay failed for %s n=%d: %s",
                 to_string(phase), n_tokens, err.c_str());
             return false;
@@ -2921,27 +2926,26 @@ namespace fnx {
 
 
         // Determine phase based on token count
-        GraphPhase phase = (tokens.size() == 1) ? GraphPhase::Decode : GraphPhase::Prefill;
-        int n_tokens = static_cast<int>(tokens.size());
+        const int n_tokens = static_cast<int>(tokens.size());
+        GraphPhase phase = (n_tokens == 1) ? GraphPhase::Decode : GraphPhase::Prefill;
 
         // P10a: Graph capture/replay decision
-        const bool want_capture = graph_capture_enabled();
+        const bool want_capture = graph_capture_wanted();
         const bool want_replay = graph_replay_enabled();
-        auto& greg = get_graph_registry();
+        auto& greg = GraphRegistry::instance();
 
-        if (want_replay) {
-            const GraphState* state = greg.find(phase, n_tokens);
-            if (state) {
-                std::string gerr;
-                cudaStream_t stream = cuda::native_stream();
-                if (greg.launch(phase, n_tokens, stream, 5000, gerr)) {
-                    LOGI("fwd: graph replay for %s n=%d",
-                        to_string(phase), n_tokens);
-                    return true;
-                }
-                else {
-                    LOGW("fwd: graph replay failed: %s", gerr.c_str());
-                }
+        // Try to replay a previously captured graph
+        if (want_replay && greg.find(phase, n_tokens) != nullptr) {
+            std::string gerr;
+            cudaStream_t stream = cuda::native_stream();
+            if (greg.launch(phase, n_tokens, stream, 5000, gerr)) {
+                LOGI("fwd: graph replay for %s n=%d successful",
+                    to_string(phase), n_tokens);
+                return true;  // Graph replayed, skip normal execution
+            }
+            else {
+                LOGW("fwd: graph replay failed: %s, falling back to normal execution",
+                    gerr.c_str());
             }
         }
 
@@ -6002,17 +6006,13 @@ namespace fnx {
             LOGI("fwd: fp32-path type=%s count=%d bytes=%.2f GB",
                 spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
 
-        // P10a: Graph capture at end of successful run
-        if (graph_capture_enabled() && n_tokens > 0) {
-            auto& greg = GraphRegistry::instance();
-            if (!greg.has_graph(phase, n_tokens)) {
-                std::string gerr;
-                // Note: We can't capture the entire forward_run because it has
-                // already executed. Instead, we mark that graphs for this configuration
-                // should be captured on the NEXT run.
-                LOGI("fwd: graph for %s n=%d will be captured on next run",
-                    to_string(phase), n_tokens);
-            }
+        // P10a: Log graph status at end of run
+        if (want_capture && greg.find(phase, n_tokens) == nullptr) {
+            LOGI("fwd: graph for %s n=%d not yet captured (will capture on next run)",
+                to_string(phase), n_tokens);
+        }
+        if (want_capture || want_replay) {
+            LOGI("fwd: graph stats: %zu graphs captured", greg.graph_count());
         }
 
 
