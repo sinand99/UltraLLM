@@ -939,6 +939,90 @@ namespace fnx {
             return rms < 1e-4;
         }
 
+        // ---- conv + silu, T=1. history is [3][C] of RAW qkv (not conv output).
+        // wT is the transposed pack [4][C]. Shifts history in place.
+        __global__ void fnx_gdn_conv_silu_kernel(float* __restrict__ hist,
+            const float* __restrict__ in, const float* __restrict__ wT,
+            float* __restrict__ out, int C) {
+            const int c = blockIdx.x * blockDim.x + threadIdx.x;
+            if (c >= C) return;
+            const float h0 = hist[c], h1 = hist[C + c], h2 = hist[2 * C + c];
+            const float x = in[c];
+            const float s = h0 * wT[c] + h1 * wT[C + c]
+                + h2 * wT[2 * C + c] + x * wT[3 * C + c];
+            out[c] = s / (1.0f + expf(-s));
+            hist[c] = h1; hist[C + c] = h2; hist[2 * C + c] = x;
+        }
+
+        // ---- l2 norm over rows of 128. scale = 1/sqrt(ss + eps), then a SECOND
+        // rounded multiply by `after` -- our code does l2_norm then `*= qsc`,
+        // two stores, so the two roundings are preserved. after=1 for k.
+        __global__ void fnx_gdn_l2_kernel(float* __restrict__ rows, int nrows,
+            float eps, float after) {
+            const int r = blockIdx.x;
+            if (r >= nrows) return;
+            const int lane = threadIdx.x;
+            float* p = rows + (size_t)r * GDN_S;
+            float v[4]; float ss = 0.0f;
+#pragma unroll
+            for (int q = 0; q < 4; ++q) { v[q] = p[q * 32 + lane]; ss += v[q] * v[q]; }
+            ss = fnx_gdn_wsum(ss);
+            const float sc = 1.0f / sqrtf(ss + eps);
+#pragma unroll
+            for (int q = 0; q < 4; ++q) p[q * 32 + lane] = v[q] * sc;
+            if (after != 1.0f) {
+#pragma unroll
+                for (int q = 0; q < 4; ++q) p[q * 32 + lane] *= after;
+            }
+        }
+
+        // ---- epilogue: rms_norm(o) then (tmp*sn)*sigmoid(z), in place on o.
+        // sn is one 128-vector shared by all heads (indexed by i only).
+        __global__ void fnx_gdn_epi_kernel(float* __restrict__ o,
+            const float* __restrict__ z, const float* __restrict__ sn,
+            int nrows, float eps) {
+            const int r = blockIdx.x;
+            if (r >= nrows) return;
+            const int lane = threadIdx.x;
+            float* p = o + (size_t)r * GDN_S;
+            const float* zz = z + (size_t)r * GDN_S;
+            float v[4]; float ss = 0.0f;
+#pragma unroll
+            for (int q = 0; q < 4; ++q) { v[q] = p[q * 32 + lane]; ss += v[q] * v[q]; }
+            ss = fnx_gdn_wsum(ss);
+            const float sc = 1.0f / sqrtf(ss / (float)GDN_S + eps);
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                const int i = q * 32 + lane;
+                const float t = v[q] * sc;
+                p[i] = t * sn[i] * (1.0f / (1.0f + expf(-zz[i])));
+            }
+        }
+
+        bool native_gdn_conv_silu(float* d_hist, const float* d_in, const float* d_wT,
+            float* d_out, int C) {
+            if (!g_natS || C <= 0 || !d_hist || !d_in || !d_wT || !d_out) return false;
+            fnx_gdn_conv_silu_kernel << <(C + 255) / 256, 256, 0, g_natS >> > (
+                d_hist, d_in, d_wT, d_out, C);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
+        bool native_gdn_l2(float* d_rows, int nrows, float eps, float after) {
+            if (!g_natS || nrows <= 0 || !d_rows) return false;
+            fnx_gdn_l2_kernel << <nrows, 32, 0, g_natS >> > (d_rows, nrows, eps, after);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
+        bool native_gdn_epi(float* d_o, const float* d_z, const float* d_sn,
+            int nrows, float eps) {
+            if (!g_natS || nrows <= 0 || !d_o || !d_z || !d_sn) return false;
+            fnx_gdn_epi_kernel << <nrows, 32, 0, g_natS >> > (d_o, d_z, d_sn, nrows, eps);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
         bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta,
             float* d_out, int h_k, int h_v,

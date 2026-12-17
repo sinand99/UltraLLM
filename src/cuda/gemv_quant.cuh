@@ -105,6 +105,16 @@ namespace fnx {
             float* d_out, int h_k, int h_v,
             int st_row_stride, int st_head_stride, int tiled);
 
+        // The other three links of the GDN chain, T=1. All pointers DEVICE.
+        // conv_silu: hist is [3][C] RAW qkv, shifted in place; wT is [4][C].
+        // l2: rows of 128; after=1/sqrt(128) for q, 1.0f for k (our semantics).
+        // epi: in place on o, sn is one shared 128-vector.
+        bool native_gdn_conv_silu(float* d_hist, const float* d_in, const float* d_wT,
+            float* d_out, int C);
+        bool native_gdn_l2(float* d_rows, int nrows, float eps, float after);
+        bool native_gdn_epi(float* d_o, const float* d_z, const float* d_sn,
+            int nrows, float eps);
+
         // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
         // + ONE stream wait, instead of N of each. Kernels and their order are
         // unchanged -> bit-identical to N separate calls.
