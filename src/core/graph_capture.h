@@ -1,70 +1,78 @@
 #pragma once
 #include <cuda_runtime.h>
 #include <cstdint>
-#include <cstring>
-#include <functional>
-#include <map>
 #include <string>
-#include <vector>
+#include <functional>
+#include <unordered_map>
 
 namespace fnx {
 
-    enum class GraphPhase : int { Decode = 0, Prefill = 1 };
-
-    inline const char* to_string(GraphPhase t) {
-        return t == GraphPhase::Decode ? "Decode" : "Prefill";
-    }
-
-    // One recorded graph. Move-only.
-    class CapturedGraph {
-    public:
-        CapturedGraph() = default;
-        ~CapturedGraph() { reset(); }
-        CapturedGraph(const CapturedGraph&) = delete;
-        CapturedGraph& operator=(const CapturedGraph&) = delete;
-        CapturedGraph(CapturedGraph&& o) noexcept { *this = std::move(o); }
-        CapturedGraph& operator=(CapturedGraph&& o) noexcept;
-
-        bool begin(void* stream, std::string& err);
-        bool end(void* stream, std::string& err);
-        bool launch(void* stream, std::string& err) const;
-        bool wait_ms(int timeout_ms) const;
-
-        size_t nodes() const { return nodes_; }
-        bool valid() const { return exec_ != nullptr; }
-
-    private:
-        void reset();
-        cudaGraph_t graph_ = nullptr;
-        cudaGraphExec_t exec_ = nullptr;
-        cudaEvent_t done_ = nullptr;
-        size_t nodes_ = 0;
+    enum class GraphPhase : int {
+        Decode = 0,
+        Prefill = 1
     };
 
-    // Capture-once, replay-many, keyed by (phase, n_tokens).
+    const char* to_string(GraphPhase phase);
+
+    struct GraphState {
+        cudaGraph_t graph = nullptr;
+        cudaGraphExec_t exec = nullptr;
+        cudaEvent_t done = nullptr;
+        size_t nodes = 0;
+
+        GraphState() = default;
+        ~GraphState();
+
+        GraphState(const GraphState&) = delete;
+        GraphState& operator=(const GraphState&) = delete;
+        GraphState(GraphState&& other) noexcept;
+        GraphState& operator=(GraphState&& other) noexcept;
+
+        void reset();
+    };
+
     class GraphRegistry {
     public:
-        static GraphRegistry& instance();
+        GraphRegistry();
+        ~GraphRegistry();
 
         bool record(GraphPhase phase, int n_tokens,
-            const std::function<void()>& body, std::string& err);
+            const std::function<void()>& body,
+            std::string& err);
 
-        const CapturedGraph* find(GraphPhase phase, int n_tokens) const;
+        const GraphState* find(GraphPhase phase, int n_tokens) const;
 
-        bool launch(GraphPhase phase, int n_tokens, int timeout_ms, std::string& err) const;
+        bool launch(GraphPhase phase, int n_tokens,
+            cudaStream_t stream, int timeout_ms,
+            std::string& err);
 
-        size_t size() const { return graphs_.size(); }
-        size_t captures() const { return captures_; }
+        size_t graph_count() const { return graphs_.size(); }
+
+        static bool wait_ms(cudaEvent_t event, int timeout_ms);
 
     private:
-        GraphRegistry() = default;
-        using Key = std::pair<int, int>;
-        void* stream_ = nullptr;
-        std::map<Key, CapturedGraph> graphs_;
-        size_t captures_ = 0;
+        struct Key {
+            GraphPhase phase;
+            int n_tokens;
+
+            bool operator==(const Key& other) const {
+                return phase == other.phase && n_tokens == other.n_tokens;
+            }
+        };
+
+        struct KeyHash {
+            size_t operator()(const Key& k) const {
+                return std::hash<int>()(static_cast<int>(k.phase)) ^
+                    (std::hash<int>()(k.n_tokens) << 1);
+            }
+        };
+
+        std::unordered_map<Key, GraphState, KeyHash> graphs_;
+        cudaStream_t capture_stream_ = nullptr;
     };
 
-    // Environment-controlled graph enablement
+    GraphRegistry& get_graph_registry();
+
     bool graph_capture_enabled();
     bool graph_replay_enabled();
 

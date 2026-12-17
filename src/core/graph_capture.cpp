@@ -1,176 +1,255 @@
 #include "graph_capture.h"
 #include "log.h"
-#include "../cuda/gemv_quant.cuh"
-
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
 namespace fnx {
-    namespace {
 
-        bool fail(std::string& err, const char* what, cudaError_t e) {
-            err = std::string(what) + ": " + cudaGetErrorString(e);
+    const char* to_string(GraphPhase phase) {
+        switch (phase) {
+        case GraphPhase::Decode: return "Decode";
+        case GraphPhase::Prefill: return "Prefill";
+        default: return "Unknown";
+        }
+    }
+
+    GraphState::~GraphState() {
+        reset();
+    }
+
+    GraphState::GraphState(GraphState&& other) noexcept {
+        graph = other.graph;
+        exec = other.exec;
+        done = other.done;
+        nodes = other.nodes;
+        other.graph = nullptr;
+        other.exec = nullptr;
+        other.done = nullptr;
+        other.nodes = 0;
+    }
+
+    GraphState& GraphState::operator=(GraphState&& other) noexcept {
+        if (this != &other) {
+            reset();
+            graph = other.graph;
+            exec = other.exec;
+            done = other.done;
+            nodes = other.nodes;
+            other.graph = nullptr;
+            other.exec = nullptr;
+            other.done = nullptr;
+            other.nodes = 0;
+        }
+        return *this;
+    }
+
+    void GraphState::reset() {
+        if (exec) {
+            cudaGraphExecDestroy(exec);
+            exec = nullptr;
+        }
+        if (graph) {
+            cudaGraphDestroy(graph);
+            graph = nullptr;
+        }
+        if (done) {
+            cudaEventDestroy(done);
+            done = nullptr;
+        }
+        nodes = 0;
+    }
+
+    GraphRegistry::GraphRegistry() {
+        if (cudaStreamCreate(&capture_stream_) != cudaSuccess) {
+            capture_stream_ = nullptr;
+        }
+    }
+
+    GraphRegistry::~GraphRegistry() {
+        graphs_.clear();
+        if (capture_stream_) {
+            cudaStreamDestroy(capture_stream_);
+        }
+    }
+
+    bool GraphRegistry::record(GraphPhase phase, int n_tokens,
+        const std::function<void()>& body,
+        std::string& err) {
+        Key key{ phase, n_tokens };
+
+        if (graphs_.find(key) != graphs_.end()) {
+            return true;
+        }
+
+        if (!capture_stream_) {
+            err = "capture stream not available";
             return false;
         }
 
-        inline void cpu_pause() {
+        GraphState state;
+
+        cudaError_t cuda_err = cudaStreamBeginCapture(
+            capture_stream_, cudaStreamCaptureModeGlobal);
+        if (cuda_err != cudaSuccess) {
+            err = std::string("cudaStreamBeginCapture failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        try {
+            body();
+        }
+        catch (const std::exception& e) {
+            cudaGraph_t junk = nullptr;
+            cudaStreamEndCapture(capture_stream_, &junk);
+            if (junk) cudaGraphDestroy(junk);
+            err = std::string("capture body threw: ") + e.what();
+            return false;
+        }
+
+        cuda_err = cudaGetLastError();
+        if (cuda_err != cudaSuccess) {
+            cudaGraph_t junk = nullptr;
+            cudaStreamEndCapture(capture_stream_, &junk);
+            if (junk) cudaGraphDestroy(junk);
+            err = std::string("capture body left CUDA error: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        cuda_err = cudaStreamEndCapture(capture_stream_, &state.graph);
+        if (cuda_err != cudaSuccess) {
+            err = std::string("cudaStreamEndCapture failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        cuda_err = cudaGraphGetNodes(state.graph, nullptr, &state.nodes);
+        if (cuda_err != cudaSuccess) {
+            cudaGraphDestroy(state.graph);
+            state.graph = nullptr;
+            err = std::string("cudaGraphGetNodes failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        if (state.nodes == 0) {
+            cudaGraphDestroy(state.graph);
+            state.graph = nullptr;
+            err = "capture recorded ZERO nodes";
+            return false;
+        }
+
+        cuda_err = cudaGraphInstantiate(&state.exec, state.graph, nullptr, nullptr, 0);
+        if (cuda_err != cudaSuccess) {
+            cudaGraphDestroy(state.graph);
+            state.graph = nullptr;
+            err = std::string("cudaGraphInstantiate failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        cuda_err = cudaEventCreateWithFlags(&state.done, cudaEventDisableTiming);
+        if (cuda_err != cudaSuccess) {
+            cudaGraphExecDestroy(state.exec);
+            cudaGraphDestroy(state.graph);
+            state.exec = nullptr;
+            state.graph = nullptr;
+            err = std::string("cudaEventCreateWithFlags failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        LOGI("graph: captured %s n_tokens=%d (%zu nodes)",
+            to_string(phase), n_tokens, state.nodes);
+
+        graphs_[key] = std::move(state);
+        return true;
+    }
+
+    const GraphState* GraphRegistry::find(GraphPhase phase, int n_tokens) const {
+        Key key{ phase, n_tokens };
+        auto it = graphs_.find(key);
+        return it != graphs_.end() ? &it->second : nullptr;
+    }
+
+    bool GraphRegistry::launch(GraphPhase phase, int n_tokens,
+        cudaStream_t stream, int timeout_ms,
+        std::string& err) {
+        Key key{ phase, n_tokens };
+        auto it = graphs_.find(key);
+
+        if (it == graphs_.end()) {
+            err = "no graph recorded for this configuration";
+            return false;
+        }
+
+        GraphState& state = it->second;
+
+        cudaError_t cuda_err = cudaGraphLaunch(state.exec, stream);
+        if (cuda_err != cudaSuccess) {
+            err = std::string("cudaGraphLaunch failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        cuda_err = cudaEventRecord(state.done, stream);
+        if (cuda_err != cudaSuccess) {
+            err = std::string("cudaEventRecord failed: ") +
+                cudaGetErrorString(cuda_err);
+            return false;
+        }
+
+        if (!wait_ms(state.done, timeout_ms)) {
+            err = "graph execution timed out";
+            return false;
+        }
+
+        return true;
+    }
+
+    bool GraphRegistry::wait_ms(cudaEvent_t event, int timeout_ms) {
+        if (!event) return false;
+
+        auto deadline = std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(timeout_ms);
+
+        while (true) {
+            cudaError_t status = cudaEventQuery(event);
+
+            if (status == cudaSuccess) {
+                return true;
+            }
+
+            if (status != cudaErrorNotReady) {
+                return false;
+            }
+
+            if (std::chrono::steady_clock::now() >= deadline) {
+                return false;
+            }
+
 #if defined(_MSC_VER)
             _mm_pause();
 #else
             __builtin_ia32_pause();
 #endif
         }
-
-    }  // namespace
-
-    CapturedGraph& CapturedGraph::operator=(CapturedGraph&& o) noexcept {
-        if (this != &o) {
-            reset();
-            graph_ = o.graph_;
-            exec_ = o.exec_;
-            done_ = o.done_;
-            nodes_ = o.nodes_;
-            o.graph_ = nullptr;
-            o.exec_ = nullptr;
-            o.done_ = nullptr;
-            o.nodes_ = 0;
-        }
-        return *this;
     }
 
-    void CapturedGraph::reset() {
-        if (exec_) { cudaGraphExecDestroy(exec_); exec_ = nullptr; }
-        if (graph_) { cudaGraphDestroy(graph_); graph_ = nullptr; }
-        if (done_) { cudaEventDestroy(done_); done_ = nullptr; }
-        nodes_ = 0;
+    GraphRegistry& get_graph_registry() {
+        static GraphRegistry registry;
+        return registry;
     }
-
-    bool CapturedGraph::begin(void* stream, std::string& err) {
-        if (graph_ || exec_) { err = "begin: already recorded"; return false; }
-        const cudaError_t e = cudaStreamBeginCapture((cudaStream_t)stream,
-            cudaStreamCaptureModeThreadLocal);
-        if (e != cudaSuccess) return fail(err, "cudaStreamBeginCapture", e);
-        return true;
-    }
-
-    bool CapturedGraph::end(void* stream, std::string& err) {
-        cudaError_t e = cudaStreamEndCapture((cudaStream_t)stream, &graph_);
-        if (e != cudaSuccess) { graph_ = nullptr; return fail(err, "cudaStreamEndCapture", e); }
-
-        nodes_ = 0;
-        e = cudaGraphGetNodes(graph_, nullptr, &nodes_);
-        if (e != cudaSuccess) return fail(err, "cudaGraphGetNodes", e);
-
-        if (nodes_ == 0) {
-            err = "end: capture recorded ZERO nodes";
-            reset();
-            return false;
-        }
-
-        e = cudaGraphInstantiate(&exec_, graph_, nullptr, nullptr, 0);
-        if (e != cudaSuccess) return fail(err, "cudaGraphInstantiate", e);
-
-        e = cudaEventCreateWithFlags(&done_, cudaEventDisableTiming);
-        if (e != cudaSuccess) return fail(err, "cudaEventCreateWithFlags", e);
-        return true;
-    }
-
-    bool CapturedGraph::launch(void* stream, std::string& err) const {
-        if (!exec_) { err = "launch: not recorded"; return false; }
-        cudaError_t e = cudaGraphLaunch(exec_, (cudaStream_t)stream);
-        if (e != cudaSuccess) return fail(err, "cudaGraphLaunch", e);
-        e = cudaEventRecord(done_, (cudaStream_t)stream);
-        if (e != cudaSuccess) return fail(err, "cudaEventRecord", e);
-        return true;
-    }
-
-    bool CapturedGraph::wait_ms(int timeout_ms) const {
-        if (!done_) return false;
-        const auto deadline = std::chrono::steady_clock::now() +
-            std::chrono::milliseconds(timeout_ms);
-        for (;;) {
-            const cudaError_t q = cudaEventQuery(done_);
-            if (q == cudaSuccess) return true;
-            if (q != cudaErrorNotReady) return false;
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            for (int i = 0; i < 64; ++i) cpu_pause();
-        }
-    }
-
-    // ---- GraphRegistry ----
-
-    GraphRegistry& GraphRegistry::instance() {
-        static GraphRegistry reg;
-        return reg;
-    }
-
-    bool GraphRegistry::record(GraphPhase phase, int n_tokens,
-        const std::function<void()>& body, std::string& err) {
-        const Key k{ (int)phase, n_tokens };
-        if (graphs_.count(k)) return true;  // already recorded
-
-        // Get the CUDA stream from the native GEMV layer
-        cudaStream_t s = cuda::native_stream();
-        stream_ = (void*)s;
-
-        CapturedGraph g;
-        if (!g.begin(stream_, err)) return false;
-        body();
-
-        const cudaError_t body_err = cudaGetLastError();
-        if (body_err != cudaSuccess) {
-            cudaGraph_t junk = nullptr;
-            cudaStreamEndCapture(s, &junk);
-            if (junk) cudaGraphDestroy(junk);
-            return fail(err, "capture body left CUDA error", body_err);
-        }
-        if (!g.end(stream_, err)) return false;
-
-        graphs_.emplace(k, std::move(g));
-        ++captures_;
-        LOGI("graph: captured %s n=%d (%zu nodes)", to_string(phase), n_tokens,
-            graphs_[k].nodes());
-        return true;
-    }
-
-    const CapturedGraph* GraphRegistry::find(GraphPhase phase, int n_tokens) const {
-        const auto it = graphs_.find(Key{ (int)phase, n_tokens });
-        return it == graphs_.end() ? nullptr : &it->second;
-    }
-
-    bool GraphRegistry::launch(GraphPhase phase, int n_tokens,
-        int timeout_ms, std::string& err) const {
-        const CapturedGraph* g = find(phase, n_tokens);
-        if (!g) {
-            err = std::string("launch: no graph for ") + to_string(phase) +
-                " n=" + std::to_string(n_tokens);
-            return false;
-        }
-        if (!g->launch(stream_, err)) return false;
-        if (!g->wait_ms(timeout_ms)) {
-            err = "launch: timed out";
-            return false;
-        }
-        return true;
-    }
-
-    // ---- Environment helpers ----
 
     bool graph_capture_enabled() {
-        static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_GRAPH_CAPTURE"); v = (e && e[0] == '1') ? 1 : 0; }
-        return v != 0;
+        const char* env = std::getenv("FNX_GRAPH_CAPTURE");
+        return env && env[0] == '1';
     }
 
     bool graph_replay_enabled() {
-        static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_GRAPH_REPLAY"); v = (e && e[0] == '1') ? 1 : 0; }
-        return v != 0;
+        const char* env = std::getenv("FNX_GRAPH_REPLAY");
+        return env && env[0] == '1';
     }
 
 } // namespace fnx
