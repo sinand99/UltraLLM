@@ -809,9 +809,155 @@ namespace fnx {
             }
         }
 
-        cudaStream_t native_stream() {
-            return g_natS;
+        // ---- P10a.4: GDN recurrence, device ------------------------------
+        // OUR layout, not Strata's: state[h][j][i], contract over i, output j.
+        //   kv[j]      = Σ_i S[h][j][i]·k[i]
+        //   d[j]       = (v[h][j] − dec·kv[j])·beta[h]
+        //   S[h][j][i] = dec·S[h][j][i] + k[i]·d[j]
+        //   o[h][j]    = Σ_i S_new[h][j][i]·q[i]        (NO scale — qsc is in qn)
+        // One warp per (head, j); lane holds i = r*32+lane, r=0..3. i is the
+        // contiguous axis, so the 32 lanes read 128 consecutive floats.
+        static constexpr int GDN_S = 128;
+
+        __device__ __forceinline__ float fnx_gdn_wsum(float v) {
+#pragma unroll
+            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o, 32);
+            return v;
         }
+
+        // One warp per (head, j). Lane holds i = r*32+lane, r=0..3.
+        __global__ void __launch_bounds__(128, 2)
+            fnx_gdn_step_kernel(float* __restrict__ state,
+                const float* __restrict__ q, const float* __restrict__ k,
+                const float* __restrict__ v, const float* __restrict__ a,
+                const float* __restrict__ beta, float* __restrict__ out,
+                int h_k, int h_v, int tiled) {
+            const int h = blockIdx.x;
+            const int lane = threadIdx.x;
+            const int j = blockIdx.z * blockDim.y + threadIdx.y;
+            const int qh = tiled ? h / (h_v / h_k) : h % h_k;
+            float* const Sh = state + (size_t)h * GDN_S * GDN_S + (size_t)j * GDN_S;
+
+            float s_sh[4], k_r[4], q_r[4];
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                const int i = r * 32 + lane;
+                s_sh[r] = Sh[i];
+                k_r[r] = k[qh * GDN_S + i];
+                q_r[r] = q[qh * GDN_S + i];
+            }
+            const float dec = expf(a[h]);
+            float kv = 0.0f;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) kv += s_sh[r] * k_r[r];
+            kv = fnx_gdn_wsum(kv);
+            const float dj = (v[h * GDN_S + j] - dec * kv) * beta[h];
+            float at = 0.0f;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) {
+                s_sh[r] = dec * s_sh[r] + k_r[r] * dj;
+                at += s_sh[r] * q_r[r];
+            }
+            at = fnx_gdn_wsum(at);
+            if (lane == 0) out[h * GDN_S + j] = at;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) Sh[r * 32 + lane] = s_sh[r];
+        }
+
+        // One-time parity characterisation vs a scalar fp64 reference using the
+        // SAME math order (decay before prediction). Reports the real fp32 delta.
+        static bool gdn_selftest() {
+            const int hk = 16, hv = 48, S = GDN_S;
+            const size_t nst = (size_t)hv * S * S;
+            std::vector<float> hst(nst), hq((size_t)hk * S), hk_((size_t)hk * S),
+                hvv((size_t)hv * S), ha(hv), hb(hv);
+            for (size_t i = 0; i < nst; ++i) hst[i] = 0.01f * (float)((i % 37) - 18);
+            for (size_t i = 0; i < hq.size(); ++i) hq[i] = 0.02f * (float)((i % 23) - 11);
+            for (size_t i = 0; i < hk_.size(); ++i) hk_[i] = 0.02f * (float)((i % 19) - 9);
+            for (size_t i = 0; i < hvv.size(); ++i) hvv[i] = 0.03f * (float)((i % 29) - 14);
+            for (int h = 0; h < hv; ++h) { ha[h] = -0.05f - 0.001f * (float)h; hb[h] = 0.3f + 0.01f * (float)(h % 7); }
+
+            // scalar fp64 reference in OUR index roles: contract i, output j, no scale
+            std::vector<double> rst(nst);
+            for (size_t i = 0; i < nst; ++i) rst[i] = (double)hst[i];
+            std::vector<float> rout((size_t)hv * S);
+            for (int h = 0; h < hv; ++h) {
+                const int qh = h % hk;
+                const double dec = std::exp((double)ha[h]);
+                double* const Sh = rst.data() + (size_t)h * S * S;
+                for (int j = 0; j < S; ++j) {
+                    double* const r = Sh + (size_t)j * S;
+                    double kv = 0.0;
+                    for (int i = 0; i < S; ++i)
+                        kv += r[i] * (double)hk_[(size_t)qh * S + i];
+                    const double dj = ((double)hvv[(size_t)h * S + j] - dec * kv) * (double)hb[h];
+                    double at = 0.0;
+                    for (int i = 0; i < S; ++i) {
+                        r[i] = dec * r[i] + (double)hk_[(size_t)qh * S + i] * dj;
+                        at += r[i] * (double)hq[(size_t)qh * S + i];
+                    }
+                    rout[(size_t)h * S + j] = (float)at;
+                }
+            }
+
+            float* dst = nullptr; const size_t stb = nst * 4;
+            float* dq = nullptr, * dk = nullptr, * dv = nullptr, * da = nullptr, * db = nullptr, * do_ = nullptr;
+            bool ok = cudaMalloc(&dst, stb) == cudaSuccess
+                && cudaMalloc(&dq, hq.size() * 4) == cudaSuccess
+                && cudaMalloc(&dk, hk_.size() * 4) == cudaSuccess
+                && cudaMalloc(&dv, hvv.size() * 4) == cudaSuccess
+                && cudaMalloc(&da, hv * 4) == cudaSuccess
+                && cudaMalloc(&db, hv * 4) == cudaSuccess
+                && cudaMalloc(&do_, rout.size() * 4) == cudaSuccess;
+            if (!ok) { cudaGetLastError(); return false; }
+            cudaMemcpy(dst, hst.data(), stb, cudaMemcpyHostToDevice);
+            cudaMemcpy(dq, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(dk, hk_.data(), hk_.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(dv, hvv.data(), hvv.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(da, ha.data(), hv * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(db, hb.data(), hv * 4, cudaMemcpyHostToDevice);
+            fnx_gdn_step_kernel << <dim3(hv, 1, S / 4), dim3(32, 4), 0, g_natS >> > (
+                dst, dq, dk, dv, da, db, do_, hk, hv, 0);
+            const bool launched = (cudaGetLastError() == cudaSuccess)
+                && (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            std::vector<float> got(rout.size());
+            if (launched) cudaMemcpy(got.data(), do_, rout.size() * 4, cudaMemcpyDeviceToHost);
+            cudaFree(dst); cudaFree(dq); cudaFree(dk); cudaFree(dv);
+            cudaFree(da); cudaFree(db); cudaFree(do_);
+            cudaGetLastError();
+            if (!launched) { fprintf(stderr, "  gdn selftest: LAUNCH FAILED\n"); return false; }
+
+            double mx = 0.0, ss = 0.0;
+            for (size_t i = 0; i < got.size(); ++i) {
+                const double e = std::fabs((double)got[i] - (double)rout[i]);
+                if (e > mx) mx = e;
+                ss += e * e;
+            }
+            const double rms = std::sqrt(ss / (double)got.size());
+            fprintf(stderr, "  gdn selftest: max_abs=%.3e RMS=%.3e (fp32 butterfly vs fp64 serial) %s\n",
+                mx, rms, rms < 1e-4 ? "OK" : "FAILED -> kernel refused");
+            return rms < 1e-4;
+        }
+
+        bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
+            const float* d_v, const float* d_a, const float* d_beta,
+            float* d_out, int h_k, int h_v,
+            int st_row_stride, int st_head_stride, int tiled) {
+            if (!g_natS || h_k <= 0 || h_v <= 0 || h_v > 65535 || h_v % h_k != 0) return false;
+            if (!d_state || !d_q || !d_k || !d_v || !d_a || !d_beta || !d_out) return false;
+            static int verified = -1;
+            if (verified < 0) {
+                const char* e = getenv("FNX_GDN_SELFTEST");
+                verified = (e && e[0] == '0') ? 1 : (gdn_selftest() ? 1 : 0);
+            }
+            if (verified != 1) return false;
+            fnx_gdn_step_kernel << <dim3(h_v, 1, GDN_S / 4), dim3(32, 4), 0, g_natS >> > (
+                d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, tiled);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
+        cudaStream_t native_stream() { return g_natS; }
 
         void native_gpu_busy_report(int passes) {
             if (!g_gb_ready || !gb_wanted()) { g_gb_n = 0; return; }
@@ -8397,6 +8543,37 @@ namespace fnx {
                     else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
                     ++g_rt_graphs;
                     fprintf(stderr, "  rt graph: captured %zu nodes (FNX_RT_GRAPH=0 to disable)\n", nn);
+
+                    // P10a.0: is the ~32 us launch a FIXED per-launch cost, or the
+                    // WDDM submission flush paid once per sync? A launches NP times
+                    // with ONE sync; B syncs after every launch. Same graph, same
+                    // data, so the probe cannot change any result -- the real call
+                    // below re-stages and relaunches afterwards.
+                    if (getenv("FNX_RT_PROBE")) {
+                        memset(g_rtHx, 0, RT_N * 4);
+                        const int NP = 16;
+                        const auto a0 = std::chrono::steady_clock::now();
+                        for (int i = 0; i < NP; ++i) cudaGraphLaunch(g_rtEx, g_natS);
+                        const auto a1 = std::chrono::steady_clock::now();
+                        cudaStreamSynchronize(g_natS);
+                        const auto a2 = std::chrono::steady_clock::now();
+                        const auto b0 = std::chrono::steady_clock::now();
+                        for (int i = 0; i < NP; ++i) {
+                            cudaGraphLaunch(g_rtEx, g_natS);
+                            cudaStreamSynchronize(g_natS);
+                        }
+                        const auto b1 = std::chrono::steady_clock::now();
+                        const double aL = (double)std::chrono::duration_cast<
+                            std::chrono::nanoseconds>(a1 - a0).count() / 1e3 / NP;
+                        const double aT = (double)std::chrono::duration_cast<
+                            std::chrono::nanoseconds>(a2 - a0).count() / 1e3 / NP;
+                        const double bE = (double)std::chrono::duration_cast<
+                            std::chrono::nanoseconds>(b1 - b0).count() / 1e3 / NP;
+                        fprintf(stderr,
+                            "  rt probe N=%d: batched launch %.2f us (with sync %.2f) | "
+                            "launch+sync each %.2f us\n", NP, aL, aT, bE);
+                        cudaGetLastError();
+                    }
                 }
                 memcpy(g_rtHx, h_logits, RT_N * 4);
                 const auto t0 = std::chrono::steady_clock::now();

@@ -91,6 +91,20 @@ namespace fnx {
         // Returns false on any CUDA error; caller should fall back to CPU.
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights);
 
+        // P10a.4: GDN recurrence on device. Port of Strata native_gdn.cu `step`.
+        // ALL pointers are DEVICE. state is updated in place; out is [h_v][128].
+        // state is OUR layout [h][j][i] (contract i, output j), so the strides are
+        // fixed by the kernel; the two stride args are ignored and kept for ABI stability.
+        // tiled=0 -> q_head = h % h_k (our VERIFIED hmap=1); 1 -> h/(h_v/h_k).
+        // o carries NO 1/sqrt(Sk) scale — qsc is already folded into qn.
+        // NOT bit-exact vs the CPU fp64 path: fp32 + butterfly reduction order.
+        // A one-time selftest on first call reports max_abs / RMS vs a scalar
+        // fp64 reference and refuses the kernel above 1e-4 RMS.
+        bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
+            const float* d_v, const float* d_a, const float* d_beta,
+            float* d_out, int h_k, int h_v,
+            int st_row_stride, int st_head_stride, int tiled);
+
         // Batched GEMV: N tensors sharing ONE input x. One H2D + N launches + N D2H
         // + ONE stream wait, instead of N of each. Kernels and their order are
         // unchanged -> bit-identical to N separate calls.

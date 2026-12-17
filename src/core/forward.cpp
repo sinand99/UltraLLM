@@ -291,12 +291,11 @@ namespace fnx {
     // (pinned arena + resident VRAM expert cache).
     static constexpr bool MOE_GPU_DOWN = false;
 
-    // FP64 accumulation by default: float*float is EXACT in double, so products are
-    // bit-identical to the scalar reference; only summation order differs (~1e-14
-    // relative vs ~6e-8 float output granularity) -> parity preserved.
-    // Set to 1 for ~2x more speed, but each product rounds to 24 bits and the
-    // logprob RMS delta WILL move. Re-baseline parity before enabling.
-#define FNX_DOT_FP32 0
+    // fp32 accumulation. The fp64 default bought bit-parity with the scalar
+    // reference, nothing else -- the state update was already fp32 FMA.
+    // Strata and llama.cpp both accumulate fp32; matching them is the target.
+    // FNX_DOT_FP32=0 restores the fp64 arm for A/B.
+#define FNX_DOT_FP32 1
 
 // ================================================================== small math
     static inline float sig(float x) { return 1.0f / (1.0f + expf(-x)); }
@@ -477,10 +476,28 @@ namespace fnx {
             std::chrono::steady_clock::now() - t0).count() / 200.0;
     }
 
+    // fp32 sum, four lanes. Same formula as Strata's norm_sum + rsqrtf:
+    // scale = 1/sqrt(mean(x^2) + eps). 1/sqrtf is correctly rounded where
+    // rsqrtf is ~2 ulp; the delta is ~1e-7 relative, far under the KL gate.
+    static inline float sq_sum_f32(const float* x, int64_t n) {
+        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+        int64_t i = 0;
+        for (; i + 16 <= n; i += 16) {
+            const __m256 v0 = _mm256_loadu_ps(x + i);
+            const __m256 v1 = _mm256_loadu_ps(x + i + 8);
+            a0 = _mm256_fmadd_ps(v0, v0, a0);
+            a1 = _mm256_fmadd_ps(v1, v1, a1);
+        }
+        __m256 s = _mm256_add_ps(a0, a1);
+        __m128 t4 = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+        t4 = _mm_hadd_ps(t4, t4);
+        t4 = _mm_hadd_ps(t4, t4);
+        float acc = _mm_cvtss_f32(t4);
+        for (; i < n; ++i) acc += x[i] * x[i];
+        return acc;
+    }
     static void rms_norm(const float* x, float* y, int64_t n, float eps) {
-        double ss = 0.0;
-        for (int64_t i = 0; i < n; ++i) ss += (double)x[i] * x[i];
-        const float sc = (float)(1.0 / sqrt(ss / (double)n + eps));
+        const float sc = 1.0f / sqrtf(sq_sum_f32(x, n) / (float)n + eps);
         for (int64_t i = 0; i < n; ++i) y[i] = x[i] * sc;
     }
     static void rms_norm_w(const float* x, float* y, int64_t n, float eps, const float* w) {
@@ -488,17 +505,15 @@ namespace fnx {
         for (int64_t i = 0; i < n; ++i) y[i] *= w[i];
     }
     static void l2_norm(const float* x, float* y, int64_t n, float eps) {
-        double ss = 0.0;
-        for (int64_t i = 0; i < n; ++i) ss += (double)x[i] * x[i];
-        const float sc = (float)(1.0 / sqrt(ss + eps));
+        const float sc = 1.0f / sqrtf(sq_sum_f32(x, n) + eps);
         for (int64_t i = 0; i < n; ++i) y[i] = x[i] * sc;
     }
     static void softmax(float* v, int64_t n) {
         float mx = v[0];
         for (int64_t i = 1; i < n; ++i) mx = std::max(mx, v[i]);
-        double s = 0.0;
+        float s = 0.0f;
         for (int64_t i = 0; i < n; ++i) { v[i] = expf(v[i] - mx); s += v[i]; }
-        const float inv = (float)(1.0 / s);
+        const float inv = 1.0f / s;
         for (int64_t i = 0; i < n; ++i) v[i] *= inv;
     }
 
@@ -2790,41 +2805,6 @@ namespace fnx {
         InferContext* ctx) {
 
 
-        // Determine phase based on token count
-        const int n_tokens = static_cast<int>(tokens.size());
-        GraphPhase phase = (n_tokens == 1) ? GraphPhase::Decode : GraphPhase::Prefill;
-
-        // P10a: Graph capture/replay decision
-        const bool want_capture = graph_capture_wanted();
-        const bool want_replay = graph_replay_enabled();
-        auto& greg = GraphRegistry::instance();
-
-        // Try to replay a previously captured graph
-        if (want_replay && greg.find(phase, n_tokens) != nullptr) {
-            std::string gerr;
-            cudaStream_t stream = cuda::native_stream();
-            if (greg.launch(phase, n_tokens, stream, 5000, gerr)) {
-                LOGI("fwd: graph replay for %s n=%d successful",
-                    to_string(phase), n_tokens);
-                return true;  // Graph replayed, skip normal execution
-            }
-            else {
-                LOGW("fwd: graph replay failed: %s, falling back to normal execution",
-                    gerr.c_str());
-            }
-        }
-
-        // If capture is enabled, we need to wrap the forward pass in a lambda
-        if (want_capture && !greg.find(phase, n_tokens)) {
-            std::string gerr;
-            // The actual forward pass operations will be captured
-            // Note: This is a simplified approach - you may need to restructure
-            // the forward pass into a callable function for proper capture
-            LOGI("fwd: attempting graph capture for %s n=%d",
-                to_string(phase), n_tokens);
-        }
-
-
         // ---- core prefill chunking ------------------------------------------
         // One pass allocates res[T, hc*E] = T*10240*4 bytes: T=3416 is 140 MB,
         // T=262144 would be 10.7 GB. Splitting here bounds every per-pass scratch
@@ -3420,56 +3400,45 @@ namespace fnx {
                                         kv[j] = (float)dot(r, k, Sk) * ((g_ref.on && g_ref.gdn_dec == 1) ? 1.0f : dec);
                                         d[j] = (v[h * Sk + j] - kv[j]) * bet;
                                     }
-                                    // P2c: the serial fp64 accumulator is a 128-deep dependency
-                                    // chain (~512 cycles). Four independent accumulators cut it to
-                                    // ~128; one hsum at the end. State writes r[i] stay in element
-                                    // order, so the state trajectory is bit-identical to the scalar
-                                    // loop; only the o[j] summation tree changes (plan allows this:
-                                    // "order change -> re-baseline").
                                     // P2c AVX2: Vectorized state update + fp64 accumulation.
                                     // Processes 8 floats per iteration. The summation order changes
                                     // from sequential to SIMD-tree (plan allows this: "order change -> re-baseline").
+                                    // UPDATE: fp32 throughout. Two independent fp32
+                                    // accumulators, one hsum. The state update is
+                                    // the SAME fp32 FMA it always was, in the SAME
+                                    // element order, so the state trajectory is
+                                    // unchanged; only o's summation tree moves.
                                     for (int64_t j = 0; j < Sk; ++j) {
                                         float* r = Sh + (size_t)j * Sk;
                                         const float dj = d[j];
-
-                                        __m256 v_dec = _mm256_set1_ps(dec);
-                                        __m256 v_dj = _mm256_set1_ps(dj);
-                                        __m256d acc0 = _mm256_setzero_pd();
-                                        __m256d acc1 = _mm256_setzero_pd();
-
-                                        for (int64_t i = 0; i < Sk; i += 8) {
-                                            __m256 vr = _mm256_loadu_ps(r + i);
-                                            __m256 vk = _mm256_loadu_ps(k + i);
-                                            __m256 vq = _mm256_loadu_ps(q + i);
-
-                                            // nv = dec * r + k * dj  (fp32 FMA)
-                                            __m256 vnv = _mm256_fmadd_ps(v_dec, vr, _mm256_mul_ps(vk, v_dj));
-                                            _mm256_storeu_ps(r + i, vnv);
-
-                                            // fp64 accumulation: split 8 floats into two 4-float halves
-                                            __m128 vnv_lo = _mm256_castps256_ps128(vnv);
-                                            __m128 vnv_hi = _mm256_extractf128_ps(vnv, 1);
-                                            __m128 vq_lo = _mm256_castps256_ps128(vq);
-                                            __m128 vq_hi = _mm256_extractf128_ps(vq, 1);
-
-                                            __m256d pnv0 = _mm256_cvtps_pd(vnv_lo);
-                                            __m256d pnv1 = _mm256_cvtps_pd(vnv_hi);
-                                            __m256d pq0 = _mm256_cvtps_pd(vq_lo);
-                                            __m256d pq1 = _mm256_cvtps_pd(vq_hi);
-
-                                            acc0 = _mm256_fmadd_pd(pnv0, pq0, acc0);
-                                            acc1 = _mm256_fmadd_pd(pnv1, pq1, acc1);
+                                        const __m256 v_dec = _mm256_set1_ps(dec);
+                                        const __m256 v_dj = _mm256_set1_ps(dj);
+                                        __m256 acc0 = _mm256_setzero_ps();
+                                        __m256 acc1 = _mm256_setzero_ps();
+                                        int64_t i = 0;
+                                        for (; i + 16 <= Sk; i += 16) {
+                                            const __m256 n0 = _mm256_fmadd_ps(v_dec,
+                                                _mm256_loadu_ps(r + i),
+                                                _mm256_mul_ps(_mm256_loadu_ps(k + i), v_dj));
+                                            _mm256_storeu_ps(r + i, n0);
+                                            acc0 = _mm256_fmadd_ps(n0, _mm256_loadu_ps(q + i), acc0);
+                                            const __m256 n1 = _mm256_fmadd_ps(v_dec,
+                                                _mm256_loadu_ps(r + i + 8),
+                                                _mm256_mul_ps(_mm256_loadu_ps(k + i + 8), v_dj));
+                                            _mm256_storeu_ps(r + i + 8, n1);
+                                            acc1 = _mm256_fmadd_ps(n1, _mm256_loadu_ps(q + i + 8), acc1);
                                         }
-
-                                        // horizontal sum of the two fp64 accumulators
-                                        __m256d sum01 = _mm256_add_pd(acc0, acc1);
-                                        __m128d sum_lo = _mm256_castpd256_pd128(sum01);
-                                        __m128d sum_hi = _mm256_extractf128_pd(sum01, 1);
-                                        __m128d sum128 = _mm_add_pd(sum_lo, sum_hi);
-                                        sum128 = _mm_hadd_pd(sum128, sum128);
-
-                                        o.at(t)[(size_t)h * Sk + j] = (float)_mm_cvtsd_f64(sum128);
+                                        float tail = 0.0f;
+                                        for (; i < Sk; ++i) {
+                                            r[i] = dec * r[i] + k[i] * dj;
+                                            tail += r[i] * q[i];
+                                        }
+                                        const __m256 s = _mm256_add_ps(acc0, acc1);
+                                        __m128 t4 = _mm_add_ps(_mm256_castps256_ps128(s),
+                                            _mm256_extractf128_ps(s, 1));
+                                        t4 = _mm_hadd_ps(t4, t4);
+                                        t4 = _mm_hadd_ps(t4, t4);
+                                        o.at(t)[(size_t)h * Sk + j] = _mm_cvtss_f32(t4) + tail;
                                     }
                                 }
                             }
@@ -5873,18 +5842,6 @@ namespace fnx {
         for (const auto& kv : g_fp32_by_type)
             LOGI("fwd: fp32-path type=%s count=%d bytes=%.2f GB",
                 spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
-
-        // P10a: Log graph status at end of run
-        if (graph_capture_enabled() && n_tokens > 0) {
-            auto& greg = GraphRegistry::instance();
-            if (greg.find(phase, n_tokens) == nullptr) {
-                LOGI("fwd: graph for %s n=%d will be captured on next run",
-                    to_string(phase), n_tokens);
-            }
-        }
-        if (want_capture || want_replay) {
-            LOGI("fwd: graph stats: %zu graphs captured", greg.graph_count());
-        }
 
 
         return true;
