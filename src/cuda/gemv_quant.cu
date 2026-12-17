@@ -1120,6 +1120,7 @@ namespace fnx {
         // kernel forever -- correction #3's failure class.
         static bool gdn_selftest();
         static int g_gd_verified = -1;
+        static int g_gdOwn[256];   // defined below; 0 = host owns, 1 = device owns
         struct GdnDev {
             float* state = nullptr; size_t st = 0;
             float* hist = nullptr;  size_t hi = 0;
@@ -1180,6 +1181,7 @@ namespace fnx {
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
             g_gd.n = n_gdn; g_gd.ok = true;
+            for (int i = 0; i < 256; ++i) g_gdOwn[i] = 0;
             g_gd_verified = gdn_selftest() ? 1 : 0;
             fprintf(stderr, "gdn_dev: %d layers | state %.1f MB hist %.1f MB "
                 "wT %.1f MB const %.2f MB scratch %.2f MB | total %.1f MB\n",
@@ -5658,6 +5660,47 @@ namespace fnx {
         }
 
         int64_t gdn_dev_calls() { return g_gd_dev_calls; }
+
+        // ---- ownership of the GDN state + conv history ----------------------
+        // 0 = host authoritative, 1 = device authoritative. Prefill (T>1) runs
+        // the CPU path and advances the HOST copies; the device copies are
+        // zeroed at reserve and would otherwise start the recurrence from zero.
+        // acquire pulls host->device once when ownership transfers; release
+        // pushes back before any CPU recurrence reads them.
+
+        bool gdn_dev_acquire(int gidx, const float* h_state, const float* h_hist) {
+            if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n || g_gd.n > 256) return false;
+            if (g_gdOwn[gidx] == 1) return true;
+            if (!h_state || !h_hist) return false;
+            float* ds = gdn_dev_state(gidx);
+            float* dh = gdn_dev_hist(gidx);
+            if (!ds || !dh) return false;
+            if (cudaMemcpyAsync(ds, h_state, g_gd.st * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(dh, h_hist, g_gd.hi * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            g_gdOwn[gidx] = 1;
+            return true;
+        }
+
+        void gdn_dev_release(int gidx, float* h_state, float* h_hist) {
+            if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n || g_gd.n > 256) return;
+            if (g_gdOwn[gidx] != 1) return;
+            float* ds = gdn_dev_state(gidx);
+            float* dh = gdn_dev_hist(gidx);
+            if (!ds || !dh || !h_state || !h_hist) return;
+            if (cudaMemcpyAsync(h_state, ds, g_gd.st * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess &&
+                cudaMemcpyAsync(h_hist, dh, g_gd.hi * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess &&
+                cudaStreamSynchronize(g_natS) == cudaSuccess) {
+                g_gdOwn[gidx] = 0;
+            }
+            else {
+                // Leave ownership on the device: the host copy is stale, so a
+                // later acquire must NOT re-upload it over the good device state.
+                cudaGetLastError();
+            }
+        }
         // True only when the workspace exists AND the step kernel passed its gate.
         // The caller must check this BEFORE submitting, or a refused kernel costs
         // a wasted device submit plus a redundant host recompute (measured +3.6 ms).

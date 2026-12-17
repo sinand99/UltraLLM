@@ -3382,6 +3382,8 @@ namespace fnx {
                     float* dsn = cuda::gdn_dev_sn(gdn_gidx);
                     cudaStream_t s = cuda::native_stream();
                     bool ok = dgg && dbe && dq && dk && dc && dov && dst && dhi && dwt && dsn;
+                    if (ok) ok = cuda::gdn_dev_acquire(gdn_gidx,
+                        ctx->gdn_state[gdn_gidx].data(), ctx->gdn_conv[gdn_gidx].data());
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
                     if (ok) ok =
@@ -3481,6 +3483,13 @@ namespace fnx {
                 // per-thread. Bit-identical to the serial h-inner/t-outer order.
                 const int64_t grp = Hv / Hk;
                 if (!gdn_dev) {
+                    // The CPU recurrence reads/writes the HOST state and history.
+                    // If the device owns them, pull them back first.
+                    if (use_cache && ctx) {
+                        const int gi2 = ctx->gdn_layer_idx[L];
+                        if (gi2 >= 0) cuda::gdn_dev_release(gi2,
+                            ctx->gdn_state[gi2].data(), ctx->gdn_conv[gi2].data());
+                    }
                     ScopedNs _timer(g_ns_gdn);
                     const int gnt = (int)std::min<int64_t>((int64_t)nt, Hv);
                     auto gdn_body = [&](int tid, int nth) {

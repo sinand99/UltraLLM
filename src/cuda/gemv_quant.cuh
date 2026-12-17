@@ -151,6 +151,10 @@ namespace fnx {
             const float* d_x, float* const* d_ys);
         int64_t gdn_dev_calls();
         bool gdn_dev_verified();   // workspace ready AND step kernel gated OK
+        // Ownership transfer of state + conv history. acquire pulls host->device
+        // once; release pushes device->host before any CPU recurrence reads them.
+        bool gdn_dev_acquire(int gidx, const float* h_state, const float* h_hist);
+        void gdn_dev_release(int gidx, float* h_state, float* h_hist);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
