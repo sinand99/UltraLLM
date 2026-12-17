@@ -1112,6 +1112,7 @@ namespace fnx {
             float* cons = nullptr;  size_t co = 0;
             float* scr = nullptr;
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
+            size_t ox = 0, osm = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0;
             bool ok = false;
         };
@@ -1148,6 +1149,8 @@ namespace fnx {
             g_gd.oa = o; o += (size_t)Hv;
             g_gd.ob = o; o += (size_t)Hv;
             g_gd.og = o; o += (size_t)Hv;
+            g_gd.ox = o; o += (size_t)qkvD;    // device x: >= E (2560) and >= inner (6144)
+            g_gd.osm = o; o += (size_t)qkvD;    // device ssm_out result: >= E
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -1198,6 +1201,31 @@ namespace fnx {
         float* gdn_dev_al() { return g_gd.ok ? g_gd.scr + g_gd.oa : nullptr; }
         float* gdn_dev_be() { return g_gd.ok ? g_gd.scr + g_gd.ob : nullptr; }
         float* gdn_dev_gg() { return g_gd.ok ? g_gd.scr + g_gd.og : nullptr; }
+        float* gdn_dev_x() { return g_gd.ok ? g_gd.scr + g_gd.ox : nullptr; }
+        float* gdn_dev_ssm() { return g_gd.ok ? g_gd.scr + g_gd.osm : nullptr; }
+
+        // Per-layer constants, uploaded ONCE. Syncs, so it must run before any
+        // capture -- the first call for a layer is always uncaptured.
+        bool gdn_dev_load(int gidx, const float* wT, size_t nwT,
+            const float* sn, const float* dt, const float* sa) {
+            if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n) return false;
+            static std::map<int, bool> done;
+            if (done[gidx]) return true;
+            if (!wT || !sn || !dt || !sa || nwT != g_gd.wt) return false;
+            float* dw = gdn_dev_wT(gidx);
+            float* ds = gdn_dev_sn(gidx);
+            if (!dw || !ds) return false;
+            const size_t nb = (size_t)g_gd.Sk * 4, nh = (size_t)g_gd.Hv * 4;
+            if (cudaMemcpyAsync(dw, wT, nwT * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(ds, sn, nb, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(ds + g_gd.Sk, dt, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(ds + g_gd.Sk + g_gd.Hv, sa, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            done[gidx] = true;
+            return true;
+        }
 
         bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta,
@@ -5571,6 +5599,49 @@ namespace fnx {
 
         int64_t native_hc_dev_calls() { return g_hd_calls; }
         int64_t native_hc_dev_graphs() { return g_hd_graphs; }
+
+        // ---- P10a.4: device-only GEMV group --------------------------------
+        // Appended at END of file deliberately: g_asPend, nat_valid,
+        // nat_kind_cols_ok, r_pick, launch_kind_r are all defined above.
+        // No ordering hazard.
+        static std::map<int, int> g_gdR;
+        static int64_t g_gd_dev_calls = 0;
+
+        bool native_gemv_group_dev(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* d_x, float* const* d_ys) {
+            if (!g_natS || n < 1 || n > 8 || !slots || !kinds || !rows || !cols ||
+                !d_x || !d_ys) return false;
+            if (g_agPend && !native_gemv_group_finish()) return false;
+            if (g_asPend && !native_gemv_finish()) return false;
+            const int64_t C = cols[0];
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (cols[i] != C) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], C)) return false;
+                if (!g_nat[slots[i]].dM || !d_ys[i]) return false;
+            }
+            cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+            if (cudaStreamIsCapturing(g_natS, &cs) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            const bool capturing = (cs != cudaStreamCaptureStatusNone);
+            for (int i = 0; i < n; ++i) {
+                if (g_gdR.find(slots[i]) == g_gdR.end()) {
+                    if (capturing) return false;   // autotune syncs inside capture
+                    g_gdR[slots[i]] = r_pick(kinds[i], rows[i], C, g_nat[slots[i]].dM);
+                }
+            }
+            for (int i = 0; i < n; ++i)
+                launch_kind_r(kinds[i], g_nat[slots[i]].dM, d_x, d_ys[i],
+                    (int)rows[i], (int)C, g_gdR[slots[i]], g_natS);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            ++g_gd_dev_calls;
+            return true;
+        }
+
+        int64_t gdn_dev_calls() { return g_gd_dev_calls; }
 
         // ================= P6e: expert dequant writers + one-expert spike =====
         // fmt: 0 IQ3_XXS(98B/256) 1 IQ2_S(82B/256) 2 IQ3_S(110B/256)

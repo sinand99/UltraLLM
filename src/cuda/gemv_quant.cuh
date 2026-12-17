@@ -139,6 +139,17 @@ namespace fnx {
         float* gdn_dev_be();              // [Hv]
         float* gdn_dev_gg();              // [Hv]
         void   gdn_dev_free();
+        float* gdn_dev_x();               // [qkvD] device GEMV input
+        float* gdn_dev_ssm();             // [qkvD] device ssm_out result
+        // Uploads wT/sn/dt/sa once per layer. SYNCS -- call before any capture.
+        bool gdn_dev_load(int gidx, const float* wT, size_t nwT,
+            const float* sn, const float* dt, const float* sa);
+        // N GEMVs with x and every y on DEVICE. No copies, no sync, capture-safe.
+        // Refuses if an async group is pending, or if R is unresolved while capturing.
+        bool native_gemv_group_dev(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* d_x, float* const* d_ys);
+        int64_t gdn_dev_calls();
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
