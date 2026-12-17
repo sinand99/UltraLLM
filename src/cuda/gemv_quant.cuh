@@ -116,6 +116,12 @@ namespace fnx {
         // and [T][h_v]. t is sequential inside each warp.
         bool native_gdn_conv_silu_T(float* d_hist, const float* d_in, const float* d_wT,
             float* d_out, int C, int T);
+        bool native_gdn_l2_T(const float* d_src, size_t src_stride,
+            float* d_dst, size_t dst_stride, int rows_per_t, int T,
+            float eps, float after);
+        bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
+            int T, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o);
         bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta, float* d_out,
             int h_k, int h_v, int T, int tiled);

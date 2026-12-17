@@ -1078,6 +1078,41 @@ namespace fnx {
             for (int r = 0; r < 4; ++r) Sh[r * 32 + lane] = s_sh[r];
         }
 
+        // l2 with a SOURCE stride: conv is [T][qkvD], qn/kn are [T][Hk*Sk].
+        // One block per (t, row), 32 lanes x 4 elements. No D2D staging needed.
+        __global__ void fnx_gdn_l2_T_kernel(const float* __restrict__ src, size_t ss,
+            float* __restrict__ dst, size_t ds, int rows_per_t, int T,
+            float eps, float after) {
+            const int idx = blockIdx.x;
+            const int t = idx / rows_per_t;
+            if (t >= T) return;
+            const int r = idx - t * rows_per_t;
+            const int lane = threadIdx.x;
+            const float* s = src + (size_t)t * ss + (size_t)r * GDN_S;
+            float* d = dst + (size_t)t * ds + (size_t)r * GDN_S;
+            float v[4]; float sum = 0.0f;
+#pragma unroll
+            for (int q = 0; q < 4; ++q) { v[q] = s[q * 32 + lane]; sum += v[q] * v[q]; }
+            sum = fnx_gdn_wsum(sum);
+            const float sc = 1.0f / sqrtf(sum + eps);
+#pragma unroll
+            for (int q = 0; q < 4; ++q) d[q * 32 + lane] = v[q] * sc;
+            if (after != 1.0f) {
+#pragma unroll
+                for (int q = 0; q < 4; ++q) d[q * 32 + lane] *= after;
+            }
+        }
+
+        bool native_gdn_l2_T(const float* d_src, size_t src_stride,
+            float* d_dst, size_t dst_stride, int rows_per_t, int T,
+            float eps, float after) {
+            if (!g_natS || rows_per_t <= 0 || T <= 0 || !d_src || !d_dst) return false;
+            fnx_gdn_l2_T_kernel << <T * rows_per_t, 32, 0, g_natS >> > (
+                d_src, src_stride, d_dst, dst_stride, rows_per_t, T, eps, after);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
         bool native_gdn_conv_silu_T(float* d_hist, const float* d_in, const float* d_wT,
             float* d_out, int C, int T) {
             if (!g_natS || C <= 0 || T <= 0 || !d_hist || !d_in || !d_wT || !d_out) return false;
@@ -5876,6 +5911,88 @@ namespace fnx {
             }
             ++g_gt_calls;
             g_gt_launches += (uint64_t)(2 * n);
+            return true;
+        }
+
+        // ---- T-batched chain. Same structure as the T=1 chain, keyed (gidx,T)
+        // because T varies by chunk. Caller has already queued the qkv/gate GEMM
+        // into gdn_dev_qkv()/gdn_dev_z(). h_gg/h_be are [T][Hv], h_o is [T][inner].
+        static std::map<std::pair<int, int>, GdnChainG> g_gdcgT;
+        static int64_t g_gdT_replays = 0, g_gdT_graphs = 0;
+
+        static bool gdn_chain_T_enqueue(int gidx, int Hk, int Hv, int Sk,
+            int qkvD, int inner, int T, float eps, float qsc, int tiled) {
+            float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
+            float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
+            float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            const size_t nh = (size_t)T * Hv * 4;
+            if (cudaMemcpyAsync(dgg, g_gd.pin_in, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(dbe, g_gd.pin_in + (size_t)T * Hv, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!native_gdn_conv_silu_T(gdn_dev_hist(gidx), gdn_dev_qkv(),
+                gdn_dev_wT(gidx), dc, qkvD, T)) return false;
+            const size_t qs = (size_t)Hk * Sk;
+            if (!native_gdn_l2_T(dc, (size_t)qkvD, dq, qs, Hk, T, eps, qsc)) return false;
+            if (!native_gdn_l2_T(dc + qs, (size_t)qkvD, dk, qs, Hk, T, eps, 1.0f)) return false;
+            if (!native_gdn_step_T(gdn_dev_state(gidx), dq, dk,
+                dc + 2 * qs, dgg, dbe, dov, Hk, Hv, T, tiled)) return false;
+            if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv * T, eps)) return false;
+            if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)T * inner * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            return true;
+        }
+
+        bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
+            int T, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o) {
+            if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return false;
+            if (gidx < 0 || gidx >= g_gd.n || T < 2 || T > g_gd.maxT) return false;
+            if (!h_gg || !h_be || !h_o) return false;
+            if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
+            if (g_agPend || g_asPend) return false;
+
+            GdnChainG& G = g_gdcgT[std::make_pair(gidx, T)];
+            const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);
+            const void* wt = gdn_dev_wT(gidx);    const void* sn = gdn_dev_sn(gidx);
+            if (!st || !hi || !wt || !sn) return false;
+            if (!G.ex) {
+                G.eps = eps; G.qsc = qsc; G.tiled = tiled;
+                G.st = st; G.hi = hi; G.wt = wt; G.sn = sn;
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                cudaGraph_t gr = nullptr;
+                if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                const bool body = gdn_chain_T_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, T, eps, qsc, tiled);
+                const cudaError_t be = cudaGetLastError();
+                if (!body || be != cudaSuccess) {
+                    cudaGraph_t junk = nullptr;
+                    cudaStreamEndCapture(g_natS, &junk);
+                    if (junk) cudaGraphDestroy(junk);
+                    cudaGetLastError(); G.ex = nullptr; return false;
+                }
+                if (cudaStreamEndCapture(g_natS, &gr) != cudaSuccess) { cudaGetLastError(); return false; }
+                size_t nn = 0; cudaGraphGetNodes(gr, nullptr, &nn);
+                if (nn == 0) { cudaGraphDestroy(gr); return false; }
+                if (cudaGraphInstantiate(&G.ex, gr, 0) != cudaSuccess) {
+                    cudaGraphDestroy(gr); cudaGetLastError(); G.ex = nullptr; return false;
+                }
+                cudaGraphDestroy(gr);
+                if (cudaGraphUpload(G.ex, g_natS) != cudaSuccess) cudaGetLastError();
+                else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
+                ++g_gdT_graphs;
+                fprintf(stderr, "  gdn chainT: L%d T=%d captured %zu nodes\n", gidx, T, nn);
+            }
+            if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
+                G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return false;
+
+            const size_t nh = (size_t)T * Hv;
+            memcpy(g_gd.pin_in, h_gg, nh * 4);
+            memcpy(g_gd.pin_in + nh, h_be, nh * 4);
+            if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            ++g_gdT_replays;
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(h_o, g_gd.pin_out, (size_t)T * inner * 4);
             return true;
         }
 
