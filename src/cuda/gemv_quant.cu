@@ -1127,6 +1127,8 @@ namespace fnx {
             float* wT = nullptr;    size_t wt = 0;
             float* cons = nullptr;  size_t co = 0;
             float* scr = nullptr;
+            float* pin_in = nullptr;    // pinned [2*Hv]: gg, be
+            float* pin_out = nullptr;   // pinned [inner]: o
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
             size_t ox = 0, osm = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0;
@@ -1140,6 +1142,8 @@ namespace fnx {
             if (g_gd.wT) { cudaFree(g_gd.wT);    g_gd.wT = nullptr; }
             if (g_gd.cons) { cudaFree(g_gd.cons);  g_gd.cons = nullptr; }
             if (g_gd.scr) { cudaFree(g_gd.scr);   g_gd.scr = nullptr; }
+            if (g_gd.pin_in) { cudaFreeHost(g_gd.pin_in);  g_gd.pin_in = nullptr; }
+            if (g_gd.pin_out) { cudaFreeHost(g_gd.pin_out); g_gd.pin_out = nullptr; }
             g_gd.ok = false; g_gd.n = 0;
             cudaGetLastError();
         }
@@ -1176,7 +1180,9 @@ namespace fnx {
                 && cudaMalloc(&g_gd.hist, bh) == cudaSuccess
                 && cudaMalloc(&g_gd.wT, bw) == cudaSuccess
                 && cudaMalloc(&g_gd.cons, bc) == cudaSuccess
-                && cudaMalloc(&g_gd.scr, nscr * 4) == cudaSuccess;
+                && cudaMalloc(&g_gd.scr, nscr * 4) == cudaSuccess
+                && cudaHostAlloc(&g_gd.pin_in, (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
+                && cudaHostAlloc(&g_gd.pin_out, (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
             if (!alloc) { cudaGetLastError(); gdn_dev_free(); return false; }
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
@@ -5660,6 +5666,111 @@ namespace fnx {
         }
 
         int64_t gdn_dev_calls() { return g_gd_dev_calls; }
+
+        // ---- P10a.4: the GDN chain as ONE graph per layer --------------------
+        // 10 submissions -> 1. Same pattern as native_hc_mix: pinned staging for
+        // the Act-backed endpoints (gg/be/o can realloc), fixed device buffers,
+        // capture on g_natS ThreadLocal, cudaGraphUpload once.
+        // Keyed per gidx because state/hist/wT/sn differ per layer. eps/qsc/tiled
+        // are baked into the nodes, so a change REFUSES rather than replays stale.
+        struct GdnChainG {
+            cudaGraphExec_t ex = nullptr;
+            float eps = 0.f, qsc = 0.f; int tiled = -1;
+            const void* st = nullptr; const void* hi = nullptr;
+            const void* wt = nullptr; const void* sn = nullptr;
+        };
+        static std::map<int, GdnChainG> g_gdcg;
+        static int64_t g_gd_replays = 0, g_gd_graphs = 0;
+
+        static bool gdn_chain_enqueue(int gidx, int Hk, int Hv, int Sk,
+            int qkvD, int inner, float eps, float qsc, int tiled) {
+            float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
+            float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
+            float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            if (cudaMemcpyAsync(dgg, g_gd.pin_in, (size_t)Hv * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(dbe, g_gd.pin_in + Hv, (size_t)Hv * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!native_gdn_conv_silu(gdn_dev_hist(gidx), gdn_dev_qkv(),
+                gdn_dev_wT(gidx), dc, qkvD)) return false;
+            if (cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4,
+                cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(dk, dc + (size_t)(Hk * Sk), (size_t)(Hk * Sk) * 4,
+                cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) return false;
+            if (!native_gdn_l2(dq, Hk, eps, qsc)) return false;
+            if (!native_gdn_l2(dk, Hk, eps, 1.0f)) return false;
+            if (!native_gdn_step(gdn_dev_state(gidx), dq, dk,
+                dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov, Hk, Hv, 0, 0, tiled)) return false;
+            if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
+            if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)inner * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            return true;
+        }
+
+        // Runs the whole chain. h_gg/h_be in, h_o out. Caller has already queued
+        // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the same stream.
+        bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
+            float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o) {
+            if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return false;
+            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_o) return false;
+            if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
+            if (g_agPend || g_asPend) return false;
+
+            GdnChainG& G = g_gdcg[gidx];
+            const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);
+            const void* wt = gdn_dev_wT(gidx);    const void* sn = gdn_dev_sn(gidx);
+            if (!st || !hi || !wt || !sn) return false;
+
+            if (!G.ex) {
+                G.eps = eps; G.qsc = qsc; G.tiled = tiled;
+                G.st = st; G.hi = hi; G.wt = wt; G.sn = sn;
+                // Capture needs an idle stream. One-time per layer.
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                cudaGraph_t gr = nullptr;
+                if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                const bool body = gdn_chain_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled);
+                cudaError_t be = cudaGetLastError();
+                if (!body || be != cudaSuccess) {
+                    cudaGraph_t junk = nullptr;
+                    cudaStreamEndCapture(g_natS, &junk);
+                    if (junk) cudaGraphDestroy(junk);
+                    cudaGetLastError(); G.ex = nullptr; return false;
+                }
+                if (cudaStreamEndCapture(g_natS, &gr) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                size_t nn = 0;
+                cudaGraphGetNodes(gr, nullptr, &nn);
+                if (nn == 0) { cudaGraphDestroy(gr); return false; }
+                if (cudaGraphInstantiate(&G.ex, gr, 0) != cudaSuccess) {
+                    cudaGraphDestroy(gr); cudaGetLastError(); G.ex = nullptr; return false;
+                }
+                cudaGraphDestroy(gr);
+                if (cudaGraphUpload(G.ex, g_natS) != cudaSuccess) cudaGetLastError();
+                else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
+                ++g_gd_graphs;
+                fprintf(stderr, "  gdn chain: L%d captured %zu nodes\n", gidx, nn);
+            }
+            // A captured node bakes eps/qsc/tiled and every pointer. Refuse on any
+            // change rather than replay a graph built for different values.
+            if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
+                G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return false;
+
+            memcpy(g_gd.pin_in, h_gg, (size_t)Hv * 4);
+            memcpy(g_gd.pin_in + Hv, h_be, (size_t)Hv * 4);
+            if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            ++g_gd_replays;
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(h_o, g_gd.pin_out, (size_t)inner * 4);
+            if ((g_gd_replays % 1152) == 0)
+                fprintf(stderr, "  gdn chain: %lld replays, %lld graphs\n",
+                    (long long)g_gd_replays, (long long)g_gd_graphs);
+            return true;
+        }
 
         // ---- ownership of the GDN state + conv history ----------------------
         // 0 = host authoritative, 1 = device authoritative. Prefill (T>1) runs

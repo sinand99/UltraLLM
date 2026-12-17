@@ -3386,24 +3386,10 @@ namespace fnx {
                         ctx->gdn_state[gdn_gidx].data(), ctx->gdn_conv[gdn_gidx].data());
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
-                    if (ok) ok =
-                        cudaMemcpyAsync(dgg, gg.at(0), (size_t)Hv * 4, cudaMemcpyHostToDevice, s) == cudaSuccess &&
-                        cudaMemcpyAsync(dbe, be.at(0), (size_t)Hv * 4, cudaMemcpyHostToDevice, s) == cudaSuccess;
-                    if (ok) ok = cuda::native_gdn_conv_silu(dhi, cuda::gdn_dev_qkv(), dwt, dc, (int)qkvD);
-                    // q/k are the first two Hk*Sk slices of conv. l2 is in-place on
-                    // its own buffer, so copy them out first (8 KB each, D2D).
-                    if (ok) ok =
-                        cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4, cudaMemcpyDeviceToDevice, s) == cudaSuccess &&
-                        cudaMemcpyAsync(dk, dc + (size_t)(Hk * Sk), (size_t)(Hk * Sk) * 4, cudaMemcpyDeviceToDevice, s) == cudaSuccess;
-                    if (ok) ok = cuda::native_gdn_l2(dq, (int)Hk, eps, 1.0f / sqrtf((float)Sk));
-                    if (ok) ok = cuda::native_gdn_l2(dk, (int)Hk, eps, 1.0f);
-                    if (ok) ok = cuda::native_gdn_step(dst, dq, dk,
-                        dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov,
-                        (int)Hk, (int)Hv, 0, 0, cfg.gdn_tiled ? 1 : 0);
-                    if (ok) ok = cuda::native_gdn_epi(dov, cuda::gdn_dev_z(), dsn, (int)Hv, eps);
-                    if (ok) ok =
-                        cudaMemcpyAsync(o.at(0), dov, (size_t)inner * 4, cudaMemcpyDeviceToHost, s) == cudaSuccess &&
-                        cudaStreamSynchronize(s) == cudaSuccess;
+                    if (ok) ok = cuda::native_gdn_chain(gdn_gidx,
+                        (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
+                        eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
+                        gg.at(0), be.at(0), o.at(0));
                     if (!ok) {
                         // Fail closed: recompute qkv/z on host and let every
                         // guarded block below run the CPU path unchanged.

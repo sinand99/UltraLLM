@@ -155,6 +155,11 @@ namespace fnx {
         // once; release pushes device->host before any CPU recurrence reads them.
         bool gdn_dev_acquire(int gidx, const float* h_state, const float* h_hist);
         void gdn_dev_release(int gidx, float* h_state, float* h_hist);
+        // The whole T=1 chain as ONE graph per layer. Caller has already queued
+        // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the native stream.
+        bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
+            float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
