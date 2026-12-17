@@ -150,6 +150,7 @@ namespace fnx {
             const int64_t* rows, const int64_t* cols,
             const float* d_x, float* const* d_ys);
         int64_t gdn_dev_calls();
+        bool gdn_dev_verified();   // workspace ready AND step kernel gated OK
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,

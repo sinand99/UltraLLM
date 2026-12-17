@@ -871,10 +871,13 @@ namespace fnx {
             const size_t nst = (size_t)hv * S * S;
             std::vector<float> hst(nst), hq((size_t)hk * S), hk_((size_t)hk * S),
                 hvv((size_t)hv * S), ha(hv), hb(hv);
-            for (size_t i = 0; i < nst; ++i) hst[i] = 0.01f * (float)((i % 37) - 18);
-            for (size_t i = 0; i < hq.size(); ++i) hq[i] = 0.02f * (float)((i % 23) - 11);
-            for (size_t i = 0; i < hk_.size(); ++i) hk_[i] = 0.02f * (float)((i % 19) - 9);
-            for (size_t i = 0; i < hvv.size(); ++i) hvv[i] = 0.03f * (float)((i % 29) - 14);
+            // (int) cast BEFORE the subtract: size_t arithmetic underflows to
+            // ~1.8e19 when i%N < offset, which overflowed the fp32 kernel to
+            // NaN and reported max_abs=0 / RMS=nan instead of a real delta.
+            for (size_t i = 0; i < nst; ++i) hst[i] = 0.01f * (float)((int)(i % 37) - 18);
+            for (size_t i = 0; i < hq.size(); ++i) hq[i] = 0.02f * (float)((int)(i % 23) - 11);
+            for (size_t i = 0; i < hk_.size(); ++i) hk_[i] = 0.02f * (float)((int)(i % 19) - 9);
+            for (size_t i = 0; i < hvv.size(); ++i) hvv[i] = 0.03f * (float)((int)(i % 29) - 14);
             for (int h = 0; h < hv; ++h) { ha[h] = -0.05f - 0.001f * (float)h; hb[h] = 0.3f + 0.01f * (float)(h % 7); }
 
             // scalar fp64 reference in OUR index roles: contract i, output j, no scale
@@ -928,10 +931,17 @@ namespace fnx {
             if (!launched) { fprintf(stderr, "  gdn selftest: LAUNCH FAILED\n"); return false; }
 
             double mx = 0.0, ss = 0.0;
+            size_t nbad = 0;
             for (size_t i = 0; i < got.size(); ++i) {
                 const double e = std::fabs((double)got[i] - (double)rout[i]);
+                if (!std::isfinite(e)) { ++nbad; continue; }
                 if (e > mx) mx = e;
                 ss += e * e;
+            }
+            if (nbad) {
+                fprintf(stderr, "  gdn selftest: %zu/%zu NON-FINITE -- kernel or reference overflowed\n",
+                    nbad, got.size());
+                return false;
             }
             const double rms = std::sqrt(ss / (double)got.size());
             fprintf(stderr, "  gdn selftest: max_abs=%.3e RMS=%.3e (fp32 butterfly vs fp64 serial) %s\n",
@@ -5648,6 +5658,10 @@ namespace fnx {
         }
 
         int64_t gdn_dev_calls() { return g_gd_dev_calls; }
+        // True only when the workspace exists AND the step kernel passed its gate.
+        // The caller must check this BEFORE submitting, or a refused kernel costs
+        // a wasted device submit plus a redundant host recompute (measured +3.6 ms).
+        bool gdn_dev_verified() { return g_gd.ok && g_gd_verified == 1; }
 
         // ================= P6e: expert dequant writers + one-expert spike =====
         // fmt: 0 IQ3_XXS(98B/256) 1 IQ2_S(82B/256) 2 IQ3_S(110B/256)

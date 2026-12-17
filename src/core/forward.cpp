@@ -3278,7 +3278,7 @@ namespace fnx {
                         return (e && e[0] == '1');
                         }();
                     if (want && T == 1 && use_cache && ctx && !g_ref.on &&
-                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_ready()) {
+                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_verified()) {
                         const int gi = ctx->gdn_layer_idx[L];
                         NativeEntry e0, e1;
                         if (gi >= 0 &&
