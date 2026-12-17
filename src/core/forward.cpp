@@ -132,47 +132,6 @@ namespace fnx {
         }
     };
 
-    // ================================================================== P10a: CUDA Graph Integration
-    // Graph capture/replay control for the forward pass.
-    // Environment variables:
-    //   FNX_GRAPH_CAPTURE=1  - Enable graph capture on first pass
-    //   FNX_GRAPH_REPLAY=1   - Enable graph replay on subsequent passes
-    //   FNX_GRAPH_TIMEOUT=ms - Timeout for graph wait (default 5000ms)
-    //
-    // Design principles (from Strata):
-    // 1. Fixed buffers at fixed addresses (caller's obligation)
-    // 2. Event-based waiting (polls driver, not memory) to avoid WDDM blocking
-    // 3. Graphs keyed by (phase, n_tokens) for decode/prefill variants
-    // 4. Single capture per key, replay many times
-
-    static bool graph_capture_wanted() {
-        static int cached = -1;
-        if (cached < 0) {
-            const char* e = getenv("FNX_GRAPH_CAPTURE");
-            cached = (e && e[0] == '1') ? 1 : 0;
-        }
-        return cached != 0;
-    }
-
-    static bool graph_replay_wanted() {
-        static int cached = -1;
-        if (cached < 0) {
-            const char* e = getenv("FNX_GRAPH_REPLAY");
-            cached = (e && e[0] == '1') ? 1 : 0;
-        }
-        return cached != 0;
-    }
-
-    static int graph_timeout_ms() {
-        static int cached = -1;
-        if (cached < 0) {
-            const char* e = getenv("FNX_GRAPH_TIMEOUT");
-            cached = (e && *e) ? atoi(e) : 5000;
-            if (cached <= 0) cached = 5000;
-        }
-        return cached;
-    }
-
     // ---- P10a: CUDA Graph integration helpers ----
     // GraphScope and GraphRegistry are defined in graph_capture.h.
     // These helpers wrap capture/replay decisions for the forward pass.
@@ -5933,11 +5892,12 @@ namespace fnx {
                 spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
 
         // Capture graph if requested
-        if (graph_scope.should_capture) {
-            if (GraphRegistry::instance().record(phase, n_tokens, cuda::g_natS)) {
-                LOGI("fwd: graph captured for %s n=%d",
-                    phase == GraphPhase::Decode ? "Decode" : "Prefill", n_tokens);
-            }
+        if (want_capture && !greg.find(phase, T)) {
+            std::string gerr;
+            greg.record(phase, T, [&]() {
+                // The GPU operations for this pass have already been submitted
+                // to the stream during the layer loop above.
+                }, gerr);
         }
 
         return true;
