@@ -1009,6 +1009,99 @@ namespace fnx {
             }
         }
 
+        // ---- T-batched conv+silu. Each thread owns channel c, so the three
+        // history taps and the four weights live in REGISTERS across all t.
+        // The T=1 path reloads them per token; this loads them once per chunk.
+        __global__ void fnx_gdn_conv_silu_T_kernel(float* __restrict__ hist,
+            const float* __restrict__ in, const float* __restrict__ wT,
+            float* __restrict__ out, int C, int T) {
+            const int c = blockIdx.x * blockDim.x + threadIdx.x;
+            if (c >= C) return;
+            float h0 = hist[c], h1 = hist[C + c], h2 = hist[2 * C + c];
+            const float w0 = wT[c], w1 = wT[C + c], w2 = wT[2 * C + c], w3 = wT[3 * C + c];
+            for (int t = 0; t < T; ++t) {
+                const float x = in[(size_t)t * C + c];
+                const float s = h0 * w0 + h1 * w1 + h2 * w2 + x * w3;
+                out[(size_t)t * C + c] = s / (1.0f + expf(-s));
+                h0 = h1; h1 = h2; h2 = x;
+            }
+            hist[c] = h0; hist[C + c] = h1; hist[2 * C + c] = h2;
+        }
+
+        // ---- T-batched recurrence. Each warp owns (head, j); the 4 state
+        // floats stay in REGISTERS across all t. State is read ONCE and written
+        // ONCE per chunk instead of per token -- 3.1 MB/layer/token becomes
+        // 3.1 MB/layer/chunk. t is SEQUENTIAL inside the warp, as it must be.
+        __global__ void __launch_bounds__(128, 2)
+            fnx_gdn_step_T_kernel(float* __restrict__ state,
+                const float* __restrict__ q, const float* __restrict__ k,
+                const float* __restrict__ v, const float* __restrict__ a,
+                const float* __restrict__ beta, float* __restrict__ out,
+                int h_k, int h_v, int T, int tiled) {
+            const int h = blockIdx.x;
+            const int lane = threadIdx.x;
+            const int j = blockIdx.z * blockDim.y + threadIdx.y;
+            const int qh = tiled ? h / (h_v / h_k) : h % h_k;
+            float* const Sh = state + (size_t)h * GDN_S * GDN_S + (size_t)j * GDN_S;
+            float s_sh[4];
+#pragma unroll
+            for (int r = 0; r < 4; ++r) s_sh[r] = Sh[r * 32 + lane];
+            const size_t qkstride = (size_t)h_k * GDN_S;
+            const size_t vstride = (size_t)h_v * GDN_S;
+            for (int t = 0; t < T; ++t) {
+                const float* qt = q + (size_t)t * qkstride + (size_t)qh * GDN_S;
+                const float* kt = k + (size_t)t * qkstride + (size_t)qh * GDN_S;
+                float k_r[4], q_r[4];
+#pragma unroll
+                for (int r = 0; r < 4; ++r) {
+                    const int i = r * 32 + lane;
+                    k_r[r] = kt[i]; q_r[r] = qt[i];
+                }
+                const float dec = expf(a[(size_t)t * h_v + h]);
+                const float bet = beta[(size_t)t * h_v + h];
+                float kv = 0.0f;
+#pragma unroll
+                for (int r = 0; r < 4; ++r) kv += s_sh[r] * k_r[r];
+                kv = fnx_gdn_wsum(kv);
+                const float dj = (v[(size_t)t * vstride + (size_t)h * GDN_S + j] - dec * kv) * bet;
+                float at = 0.0f;
+#pragma unroll
+                for (int r = 0; r < 4; ++r) {
+                    s_sh[r] = dec * s_sh[r] + k_r[r] * dj;
+                    at += s_sh[r] * q_r[r];
+                }
+                at = fnx_gdn_wsum(at);
+                if (lane == 0)
+                    out[(size_t)t * vstride + (size_t)h * GDN_S + j] = at;
+            }
+#pragma unroll
+            for (int r = 0; r < 4; ++r) Sh[r * 32 + lane] = s_sh[r];
+        }
+
+        bool native_gdn_conv_silu_T(float* d_hist, const float* d_in, const float* d_wT,
+            float* d_out, int C, int T) {
+            if (!g_natS || C <= 0 || T <= 0 || !d_hist || !d_in || !d_wT || !d_out) return false;
+            fnx_gdn_conv_silu_T_kernel << <(C + 255) / 256, 256, 0, g_natS >> > (
+                d_hist, d_in, d_wT, d_out, C, T);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
+        bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
+            const float* d_v, const float* d_a, const float* d_beta, float* d_out,
+            int h_k, int h_v, int T, int tiled) {
+            if (!g_natS || T <= 0 || h_k <= 0 || h_v <= 0 || h_v > 65535 ||
+                h_v % h_k != 0) return false;
+            if (!d_state || !d_q || !d_k || !d_v || !d_a || !d_beta || !d_out) return false;
+            // No selftest gate here: g_gd_verified is declared in the workspace
+            // block below this point. The caller gates the whole device path on
+            // cuda::gdn_dev_verified() before entering it, which is the same check.
+            fnx_gdn_step_T_kernel << <dim3(h_v, 1, GDN_S / 4), dim3(32, 4), 0, g_natS >> > (
+                d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, T, tiled);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
         bool native_gdn_conv_silu(float* d_hist, const float* d_in, const float* d_wT,
             float* d_out, int C) {
             if (!g_natS || C <= 0 || !d_hist || !d_in || !d_wT || !d_out) return false;

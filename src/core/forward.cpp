@@ -3386,6 +3386,7 @@ namespace fnx {
                         ctx->gdn_state[gdn_gidx].data(), ctx->gdn_conv[gdn_gidx].data());
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
+                    ScopedNs _gd(g_ns_gdn);
                     if (ok) ok = cuda::native_gdn_chain(gdn_gidx,
                         (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                         eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,

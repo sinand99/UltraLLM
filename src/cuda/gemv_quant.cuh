@@ -111,6 +111,14 @@ namespace fnx {
         // epi: in place on o, sn is one shared 128-vector.
         bool native_gdn_conv_silu(float* d_hist, const float* d_in, const float* d_wT,
             float* d_out, int C);
+        // T-batched: history taps / state shards held in registers across t.
+        // in/out are [T][C] and [T][qkvD]; q/k [T][h_k*128]; v/a/beta/out [T][h_v*128]
+        // and [T][h_v]. t is sequential inside each warp.
+        bool native_gdn_conv_silu_T(float* d_hist, const float* d_in, const float* d_wT,
+            float* d_out, int C, int T);
+        bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
+            const float* d_v, const float* d_a, const float* d_beta, float* d_out,
+            int h_k, int h_v, int T, int tiled);
         bool native_gdn_l2(float* d_rows, int nrows, float eps, float after);
         bool native_gdn_epi(float* d_o, const float* d_z, const float* d_sn,
             int nrows, float eps);
