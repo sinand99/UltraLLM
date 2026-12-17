@@ -2844,14 +2844,13 @@ namespace fnx {
         // Try to replay cached graph
         if (graph_replay_enabled()) {
             auto& greg = GraphRegistry::instance();
-            if (greg.has_graph(phase, n_tokens)) {
+            const GraphState* state = greg.find(phase, n_tokens);
+            if (state != nullptr) {
                 cudaStream_t stream = cuda::native_stream();
                 std::string gerr;
-                if (greg.replay(phase, n_tokens, stream, 5000)) {
+                if (greg.launch(phase, n_tokens, stream, 5000, gerr)) {
                     LOGI("fwd: graph replay successful for %s n=%d",
                         to_string(phase), n_tokens);
-                    // Note: graph replay doesn't populate out structure
-                    // Caller needs to handle this or we need a different approach
                     return true;
                 }
                 else {
@@ -2866,7 +2865,7 @@ namespace fnx {
         // Capture graph if enabled and successful
         if (result && graph_capture_enabled() && n_tokens > 0) {
             auto& greg = GraphRegistry::instance();
-            if (!greg.has_graph(phase, n_tokens)) {
+            if (greg.find(phase, n_tokens) == nullptr) {
                 cudaStream_t stream = cuda::native_stream();
                 std::string gerr;
                 // Start capture
@@ -2895,9 +2894,8 @@ namespace fnx {
                                 cerr = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
                                 if (cerr == cudaSuccess) {
                                     // Store in registry
-                                    greg.record(phase, n_tokens, [&](cudaStream_t) {
-                                        // This lambda is called during replay
-                                        // but we've already captured, so it's a no-op
+                                    greg.record(phase, n_tokens, [&]() {
+                                        // Graph already captured above, this is a no-op
                                         }, gerr);
 
                                     LOGI("fwd: captured graph for %s n=%d with %zu nodes",
@@ -6007,9 +6005,12 @@ namespace fnx {
                 spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
 
         // P10a: Log graph status at end of run
-        if (want_capture && greg.find(phase, n_tokens) == nullptr) {
-            LOGI("fwd: graph for %s n=%d not yet captured (will capture on next run)",
-                to_string(phase), n_tokens);
+        if (graph_capture_enabled() && n_tokens > 0) {
+            auto& greg = GraphRegistry::instance();
+            if (greg.find(phase, n_tokens) == nullptr) {
+                LOGI("fwd: graph for %s n=%d will be captured on next run",
+                    to_string(phase), n_tokens);
+            }
         }
         if (want_capture || want_replay) {
             LOGI("fwd: graph stats: %zu graphs captured", greg.graph_count());
