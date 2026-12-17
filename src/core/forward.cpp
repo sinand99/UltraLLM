@@ -1341,7 +1341,8 @@ namespace fnx {
             const int Hv = (int)m.hp.ssm_dt_rank;   // matches InferContext::allocate
             const int n_gdn = (int)m.hp.n_layers - (int)m.hp.n_full_attn();
             if (Sk && Hk && inner && qkvD && kern >= 2 && Hv > 0 && n_gdn > 0) {
-                if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern)) {
+                if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern,
+                    max_core_chunk > 0 ? max_core_chunk : 1)) {
                     err = "gpu_reserve_all: gdn_dev_reserve"; return false;
                 }
             }

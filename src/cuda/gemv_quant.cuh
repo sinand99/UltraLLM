@@ -129,7 +129,7 @@ namespace fnx {
         // Once reserved, the DEVICE state is authoritative -- ctx->gdn_state is
         // a staging copy and park_gather must D2H before reading it.
         bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
-            int qkvD, int inner, int kern);
+            int qkvD, int inner, int kern, int maxT);
         bool   gdn_dev_ready();
         float* gdn_dev_state(int gidx);   // [Hv][Sk][Sk], zeroed at reserve
         float* gdn_dev_hist(int gidx);    // [kern-1][qkvD] RAW qkv, zeroed
@@ -165,6 +165,11 @@ namespace fnx {
         void gdn_dev_release(int gidx, float* h_state, float* h_hist);
         // The whole T=1 chain as ONE graph per layer. Caller has already queued
         // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the native stream.
+        // gemm_t with device fp32 in and device fp32 out. No copies, no sync.
+        // d_xs is [T][C] with xstride == C; d_ys[i] is [T][rows[i]] contiguous.
+        bool native_gemm_t_dev(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* d_xs, int64_t xstride, float* const* d_ys, int T);
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o);

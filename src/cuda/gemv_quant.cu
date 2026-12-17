@@ -1224,7 +1224,7 @@ namespace fnx {
             float* pin_out = nullptr;   // pinned [inner]: o
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
             size_t ox = 0, osm = 0;
-            int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0;
+            int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
         static GdnDev g_gd;
@@ -1242,28 +1242,32 @@ namespace fnx {
         }
 
         bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
-            int qkvD, int inner, int kern) {
+            int qkvD, int inner, int kern, int maxT) {
             if (g_gd.ok) return true;
             if (n_gdn <= 0 || Hv <= 0 || Hk <= 0 || Sk <= 0 ||
-                qkvD <= 0 || inner <= 0 || kern < 2) return false;
+                qkvD <= 0 || inner <= 0 || kern < 2 || maxT <= 0) return false;
             g_gd.Hv = Hv; g_gd.Hk = Hk; g_gd.Sk = Sk;
-            g_gd.qkvD = qkvD; g_gd.inner = inner;
+            g_gd.qkvD = qkvD; g_gd.inner = inner; g_gd.maxT = maxT;
+            const size_t TT = (size_t)maxT;
             g_gd.st = (size_t)Hv * Sk * Sk;
             g_gd.hi = (size_t)(kern - 1) * qkvD;
             g_gd.wt = (size_t)kern * qkvD;
             g_gd.co = (size_t)(Sk + 2 * Hv);
+            // Every per-token region is T-scaled. The T=1 accessors return the
+            // region base, so the decode path is unchanged; the T-batched path
+            // indexes row t at base + t*stride.
             size_t o = 0;
-            g_gd.oq = o; o += (size_t)qkvD;
-            g_gd.oz = o; o += (size_t)inner;
-            g_gd.oc = o; o += (size_t)qkvD;
-            g_gd.oqn = o; o += (size_t)Hk * Sk;
-            g_gd.okn = o; o += (size_t)Hk * Sk;
-            g_gd.oo = o; o += (size_t)inner;
-            g_gd.oa = o; o += (size_t)Hv;
-            g_gd.ob = o; o += (size_t)Hv;
-            g_gd.og = o; o += (size_t)Hv;
-            g_gd.ox = o; o += (size_t)qkvD;    // device x: >= E (2560) and >= inner (6144)
-            g_gd.osm = o; o += (size_t)qkvD;    // device ssm_out result: >= E
+            g_gd.oq = o; o += TT * (size_t)qkvD;
+            g_gd.oz = o; o += TT * (size_t)inner;
+            g_gd.oc = o; o += TT * (size_t)qkvD;
+            g_gd.oqn = o; o += TT * (size_t)Hk * Sk;
+            g_gd.okn = o; o += TT * (size_t)Hk * Sk;
+            g_gd.oo = o; o += TT * (size_t)inner;
+            g_gd.oa = o; o += TT * (size_t)Hv;
+            g_gd.ob = o; o += TT * (size_t)Hv;
+            g_gd.og = o; o += TT * (size_t)Hv;
+            g_gd.ox = o; o += TT * (size_t)qkvD;   // >= T*E and >= T*inner
+            g_gd.osm = o; o += TT * (size_t)qkvD;   // >= T*E
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -1274,8 +1278,8 @@ namespace fnx {
                 && cudaMalloc(&g_gd.wT, bw) == cudaSuccess
                 && cudaMalloc(&g_gd.cons, bc) == cudaSuccess
                 && cudaMalloc(&g_gd.scr, nscr * 4) == cudaSuccess
-                && cudaHostAlloc(&g_gd.pin_in, (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
-                && cudaHostAlloc(&g_gd.pin_out, (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
+                && cudaHostAlloc(&g_gd.pin_in, TT * (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
+                && cudaHostAlloc(&g_gd.pin_out, TT * (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
             if (!alloc) { cudaGetLastError(); gdn_dev_free(); return false; }
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
@@ -5798,6 +5802,80 @@ namespace fnx {
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
             if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)inner * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            return true;
+        }
+
+        // ---- P6e/P10a: gemm_t with DEVICE in and DEVICE out ------------------
+        // A COPY, not an edit: native_gemm_t has its own callers. Same dequant +
+        // cuBLAS path, but xs is already device fp32 and cuBLAS writes straight
+        // into d_ys[i] (ldc = rows[i]). No H2D of x, no D2H, no host memcpy, no
+        // sync -- so it can sit inside a capture.
+        bool native_gemm_t_dev(int n, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols,
+            const float* d_xs, int64_t xstride, float* const* d_ys, int T) {
+            if (!gemm_t_wanted()) return false;
+            if (n < 1 || n > 8 || T < 2 || !d_xs || !d_ys || !g_natS) return false;
+            if (g_agPend || g_asPend) return false;   // caller drains first
+            const int64_t C = cols[0];
+            if (xstride != C) return false;
+            int64_t maxrows = 0;
+            for (int i = 0; i < n; ++i) {
+                if (!nat_valid(slots[i], rows[i], cols[i])) return false;
+                if (cols[i] != C) return false;
+                if (kinds[i] < 0 || kinds[i] > 6) return false;
+                if (!nat_kind_cols_ok(kinds[i], C)) return false;
+                if (!g_nat[slots[i]].dM || !d_ys[i]) return false;
+                if (rows[i] > maxrows) maxrows = rows[i];
+            }
+            const size_t nw = (size_t)maxrows * (size_t)C;
+            const size_t nx = (size_t)T * (size_t)C;
+            // gt_buf only grows; 0 for the device-out and landing regions we
+            // do not use, so nothing shrinks and nothing new is allocated.
+            if (!gt_buf(nw < 31457280u ? 31457280u : nw,
+                nx < 3145728u ? 3145728u : nx, 0, 0)) return false;
+            if (!g_gt_cublas) return false;   // created in reserve_workspaces
+            if (cublasSetStream(g_gt_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
+
+            const float alpha = 1.0f, beta = 0.0f;
+            const int cvb = (int)((nx + 255) / 256);
+            cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+            if (cudaStreamIsCapturing(g_natS, &cs) != cudaSuccess) { cudaGetLastError(); return false; }
+            const bool capturing = (cs != cudaStreamCaptureStatusNone);
+            static bool warmed = false;
+            if (!warmed) {
+                if (capturing) return false;   // library load syncs; do it uncaptured
+                const int64_t nw0 = rows[0] * C;
+                gt_deq_kernel << <(int)((nw0 + 255) / 256), 256, 0, g_natS >> > (
+                    kinds[0], g_nat[slots[0]].dM, g_gtW, rows[0], C);
+                gt_cvt_kernel << <cvb, 256, 0, g_natS >> > (d_xs, g_gtXf, nx);
+                for (int rep = 0; rep < 2; ++rep)
+                    cublasGemmEx(g_gt_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int)rows[0], (int)T, (int)C,
+                        &alpha, g_gtW, CUDA_R_16F, (int)C,
+                        g_gtXf, CUDA_R_16F, (int)C,
+                        &beta, d_ys[0], CUDA_R_32F, (int)rows[0],
+                        CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                warmed = true;
+                fprintf(stderr, "gemm_t_dev: warm-up done (rows=%lld cols=%lld T=%d)\n",
+                    (long long)rows[0], (long long)C, T);
+            }
+            gt_cvt_kernel << <cvb, 256, 0, g_natS >> > (d_xs, g_gtXf, nx);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            for (int i = 0; i < n; ++i) {
+                const int64_t nwi = rows[i] * C;
+                gt_deq_kernel << <(int)((nwi + 255) / 256), 256, 0, g_natS >> > (
+                    kinds[i], g_nat[slots[i]].dM, g_gtW, rows[i], C);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                if (cublasGemmEx(g_gt_cublas, CUBLAS_OP_T, CUBLAS_OP_N,
+                    (int)rows[i], (int)T, (int)C,
+                    &alpha, g_gtW, CUDA_R_16F, (int)C,
+                    g_gtXf, CUDA_R_16F, (int)C,
+                    &beta, d_ys[i], CUDA_R_32F, (int)rows[i],
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS) return false;
+            }
+            ++g_gt_calls;
+            g_gt_launches += (uint64_t)(2 * n);
             return true;
         }
 
