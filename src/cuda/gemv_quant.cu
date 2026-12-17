@@ -1037,7 +1037,7 @@ namespace fnx {
                 const float* __restrict__ q, const float* __restrict__ k,
                 const float* __restrict__ v, const float* __restrict__ a,
                 const float* __restrict__ beta, float* __restrict__ out,
-                int h_k, int h_v, int T, int tiled) {
+                int h_k, int h_v, int T, int tiled, size_t v_stride) {
             const int h = blockIdx.x;
             const int lane = threadIdx.x;
             const int j = blockIdx.z * blockDim.y + threadIdx.y;
@@ -1047,7 +1047,9 @@ namespace fnx {
 #pragma unroll
             for (int r = 0; r < 4; ++r) s_sh[r] = Sh[r * 32 + lane];
             const size_t qkstride = (size_t)h_k * GDN_S;
-            const size_t vstride = (size_t)h_v * GDN_S;
+            // v lives INSIDE conv, so its per-token stride is qkvD (10240),
+            // not h_v*128. out is its own contiguous [T][h_v*128] buffer.
+            const size_t ostride = (size_t)h_v * GDN_S;
             for (int t = 0; t < T; ++t) {
                 const float* qt = q + (size_t)t * qkstride + (size_t)qh * GDN_S;
                 const float* kt = k + (size_t)t * qkstride + (size_t)qh * GDN_S;
@@ -1063,7 +1065,7 @@ namespace fnx {
 #pragma unroll
                 for (int r = 0; r < 4; ++r) kv += s_sh[r] * k_r[r];
                 kv = fnx_gdn_wsum(kv);
-                const float dj = (v[(size_t)t * vstride + (size_t)h * GDN_S + j] - dec * kv) * bet;
+                const float dj = (v[(size_t)t * v_stride + (size_t)h * GDN_S + j] - dec * kv) * bet;
                 float at = 0.0f;
 #pragma unroll
                 for (int r = 0; r < 4; ++r) {
@@ -1072,7 +1074,7 @@ namespace fnx {
                 }
                 at = fnx_gdn_wsum(at);
                 if (lane == 0)
-                    out[(size_t)t * vstride + (size_t)h * GDN_S + j] = at;
+                    out[(size_t)t * ostride + (size_t)h * GDN_S + j] = at;
             }
 #pragma unroll
             for (int r = 0; r < 4; ++r) Sh[r * 32 + lane] = s_sh[r];
@@ -1124,7 +1126,7 @@ namespace fnx {
 
         bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta, float* d_out,
-            int h_k, int h_v, int T, int tiled) {
+            int h_k, int h_v, int T, int tiled, size_t v_stride) {
             if (!g_natS || T <= 0 || h_k <= 0 || h_v <= 0 || h_v > 65535 ||
                 h_v % h_k != 0) return false;
             if (!d_state || !d_q || !d_k || !d_v || !d_a || !d_beta || !d_out) return false;
@@ -1132,7 +1134,7 @@ namespace fnx {
             // block below this point. The caller gates the whole device path on
             // cuda::gdn_dev_verified() before entering it, which is the same check.
             fnx_gdn_step_T_kernel << <dim3(h_v, 1, GDN_S / 4), dim3(32, 4), 0, g_natS >> > (
-                d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, T, tiled);
+                d_state, d_q, d_k, d_v, d_a, d_beta, d_out, h_k, h_v, T, tiled, v_stride);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             return true;
         }
@@ -5936,7 +5938,7 @@ namespace fnx {
             if (!native_gdn_l2_T(dc, (size_t)qkvD, dq, qs, Hk, T, eps, qsc)) return false;
             if (!native_gdn_l2_T(dc + qs, (size_t)qkvD, dk, qs, Hk, T, eps, 1.0f)) return false;
             if (!native_gdn_step_T(gdn_dev_state(gidx), dq, dk,
-                dc + 2 * qs, dgg, dbe, dov, Hk, Hv, T, tiled)) return false;
+                dc + 2 * qs, dgg, dbe, dov, Hk, Hv, T, tiled, (size_t)qkvD)) return false;
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv * T, eps)) return false;
             if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)T * inner * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;

@@ -122,9 +122,11 @@ namespace fnx {
         bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             int T, float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o);
+        // v_stride is the PER-TOKEN stride of v in floats. v points into conv,
+        // so pass qkvD; out is a separate contiguous [T][h_v*128] buffer.
         bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta, float* d_out,
-            int h_k, int h_v, int T, int tiled);
+            int h_k, int h_v, int T, int tiled, size_t v_stride);
         bool native_gdn_l2(float* d_rows, int nrows, float eps, float after);
         bool native_gdn_epi(float* d_o, const float* d_z, const float* d_sn,
             int nrows, float eps);
