@@ -82,6 +82,10 @@ namespace fnx {
         // GPU-busy ms/step on nat_run + gemv_group, from event pairs. Prints and resets.
         void native_gpu_busy_report(int passes);
 
+        // Returns the native CUDA stream used by all GEMV/MoE operations.
+        // Needed by graph capture to know which stream to record on.
+        cudaStream_t native_stream();
+
         // P5a: MoE router on device. Port of Strata router_top10_kernel, bit-exact
         // to the CPU softmax+partial_sort path. Hardcoded 512 experts / top-10.
         // Returns false on any CUDA error; caller should fall back to CPU.

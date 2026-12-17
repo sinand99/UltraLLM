@@ -9,6 +9,9 @@
 #include "../cuda/gemv_quant.cuh"
 #include "qsa_pool.h"
 
+// P10a: CUDA Graph capture/replay infrastructure
+#include "graph_capture.h"
+
 // Set to 0 if src/cpu/vec_dot_avx2.cpp is not in the project yet.
 #ifndef FNX_USE_FUSED_VDOT
 #define FNX_USE_FUSED_VDOT 1
@@ -128,6 +131,90 @@ namespace fnx {
                 std::chrono::steady_clock::now() - t0).count());
         }
     };
+
+    // ================================================================== P10a: CUDA Graph Integration
+    // Graph capture/replay control for the forward pass.
+    // Environment variables:
+    //   FNX_GRAPH_CAPTURE=1  - Enable graph capture on first pass
+    //   FNX_GRAPH_REPLAY=1   - Enable graph replay on subsequent passes
+    //   FNX_GRAPH_TIMEOUT=ms - Timeout for graph wait (default 5000ms)
+    //
+    // Design principles (from Strata):
+    // 1. Fixed buffers at fixed addresses (caller's obligation)
+    // 2. Event-based waiting (polls driver, not memory) to avoid WDDM blocking
+    // 3. Graphs keyed by (phase, n_tokens) for decode/prefill variants
+    // 4. Single capture per key, replay many times
+
+    static bool graph_capture_wanted() {
+        static int cached = -1;
+        if (cached < 0) {
+            const char* e = getenv("FNX_GRAPH_CAPTURE");
+            cached = (e && e[0] == '1') ? 1 : 0;
+        }
+        return cached != 0;
+    }
+
+    static bool graph_replay_wanted() {
+        static int cached = -1;
+        if (cached < 0) {
+            const char* e = getenv("FNX_GRAPH_REPLAY");
+            cached = (e && e[0] == '1') ? 1 : 0;
+        }
+        return cached != 0;
+    }
+
+    static int graph_timeout_ms() {
+        static int cached = -1;
+        if (cached < 0) {
+            const char* e = getenv("FNX_GRAPH_TIMEOUT");
+            cached = (e && *e) ? atoi(e) : 5000;
+            if (cached <= 0) cached = 5000;
+        }
+        return cached;
+    }
+
+    // ---- P10a: CUDA Graph integration helpers ----
+    // GraphScope and GraphRegistry are defined in graph_capture.h.
+    // These helpers wrap capture/replay decisions for the forward pass.
+
+    static bool graph_capture_wanted() {
+        return graph_capture_enabled();
+    }
+
+    static bool graph_replay_wanted() {
+        return graph_replay_enabled();
+    }
+
+    // ================================================================== P10a: Graph Capture Helper
+    // Captures a graph for the given computation body.
+    // Returns true if capture succeeded, false otherwise.
+    static bool try_capture_graph(GraphPhase phase, int n_tokens,
+        const std::function<void()>& body,
+        std::string& err) {
+        auto& registry = GraphRegistry::instance();
+
+        if (registry.find(phase, n_tokens)) {
+            return true;  // Already have it
+        }
+
+        if (!registry.record(phase, n_tokens, body, err)) {
+            LOGW("graph: capture failed for %s n=%d: %s",
+                to_string(phase), n_tokens, err.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    static bool try_replay_graph(GraphPhase phase, int n_tokens, std::string& err) {
+        auto& registry = GraphRegistry::instance();
+
+        if (!registry.launch(phase, n_tokens, 5000, err)) {
+            LOGW("graph: replay failed for %s n=%d: %s",
+                to_string(phase), n_tokens, err.c_str());
+            return false;
+        }
+        return true;
+    }
 
     // ---- sub-phase timing: attribute the untimed gap and split MoE ----
     enum SubPhase {
@@ -2784,6 +2871,21 @@ namespace fnx {
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
         InferContext* ctx) {
+
+        // Determine phase based on token count
+        GraphPhase phase = (tokens.size() == 1) ? GraphPhase::Decode : GraphPhase::Prefill;
+        int n_tokens = static_cast<int>(tokens.size());
+
+        // P10a: Graph capture/replay decision
+        const bool want_capture = graph_capture_wanted();
+        const bool want_replay = graph_replay_wanted();
+        auto& greg = GraphRegistry::instance();
+
+        if (want_replay && greg.find(phase, T)) {
+            std::string gerr;
+            if (greg.launch(phase, T, 5000, gerr)) {
+
+
         // ---- core prefill chunking ------------------------------------------
         // One pass allocates res[T, hc*E] = T*10240*4 bytes: T=3416 is 140 MB,
         // T=262144 would be 10.7 GB. Splitting here bounds every per-pass scratch
@@ -5829,6 +5931,15 @@ namespace fnx {
         for (const auto& kv : g_fp32_by_type)
             LOGI("fwd: fp32-path type=%s count=%d bytes=%.2f GB",
                 spec_type_name(kv.first), kv.second.first, (double)kv.second.second / 1e9);
+
+        // Capture graph if requested
+        if (graph_scope.should_capture) {
+            if (GraphRegistry::instance().record(phase, n_tokens, cuda::g_natS)) {
+                LOGI("fwd: graph captured for %s n=%d",
+                    phase == GraphPhase::Decode ? "Decode" : "Prefill", n_tokens);
+            }
+        }
+
         return true;
     }
 

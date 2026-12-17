@@ -809,6 +809,8 @@ namespace fnx {
             }
         }
 
+        cudaStream_t native_stream() { return g_natS; }
+
         void native_gpu_busy_report(int passes) {
             if (!g_gb_ready || !gb_wanted()) { g_gb_n = 0; return; }
             const double sp = (double)(passes > 0 ? passes : 1);
