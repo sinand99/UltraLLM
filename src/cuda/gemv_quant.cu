@@ -8328,19 +8328,95 @@ namespace fnx {
         static float* g_rt_d_weights = nullptr;
         static bool g_rt_ready = false;
 
+        // P10a: fixed pinned staging + ONE graph for all 48 layers. Same pattern
+        // as the HC device chain (g_hdHx/g_hdHy + cudaGraphUpload once).
+        static float* g_rtHx = nullptr;   // pinned in:  RT_N floats
+        static float* g_rtHy = nullptr;   // pinned out: RT_K ids + RT_K weights
+        static cudaGraphExec_t g_rtEx = nullptr;
+        static int64_t  g_rt_replays = 0, g_rt_graphs = 0;
+        static uint64_t g_rt_launch_ns = 0;
+
+        static bool rt_graph_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_RT_GRAPH"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
+
         static bool router_ensure() {
             if (g_rt_ready) return true;
-            if (cudaMalloc(&g_rt_d_logits, RT_N * 4) != cudaSuccess) return false;
-            if (cudaMalloc(&g_rt_d_ids, RT_K * 4) != cudaSuccess) return false;
-            if (cudaMalloc(&g_rt_d_weights, RT_K * 4) != cudaSuccess) return false;
+            if (cudaMalloc(&g_rt_d_logits, RT_N * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rt_d_ids, RT_K * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rt_d_weights, RT_K * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaHostAlloc(&g_rtHx, RT_N * 4, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); g_rtHx = nullptr; return false;
+            }
+            if (cudaHostAlloc(&g_rtHy, 2 * RT_K * 4, cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError(); g_rtHy = nullptr; return false;
+            }
             g_rt_ready = true;
             return true;
+        }
+
+        // The captured body. NO sync, NO allocation, fixed addresses only.
+        static void rt_enqueue(size_t smem) {
+            cudaMemcpyAsync(g_rt_d_logits, g_rtHx, RT_N * 4, cudaMemcpyHostToDevice, g_natS);
+            fnx_router_top10_kernel << <1, RT_NT, smem, g_natS >> > (
+                g_rt_d_logits, g_rt_d_ids, g_rt_d_weights);
+            cudaMemcpyAsync(g_rtHy, g_rt_d_ids, RT_K * 4, cudaMemcpyDeviceToHost, g_natS);
+            cudaMemcpyAsync(g_rtHy + RT_K, g_rt_d_weights, RT_K * 4, cudaMemcpyDeviceToHost, g_natS);
         }
 
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights) {
             if (!router_ensure()) return false;
             if (!g_natS) return false;
             const size_t smem = 512 + RT_N * 8 + RT_N * 4;  // taken + s_ex + s_p
+
+            if (rt_graph_wanted() && g_rtHx && g_rtHy) {
+                if (!g_rtEx) {
+                    // Capture on g_natS itself, ThreadLocal, then upload ONCE.
+                    // Zero the device input first: capture must not read
+                    // uninitialized memory (HC's hd_seed_xn lesson).
+                    cudaMemsetAsync(g_rt_d_logits, 0, RT_N * 4, g_natS);
+                    if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                    cudaGraph_t gr = nullptr;
+                    if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                        cudaGetLastError(); return false;
+                    }
+                    rt_enqueue(smem);
+                    if (cudaStreamEndCapture(g_natS, &gr) != cudaSuccess) {
+                        cudaGetLastError(); return false;
+                    }
+                    size_t nn = 0;
+                    cudaGraphGetNodes(gr, nullptr, &nn);
+                    if (nn == 0) { cudaGraphDestroy(gr); return false; }
+                    if (cudaGraphInstantiate(&g_rtEx, gr, 0) != cudaSuccess) {
+                        cudaGraphDestroy(gr); cudaGetLastError(); g_rtEx = nullptr; return false;
+                    }
+                    cudaGraphDestroy(gr);
+                    if (cudaGraphUpload(g_rtEx, g_natS) != cudaSuccess) cudaGetLastError();
+                    else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
+                    ++g_rt_graphs;
+                    fprintf(stderr, "  rt graph: captured %zu nodes (FNX_RT_GRAPH=0 to disable)\n", nn);
+                }
+                memcpy(g_rtHx, h_logits, RT_N * 4);
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool ok = (cudaGraphLaunch(g_rtEx, g_natS) == cudaSuccess);
+                g_rt_launch_ns += (uint64_t)std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+                ++g_rt_replays;
+                if (!ok) { cudaGetLastError(); return false; }
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                memcpy(h_ids, g_rtHy, RT_K * 4);
+                memcpy(h_weights, g_rtHy + RT_K, RT_K * 4);
+                if (g_rt_replays % 1536 == 0) {
+                    fprintf(stderr, "  rt graph: %lld replays, launch %.1f ms (%.2f us/replay)\n",
+                        (long long)g_rt_replays, (double)g_rt_launch_ns / 1e6,
+                        (double)g_rt_launch_ns / 1e3 / (double)g_rt_replays);
+                }
+                return true;
+            }
+
+            // Direct path, unchanged. FNX_RT_GRAPH=0 selects it.
             if (cudaMemcpyAsync(g_rt_d_logits, h_logits, RT_N * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
                 return false;
             fnx_router_top10_kernel << <1, RT_NT, smem, g_natS >> > (g_rt_d_logits, g_rt_d_ids, g_rt_d_weights);
@@ -8349,7 +8425,8 @@ namespace fnx {
                 return false;
             if (cudaMemcpyAsync(h_weights, g_rt_d_weights, RT_K * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
                 return false;
-            return true;  // caller syncs g_natS via existing path
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
         }
 
 } // namespace cuda

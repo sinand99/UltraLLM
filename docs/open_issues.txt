@@ -24,3 +24,107 @@ Layer-major super-chunk — ~18% prefill, measured mechanism, bounded by activat
 P9c/d — streaming is off the critical path (262K fits with P9a alone); sparse FA and two-pass top-k after.
 P7a device blocks (flags bit0) reserved and rejected on scatter until P9c.
 
+
+The data shows three critical issues:
+
+1. MoE is overwhelmingly CPU-bound
+Only 5-27% of MoE work is GPU-resident
+48-67% runs on CPU
+23-27% streams over PCIe
+With only 1285 experts cached in 2.6 GB (vs 480 total), the cache hit rate is terrible — most tokens need experts that aren't cached
+
+2. Thread pool wake latency is massive
+Comments explicitly state: "slowest wake reached 16.4ms"
+Typical wakes: "2.4 / 3.1 ms"
+The "pool: slow wake" messages show 2-20ms latencies
+With 48 MoE layers, even 3ms wake latency × 48 = 144ms overhead per token
+
+3. Page faults are constant
+15M starting faults, +20-60K per decode step
+These aren't disk faults (the arena is already in RAM), but page table updates still cost ~0.5-1μs each
+60K faults × 1μs = 60ms overhead per token
+
+The architecture is fundamentally broken:
+MoE workers sleep between tasks (good for power, bad for latency)
+When woken, they take 3-16ms to become active
+Most MoE computation runs on CPU because the expert cache is too small
+The CPU reads trigger page faults because the arena pages aren't locked
+
+Dense phase (26.9ms total):
+GPU kernel time: 7.9ms (29%)
+Host overhead: ~19ms (71%)
+124 stream synchronizations
+Host-side GDN conv/norm/recurrence/epilogue operations
+H2D/D2H transfers between layers
+
+MoE phase (~40ms total):
+CPU expert execution: ~35ms (88%)
+Router: 2.7-3.1ms (7%)
+Remaining overhead: ~2ms (5%)
+
+Identified Bottlenecks
+Dense synchronization: 124 syncs/token suggests we're round-tripping to host between operations that could stay on device
+MoE CPU dominance: 88% of MoE time is CPU execution, not PCIe transfer
+Router: Moving to device didn't help - the work is too small
+
+Architecture Gap Analysis
+Current Architecture (UltraLLM):
+
+Host-controlled orchestration: CPU launches each operation individually → 124 syncs per token
+CPU-dominant MoE: 88% of MoE phase runs on CPU (27.5ms of 31.3ms)
+Per-token processing: Dense operations for each token separately
+Host-side routing: softmax + top-k on CPU before expert dispatch
+
+Strata's Architecture:
+
+GPU-native control flow: Minimal host intervention, device-side routing
+Chunk-based processing: Batch operations across multiple tokens
+Device-side expert routing: Softmax + top-k on GPU
+Graph capture: Entire layer sequences captured as CUDA graphs
+
+Performance Target Analysis
+Current: 56 t/s (prefill)
+Target: 2000+ t/s
+Required: 35.7× improvement
+
+Breakdown by component (from logs):
+Dense: 26.9 ms → ~5.4 ms (5× from multi-token batching + graph)
+MoE: 31.3 ms → ~1.5 ms (20× from GPU routing + batched kernels)
+GDN: 3.0 ms → ~0.5 ms (6× from graph capture)
+Head: 1.5 ms → ~0.3 ms (5× from graph)
+Total: ~62.7 ms/token → ~7.7 ms/token
+
+Implementation Strategy
+Given the architectural constraints and your priority order, here's the realistic implementation path:
+
+Phase 1: CUDA Graph Infrastructure (P10a)
+Goal: Eliminate per-operation host overhead by capturing entire forward pass
+Key Changes:
+Create graph capture/execution infrastructure
+Convert all kernel launches to graph-compatible form
+Implement per-token position tracking in device memory
+Add graph warmup and validation
+
+Phase 2: Batch Embedding Upload
+Goal: Reduce H2D transfer overhead by batching all embeddings for a chunk
+Key Changes:
+Collect all token embeddings before upload
+Single cudaMemcpyAsync for entire batch
+Device-side indexing into batched embeddings
+
+Phase 3: Device-side Expert Routing
+Goal: Move softmax + top-k to GPU to eliminate CPU bottleneck
+Key Changes:
+Port Strata's router_top10_kernel (already analyzed)
+Implement device-side expert selection
+Modify MoE dispatch to use device indices
+Ensure graph-compatible implementation
+Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel launches, all operations must be graph-capturable
+
+Recommended Next Steps
+
+Start with CUDA Graph infrastructure - this is the foundation for all other optimizations
+Implement graph capture for dense operations first - highest sync overhead
+Add batch embedding upload - straightforward win
+Port device-side router - requires careful integration with graph capture
+

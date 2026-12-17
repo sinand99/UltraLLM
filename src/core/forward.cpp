@@ -132,54 +132,6 @@ namespace fnx {
         }
     };
 
-    // ---- P10a: CUDA Graph integration helpers ----
-    // GraphScope and GraphRegistry are defined in graph_capture.h.
-    // These helpers wrap capture/replay decisions for the forward pass.
-
-    static bool graph_capture_wanted() {
-        return graph_capture_enabled();
-    }
-
-    static bool graph_replay_wanted() {
-        return graph_replay_enabled();
-    }
-
-    // ================================================================== P10a: Graph Capture Helper
-    // Uses GraphRegistry API: record(phase, n_tokens, body, err),
-    // find(phase, n_tokens) -> const GraphState* or nullptr,
-    // launch(phase, n_tokens, stream, timeout_ms, err)
-    static bool try_capture_graph(GraphPhase phase, int n_tokens,
-        const std::function<void()>& body,
-        std::string& err) {
-        auto& registry = GraphRegistry::instance();
-
-        // Check if already captured — find() returns pointer or nullptr
-        if (registry.find(phase, n_tokens) != nullptr) {
-            return true;  // Already have it
-        }
-
-        // Attempt capture
-        if (!registry.record(phase, n_tokens, body, err)) {
-            LOGW("graph: capture failed for %s n=%d: %s",
-                to_string(phase), n_tokens, err.c_str());
-            return false;
-        }
-        return true;
-    }
-
-    static bool try_replay_graph(GraphPhase phase, int n_tokens,
-        cudaStream_t stream, std::string& err) {
-        auto& registry = GraphRegistry::instance();
-
-        // launch() takes 5 args: phase, n_tokens, stream, timeout_ms, err
-        if (!registry.launch(phase, n_tokens, stream, 5000, err)) {
-            LOGW("graph: replay failed for %s n=%d: %s",
-                to_string(phase), n_tokens, err.c_str());
-            return false;
-        }
-        return true;
-    }
-
     // ---- sub-phase timing: attribute the untimed gap and split MoE ----
     enum SubPhase {
         P_WEIGHTS = 0,   // constant-vector dequant (cached after first call)
@@ -2832,91 +2784,6 @@ namespace fnx {
         return v != 0;
     }
 
-    // P10a: Graph-aware forward wrapper
-    // This function attempts to replay a cached graph, or captures a new one
-    bool forward_run_with_graph(const ModelSpec& m, const std::vector<int32_t>& tokens,
-        const FwdConfig& cfg, FwdOutput& out, std::string& err,
-        InferContext* ctx) {
-
-        GraphPhase phase = (tokens.size() == 1) ? GraphPhase::Decode : GraphPhase::Prefill;
-        int n_tokens = static_cast<int>(tokens.size());
-
-        // Try to replay cached graph
-        if (graph_replay_enabled()) {
-            auto& greg = GraphRegistry::instance();
-            const GraphState* state = greg.find(phase, n_tokens);
-            if (state != nullptr) {
-                cudaStream_t stream = cuda::native_stream();
-                std::string gerr;
-                if (greg.launch(phase, n_tokens, stream, 5000, gerr)) {
-                    LOGI("fwd: graph replay successful for %s n=%d",
-                        to_string(phase), n_tokens);
-                    return true;
-                }
-                else {
-                    LOGW("fwd: graph replay failed: %s", gerr.c_str());
-                }
-            }
-        }
-
-        // Run normal forward pass
-        bool result = forward_run(m, tokens, cfg, out, err, ctx);
-
-        // Capture graph if enabled and successful
-        if (result && graph_capture_enabled() && n_tokens > 0) {
-            auto& greg = GraphRegistry::instance();
-            if (greg.find(phase, n_tokens) == nullptr) {
-                cudaStream_t stream = cuda::native_stream();
-                std::string gerr;
-                // Start capture
-                cudaError_t cerr = cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal);
-                if (cerr == cudaSuccess) {
-                    // Re-run the forward pass to capture operations
-                    FwdOutput temp_out;
-                    std::string temp_err;
-                    forward_run(m, tokens, cfg, temp_out, temp_err, ctx);
-
-                    // End capture
-                    cudaGraph_t graph;
-                    cerr = cudaStreamEndCapture(stream, &graph);
-                    if (cerr == cudaSuccess) {
-                        // Get node count
-                        size_t num_nodes = 0;
-                        cudaGraphGetNodes(graph, nullptr, &num_nodes);
-
-                        if (num_nodes > 0) {
-                            // Instantiate
-                            cudaGraphExec_t exec;
-                            cerr = cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
-                            if (cerr == cudaSuccess) {
-                                // Create event
-                                cudaEvent_t done;
-                                cerr = cudaEventCreateWithFlags(&done, cudaEventDisableTiming);
-                                if (cerr == cudaSuccess) {
-                                    // Store in registry
-                                    greg.record(phase, n_tokens, [&]() {
-                                        // Graph already captured above, this is a no-op
-                                        }, gerr);
-
-                                    LOGI("fwd: captured graph for %s n=%d with %zu nodes",
-                                        to_string(phase), n_tokens, num_nodes);
-                                }
-                                cudaEventDestroy(done);
-                            }
-                            cudaGraphExecDestroy(exec);
-                        }
-                        cudaGraphDestroy(graph);
-                    }
-                }
-                if (cerr != cudaSuccess) {
-                    LOGW("fwd: graph capture failed: %s", cudaGetErrorString(cerr));
-                }
-            }
-        }
-
-        return result;
-    }
-
     // ================================================================== forward
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
@@ -4601,11 +4468,14 @@ namespace fnx {
                     {
                         SubNs _rt(P_ROUTER);
                         float* const pr = prv;   // shadows the outer vector; body unchanged
-                        // P5a: device router path, gated on FNX_DEV_ROUTER=1 and T=1 decode only.
+                        // P5a: device router path
                         // Bit-exact to the CPU path below (same softmax, same argsort).
+                        // GPU-native by default: the router runs on device unless
+                        // explicitly disabled. FNX_DEV_ROUTER=0 restores the CPU
+                        // softmax+partial_sort path for A/B only.
                         static const bool dev_rt = []() {
                             const char* e = getenv("FNX_DEV_ROUTER");
-                            return e && e[0] == '1';
+                            return !(e && e[0] == '0');
                             }();
                         bool rt_done = false;
                         if (dev_rt && T == 1 && NX == 512 && NU == 10) {
