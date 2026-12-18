@@ -3111,6 +3111,76 @@ namespace fnx {
                 if (s.rows == rows && s.cols == cols && s.kind == kind) { s.n += n; return; }
             }
         }
+        // ---- P10a: device-resident residual -----------------------------------
+        // Mirror of the host `cur` Act, kept in sync. Dense GEMVs and HC read
+        // from here directly, so no per-token H2D of the residual.
+        static float* g_dCur = nullptr;
+        static int g_dCurT = 0, g_dCurE = 0;
+        static size_t g_dCurBytes = 0;
+
+        bool d_cur_reserve(int maxT, int E) {
+            if (g_dCur) return true;   // already reserved
+            if (maxT <= 0 || E <= 0) return false;
+            const size_t nb = (size_t)maxT * (size_t)E * 4;
+            if (cudaMalloc(&g_dCur, nb) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            g_dCurT = maxT; g_dCurE = E; g_dCurBytes = nb;
+            return true;
+        }
+
+        float* d_cur_ptr(int t) {
+            if (!g_dCur || t < 0 || t >= g_dCurT) return nullptr;
+            return g_dCur + (size_t)t * g_dCurE;
+        }
+
+        int d_cur_E() { return g_dCurE; }
+        int d_cur_T() { return g_dCurT; }
+
+        // Upload one token's residual from host to device. Called from the
+        // embedding path.
+        bool d_cur_upload(int t, const float* host_ptr) {
+            if (!g_dCur || !host_ptr || t < 0 || t >= g_dCurT) return false;
+            if (cudaMemcpyAsync(g_dCur + (size_t)t * g_dCurE, host_ptr,
+                (size_t)g_dCurE * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+
+        // Device residual-add kernel: cur[t] = blk[t] + inj[t] * w.
+        // Also writes the host mirror via pinned staging, so the host `cur`
+        // stays valid for PLE/router/CPU paths.
+        __global__ void residual_add_kernel(float* __restrict__ cur,
+            const float* __restrict__ blk, const float* __restrict__ inj,
+            const float w, int E) {
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < E) cur[i] = blk[i] + inj[i] * w;
+        }
+
+        // Device residual-add + D2H to host mirror. The host mirror is
+        // updated asynchronously; caller must sync before reading host `cur`.
+        bool d_cur_add_residual(int t, float* host_cur,
+            const float* d_blk, const float* d_inj, float w) {
+            if (!g_dCur || t < 0 || t >= g_dCurT || !host_cur || !d_blk || !d_inj) return false;
+            float* d_cur = g_dCur + (size_t)t * g_dCurE;
+            const int nb = (g_dCurE + 255) / 256;
+            residual_add_kernel << <nb, 256, 0, g_natS >> > (
+                d_cur, d_blk, d_inj, w, g_dCurE);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            // D2H the result to host mirror
+            if (cudaMemcpyAsync(host_cur, d_cur, (size_t)g_dCurE * 4,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+
+        void d_cur_free() {
+            if (g_dCur) { cudaFree(g_dCur); g_dCur = nullptr; }
+            g_dCurT = 0; g_dCurE = 0; g_dCurBytes = 0;
+        }
+
         void native_site_report(const char* tag) {
             LaunchSite t[64];
             memcpy(t, g_sites, sizeof t);
@@ -4499,7 +4569,9 @@ namespace fnx {
             if (g_pinX) { cudaFreeHost(g_pinX); g_pinX = nullptr; g_pinXcap = 0; }
             if (g_pinY) { cudaFreeHost(g_pinY); g_pinY = nullptr; g_pinYcap = 0; }
             if (g_asPend) native_gemv_finish();   // drain before freeing its buffers
-            if (g_asX) { cudaFreeHost(g_asX); g_asX = nullptr; }   // cudaHostAlloc -> cudaFreeHost
+            if (g_dCur) { cudaFree(g_dCur); g_dCur = nullptr; }
+            g_dCurT = 0; g_dCurE = 0;
+            if (g_asX) { cudaFreeHost(g_asX); g_asX = nullptr; }
             if (g_asY) { cudaFreeHost(g_asY); g_asY = nullptr; }   // cudaHostAlloc -> cudaFreeHost
             g_asDst = nullptr; g_asDstN = 0;
             if (g_natS) { cudaStreamDestroy(g_natS); g_natS = nullptr; }
@@ -9429,6 +9501,16 @@ namespace fnx {
             // P9b split partials: 64 splits x Hq 24 x 256 = 1.57 MB. Reserved
             // here because a post-pin cudaMalloc fails on this box.
             if (!fa2_decode_reserve(24, 64)) return false;
+            // P10a: device-resident residual. Taken from REST, not the expert cache.
+            {
+                const size_t nb = (size_t)maxT * (size_t)E * 4;
+                if (cudaMalloc(&g_dCur, nb) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                g_dCurT = maxT; g_dCurE = (int)E;
+                cudaMemset(g_dCur, 0, nb);
+                vram_mark("rw: after d_cur");
+            }
             // P9c window. OUR geometry: 12 QSA layers, Hkv 2 x Dh 256 ->
             // kv_dim 512 -> 544 B/row, 4096 cells = 53.5 MB. The slab ceiling
             // absorbs it (ceil 9.86 and ceil 9.66 both give 10 segs), so the

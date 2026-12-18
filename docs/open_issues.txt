@@ -128,3 +128,20 @@ Implement graph capture for dense operations first - highest sync overhead
 Add batch embedding upload - straightforward win
 Port device-side router - requires careful integration with graph capture
 
+Its stated goal is "capturing entire forward pass". What exists is per-section graphs: GDN (36 + 72), HC (96), router (1). Between them sit host reads in QSA and MoE. 
+A whole-pass graph cannot contain a host read, so Phase 1 finishes only when MoE's CPU phases and QSA's rope/kvwrite are device-side. (1) and (4) close GDN and QSA; 
+MoE is the remaining structural blocker, and it's the big one — moe ≈ 43 ms of an 89 ms token, with phases A/B on CPU.
+So: infrastructure done, three of five chains graphed. Call it Phase 1 partial, and the honest completion criterion is one sync per token, which we are nowhere near (still ~124).
+
+The whole-step graph is P10a's end goal, but it needs:
+MoE fully on device (88% of MoE is CPU right now)
+QSA kvwrite on device (currently host memcpy)
+Device-resident residual/cur/blk (so HC doesn't H2D/D2H between sections)
+
+Honest assessment: We're at ~75% of Phase 1 infrastructure, but the whole-step graph is a separate multi-week effort that requires architectural changes (device-resident activations, fused MoE, etc).
+
+Options to proceed:
+Declare Phase 1 complete and move to Phase 2 (batched embed upload) - but that's only 0.5 ms
+Tackle QSA device chain (kvwrite + attention device) - ~5 ms win, same pattern as GDN
+Start MoE device port - biggest win (~30 ms) but most complex, multi-week
+Make residual/cur/blk device-resident - enables whole-step capture later

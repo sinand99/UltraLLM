@@ -126,6 +126,16 @@ namespace fnx {
         bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             int T, float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o);
+
+        // P10a: device-resident residual. [maxT][E] floats, mirrored to host.
+        bool d_cur_reserve(int maxT, int E);
+        float* d_cur_ptr(int t);      // device pointer for token t
+        int d_cur_E();
+        int d_cur_T();
+        bool d_cur_upload(int t, const float* host_ptr);  // H2D one token
+        bool d_cur_add_residual(int t, float* host_cur,
+            const float* d_blk, const float* d_inj, float w);  // device add + D2H
+        void d_cur_free();
         // v_stride is the PER-TOKEN stride of v in floats. v points into conv,
         // so pass qkvD; out is a separate contiguous [T][h_v*128] buffer.
         bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
