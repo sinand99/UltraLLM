@@ -119,6 +119,10 @@ namespace fnx {
         bool native_gdn_l2_T(const float* d_src, size_t src_stride,
             float* d_dst, size_t dst_stride, int rows_per_t, int T,
             float eps, float after);
+        // QSA partial RoPE. nr = rope_dims (only [0,nr) rotates), gj=0 split-half.
+        // Host q/k in/out; T*(Hq+Hkv)*Dh*4 staged each way.
+        bool native_rope_staged(float* h_q, float* h_k, int Hq, int Hkv, int Dh,
+            int nr, int T, long long pos_start, double base, int gj);
         bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             int T, float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o);

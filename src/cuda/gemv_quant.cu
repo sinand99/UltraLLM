@@ -1262,7 +1262,7 @@ namespace fnx {
             float* pin_in = nullptr;    // pinned [2*Hv]: gg, be
             float* pin_out = nullptr;   // pinned [inner]: o
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
-            size_t ox = 0, osm = 0;
+            size_t ox = 0, osm = 0, ort = 0, orq = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
@@ -1307,6 +1307,9 @@ namespace fnx {
             g_gd.og = o; o += TT * (size_t)Hv;
             g_gd.ox = o; o += TT * (size_t)qkvD;   // >= T*E and >= T*inner
             g_gd.osm = o; o += TT * (size_t)qkvD;   // >= T*E
+            // rope: table 2*half per t (half <= 128), then q/k staging.
+            g_gd.ort = o; o += TT * 256;
+            g_gd.orq = o; o += TT * (size_t)(32 + 4) * 256;   // Hq<=32, Hkv<=4, Dh<=256
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -6087,6 +6090,74 @@ namespace fnx {
             return true;
         }
 
+        // ---- P10a.4: QSA partial RoPE on device ------------------------------
+        // Table per (t,i) shared by ALL heads -- the host recomputes cos/sin per
+        // head, 26x redundant. double pow/cos/sin then cast to float, matching
+        // the host's `(float)cos((double)pos * freq[i])` exactly.
+        __global__ void fnx_rope_table_kernel(float* __restrict__ cs, int half, int nr,
+            int T, long long pos_start, double base) {
+            const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+            const int total = T * half;
+            if (idx >= total) return;
+            const int t = idx / half, i = idx - t * half;
+            const double f = 1.0 / pow(base, (double)(2 * i) / (double)nr);
+            const double th = (double)(pos_start + t) * f;
+            cs[(size_t)idx] = (float)cos(th);
+            cs[(size_t)total + (size_t)idx] = (float)sin(th);
+        }
+
+        __global__ void fnx_rope_apply_kernel(float* __restrict__ x,
+            const float* __restrict__ cs, int half, int rows_per_t, int T,
+            int dh, int gj) {
+            const int idx = blockIdx.x;
+            const int t = idx / rows_per_t;
+            if (t >= T) return;
+            const int r = idx - t * rows_per_t;
+            const int i = threadIdx.x;
+            if (i >= half) return;
+            float* p = x + ((size_t)t * rows_per_t + r) * dh;
+            const float c = cs[(size_t)t * half + i];
+            const float s = cs[(size_t)T * half + (size_t)t * half + i];
+            const int ia = gj ? 2 * i : i;
+            const int ib = gj ? 2 * i + 1 : i + half;
+            const float a = p[ia], b = p[ib];
+            p[ia] = a * c - b * s;
+            p[ib] = a * s + b * c;
+        }
+
+        // Host q/k in and out. Staging costs T*(Hq+Hkv)*Dh*4 each way; the clean
+        // version (no copies) arrives with the QSA chain keeping q/k on device.
+        bool native_rope_staged(float* h_q, float* h_k, int Hq, int Hkv, int Dh,
+            int nr, int T, long long pos_start, double base, int gj) {
+            if (!g_gd.ok || !g_natS || !h_q || !h_k) return false;
+            if (Hq <= 0 || Hkv <= 0 || Dh <= 0 || Dh > 256 || T <= 0 || T > g_gd.maxT) return false;
+            if (nr <= 0 || (nr & 1) || nr > Dh || Hq > 32 || Hkv > 4) return false;
+            if (g_agPend || g_asPend) return false;
+            const int half = nr / 2;
+            float* cs = g_gd.scr + g_gd.ort;
+            float* dq = g_gd.scr + g_gd.orq;
+            float* dk = dq + (size_t)T * Hq * Dh;
+            const size_t nq = (size_t)T * Hq * Dh, nk = (size_t)T * Hkv * Dh;
+            const int tot = T * half;
+            if (cudaMemcpyAsync(dq, h_q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(dk, h_k, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fnx_rope_table_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
+                cs, half, nr, T, pos_start, base);
+            fnx_rope_apply_kernel << <T * Hq, half, 0, g_natS >> > (
+                dq, cs, half, Hq, T, Dh, gj);
+            fnx_rope_apply_kernel << <T * Hkv, half, 0, g_natS >> > (
+                dk, cs, half, Hkv, T, Dh, gj);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(h_q, dq, nq * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(h_k, dk, nk * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess ||
+                cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+
         // Runs the whole chain. h_gg/h_be in, h_o out. Caller has already queued
         // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the same stream.
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
@@ -9183,7 +9254,13 @@ namespace fnx {
             const int Rg = r_pick(kg, lr, Wr, g_nat[sg].dM);
             const int Ri = r_pick(ki, hc, Wr, g_nat[si].dM);
             const int Ru = r_pick(ku, Wr, lr, g_nat[su].dM);
+            // P1b: this path had NO stage accounting, so its whole cost sat in
+            // `dense` and in none of h2d/launch/sync/d2h -- which is why those
+            // buckets never summed to dense. Same four-way split as gemm_t.
+            typedef std::chrono::nanoseconds ht_ns;
+            const auto ht0 = std::chrono::steady_clock::now();
             memcpy(g_htHx, x, nX * 4);
+            const auto ht1 = std::chrono::steady_clock::now();
             if (cudaMemcpyAsync(g_htX, g_htHx, nX * 4,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
@@ -9207,9 +9284,27 @@ namespace fnx {
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
+            const auto ht2 = std::chrono::steady_clock::now();
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const auto ht3 = std::chrono::steady_clock::now();
             memcpy(out, g_htHy, nO * 4);
             memcpy(inj, g_htHy + nO, nJ * 4);
+            const auto ht4 = std::chrono::steady_clock::now();
+            g_ns_h2d += std::chrono::duration_cast<ht_ns>(ht1 - ht0).count();
+            g_ns_launch += std::chrono::duration_cast<ht_ns>(ht2 - ht1).count();
+            g_ns_sync += std::chrono::duration_cast<ht_ns>(ht3 - ht2).count();
+            g_ns_d2h += std::chrono::duration_cast<ht_ns>(ht4 - ht3).count();
+            static double s_ht[4] = { 0,0,0,0 };
+            static int64_t s_htn = 0;
+            s_ht[0] += (double)std::chrono::duration_cast<ht_ns>(ht1 - ht0).count() / 1e6;
+            s_ht[1] += (double)std::chrono::duration_cast<ht_ns>(ht2 - ht1).count() / 1e6;
+            s_ht[2] += (double)std::chrono::duration_cast<ht_ns>(ht3 - ht2).count() / 1e6;
+            s_ht[3] += (double)std::chrono::duration_cast<ht_ns>(ht4 - ht3).count() / 1e6;
+            if ((++s_htn % 96) == 0)
+                fprintf(stderr, "  hc_T: %lld sites | stage-in %.1f launch %.1f sync %.1f "
+                    "stage-out %.1f ms | %.2f GB host memcpy\n",
+                    (long long)s_htn, s_ht[0], s_ht[1], s_ht[2], s_ht[3],
+                    (double)(s_htn * (nX + nO + nJ) * 4) / 1e9);
             return true;
         }
 

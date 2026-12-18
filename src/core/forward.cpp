@@ -3644,7 +3644,43 @@ namespace fnx {
                     // Hoisted: the old else branch rebuilt this string 512x per
                     // layer = 36,864 two-allocation constructions per chunk.
                     const std::string oname = L_name(L, "ssm_out.weight");
-                    if (on) {
+                    // P10a.4: when the GDN chain ran, o is ALREADY on device.
+                    // Read it there -- removes the H2D of o (T*inner*4 per layer,
+                    // 453 MB/chunk at T=512). The D2H of blk and its sync remain:
+                    // blk feeds the host HC/residual path. Removing THAT sync
+                    // needs the residual on device, which is the whole-step work.
+                    bool ssm_dev = false;
+                    if (gdn_dev) {
+                        NativeEntry es;
+                        float* dxs = cuda::gdn_dev_o();
+                        float* dys = cuda::gdn_dev_ssm();
+                        if (dxs && dys && native_resolve(m, oname, es) &&
+                            es.cols == inner && es.rows == E) {
+                            const int sl1[1] = { es.slot };
+                            const int kd1[1] = { es.kind };
+                            const int64_t rr1[1] = { es.rows };
+                            const int64_t cc1[1] = { es.cols };
+                            float* dy1[1] = { dys };
+                            {
+                                ScopedNs _t(g_ns_dense);
+                                ssm_dev = (T == 1)
+                                    ? cuda::native_gemv_group_dev(1, sl1, kd1, rr1, cc1, dxs, dy1)
+                                    : cuda::native_gemm_t_dev(1, sl1, kd1, rr1, cc1, dxs, inner, dy1, (int)T);
+                            }
+                            if (ssm_dev) {
+                                cudaStream_t s2 = cuda::native_stream();
+                                if (cudaMemcpyAsync(blk.at(0), dys, (size_t)(T * E) * 4,
+                                    cudaMemcpyDeviceToHost, s2) == cudaSuccess &&
+                                    cudaStreamSynchronize(s2) == cudaSuccess) {
+                                    g_native_ok_count.fetch_add((int64_t)T);
+                                }
+                                else { cudaGetLastError(); ssm_dev = false; }
+                            }
+                            else cudaGetLastError();
+                        }
+                    }
+                    if (ssm_dev) { /* blk filled from device */ }
+                    else if (on) {
                         float* oy = blk.at(0);
                         const int64_t oys = E;
                         gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
@@ -3748,9 +3784,22 @@ namespace fnx {
                 // real freq+rope+pooling cost. Bound the timer to the loop it names.
                 {
                     SubNs _r(P_ROPE);
-                    for (int64_t t = 0; t < T; ++t) {
-                        for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
-                        for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                    static const bool rdev = [] {
+                        const char* e = getenv("FNX_QSA_ROPE_DEV");
+                        return !(e && e[0] == '0');
+                        }();
+                    bool rope_dev = false;
+                    if (rdev && !g_ref.on && cuda::gdn_dev_ready()) {
+                        rope_dev = cuda::native_rope_staged(q.at(0), k.at(0),
+                            (int)Hq, (int)Hkv, (int)Dh, (int)nr, (int)T,
+                            (long long)pos_start, (double)hp.rope_base,
+                            rope_gptj_wanted() ? 1 : 0);
+                    }
+                    if (!rope_dev) {
+                        for (int64_t t = 0; t < T; ++t) {
+                            for (int64_t h = 0; h < Hq; ++h) rope(q.at(t) + h * Dh, pos_start + t);
+                            for (int64_t h = 0; h < Hkv; ++h) rope(k.at(t) + h * Dh, pos_start + t);
+                        }
                     }
                 }
 
