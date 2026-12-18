@@ -47,6 +47,11 @@
 
 namespace fnx {
 
+    // P10a.4: defined in infer_context.cpp, which is CUDA-free. Registered in
+    // gpu_reserve_all once the GDN device workspace exists.
+    extern void (*gdn_park_pull)(const InferContext*);
+    extern void (*gdn_park_push)(const InferContext*);
+
     // ---------------- per-pass memory / fault diagnostic ----------------
     // The 100-180 ms decode outliers show CPU expert bandwidth collapsing
     // (24 -> 7 GB/s) while gemv d2h jumps. Two possible causes: Windows is
@@ -1348,6 +1353,20 @@ namespace fnx {
             }
         }
         cuda::vram_mark("after gdn_dev_reserve");
+        // P10a.4: park/reset hand-off. Captureless lambdas -> function pointers.
+        // The const_cast is a cache refresh, not a mutation of logical state:
+        // the device is authoritative and the host vectors are its snapshot.
+        gdn_park_pull = [](const InferContext* c) {
+            if (!c || !cuda::gdn_dev_ready()) return;
+            InferContext* m = const_cast<InferContext*>(c);
+            const size_t n = m->gdn_state.size() < m->gdn_conv.size()
+                ? m->gdn_state.size() : m->gdn_conv.size();
+            for (size_t i = 0; i < n; ++i)
+                cuda::gdn_dev_mirror((int)i, m->gdn_state[i].data(), m->gdn_conv[i].data());
+            };
+        gdn_park_push = [](const InferContext*) {
+            if (cuda::gdn_dev_ready()) cuda::gdn_dev_invalidate();
+            };
         // MAXIMAL cache, per the VRAM order: weights -> head -> MoE cache as
         // large as possible -> everything else shrinks to fit. Sizing from
         // post-workspace free with FLOOR cut 512 from 10 segs/1295 experts to
@@ -3269,14 +3288,24 @@ namespace fnx {
                 // P10a.4: device GDN chain. T=1, cached, default arithmetic only.
                 // qkv/gate land in DEVICE buffers; conv/l2/step/epi run on device
                 // after the alpha/beta dots; only o returns to the host.
-                // OPT-IN until the park hook exists -- device state is authoritative
-                // once this runs, and park_gather would serialise stale host state.
+                // Device state is authoritative once this runs; park_gather mirrors
+                // it back and scatter/reset invalidate it via the registered hooks.
                 bool gdn_dev = false;
                 int gdn_gidx = -1;
                 {
+                    // DEFAULT ON 2026-12-18. Whole GDN chain on device + graphed,
+                    // T=1 and T>1. Gates: gdn selftest RMS 1.016e-08, gdnT selftest
+                    // RMS 1.197e-08 at the production v_stride=10240, and prefill
+                    // logits BIT-IDENTICAL to the CPU path on the 3416 prompt
+                    // (248320 values, differing=0, worst_rel_rms=0).
+                    // prefill 65.45 -> 59.97 s (52.2 -> 57.0 t/s); gdn/chunk
+                    // 279 -> 107 ms, conv 79 -> 0, epi 168 -> 0.
+                    // decode 87.68 -> 81.17 ms (T=1 chain + graph).
+                    // Park/reset hand-off registered in gpu_reserve_all.
+                    // FNX_GDN_DEV=0 restores the CPU chain.
                     static const bool want = [] {
                         const char* e = getenv("FNX_GDN_DEV");
-                        return (e && e[0] == '1');
+                        return !(e && e[0] == '0');
                         }();
                     if (want && use_cache && ctx && !g_ref.on &&
                         Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_verified() &&

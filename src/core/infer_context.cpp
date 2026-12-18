@@ -19,6 +19,14 @@
 
 namespace fnx {
 
+    // P10a.4: GDN device-state hooks. This TU is CUDA-free by design (see the
+    // kv_epoch comment), so it cannot call cuda:: directly. forward.cpp
+    // registers these when the device chain is reserved; they stay null otherwise.
+    //   pull: mirror device -> host before park_gather serialises the blocks
+    //   push: host became authoritative (scatter / reset) -- drop device ownership
+    void (*gdn_park_pull)(const InferContext*) = nullptr;
+    void (*gdn_park_push)(const InferContext*) = nullptr;
+
     // ---------------- SHA256 (FIPS 180-4), one-shot --------------------------
     static const uint32_t SHA_K[64] = {
         0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
@@ -407,6 +415,9 @@ void InferContext::reset() {
     for (auto& v : qsa_k8) std::fill(v.begin(), v.end(), (uint8_t)0);
     for (auto& v : qsa_v8) std::fill(v.begin(), v.end(), (uint8_t)0);
     std::fill(ple_conv.begin(), ple_conv.end(), 0.0f);
+    // P10a.4: gdn_state/gdn_conv were just zeroed on the host. Same invalidation
+    // as a scatter, or the next sequence would resume from the old device state.
+    if (gdn_park_push) gdn_park_push(this);
 }
 
 // ---------------- P7b: gathered state park ------------------------------
@@ -529,6 +540,9 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
     const size_t kvlive = (size_t)n_ctx * kvdim;
     const size_t krb = kv_row_bytes();
 
+    // P10a.4: the device owns these once the GDN chain has run. Mirror them
+    // back before serialising, or the park writes a stale host copy.
+    if (gdn_park_pull) gdn_park_pull(this);
     put_vec(gdn_state, gdn_state.empty() ? 0 : gdn_state[0].size());
     put_vec(gdn_conv, gdn_conv.empty() ? 0 : gdn_conv[0].size());
     // `each` is BYTES PER LAYER: the whole live prefix, not one row. Passing
@@ -555,6 +569,11 @@ bool InferContext::park_gather(uint8_t* dst, size_t dst_bytes, bool with_crc) co
     hdr.hdr_crc = 0u;
     hdr.hdr_crc = crc32_buf(&hdr, sizeof hdr);
     memcpy(dst, &hdr, sizeof hdr);
+
+    if (ri != (uint32_t)R_COUNT) return false;
+    // P10a.4: the host copies were just overwritten. The device copies are now
+    // stale -- drop ownership so the next acquire re-uploads from the host.
+    if (gdn_park_push) gdn_park_push(this);
     return true;
 }
 

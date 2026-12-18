@@ -172,6 +172,8 @@ namespace fnx {
         // once; release pushes device->host before any CPU recurrence reads them.
         bool gdn_dev_acquire(int gidx, const float* h_state, const float* h_hist);
         void gdn_dev_release(int gidx, float* h_state, float* h_hist);
+        void gdn_dev_mirror(int gidx, float* h_state, float* h_hist);  // D2H, keeps ownership
+        void gdn_dev_invalidate();                                     // host authoritative
         // The whole T=1 chain as ONE graph per layer. Caller has already queued
         // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the native stream.
         // gemm_t with device fp32 in and device fp32 out. No copies, no sync.

@@ -6174,6 +6174,27 @@ namespace fnx {
             return true;
         }
 
+        // Snapshot device -> host WITHOUT giving up ownership. park_gather needs
+        // the bytes, not a transfer of authority: clearing ownership here would
+        // force a 113 MB re-upload on the first decode after every checkpoint.
+        void gdn_dev_mirror(int gidx, float* h_state, float* h_hist) {
+            if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n || g_gd.n > 256) return;
+            if (g_gdOwn[gidx] != 1 || !h_state || !h_hist) return;
+            float* ds = gdn_dev_state(gidx);
+            float* dh = gdn_dev_hist(gidx);
+            if (!ds || !dh) return;
+            if (cudaMemcpyAsync(h_state, ds, g_gd.st * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess &&
+                cudaMemcpyAsync(h_hist, dh, g_gd.hi * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess &&
+                cudaStreamSynchronize(g_natS) == cudaSuccess) return;
+            cudaGetLastError();
+        }
+
+        // Host became authoritative (park_scatter overwrote it, or reset zeroed
+        // it). Drop ownership so the next acquire re-uploads. No copy.
+        void gdn_dev_invalidate() {
+            for (int i = 0; i < 256; ++i) g_gdOwn[i] = 0;
+        }
+
         void gdn_dev_release(int gidx, float* h_state, float* h_hist) {
             if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n || g_gd.n > 256) return;
             if (g_gdOwn[gidx] != 1) return;
