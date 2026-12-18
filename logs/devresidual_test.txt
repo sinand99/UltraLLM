@@ -1,0 +1,579 @@
+19:10:08.591 [INFO ] [MODEL-LOAD ] [t15724] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: shard 0 data_off=11024384 (align 32)
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: shard 1 data_off=192 (align 32)
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+19:10:08.606 [INFO ] [MODEL-LOAD ] [t15724] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+19:10:08.733 [INFO ] [RESERVE    ] [t15724] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+19:10:08.733 [INFO ] [RESERVE    ] [t15724] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+19:10:08.780 [INFO ] [RESERVE    ] [t15724] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+19:10:08.780 [INFO ] [RESERVE    ] [t15724] native: requant ... (rest suppressed; total in vram census)
+19:10:12.936 [INFO ] [RESERVE    ] [t15724] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+19:10:13.238 [INFO ] [RESERVE    ] [t15724] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=3145728 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3404.7 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3322.9 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3322.9 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3220.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+vram: rw: after FA2 + decode partials free  3159.4 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3157.3 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+vram: after rd_buf_reserve         free  3081.8 MB  total  8589.4 MB
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.13 MB | total 260.7 MB
+vram: after gdn_dev_reserve        free  2817.5 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free     0.0 MB  total  8589.4 MB
+vram: after reserve_workspaces     free     0.0 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free     0.0 MB  total  8589.4 MB
+19:10:13.397 [INFO ] [RESERVE    ] [t15724] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+19:10:13.397 [INFO ] [ARENA      ] [t15724] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=55.41 GB faults=1353332
+19:10:13.507 [INFO ] [ARENA      ] [t15724] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+19:10:13.507 [INFO ] [ARENA      ] [t15724] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+19:10:18.601 [INFO ] [ARENA      ] [t15724] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+19:10:18.601 [INFO ] [ARENA      ] [t15724] ExpertArena: right after register, before any write: meminfo=no error free=4 MB total=8191 MB
+19:10:33.055 [INFO ] [ARENA      ] [t15724] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+19:10:33.055 [INFO ] [ARENA      ] [t15724] spec: pinned 144 expert tensors (50.29 GB) in 14.5 s (3.48 GB/s, 4 readers)
+19:10:33.322 [INFO ] [ARENA      ] [t15724] spec: 2 views released across registration
+19:10:33.322 [INFO ] [ARENA      ] [t15724] ExpertArena: after the 50 GB write, before tail lock: no error free=90 MB total=8191 MB
+19:10:35.486 [INFO ] [ARENA      ] [t15724] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+19:10:35.486 [INFO ] [ARENA      ] [t15724] ExpertArena: after tail VirtualLock: no error free=90 MB total=8191 MB
+19:10:35.486 [INFO ] [ARENA      ] [t15724] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=6.57 GB
+19:10:35.500 [INFO ] [ARENA      ] [t15724] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.04 GiB, free 2.12 GiB
+19:10:35.500 [INFO ] [ARENA      ] [t15724] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 6.36 -> 6.56 GB, page faults +743613
+19:10:35.542 [INFO ] [ARENA      ] [t15724] ExpertArena: after cudaFreeHost(soft reserve): no error free=90 MB total=8191 MB
+19:10:35.542 [INFO ] [ARENA      ] [t15724] spec: CUDA error state after registration: no error
+19:10:35.544 [INFO ] [ARENA      ] [t15724] spec: views restored (all)
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+19:10:35.613 [WARN ] [TOKENIZER  ] [t15724] reference: COMPILED TABLE — provenance unknown, prompt may not match
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+19:10:35.613 [INFO ] [TOKENIZER  ] [t15724] === greedy continuation (32 steps, CACHED) ===
+19:10:35.637 [INFO ] [TOKENIZER  ] [t15724] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724]   GDN state: 36 x 786432 floats (113.2 MB)
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724]   GDN conv:  36 x 30720 floats (4.4 MB)
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724]   PLE conv:  92160 floats (0.4 MB)
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+19:10:35.639 [INFO ] [TOKENIZER  ] [t15724] cached: prefill 3416 tokens, chunk=512, max_ctx=4096
+19:10:35.645 [INFO ] [PREFILL    ] [t15724] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+19:10:35.645 [INFO ] [PREFILL    ] [t15724] cpu probe: 211 ns (entry)
+gemv rate: kind=5 rows=320 cols=10240 R=1 | 0.123 ms | 28.2 GB/s
+gemv rate: kind=5 rows=4 cols=10240 R=1 | 0.120 ms | 0.4 GB/s
+gemv rate: kind=5 rows=10240 cols=320 R=1 | 0.113 ms | 30.8 GB/s
+gemm_t_dev: warm-up done (rows=10240 cols=2560 T=512)
+  gdn chainT: L0 T=512 captured 8 nodes
+gemv R table: loaded 11 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+moe grp: copy G err=an illegal memory access was encountered e=4 off=2508800 bytes=627200 host=00000267DF104800 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=4 off=2508800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=4 off=3686400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=6 off=3763200 bytes=627200 host=00000267DF236C00 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=6 off=3763200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=6 off=5529600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=7 off=4390400 bytes=627200 host=00000267DF2CFE00 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=7 off=4390400 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=7 off=6451200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=8 off=5017600 bytes=627200 host=00000267DF369000 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=8 off=5017600 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=8 off=7372800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=9 off=5644800 bytes=627200 host=00000267DF402200 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=9 off=5644800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=9 off=8294400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=14 off=8780800 bytes=627200 host=00000267DF6FFC00 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=14 off=8780800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=14 off=12902400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=16 off=10035200 bytes=627200 host=00000267DF832000 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=16 off=10035200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=16 off=14745600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=19 off=11916800 bytes=627200 host=00000267DF9FD600 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=11916800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=19 off=17510400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=12544000 bytes=627200 host=00000267DFA96800 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=12544000 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=24 off=15052800 bytes=627200 host=00000267DFCFB000 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=24 off=15052800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=24 off=22118400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=26 off=16307200 bytes=627200 host=00000267DFE2D400 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=16307200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=26 off=23961600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=27 off=16934400 bytes=627200 host=00000267DFEC6600 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=27 off=16934400 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=27 off=24883200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=28 off=17561600 bytes=627200 host=00000267DFF5F800 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=28 off=17561600 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=28 off=25804800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=29 off=18188800 bytes=627200 host=00000267DFFF8A00 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=29 off=18188800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=29 off=26726400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=30 off=18816000 bytes=627200 host=00000267E0091C00 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=30 off=18816000 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=30 off=27648000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=36 off=22579200 bytes=627200 host=00000267E0428800 base=00000267DEEA0000
+moe grp: copy U err=an illegal memory access was encountered e=36 off=22579200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=36 off=33177600 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=18 ne=16 maxr=97 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=18 j0=0 nx=16 maxr=97 rbg=980
+19:10:42.488 [INFO ] [PREFILL    ] [t15724] moe pf: L0 fell back to CPU (alloc=1)
+19:10:42.488 [INFO ] [PREFILL    ] [t15724] moe x4: bit-exact self-check OK (type=18)
+19:10:42.583 [INFO ] [PREFILL    ] [t15724] moe dn4: bit-exact self-check OK (type=20)
+gemv rate: kind=6 rows=2560 cols=640 R=1 | 1000000000000000019884624838656.000 ms
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+gemv R table: kind=0 rows=6144 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 0.0 GB/s
+moe grp: copy G err=an illegal memory access was encountered e=0 off=0 bytes=524800 host=0000026813420000 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=0 off=0 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=0 off=0 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=1 off=524800 bytes=524800 host=00000268134A0200 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=1 off=524800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=1 off=460800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=0000026813520400 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=921600 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=4 off=2099200 bytes=524800 host=0000026813620800 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=4 off=2099200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=4 off=1843200 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=5 off=2624000 bytes=524800 host=00000268136A0A00 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=5 off=2624000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=5 off=2304000 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=6 off=3148800 bytes=524800 host=0000026813720C00 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=6 off=3148800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=6 off=2764800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=11 off=5772800 bytes=524800 host=00000268139A1600 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=11 off=5772800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=11 off=5068800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=13 off=6822400 bytes=524800 host=0000026813AA1A00 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=13 off=6822400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=13 off=5990400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=15 off=7872000 bytes=524800 host=0000026813BA1E00 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=15 off=7872000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=15 off=6912000 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=16 off=8396800 bytes=524800 host=0000026813C22000 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=16 off=8396800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=16 off=7372800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=17 off=8921600 bytes=524800 host=0000026813CA2200 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=17 off=8921600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=17 off=7833600 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=18 off=9446400 bytes=524800 host=0000026813D22400 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=18 off=9446400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=18 off=8294400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=19 off=9971200 bytes=524800 host=0000026813DA2600 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=9971200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=19 off=8755200 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=0000026813E22800 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=9216000 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=21 off=11020800 bytes=524800 host=0000026813EA2A00 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=21 off=11020800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=21 off=9676800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=26 off=13644800 bytes=524800 host=0000026814123400 base=0000026813420000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=13644800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=26 off=11980800 bytes=460800
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=54 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=54 rbg=820
+19:11:59.392 [INFO ] [PREFILL    ] [t15724] moe pf: L1 fell back to CPU (alloc=1)
+19:11:59.392 [INFO ] [PREFILL    ] [t15724] moe x4: bit-exact self-check OK (type=22)
+19:11:59.502 [INFO ] [PREFILL    ] [t15724] moe dn4: bit-exact self-check OK (type=42)
+gemv R table: kind=0 rows=10240 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+gemv R table: kind=0 rows=640 cols=2560 -> R=1 (cached) | 0.0 GB/s
+moe grp: copy G err=an illegal memory access was encountered e=0 off=0 bytes=524800 host=000002684F6A0000 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=0 off=0 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=0 off=0 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=000002684F7A0400 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=1843200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=3 off=1574400 bytes=524800 host=000002684F820600 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=3 off=1574400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=3 off=2764800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=5 off=2624000 bytes=524800 host=000002684F920A00 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=5 off=2624000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=5 off=4608000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=7 off=3673600 bytes=524800 host=000002684FA20E00 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=7 off=3673600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=7 off=6451200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=10 off=5248000 bytes=524800 host=000002684FBA1400 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=10 off=5248000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=10 off=9216000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=11 off=5772800 bytes=524800 host=000002684FC21600 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=11 off=5772800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=11 off=10137600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=12 off=6297600 bytes=524800 host=000002684FCA1800 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=12 off=6297600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=12 off=11059200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=13 off=6822400 bytes=524800 host=000002684FD21A00 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=13 off=6822400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=13 off=11980800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=14 off=7347200 bytes=524800 host=000002684FDA1C00 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=14 off=7347200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=14 off=12902400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=17 off=8921600 bytes=524800 host=000002684FF22200 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=17 off=8921600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=17 off=15667200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=19 off=9971200 bytes=524800 host=0000026850022600 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=9971200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=19 off=17510400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=00000268500A2800 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=24 off=12595200 bytes=524800 host=00000268502A3000 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=24 off=12595200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=24 off=22118400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=25 off=13120000 bytes=524800 host=0000026850323200 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=25 off=13120000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=25 off=23040000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=30 off=15744000 bytes=524800 host=00000268505A3C00 base=000002684F6A0000
+moe grp: copy U err=an illegal memory access was encountered e=30 off=15744000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=30 off=27648000 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=57 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=57 rbg=820
+19:12:56.549 [INFO ] [PREFILL    ] [t15724] moe pf: L2 fell back to CPU (alloc=1)
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+gemv R table: kind=0 rows=512 cols=2560 -> R=1 (cached) | 0.0 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 0.0 GB/s
+19:13:25.525 [INFO ] [PREFILL    ] [t15724] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+19:13:25.525 [WARN ] [PREFILL    ] [t15724] fa2: fell back to CPU attention
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 1000000000000000019884624838656.000 ms
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=000002688BA20400 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=1843200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=4 off=2099200 bytes=524800 host=000002688BB20800 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=4 off=2099200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=4 off=3686400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=6 off=3148800 bytes=524800 host=000002688BC20C00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=6 off=3148800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=6 off=5529600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=9 off=4723200 bytes=524800 host=000002688BDA1200 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=9 off=4723200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=9 off=8294400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=17 off=8921600 bytes=524800 host=000002688C1A2200 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=17 off=8921600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=17 off=15667200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=18 off=9446400 bytes=524800 host=000002688C222400 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=18 off=9446400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=18 off=16588800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=24 off=12595200 bytes=524800 host=000002688C523000 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=24 off=12595200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=24 off=22118400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=25 off=13120000 bytes=524800 host=000002688C5A3200 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=25 off=13120000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=25 off=23040000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=26 off=13644800 bytes=524800 host=000002688C623400 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=13644800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=26 off=23961600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=27 off=14169600 bytes=524800 host=000002688C6A3600 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=27 off=14169600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=27 off=24883200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=29 off=15219200 bytes=524800 host=000002688C7A3A00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=29 off=15219200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=29 off=26726400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=33 off=17318400 bytes=524800 host=000002688C9A4200 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=33 off=17318400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=33 off=30412800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=37 off=19417600 bytes=524800 host=000002688CBA4A00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=37 off=19417600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=37 off=34099200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=38 off=19942400 bytes=524800 host=000002688CC24C00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=38 off=19942400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=38 off=35020800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=45 off=23616000 bytes=524800 host=000002688CFA5A00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=45 off=23616000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=45 off=41472000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=46 off=24140800 bytes=524800 host=000002688D025C00 base=000002688B920000
+moe grp: copy U err=an illegal memory access was encountered e=46 off=24140800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=46 off=42393600 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=140 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=140 rbg=820
+19:13:42.168 [INFO ] [PREFILL    ] [t15724] moe pf: L3 fell back to CPU (alloc=1)
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+moe grp: copy G err=an illegal memory access was encountered e=1 off=524800 bytes=524800 host=00000268C7C20200 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=1 off=524800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=1 off=921600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=00000268C7CA0400 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=1843200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=10 off=5248000 bytes=524800 host=00000268C80A1400 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=10 off=5248000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=10 off=9216000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=11 off=5772800 bytes=524800 host=00000268C8121600 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=11 off=5772800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=11 off=10137600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=12 off=6297600 bytes=524800 host=00000268C81A1800 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=12 off=6297600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=12 off=11059200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=14 off=7347200 bytes=524800 host=00000268C82A1C00 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=14 off=7347200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=14 off=12902400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=17 off=8921600 bytes=524800 host=00000268C8422200 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=17 off=8921600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=17 off=15667200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=18 off=9446400 bytes=524800 host=00000268C84A2400 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=18 off=9446400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=18 off=16588800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=19 off=9971200 bytes=524800 host=00000268C8522600 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=9971200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=19 off=17510400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=00000268C85A2800 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=21 off=11020800 bytes=524800 host=00000268C8622A00 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=21 off=11020800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=21 off=19353600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=22 off=11545600 bytes=524800 host=00000268C86A2C00 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=22 off=11545600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=22 off=20275200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=26 off=13644800 bytes=524800 host=00000268C88A3400 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=13644800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=26 off=23961600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=27 off=14169600 bytes=524800 host=00000268C8923600 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=27 off=14169600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=27 off=24883200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=28 off=14694400 bytes=524800 host=00000268C89A3800 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=28 off=14694400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=28 off=25804800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=29 off=15219200 bytes=524800 host=00000268C8A23A00 base=00000268C7BA0000
+moe grp: copy U err=an illegal memory access was encountered e=29 off=15219200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=29 off=26726400 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=190 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=190 rbg=820
+19:14:42.708 [INFO ] [PREFILL    ] [t15724] moe pf: L4 fell back to CPU (alloc=1)
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+moe grp: copy G err=an illegal memory access was encountered e=1 off=524800 bytes=524800 host=0000026903EA0200 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=1 off=524800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=1 off=921600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=0000026903F20400 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=1843200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=5 off=2624000 bytes=524800 host=00000269040A0A00 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=5 off=2624000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=5 off=4608000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=7 off=3673600 bytes=524800 host=00000269041A0E00 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=7 off=3673600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=7 off=6451200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=8 off=4198400 bytes=524800 host=0000026904221000 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=8 off=4198400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=8 off=7372800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=10 off=5248000 bytes=524800 host=0000026904321400 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=10 off=5248000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=10 off=9216000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=11 off=5772800 bytes=524800 host=00000269043A1600 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=11 off=5772800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=11 off=10137600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=0000026904822800 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=22 off=11545600 bytes=524800 host=0000026904922C00 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=22 off=11545600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=22 off=20275200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=26 off=13644800 bytes=524800 host=0000026904B23400 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=13644800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=26 off=23961600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=27 off=14169600 bytes=524800 host=0000026904BA3600 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=27 off=14169600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=27 off=24883200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=28 off=14694400 bytes=524800 host=0000026904C23800 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=28 off=14694400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=28 off=25804800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=32 off=16793600 bytes=524800 host=0000026904E24000 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=32 off=16793600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=32 off=29491200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=34 off=17843200 bytes=524800 host=0000026904F24400 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=34 off=17843200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=34 off=31334400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=37 off=19417600 bytes=524800 host=00000269050A4A00 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=37 off=19417600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=37 off=34099200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=44 off=23091200 bytes=524800 host=0000026905425800 base=0000026903E20000
+moe grp: copy U err=an illegal memory access was encountered e=44 off=23091200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=44 off=40550400 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=156 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=156 rbg=820
+19:15:35.097 [INFO ] [PREFILL    ] [t15724] moe pf: L5 fell back to CPU (alloc=1)
+moe grp: copy G err=an illegal memory access was encountered e=0 off=0 bytes=524800 host=00000269400A0000 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=0 off=0 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=0 off=0 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=1 off=524800 bytes=524800 host=0000026940120200 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=1 off=524800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=1 off=921600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=7 off=3673600 bytes=524800 host=0000026940420E00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=7 off=3673600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=7 off=6451200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=8 off=4198400 bytes=524800 host=00000269404A1000 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=8 off=4198400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=8 off=7372800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=12 off=6297600 bytes=524800 host=00000269406A1800 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=12 off=6297600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=12 off=11059200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=13 off=6822400 bytes=524800 host=0000026940721A00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=13 off=6822400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=13 off=11980800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=18 off=9446400 bytes=524800 host=00000269409A2400 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=18 off=9446400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=18 off=16588800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=19 off=9971200 bytes=524800 host=0000026940A22600 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=9971200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=19 off=17510400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=0000026940AA2800 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=21 off=11020800 bytes=524800 host=0000026940B22A00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=21 off=11020800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=21 off=19353600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=22 off=11545600 bytes=524800 host=0000026940BA2C00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=22 off=11545600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=22 off=20275200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=25 off=13120000 bytes=524800 host=0000026940D23200 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=25 off=13120000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=25 off=23040000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=27 off=14169600 bytes=524800 host=0000026940E23600 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=27 off=14169600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=27 off=24883200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=28 off=14694400 bytes=524800 host=0000026940EA3800 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=28 off=14694400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=28 off=25804800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=29 off=15219200 bytes=524800 host=0000026940F23A00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=29 off=15219200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=29 off=26726400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=31 off=16268800 bytes=524800 host=0000026941023E00 base=00000269400A0000
+moe grp: copy U err=an illegal memory access was encountered e=31 off=16268800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=31 off=28569600 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=190 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=190 rbg=820
+19:16:29.000 [INFO ] [PREFILL    ] [t15724] moe pf: L6 fell back to CPU (alloc=1)
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 1000000000000000019884624838656.000 ms
+moe grp: copy G err=an illegal memory access was encountered e=8 off=5017600 bytes=627200 host=000002697C7E9000 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=8 off=5017600 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=8 off=7372800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=9 off=5644800 bytes=627200 host=000002697C882200 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=9 off=5644800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=9 off=8294400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=10 off=6272000 bytes=627200 host=000002697C91B400 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=10 off=6272000 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=10 off=9216000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=14 off=8780800 bytes=627200 host=000002697CB7FC00 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=14 off=8780800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=14 off=12902400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=15 off=9408000 bytes=627200 host=000002697CC18E00 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=15 off=9408000 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=15 off=13824000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=16 off=10035200 bytes=627200 host=000002697CCB2000 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=16 off=10035200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=16 off=14745600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=17 off=10662400 bytes=627200 host=000002697CD4B200 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=17 off=10662400 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=17 off=15667200 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=19 off=11916800 bytes=627200 host=000002697CE7D600 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=19 off=11916800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=19 off=17510400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=20 off=12544000 bytes=627200 host=000002697CF16800 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=12544000 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=20 off=18432000 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=21 off=13171200 bytes=627200 host=000002697CFAFA00 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=21 off=13171200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=21 off=19353600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=24 off=15052800 bytes=627200 host=000002697D17B000 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=24 off=15052800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=24 off=22118400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=26 off=16307200 bytes=627200 host=000002697D2AD400 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=26 off=16307200 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=26 off=23961600 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=28 off=17561600 bytes=627200 host=000002697D3DF800 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=28 off=17561600 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=28 off=25804800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=29 off=18188800 bytes=627200 host=000002697D478A00 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=29 off=18188800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=29 off=26726400 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=33 off=20697600 bytes=627200 host=000002697D6DD200 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=33 off=20697600 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=33 off=30412800 bytes=921600
+moe grp: copy G err=an illegal memory access was encountered e=34 off=21324800 bytes=627200 host=000002697D776400 base=000002697C320000
+moe grp: copy U err=an illegal memory access was encountered e=34 off=21324800 bytes=627200
+moe grp: copy D err=an illegal memory access was encountered e=34 off=31334400 bytes=921600
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=18 ne=16 maxr=70 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=18 j0=0 nx=16 maxr=70 rbg=980
+19:17:11.035 [INFO ] [PREFILL    ] [t15724] moe pf: L7 fell back to CPU (alloc=1)
+moe grp: copy G err=an illegal memory access was encountered e=0 off=0 bytes=524800 host=00000269B08A0000 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=0 off=0 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=0 off=0 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=2 off=1049600 bytes=524800 host=00000269B09A0400 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=2 off=1049600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=2 off=921600 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=4 off=2099200 bytes=524800 host=00000269B0AA0800 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=4 off=2099200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=4 off=1843200 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=6 off=3148800 bytes=524800 host=00000269B0BA0C00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=6 off=3148800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=6 off=2764800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=9 off=4723200 bytes=524800 host=00000269B0D21200 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=9 off=4723200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=9 off=4147200 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=20 off=10496000 bytes=524800 host=00000269B12A2800 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=20 off=10496000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=20 off=9216000 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=23 off=12070400 bytes=524800 host=00000269B1422E00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=23 off=12070400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=23 off=10598400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=31 off=16268800 bytes=524800 host=00000269B1823E00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=31 off=16268800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=31 off=14284800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=32 off=16793600 bytes=524800 host=00000269B18A4000 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=32 off=16793600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=32 off=14745600 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=37 off=19417600 bytes=524800 host=00000269B1B24A00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=37 off=19417600 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=37 off=17049600 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=38 off=19942400 bytes=524800 host=00000269B1BA4C00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=38 off=19942400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=38 off=17510400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=39 off=20467200 bytes=524800 host=00000269B1C24E00 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=39 off=20467200 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=39 off=17971200 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=41 off=21516800 bytes=524800 host=00000269B1D25200 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=41 off=21516800 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=41 off=18892800 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=43 off=22566400 bytes=524800 host=00000269B1E25600 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=43 off=22566400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=43 off=19814400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=48 off=25190400 bytes=524800 host=00000269B20A6000 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=48 off=25190400 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=48 off=22118400 bytes=460800
+moe grp: copy G err=an illegal memory access was encountered e=50 off=26240000 bytes=524800 host=00000269B21A6400 base=00000269B08A0000
+moe grp: copy U err=an illegal memory access was encountered e=50 off=26240000 bytes=524800
+moe grp: copy D err=an illegal memory access was encountered e=50 off=23040000 bytes=460800
+moe grp: copy B err=an illegal memory access was encountered nx=16
+moe grp: launch err=an illegal memory access was encountered ty=22 ne=16 maxr=238 n_out=640 K=2560 ldx=2560 ldy=640
+moe grp: GEMM gate failed gu=22 j0=0 nx=16 maxr=238 rbg=820
+19:18:09.397 [INFO ] [PREFILL    ] [t15724] moe pf: L8 fell back to CPU (alloc=1)
+
+=== greedy continuation (32 steps, CACHED) ===
