@@ -1249,7 +1249,9 @@ namespace fnx {
         // BEFORE the arena pin. Post-pin it fails and silently refuses the
         // kernel forever -- correction #3's failure class.
         static bool gdn_selftest();
+        static bool gdn_selftest_T();
         static int g_gd_verified = -1;
+        static int g_gdT_verified = -1;
         static int g_gdOwn[256];   // defined below; 0 = host owns, 1 = device owns
         struct GdnDev {
             float* state = nullptr; size_t st = 0;
@@ -1323,6 +1325,7 @@ namespace fnx {
             g_gd.n = n_gdn; g_gd.ok = true;
             for (int i = 0; i < 256; ++i) g_gdOwn[i] = 0;
             g_gd_verified = gdn_selftest() ? 1 : 0;
+            g_gdT_verified = gdn_selftest_T() ? 1 : 0;
             fprintf(stderr, "gdn_dev: %d layers | state %.1f MB hist %.1f MB "
                 "wT %.1f MB const %.2f MB scratch %.2f MB | total %.1f MB\n",
                 n_gdn, (double)bs / 1e6, (double)bh / 1e6, (double)bw / 1e6,
@@ -1384,6 +1387,90 @@ namespace fnx {
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             done[gidx] = true;
             return true;
+        }
+
+        // T-batched parity gate. v sits INSIDE a conv-shaped [T][C] buffer with
+        // per-token stride C -- exactly the production layout that the missing
+        // v_stride parameter got wrong. fp64 serial reference, our index roles.
+        static bool gdn_selftest_T() {
+            const int hk = 16, hv = 48, S = GDN_S, T = 4;
+            const int C = 2 * hk * S + hv * S;
+            const size_t nst = (size_t)hv * S * S;
+            std::vector<float> hst(nst), hq((size_t)T * hk * S), hk_((size_t)T * hk * S),
+                hcv((size_t)T * C), ha((size_t)T * hv), hb((size_t)T * hv);
+            for (size_t i = 0; i < nst; ++i) hst[i] = 0.01f * (float)((int)(i % 37) - 18);
+            for (size_t i = 0; i < hq.size(); ++i) hq[i] = 0.02f * (float)((int)(i % 23) - 11);
+            for (size_t i = 0; i < hk_.size(); ++i) hk_[i] = 0.02f * (float)((int)(i % 19) - 9);
+            for (size_t i = 0; i < hcv.size(); ++i) hcv[i] = 0.03f * (float)((int)(i % 29) - 14);
+            for (size_t i = 0; i < ha.size(); ++i) ha[i] = -0.05f - 0.001f * (float)(i % 48);
+            for (size_t i = 0; i < hb.size(); ++i) hb[i] = 0.3f + 0.01f * (float)(i % 7);
+
+            std::vector<double> rst(nst);
+            for (size_t i = 0; i < nst; ++i) rst[i] = (double)hst[i];
+            std::vector<float> rout((size_t)T * hv * S);
+            for (int h = 0; h < hv; ++h) {
+                const int qh = h % hk;
+                double* const Sh = rst.data() + (size_t)h * S * S;
+                for (int t = 0; t < T; ++t) {
+                    const double dec = std::exp((double)ha[(size_t)t * hv + h]);
+                    const double bet = (double)hb[(size_t)t * hv + h];
+                    for (int j = 0; j < S; ++j) {
+                        double* const r = Sh + (size_t)j * S;
+                        double kv = 0.0;
+                        for (int i = 0; i < S; ++i)
+                            kv += r[i] * (double)hk_[(size_t)t * hk * S + (size_t)qh * S + i];
+                        const double vv = (double)hcv[(size_t)t * C + 2 * hk * S + (size_t)h * S + j];
+                        const double dj = (vv - dec * kv) * bet;
+                        double at = 0.0;
+                        for (int i = 0; i < S; ++i) {
+                            r[i] = dec * r[i] + (double)hk_[(size_t)t * hk * S + (size_t)qh * S + i] * dj;
+                            at += r[i] * (double)hq[(size_t)t * hk * S + (size_t)qh * S + i];
+                        }
+                        rout[(size_t)t * hv * S + (size_t)h * S + j] = (float)at;
+                    }
+                }
+            }
+            float* dst = nullptr; float* dq = nullptr; float* dk = nullptr;
+            float* dcv = nullptr; float* da = nullptr; float* db = nullptr; float* dov = nullptr;
+            const bool alloc = cudaMalloc(&dst, nst * 4) == cudaSuccess
+                && cudaMalloc(&dq, hq.size() * 4) == cudaSuccess
+                && cudaMalloc(&dk, hk_.size() * 4) == cudaSuccess
+                && cudaMalloc(&dcv, hcv.size() * 4) == cudaSuccess
+                && cudaMalloc(&da, ha.size() * 4) == cudaSuccess
+                && cudaMalloc(&db, hb.size() * 4) == cudaSuccess
+                && cudaMalloc(&dov, rout.size() * 4) == cudaSuccess;
+            if (!alloc) { cudaGetLastError(); return false; }
+            cudaMemcpy(dst, hst.data(), nst * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(dq, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(dk, hk_.data(), hk_.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(dcv, hcv.data(), hcv.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(da, ha.data(), ha.size() * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(db, hb.data(), hb.size() * 4, cudaMemcpyHostToDevice);
+            fnx_gdn_step_T_kernel << <dim3(hv, 1, S / 4), dim3(32, 4), 0, g_natS >> > (
+                dst, dq, dk, dcv + 2 * hk * S, da, db, dov, hk, hv, T, 0, (size_t)C);
+            const bool ran = (cudaGetLastError() == cudaSuccess)
+                && (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            std::vector<float> got(rout.size());
+            if (ran) cudaMemcpy(got.data(), dov, rout.size() * 4, cudaMemcpyDeviceToHost);
+            cudaFree(dst); cudaFree(dq); cudaFree(dk); cudaFree(dcv);
+            cudaFree(da); cudaFree(db); cudaFree(dov);
+            cudaGetLastError();
+            if (!ran) { fprintf(stderr, "  gdnT selftest: LAUNCH FAILED\n"); return false; }
+            double mx = 0.0, ss = 0.0; size_t nbad = 0;
+            for (size_t i = 0; i < got.size(); ++i) {
+                const double e = std::fabs((double)got[i] - (double)rout[i]);
+                if (!std::isfinite(e)) { ++nbad; continue; }
+                if (e > mx) mx = e;
+                ss += e * e;
+            }
+            if (nbad) {
+                fprintf(stderr, "  gdnT selftest: %zu/%zu NON-FINITE\n", nbad, got.size());
+                return false;
+            }
+            const double rms = std::sqrt(ss / (double)got.size());
+            fprintf(stderr, "  gdnT selftest: T=%d v_stride=%d max_abs=%.3e RMS=%.3e %s\n",
+                T, C, mx, rms, rms < 1e-4 ? "OK" : "FAILED -> T path refused");
+            return rms < 1e-4;
         }
 
         bool native_gdn_step(float* d_state, const float* d_q, const float* d_k,
@@ -5953,6 +6040,7 @@ namespace fnx {
             if (!h_gg || !h_be || !h_o) return false;
             if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
             if (g_agPend || g_asPend) return false;
+            if (g_gdT_verified != 1) return false;   // T-path parity gate
 
             GdnChainG& G = g_gdcgT[std::make_pair(gidx, T)];
             const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);

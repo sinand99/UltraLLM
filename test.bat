@@ -3,8 +3,7 @@ set S1=G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S
 set S2=G:\AI\Text\Apps\Strata-data\models\IQ3_S\Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf
 set FNX_DIAG=1
 set FNX_GDN_DEV=1
-bin\fnx_fwd.exe "%S1%" "%S2%" --threads 11 --ids-file probe_long\long_prompt_ids.txt --greedy 32 --max-ctx 4096 --chunk 512 > logs\gdnT2.txt 2>&1
+bin\fnx_fwd.exe "%S1%" "%S2%" --threads 11 --ids-file probe_long\long_prompt_ids.txt --greedy 32 --max-ctx 4096 --chunk 512 > logs\gdnT3.txt 2>&1
 set FNX_GDN_DEV=
-findstr /C:"greedy ids" logs\gdnT2.txt
-findstr /C:"PREFILL" logs\gdnT2.txt | findstr /C:"gdn="
+findstr /C:"selftest" /C:"greedy ids" logs\gdnT3.txt
 pause
