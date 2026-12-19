@@ -10041,6 +10041,48 @@ namespace fnx {
         // "moe grp: copy G/U/D err=out of memory" from a poisoned error state.
         // Every helper is grow-only, so one call at the maximum size reserves
         // it for the whole run. Placed last so all statics are visible.
+        //
+        // P11-B: the chunk rung is chosen by try-fit, so a failed attempt must
+        // hand its partial allocations back before the next rung is reserved.
+        // Only the T-SCALED buffers are freed; the constant reservations
+        // (ev_pool, probe/tune, as/ag/hd, mt fixed size, gt W, kv window)
+        // stay. Safe only BEFORE the arena pin -- a cudaFree after the pin can
+        // fail the same way a late cudaMalloc can. gpu_reserve_all is the only
+        // caller and it runs before the caller pins.
+        void release_grown_workspaces() {
+            if (g_mtX) { cudaFree(g_mtX); g_mtX = nullptr; } g_mtXcap = 0;
+            if (g_mtY) { cudaFree(g_mtY); g_mtY = nullptr; } g_mtYcap = 0;
+            if (g_mtYP) { cudaFreeHost(g_mtYP); g_mtYP = nullptr; } g_mtYPcap = 0;
+            if (g_gtW) { cudaFree(g_gtW); g_gtW = nullptr; } g_gtWcap = 0;
+            if (g_gtX32) { cudaFree(g_gtX32); g_gtX32 = nullptr; } g_gtX32cap = 0;
+            if (g_gtXf) { cudaFree(g_gtXf); g_gtXf = nullptr; } g_gtXfcap = 0;
+            if (g_gtY) { cudaFree(g_gtY); g_gtY = nullptr; } g_gtYcap = 0;
+            if (g_gtHy) { cudaFreeHost(g_gtHy); g_gtHy = nullptr; } g_gtHycap = 0;
+            if (g_moe_bx) { cudaFree(g_moe_bx); g_moe_bx = nullptr; } g_moe_bxcap = 0;
+            if (g_moe_by) { cudaFree(g_moe_by); g_moe_by = nullptr; } g_moe_bycap = 0;
+            if (g_mx_stgd) { cudaFree(g_mx_stgd); g_mx_stgd = nullptr; }
+            if (g_mx_stgh) { cudaFreeHost(g_mx_stgh); g_mx_stgh = nullptr; }
+            g_mx_stgcap = 0; g_mx_cap = MOE_MAX_BATCH;
+            if (g_mx_h) { cudaFree(g_mx_h); g_mx_h = nullptr; } g_mx_hcap = 0;
+            if (g_mx_o) { cudaFree(g_mx_o); g_mx_o = nullptr; } g_mx_ocap = 0;
+            if (g_mx_y) { cudaFreeHost(g_mx_y); g_mx_y = nullptr; } g_mx_ycap = 0;
+            if (g_faQ) { cudaFree(g_faQ); g_faQ = nullptr; } g_faQc = 0;
+            if (g_faK) { cudaFree(g_faK); g_faK = nullptr; } g_faKc = 0;
+            if (g_faV) { cudaFree(g_faV); g_faV = nullptr; } g_faVc = 0;
+            if (g_faO) { cudaFree(g_faO); g_faO = nullptr; } g_faOc = 0;
+            if (g_faK8) { cudaFree(g_faK8); g_faK8 = nullptr; } g_faK8c = 0;
+            if (g_faV8) { cudaFree(g_faV8); g_faV8 = nullptr; } g_faV8c = 0;
+            if (g_faM) { cudaFree(g_faM); g_faM = nullptr; } g_faMc = 0;
+            if (g_faH) { cudaFreeHost(g_faH); g_faH = nullptr; } g_faHc = 0;
+            if (g_rdA) { cudaFree(g_rdA); g_rdA = nullptr; } g_rdAc = 0;
+            if (g_rdR) { cudaFree(g_rdR); g_rdR = nullptr; } g_rdRc = 0;
+            if (g_rdW) { cudaFree(g_rdW); g_rdW = nullptr; } g_rdWc = 0;
+            if (g_rdH) { cudaFreeHost(g_rdH); g_rdH = nullptr; } g_rdHc = 0;
+            d_cur_free();
+            gdn_dev_free();
+            cudaGetLastError();
+        }
+
         bool reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
             int maxT, int64_t max_kv) {
             if (maxT <= 0 || max_kv <= 0) return false;

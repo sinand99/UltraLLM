@@ -1330,6 +1330,12 @@ namespace fnx {
 
     // Single ordered reservation point for every tool. Order is fixed by the
     // VRAM loading plan: weights -> head -> MoE workspaces -> (caller pins).
+    // P11-B: the chunk rung is chosen here, once, before anything is pinned;
+    // forward_run consumes it through planned_chunk() and never sizes T-scaled
+    // workspaces from live free VRAM mid-run.
+    static int g_planned_chunk = 512;
+    static int planned_chunk() { return g_planned_chunk; }
+
     bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
         int64_t max_ctx_for_reserve, std::string& err) {
         if (!cuda::native_available()) { err = "gpu_reserve_all: CUDA unavailable"; return false; }
@@ -1344,44 +1350,139 @@ namespace fnx {
         if (!cuda::native_mem_info(fb, tb)) { err = "gpu_reserve_all: mem_info"; return false; }
         // Grouped pool scales ~253 KB/token (MEASURED 44.7 MiB @53, 330.5 MiB @1368).
         const size_t pool = (size_t)max_core_chunk * 262144 + (16ull << 20);
-        const size_t floor_b = 768ull << 20;
+        // The RESERVE floor: same meaning and same knob as in moe_cache_build
+        // -- what WDDM needs so the desktop cannot evict our segments. Do
+        // not lower it to buy experts.
+        size_t floor_b = 768ull << 20;
+        if (const char* r = getenv("FNX_VRAM_RESERVE_MIB")) {
+            const long v = atol(r);
+            if (v >= 256 && v <= 4096) floor_b = (size_t)v << 20;
+        }
         const size_t SEG = 256ull << 20;
         if (fb <= pool + floor_b + SEG) {
             err = "gpu_reserve_all: VRAM too small for pool + floor + one segment";
             return false;
         }
 
-        // CEIL, matching moe_down_init's nseg. Floor cost a whole 256 MiB
-        // segment: 9 segs / 1162 experts vs 10 segs / 1295 (Δ268.43 MB ÷
-        // 2.0465 MB per expert = 131).
-        // P6c borrow: the grouped workspace is taken FROM the slab, so the
-        // pool must NOT be subtracted. Subtracting it cost 260 experts
-        // (1295 -> 1035) to buy a pool that only prefill uses.
-        const size_t slab = ((fb - floor_b + SEG - 1) / SEG) * SEG;
-        if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
-            m.hp.n_expert_used, max_core_chunk,
-            max_ctx_for_reserve)) {
-            err = "gpu_reserve_all: reserve_workspaces"; return false;
+        // ---- P11-B: chunk scratch and the expert-cache slab are ONE budget.
+        // FNX_CORE_LADDER=1 walks the 256-grid top-down (4096..256): reserve
+        // the rung's workspaces, and if they do not fit -- or what is left
+        // cannot seat FNX_MOE_MIN_SLOTS experts (default 128, the decode-
+        // cache floor) -- release everything grown and drop a rung. The slab
+        // is then the LEFTOVER free rounded DOWN to whole segments. The old
+        // CEIL-from-entry-free formula stays for fixed-chunk runs only: it
+        // is bit-identical to the p10d2 baseline at 512 because the
+        // workspaces there cost 291.5 MB, under the floor; it over-
+        // subscribed at 2048 (1010.9 MB), which is why the chunk stayed 512.
+        static const int RUNGS[] = { 4096, 3072, 2560, 2048, 1536, 1024, 768, 512, 256 };
+        static int chunk_fixed = -2;               // -2 = not read yet, -1 = unset
+        if (chunk_fixed == -2) {
+            const char* e = getenv("FNX_CORE_CHUNK");
+            chunk_fixed = (e && *e) ? atoi(e) : -1;
+            if (chunk_fixed < 0 && e) chunk_fixed = 0;   // explicit 0 = single pass
         }
-        cuda::vram_mark("after rd_buf_reserve");
-        // P10a.4: GDN device chain workspace. Pre-pin, from REST -- the expert
-        // cache is sized after this and is not touched. ~124 MB at this geometry.
-        {
-            const int Sk = (int)m.hp.ssm_state;
-            const int Hk = (int)m.hp.ssm_groups;
-            const int inner = (int)m.hp.ssm_inner;
-            const int qkvD = (int)m.hp.gdn_qkv();
-            const int kern = (int)m.hp.ssm_conv;
-            const int Hv = (int)m.hp.ssm_dt_rank;   // matches InferContext::allocate
-            const int n_gdn = (int)m.hp.n_layers - (int)m.hp.n_full_attn();
-            if (Sk && Hk && inner && qkvD && kern >= 2 && Hv > 0 && n_gdn > 0) {
-                if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern,
-                    max_core_chunk > 0 ? max_core_chunk : 1)) {
-                    err = "gpu_reserve_all: gdn_dev_reserve"; return false;
+        static int ladder_auto = -1;
+        if (ladder_auto < 0) {
+            const char* e = getenv("FNX_CORE_LADDER");
+            ladder_auto = (e && e[0] == '1') ? 1 : 0;
+        }
+        long long min_slots = 128;
+        if (const char* e = getenv("FNX_MOE_MIN_SLOTS")) {
+            const long v = atol(e);
+            if (v >= 0 && v <= 4096) min_slots = v;
+        }
+        const size_t slab_min = (size_t)min_slots * 2100000u;   // ~2.05 MB/expert [M]
+        // VRAM loading order is a hard rule: weights -> head -> MoE cache as
+        // large as possible (SHRINK FORBIDDEN) -> KV hot cache shrinks ->
+        // decode scratch shrinks -> everything else shrinks. So a larger
+        // chunk (bigger scratch) is only allowed when the leftover slab is
+        // still >= what the default 512 arm seats. MEASURED 2026-12-19: the
+        // unguarded ladder took 1536, left a 537 MB slab / 216 resident
+        // experts, and the run got SLOWER. To deliberately trade cache for a
+        // bigger chunk, force FNX_CORE_CHUNK (that arm reserves ws at the
+        // forced rung and the cache takes the hit knowingly).
+        const size_t slab_keep = ((fb - floor_b + SEG - 1) / SEG) * SEG;
+
+        // One rung: grow every T-scaled workspace, then size the slab.
+        auto reserve_rung = [&](int T, bool auto_slab, size_t& slab_out) -> bool {
+            if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
+                m.hp.n_expert_used, T, max_ctx_for_reserve)) return false;
+            // P10a.4: GDN device chain workspace (~124 MB at this geometry).
+            {
+                const int Sk = (int)m.hp.ssm_state;
+                const int Hk = (int)m.hp.ssm_groups;
+                const int inner = (int)m.hp.ssm_inner;
+                const int qkvD = (int)m.hp.gdn_qkv();
+                const int kern = (int)m.hp.ssm_conv;
+                const int Hv = (int)m.hp.ssm_dt_rank;   // matches InferContext::allocate
+                const int n_gdn = (int)m.hp.n_layers - (int)m.hp.n_full_attn();
+                if (Sk && Hk && inner && qkvD && kern >= 2 && Hv > 0 && n_gdn > 0) {
+                    if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern,
+                        T > 0 ? T : 1)) return false;
                 }
             }
+            // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
+            // rd_host also cudaHostAlloc's na*4 -- both must be pre-pin.
+            {
+                const size_t na = (size_t)T * (size_t)m.hp.n_embd;
+                const size_t ns = (size_t)T * (size_t)m.hp.n_expert_used;
+                if (!cuda::rd_buf_reserve(na, ns)) return false;
+            }
+            if (auto_slab) {
+                size_t fb2 = 0;
+                if (!cuda::native_mem_info(fb2, tb)) return false;
+                const size_t avail = fb2 > floor_b ? fb2 - floor_b : 0;
+                size_t nseg = avail / SEG;                    // ROUND DOWN
+                if (nseg > 12) nseg = 12;                     // 3072 MB, as moe_cache_build
+                if ((size_t)nseg * SEG < slab_min) return false;
+                if ((size_t)nseg * SEG < slab_keep) return false;   // cache first
+                slab_out = (size_t)nseg * SEG;
+            } else {
+                // CEIL, matching moe_down_init's nseg (p10d2 baseline arm).
+                // P6c borrow: the grouped pool is taken FROM the slab, so
+                // the pool is NOT subtracted.
+                slab_out = ((fb - floor_b + SEG - 1) / SEG) * SEG;
+            }
+            return true;
+        };
+
+        size_t slab = 0;
+        bool planned = false;
+        if (ladder_auto && chunk_fixed < 0) {
+            for (int rung : RUNGS) {
+                if (reserve_rung(rung, true, slab)) {
+                    g_planned_chunk = rung; planned = true; break;
+                }
+                LOGI("vram budget: rung %d refused (leftover slab under the "
+                    "default arm's %lld MB), releasing",
+                    rung, (long long)(slab_keep >> 20));
+                cuda::release_grown_workspaces();
+                slab = 0;
+            }
+            if (planned) {
+                size_t fb2 = 0;
+                cuda::native_mem_info(fb2, tb);
+                LOGI("vram budget: auto chunk=%d (floor %lld MB, min_slots %lld): "
+                    "ws %.0f MB, slab %.0f MB (~%zu experts), free now %.0f MB",
+                    g_planned_chunk, (long long)(floor_b >> 20), min_slots,
+                    (double)(fb - fb2) / 1e6, (double)slab / 1e6,
+                    (size_t)(slab / 2046500u), (double)fb2 / 1e6);
+            } else {
+                LOGI("vram budget: no larger chunk fits WITHOUT shrinking the "
+                    "expert cache below the default %lld MB; staying at default",
+                    (long long)(slab_keep >> 20));
+            }
         }
-        cuda::vram_mark("after gdn_dev_reserve");
+        if (!planned) {
+            const int T = chunk_fixed > 0 ? chunk_fixed
+                : (max_core_chunk > 0 ? max_core_chunk : 512);
+            if (!reserve_rung(T, false, slab)) {
+                err = "gpu_reserve_all: reserve_workspaces"; return false;
+            }
+            g_planned_chunk = chunk_fixed >= 0 ? chunk_fixed : T;
+        }
+        cuda::vram_mark("after rung reserve");
+
         // P10a.4: park/reset hand-off. Captureless lambdas -> function pointers.
         // The const_cast is a cache refresh, not a mutation of logical state:
         // the device is authoritative and the host vectors are its snapshot.
@@ -1396,25 +1497,15 @@ namespace fnx {
         gdn_park_push = [](const InferContext*) {
             if (cuda::gdn_dev_ready()) cuda::gdn_dev_invalidate();
             };
-        // MAXIMAL cache, per the VRAM order: weights -> head -> MoE cache as
-        // large as possible -> everything else shrinks to fit. Sizing from
-        // post-workspace free with FLOOR cut 512 from 10 segs/1295 experts to
-        // 8 segs/~1030 -- a cache SHRINK, which is forbidden. The ceil-from-
-        // initial-fb formula is correct at 512 because the workspaces there
-        // cost 291.5 MB, under the 805 MiB floor. It only over-subscribed at
-        // 2048 (workspaces 1010.9 MB), which is why the chunk stays 512.
+        // MAXIMAL cache for the chosen chunk, per the VRAM order: weights ->
+        // head -> MoE cache as large as possible -> everything else shrinks
+        // to fit. In the auto arm the slab was already cut to the leftover
+        // after the rung's workspaces; in a fixed-chunk run this is the
+        // p10d2 ceil formula, unchanged.
         if (!cuda::moe_down_init(slab)) { err = "gpu_reserve_all: moe slab"; return false; }
         cuda::vram_mark("after moe_down_init");
-        cuda::vram_mark("after reserve_workspaces");
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
         cuda::vram_mark("after gl_pool_reserve");
-        // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
-        // rd_host also cudaHostAlloc's na*4 -- both were post-pin allocations.
-        {
-            const size_t na = (size_t)max_core_chunk * (size_t)m.hp.n_embd;
-            const size_t ns = (size_t)max_core_chunk * (size_t)m.hp.n_expert_used;
-            if (!cuda::rd_buf_reserve(na, ns)) { err = "gpu_reserve_all: rd_buf"; return false; }
-        }
         
         LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
             nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
@@ -2964,75 +3055,29 @@ namespace fnx {
         // FNX_CORE_CHUNK=0 disables. NOTE: with this ON, main.cpp's --chunk 0 is
         // no longer a single-pass control; use FNX_CORE_CHUNK=0 for that arm.
             {
-                // ---- P6c: chunk ladder ---------------------------------------
-                // FNX_CORE_LADDER=1 opts into the ladder. The ladder picks a
-                // single rung at prefill start (Act buffers are grow-only, so
-                // varying per chunk would not reclaim memory).
-                //
-                // Memory model: incremental device memory over the 512
-                // baseline is ~270 KB per extra token:
-                //   Act res  (T-512) * 10240 * 4 = 40 KB/tok
-                //   Act part (T-512) * 10*2560*4 = 102 KB/tok
-                //   Act hb   (T-512) * 10*640*4  =  26 KB/tok
-                //   gt_buf X32+Xf+Y              = 101 KB/tok
-                //                                   --------
-                //                                   269 KB/tok
-                // Spare: 512 MiB required. On this 8 GB card with vramFree
-                // ~696 MB at prefill start, the ladder picks 1024; rungs
-                // 1536 and 2048 do not fit.
-                //
+                // ---- P11-B: startup-chosen plan ------------------------------
+                // The rung was picked by gpu_reserve_all BEFORE the arena was
+                // pinned, against the real workspaces -- no 270 KB/tok model,
+                // no free-VRAM probe. The P6c probe read state before the
+                // expert cache existed and re-chunked across recursive
+                // entries (picked 2048, then 512s; MEASURED 2026-12-03).
                 static int core_chunk_env = -1;
                 if (core_chunk_env < 0) {
                     const char* e = getenv("FNX_CORE_CHUNK");
-                    core_chunk_env = (e && *e) ? atoi(e) : 512;
-                    if (core_chunk_env < 0) core_chunk_env = 0;
+                    core_chunk_env = (e && *e) ? atoi(e) : -1;
+                    if (core_chunk_env < 0 && e) core_chunk_env = 0;
                 }
-                static int ladder_wanted = -1;
-                if (ladder_wanted < 0) {
-                    const char* e = getenv("FNX_CORE_LADDER");
-                    ladder_wanted = (e && e[0] == '1') ? 1 : 0;
-                }
+                const int effective_chunk = core_chunk_env >= 0
+                    ? core_chunk_env : planned_chunk();
                 const int64_t Tn = (int64_t)tokens.size();
                 const bool full = (cfg.n_layers < 0) ||
                     ((int64_t)cfg.n_layers == (int64_t)m.hp.n_layers);
-
-                // ONE-SHOT rung. The previous version re-probed on every
-                // recursive entry: the outer call picked 2048 and split
-                // 3416 -> [2048,1368], then the 1368 call re-entered, saw
-                // free=508 MB (slab now resident) and re-chunked into 512s.
-                // MEASURED 2026-12-03. Probe once, before any allocation.
-                static int ladder_rung = -1;
-                int effective_chunk = core_chunk_env;
-                if (ladder_wanted && ctx != nullptr && full &&
-                    cfg.dump_layer < 0 && Tn > 512) {
-                    if (ladder_rung < 0) {
-                        size_t free_bytes = 0, total_bytes = 0;
-                        static const int RUNGS[] = { 2048, 1536, 1024, 512 };
-                        static const size_t SPARE = (size_t)512 * 1024 * 1024;
-                        static const size_t PER_TOK_OVER_512 = 270 * 1024;
-                        ladder_rung = 512;
-                        if (cuda::native_mem_info(free_bytes, total_bytes)) {
-                            for (int rung : RUNGS) {
-                                if (rung <= 512) { ladder_rung = rung; break; }
-                                const size_t extra = (size_t)(rung - 512) * PER_TOK_OVER_512;
-                                if (free_bytes >= SPARE + extra) {
-                                    ladder_rung = rung;
-                                    LOGI("fwd: core ladder free=%zu MB extra=%zu MB -> picked %d",
-                                        free_bytes / (1024 * 1024),
-                                        extra / (1024 * 1024), rung);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    effective_chunk = ladder_rung;
-                }
 
                 if (effective_chunk > 0 && ctx != nullptr && full &&
                     cfg.dump_layer < 0 && Tn >(int64_t)effective_chunk) {
                     LOGI("fwd: core chunk %lld tokens into %d-token passes%s",
                         (long long)Tn, effective_chunk,
-                        ladder_wanted ? " (FNX_CORE_LADDER)" : " (FNX_CORE_CHUNK)");
+                        core_chunk_env >= 0 ? " (FNX_CORE_CHUNK)" : " (planned)");
                     for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
                         const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
                         const bool is_last = (off + n == Tn);

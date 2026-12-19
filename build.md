@@ -1,5 +1,9 @@
 # Build
 
+**There is NO VS 2022 on this machine and no vcvars probing: do not look for
+"2022" install dirs or vcvars64.bat, do not run cmd //c batch tricks. The only
+compiler path is the command below.**
+
 VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental relink of the whole solution in ~40 s when only one .cu changes):
 
     "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" fnx.sln -p:Configuration=Release -p:Platform=x64 -m -v:m

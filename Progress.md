@@ -545,3 +545,57 @@ NOT done from v8 L1, deliberately:
 Numerical expectation: idx (pool selection), rt (expert selection) and hc all
 change rounding at T>1; long ids may drift from p10d2 after this gate passes.
 Decode T=1 paths are untouched (T==1 short-circuits to the original group path).
+
+================================================================================
+## P11-B - fungible VRAM budget: chunk rung chosen at startup (2026-12-19)
+
+Goal (v8 P11-B): chunk size and the expert-cache slab are ONE budget, picked once
+before the arena pin. The old flow probed free VRAM at prefill start with a
+270 KB/token model, and gpu_reserve_all sized ws/slab independently.
+
+What was implemented:
+- gemv_quant.cu/cuh: NEW release_grown_workspaces() - frees every T-scaled
+  grow-only workspace (mt X/Y/YP, gt W/X32/Xf/Y/Hy, moe bx/by, mx stage/h/o/y,
+  fa Q/K/V/O/K8/V8/M/H, rd A/R/W/H, d_cur, gdn device chain) and resets caps.
+  Only safe BEFORE the pin; the only caller is the rung probe in gpu_reserve_all.
+- forward.cpp gpu_reserve_all: FNX_CORE_LADDER=1 + no FNX_CORE_CHUNK => walk
+  RUNGS {4096..256} top-down: reserve_workspaces/gdn/rd_buf at the rung, and if
+  they fail OR the leftover free (<fb_after - FNX_VRAM_RESERVE_MIB floor, round
+  DOWN, cap 12 segs = 3072 MB) cannot seat FNX_MOE_MIN_SLOTS experts (default
+  128, ~2.1 MB/expert), call release_grown_workspaces and drop a rung. The
+  first rung that fits sets g_planned_chunk; the slab is the leftover. Log line:
+  "vram budget: auto chunk=N ...".
+  Fixed runs are bit-identical to p10d2: no ladder -> T = max_core_chunk (or
+  FNX_CORE_CHUNK if set, ws reserved at that rung), slab formula stays
+  ceil-from-entry-free. FNX_CORE_CHUNK=0 still means single-pass.
+  gdn/rd allocation moved INTO the reservation step (was mid-function before;
+  same order, now parameterized by the rung T).
+- forward.cpp forward_run chunk block: the P6c free-VRAM probe + 270 KB/tok
+  model + ladder_rung are GONE. effective_chunk = FNX_CORE_CHUNK if set, else
+  planned_chunk() (startup-chosen; default 512 = old behavior if no planner ran).
+
+Why this is safe: all T-scaled DEVICE buffers are exactly the set that
+reserve_workspaces reserves; Act res/part/hb are host std::vector (system RAM),
+not VRAM, so no device growth can happen after the pin at the planned rung.
+The recursive re-chunk bug (outer call picks 2048, inner re-probes 512) cannot
+recur: nothing re-probes.
+
+Test: new p11_b.bat - run A (baseline, no envs) must stay bit-identical to
+p10d2 ids; run B (FNX_CORE_LADDER=1) must print the budget line and a
+chunk > 512, long-prompt ids MAY differ (chunk changes activation splits),
+decode ids after chunking must be stable. Then commit if both pass.
+
+Build: full solution Release x64 OK (only pre-existing LNK4020 PDB warnings).
+Not yet run on hardware - owner runs the logs, next turn reads them.
+
+P11-B correction (after owner test 2026-12-19):
+- First ladder run took chunk 1536 with a 537 MB slab -> 216 resident experts ->
+  decode SLOWER. Owner restated the hard rule: MoE cache maximal, SHRINK
+  FORBIDDEN; KV hot cache / decode scratch / everything else shrink first.
+- Ladder now refuses any rung whose leftover slab < the default 512 arm slab
+  (slab_keep). With today-s sizes it declines ALL rungs and stays at default;
+  the log says so explicitly. FNX_MOE_MIN_SLOTS stays as absolute floor only.
+- Run A ids verified == p10d2 baseline (1596 1144 4087 ... 17593) - the
+  GATE1 "FAIL" was only the bat pointing at a non-existent ids_ref file; the
+  real default arm was inert. p11b.bat now derives the reference from
+  logs\p10d2_ids_1.txt itself. Re-test: run p11b.bat again.
