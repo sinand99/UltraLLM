@@ -599,3 +599,11 @@ P11-B correction (after owner test 2026-12-19):
   GATE1 "FAIL" was only the bat pointing at a non-existent ids_ref file; the
   real default arm was inert. p11b.bat now derives the reference from
   logs\p10d2_ids_1.txt itself. Re-test: run p11b.bat again.
+
+KV-in-VRAM audit (2026-12-19, owner question): ALREADY IMPLEMENTED by P9c, no work needed.
+Window = 12x2x4096x544 = 53.5 MB (kv_dev_reserve, gemv_quant.cu:10217) = Strata's
+kv_stream minimum exactly (Strata layer.cpp:771: least KV streamed sessions keep = 4096).
+Above 4096 cells the fixed 2051-cell stage streams from RAM (26.8 MB, any context).
+Costs zero experts (slab ceiling absorbs it). No 262K-scaled KV allocation exists.
+Found for later accounting: fa2 fa_buf scratch scales with min(max_ctx,32768) - decode-scratch
+category, cap it when P12 needs room.

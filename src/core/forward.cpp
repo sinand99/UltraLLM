@@ -1560,6 +1560,14 @@ namespace fnx {
     static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
 
     // ---- P3c: PCIe split-fraction autotune ----
+    // P11-C measurement: per-fwd tier census. Counted at the PLAN site, one
+    // unit per (layer, expert) route, independent of what the batch submit
+    // later does. resident = served straight from g_moe_res slots; stream =
+    // PCIe miss-tier ring (g_moe_stream_count); cpu = the remainder. These
+    // counters gate every P11-C cache-policy change: hit-rate must move, ids
+    // must not.
+    static std::atomic<int64_t> g_moe_route_count{ 0 };
+    static std::atomic<int64_t> g_moe_resident_count{ 0 };
     // k = f * (misses) experts stream over PCIe; the rest run on CPU. CPU expert
     // dots are arithmetic-bound and DMA is an independent resource, so the optimal
     // split equalises the two legs:
@@ -3182,6 +3190,8 @@ namespace fnx {
         g_moe_cpu_bytes.store(0);
         g_moe_stream_count.store(0);
         g_moe_stream_bytes.store(0);
+        g_moe_route_count.store(0);
+        g_moe_resident_count.store(0);
         g_native_upload_count.store(0);
         g_native_ok_count.store(0);
         g_fp32_by_type.clear();
@@ -4905,6 +4915,7 @@ namespace fnx {
                 }
                 {
                     SubNs _t(P_MOE_PLAN);
+                    g_moe_route_count.fetch_add((int64_t)active.size());
                     for (int32_t e : active) {
                         const MoeRes* r = (guk >= 0 && dk >= 0) ? moe_lookup(L, e) : nullptr;
                         // MOE_MAX_BATCH caps PAIRS, not experts. At k>=24 a layer
@@ -4917,6 +4928,7 @@ namespace fnx {
                         if (!r || gs.size() + bucket[e].size() > (size_t)cuda::MOE_MAX_BATCH) {
                             active_cpu.push_back(e); continue;
                         }
+                        g_moe_resident_count.fetch_add(1);
                         for (auto& tw : bucket[e]) {
                             const size_t sl = (size_t)tw.t * NU + tw.slot;
                             rowmap[sl] = gs.size();
@@ -5801,6 +5813,20 @@ namespace fnx {
                 (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
                 (long long)g_gpu_upload_count.load(), (long long)g_gpu_ok_count.load(),
                 (long long)g_gpu_fail_count.load(), (double)g_gpu_bytes / 1e9);
+            // P11-C census: the hit-rate baseline every cache-policy change
+            // is judged on. routes/resident counted per (layer,expert); the
+            // stream tier is ring-served (g_moe_stream_count); cpu = rest.
+            {
+                const double tot = (double)g_moe_route_count.load();
+                const double res = (double)g_moe_resident_count.load();
+                const double str = (double)g_moe_stream_count.load();
+                const double pcu = tot - res - str;
+                const auto pp = [&](double x) { return tot > 0 ? 100.0 * x / tot : 0.0; };
+                LOGI("moe census: slots=%zu routes=%.0f resident=%.0f (%.1f%%) stream=%.0f (%.1f%%) cpu=%.0f (%.1f%%) stream=%.0f MB",
+                    g_moe_res.size(), tot, res, pp(res), str, pp(str),
+                    pcu > 0 ? pcu : 0.0, pp(pcu > 0 ? pcu : 0.0),
+                    (double)g_moe_stream_bytes.load() / 1e6);
+            }
             // ---- VRAM census: bytes per native kind + the largest BF16 residents.
             // Derived from the cache's own (kind,rows,cols), so it needs no hook at
             // the admission sites. Diagnostic only; printed once. Names the exact
