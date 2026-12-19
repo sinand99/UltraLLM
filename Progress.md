@@ -607,3 +607,27 @@ Above 4096 cells the fixed 2051-cell stage streams from RAM (26.8 MB, any contex
 Costs zero experts (slab ceiling absorbs it). No 262K-scaled KV allocation exists.
 Found for later accounting: fa2 fa_buf scratch scales with min(max_ctx,32768) - decode-scratch
 category, cap it when P12 needs room.
+
+P11-C0 MoE tier census (built fd6eb3aab6, owner test 2026-12-20):
+- Gates PASS: ids == p10d2 baseline; threads=11 now the CODE DEFAULT
+  (default_cpu_threads() = physical cores - 1; --threads still overrides).
+- 53-token parity on the new default: top1 MATCH, 18/20, KL 0.0515 -> PARITY
+  PASS (was 0.0702 FAIL). Not a numeric change from census; the KL band moves
+  with autotune/thread-count, this one landed inside the 0.058 gate.
+- DECODE census, 16-token greedy after 3416-token prefill (the number that
+  matters for P11-C):
+    slots=1289  resident=37-55/480 (7.7-11.5%)  stream=177-181 (37%)
+    cpu=248-262 (52-55%)  stream 358-367 MB/step
+  i.e. with the cache at MAX (1289 experts, 2.6 GB) the DECODE hit rate is
+  still only ~10%. Prefill census shows slots=0 (cache is built AFTER prefill,
+  prefill never uses it).
+- Cause found in the same log: "moe cache: no calibration profile
+  (FNX_EXPERT_PROFILE unset) -- prompt histogram". The loader
+  (forward.cpp:1677) exists but NOTHING in the repo ever writes a profile;
+  ranking = current-prompt prefill histogram, which anti-correlates with what
+  DECODE needs. Adaptive admission is armed (interval=64) but a 16-token
+  generation never reaches a second arm - never converges.
+- Open question for C-1/C-2 sizing: is 10% the steady state or just cold
+  start? p11c0b.bat runs 256 --no-stop tokens; the census trend at tokens
+  100-250 decides whether C-1 (produce+load a calibration profile) and C-2
+  (decay/half-life) are the fix or whether replacement policy is broken.
