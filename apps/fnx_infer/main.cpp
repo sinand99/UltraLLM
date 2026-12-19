@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     }
 
     int max_tokens = 32;
-    int threads = 8;
+    int threads = fnx::default_cpu_threads();
     int64_t max_ctx = 4096;
     std::string expected;
     std::vector<std::string> paths;

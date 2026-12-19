@@ -3,9 +3,40 @@
 #include "infer_context.h"
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fnx {
+
+    // Default CPU worker count: one logical processor per PHYSICAL core, minus
+    // the one core the pool reserves for the host thread (thread_pool.h pins
+    // workers to one thread per physical core and pins the caller to the last
+    // core). On the 5900X this is 11. Used by FwdConfig and every app that
+    // takes --threads, so a bare run matches the --threads 11 convention.
+    inline int default_cpu_threads() {
+#ifdef _WIN32
+        DWORD len = 0;
+        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+        if (len) {
+            std::vector<char> buf((size_t)len);
+            if (GetLogicalProcessorInformationEx(RelationProcessorCore,
+                (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf.data(), &len)) {
+                int n = 0;
+                for (size_t off = 0; off < len; ) {
+                    auto* p = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf.data() + off);
+                    if (p->Relationship == RelationProcessorCore) ++n;
+                    off += p->Size;
+                }
+                if (n > 1) return n - 1;
+            }
+        }
+#endif
+        const unsigned hw = std::thread::hardware_concurrency();
+        return hw >= 4 ? (int)(hw / 2) - 1 : 1;
+    }
 
     // P7a sector-LRU hit-rate driver (no IO). tokpath: real ids file; empty
     // falls back to a synthetic counter, which is adversarial for n-grams.
@@ -53,7 +84,8 @@ namespace fnx {
         // fnx_fwd sets this explicitly; fnx_infer does NOT, so the default must
         // stay false or every fnx_infer run is silently wrong.
         bool gdn_tiled = false;
-        int  threads = 8;
+        // Physical cores minus the host core; see default_cpu_threads().
+        int  threads = default_cpu_threads();
         bool verbose = true;
         int  dump_layer = -1;
         // Core-chunk wrapper sets this false for every chunk but the last.

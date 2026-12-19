@@ -442,7 +442,7 @@ static void usage() {
     printf(
         "usage: fnx_fwd <shard1> <shard2> [options]\n"
         "  --layers N          run only the first N layers (no logits)\n"
-        "  --threads N         CPU worker count\n"
+        "  --threads N         CPU worker count (default: physical cores - 1)\n"
         "  --dump-layer L      log residual statistics after layer L\n"
         "  --interleaved       GDN V->K map h%%Hk  (DEFAULT, VERIFIED correct)\n"
         "  --tiled             GDN V->K map h/grp  (WRONG; reproduces RMS 5.70)\n"
@@ -984,7 +984,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i)
         if (!strcmp(argv[i], "--nan-sweep"))
-            return nan_sweep(m, tk, cfg.threads > 0 ? cfg.threads : 11);
+            return nan_sweep(m, tk, cfg.threads > 0 ? cfg.threads : fnx::default_cpu_threads());
 
     // P7b gathered park probe.
     {

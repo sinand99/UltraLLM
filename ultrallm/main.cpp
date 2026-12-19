@@ -1,5 +1,6 @@
 #include "chat_template.h"
 #include "engine.h"
+#include "core/forward.h"
 #include "fnx_engine.h"
 #include "tool_parse.h"
 #include "core/log.h"
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
             s1 = j.value("shard1", std::string());
             s2 = j.value("shard2", std::string());
             mc = j.value("context_window", 4096);
-            th = j.value("threads", 11);
+            th = j.value("threads", fnx::default_cpu_threads());
         }
         catch (...) {}
         if (!s1.empty() && !s2.empty()) {
