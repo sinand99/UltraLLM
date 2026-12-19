@@ -10077,11 +10077,11 @@ namespace fnx {
             vram_mark("rw: after fixed bufs + mt_buf");
 
             // gemm_t. Floors from native_gemm_t; documented real maxima are
-            // maxrows 12288 / C 2560 -> 31.46M weights, attn_output C 6144,
-            // landing sumrows 16384.
+            // maxrows 12288 / C 2560 -> 31.46M weights, HC down/inject
+            // (P11-A) C = Wr = hc*E = 10240, landing sumrows 16384.
             {
                 const size_t nw = (size_t)12288 * 2560;
-                const size_t nx = (size_t)maxT * 6144;
+                const size_t nx = (size_t)maxT * 10240;
                 const size_t ny = (size_t)12288 * (size_t)maxT;
                 const size_t nh = (size_t)16384 * (size_t)maxT;
                 // Element counts, NOT bytes -- the mark delta gives the bytes.

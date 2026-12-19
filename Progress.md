@@ -507,3 +507,41 @@ new name, env gate) and pass the same ids/KL gate before touching live code.
 The remaining P11-Q pieces (MC R autotune picker, corrected peak probe,
 single-row glue pnt) are now the committed baseline; MC picker bit-inert is
 directly verified by the A==B arm.
+
+## 2026-12-19 night - P11-A implemented (TC path at T>1 for the last three sites)
+
+Built clean (exit=0, only pre-existing nvcc warnings). OWNER TEST PENDING: run
+p11a.bat (run A defaults / run B FNX_GEMM_T_IDX=0 FNX_GEMM_T_RT=0 FNX_GEMM_T_HC=0).
+Gates: G1 run B long ids == p10d2 baseline bit-exact (gates inert when 0);
+G2 run A 53-token top1 == 1596; report top20 overlap, KL, TC drift on long ids
+(expected: TC drift is allowed by v8 L6 - bit-exactness ends by design here).
+
+What was implemented (all sites call the EXISTING native_gemm_t, no new kernels):
+- forward.cpp indexer group (was gemv_gpu_multi_t): now gemv_gpu_group_t ->
+  native_gemm_t first, multi_t on refusal. Gate FNX_GEMM_T_IDX, default ON.
+- forward.cpp router + ffn_gate_shexp + ffn_up_shexp group (was multi_t): same
+  pattern. Gate FNX_GEMM_T_RT, default ON.
+- forward.cpp hc_mix_T: NEW host-mirror path for T>1: rms_norm*scale on host
+  (identical arithmetic to the host fallback), down+inject as ONE 2-tensor
+  group_t from the normalized xn, silu on host, up as one group_t, combine =
+  verbatim copy of the default host branch (incl. AVX fast_sig path). Placed
+  BEFORE the native_hc_mix_T device-chain attempt; gate FNX_GEMM_T_HC default
+  ON (device chain remains the fallback when the gate is 0 or TC refuses).
+- gemv_quant.cu reserve_workspaces: gt_buf nx reservation raised maxT*6144 ->
+  maxT*10240 (HC down/inject x is T x Wr, Wr=hc*E=10240). Without this the
+  first HC chunk would allocate mid-run (the pinned-WDDM trap).
+
+SEMANTICS NOTE (verified from all three implementations, resolves an ambiguity
+that was latent in the old code): HC inject reads the NORMALIZED xn in the host
+default path, in native_hc_fused and in native_hc_mix_T (ki kernel reads g_htN).
+Only the g_ref reference mode (hc_inj==1) feeds raw x. The TC path follows xn.
+
+NOT done from v8 L1, deliberately:
+- output head at T>1: no call site exists (logits only for the last token;
+  multi-token verify is P10c/L6). Head stays multi_t; will be batched with the
+  ngram verify path. Documented decision, not an omission.
+- GDN/QKV projections were already group_t -> TC (measured earlier).
+
+Numerical expectation: idx (pool selection), rt (expert selection) and hc all
+change rounding at T>1; long ids may drift from p10d2 after this gate passes.
+Decode T=1 paths are untouched (T==1 short-circuits to the original group path).

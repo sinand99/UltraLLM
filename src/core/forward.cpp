@@ -2729,6 +2729,87 @@ namespace fnx {
             const char* e = getenv("FNX_HC_T");
             return !(e && e[0] == '0');
             }();
+        // P11-A: HC mix through the dense TC path at T>1. This is the host
+        // fallback below with the three projections moved to dequant->FP16 +
+        // cuBLAS groups: down/inject share cols (hc*E), up reads the silu'd
+        // low-rank activation. norm, silu and the combine arithmetic stay
+        // host-side and per-token, identical to the fallback.
+        // FNX_GEMM_T_HC=0 keeps the SIMT device chain (native_hc_mix_T).
+        static const bool hc_tc = [] {
+            const char* e = getenv("FNX_GEMM_T_HC");
+            return !(e && e[0] == '0');
+            }();
+        if (hc_tc && want && T > 1 && !g_ref.on && W.have_inject) {
+            NativeEntry da, ib, uc;
+            const int64_t WC = E * hc;
+            const int64_t lr = (int64_t)lo.size();
+            if (native_resolve(m, pfx + "_down.weight", da) &&
+                native_resolve(m, pfx + "_inject.weight", ib) &&
+                native_resolve(m, pfx + "_up.weight", uc)) {
+                static Act xnT, loT, gateT;
+                xnT.alloc_nz(T, WC); loT.alloc_nz(T, lr); gateT.alloc_nz(T, WC);
+                {
+                    SubNs _t(P_HC_NORM);
+                    for (int64_t t = 0; t < T; ++t) {
+                        float* ys = xnT.at(t);
+                        for (int64_t h = 0; h < hc; ++h) {
+                            rms_norm(res.at(t) + h * E, ys + h * E, E, eps);
+                            const float* g = W.norm->data() + h * E;
+                            for (int64_t i = 0; i < E; ++i) ys[h * E + i] *= g[i];
+                        }
+                    }
+                }
+                {
+                    // down and inject BOTH read the normalized xn - matching all
+                    // three existing HC paths (host default, native_hc_fused,
+                    // native_hc_mix_T's ki stage reads the normalized copy).
+                    const std::string hn[2] = { pfx + "_down.weight", pfx + "_inject.weight" };
+                    float* hy[2] = { loT.at(0), inj.at(0) };
+                    const int64_t hstr[2] = { lr, hc };
+                    gemv_gpu_group_t(m, hn, 2, xnT.at(0), WC, hy, hstr, (int)T, err);
+                }
+                for (int64_t t = 0; t < T; ++t) {
+                    float* lp = loT.at(t);
+                    for (int64_t i = 0; i < lr; ++i) lp[i] = silu(lp[i] * inv_hc);
+                }
+                {
+                    const std::string un = pfx + "_up.weight";
+                    float* uys[1] = { gateT.at(0) };
+                    const int64_t ustr[1] = { WC };
+                    gemv_gpu_group_t(m, &un, 1, loT.at(0), lr, uys, ustr, (int)T, err);
+                }
+                {
+                    SubNs _t(P_HC_COMB);
+                    const bool fs = fast_sig();
+                    for (int64_t t = 0; t < T; ++t) {
+                        float* out = cur.at(t);
+                        const float* xn = xnT.at(t);
+                        const float* gs = gateT.at(t);
+                        std::fill(out, out + E, 0.0f);
+                        for (int64_t h = 0; h < hc; ++h) {
+                            const float* xs = xn + h * E;
+                            const float* gg = gs + h * E;
+                            int64_t i = 0;
+                            if (fs) {
+                                for (; i + 8 <= E; i += 8) {
+                                    const __m256 s = sig_ps256(_mm256_loadu_ps(gg + i));
+                                    const __m256 o = _mm256_loadu_ps(out + i);
+                                    _mm256_storeu_ps(out + i,
+                                        _mm256_add_ps(o, _mm256_mul_ps(_mm256_loadu_ps(xs + i), s)));
+                                }
+                            }
+                            for (; i < E; ++i) out[i] += xs[i] * sig(gg[i]);
+                        }
+                        const __m256 vh = _mm256_set1_ps(inv_hc);
+                        int64_t i = 0;
+                        for (; i + 8 <= E; i += 8)
+                            _mm256_storeu_ps(out + i, _mm256_mul_ps(_mm256_loadu_ps(out + i), vh));
+                        for (; i < E; ++i) out[i] *= inv_hc;
+                    }
+                }
+                return;
+            }
+        }
         if (want && T > 1 && hc_dev_wanted() && !g_ref.on && W.have_inject) {
             NativeEntry a, b, c;
             if (native_resolve(m, pfx + "_down.weight", a) &&
@@ -3865,13 +3946,22 @@ namespace fnx {
                         const char* e = getenv("FNX_IDX_T");
                         return !(e && e[0] == '0');
                         }();
+                    // P11-A: dense TC path (dequant->FP16 + one cuBLAS per tensor
+                    // over all T columns). group_t tries TC first and falls back
+                    // to multi_t, so the tile path stays reachable on refusal.
+                    // FNX_GEMM_T_IDX=0 skips the TC attempt (multi_t only).
+                    static const bool idx_tc = [] {
+                        const char* e = getenv("FNX_GEMM_T_IDX");
+                        return !(e && e[0] == '0');
+                        }();
                     const bool idx_b = idx_batch && T > 1;
                     if (idx_b) {
                         const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
                                                     L_name(L, "indexer.k_proj.weight") };
                         float* iy[2] = { IQr.at(0), IKr.at(0) };
                         const int64_t iys[2] = { IH * ID, ID };
-                        gemv_gpu_multi_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
+                        if (idx_tc) gemv_gpu_group_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
+                        else        gemv_gpu_multi_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
                     }
                     for (int64_t t = 0; t < T; ++t) {
                         if (!idx_b) {
@@ -4630,6 +4720,13 @@ namespace fnx {
                     const char* e = getenv("FNX_ROUTER_T");
                     return !(e && e[0] == '0');
                     }();
+                // P11-A: TC path for router + shared-expert gate/up as one group
+                // (single input cur, all tensors resident). FNX_GEMM_T_RT=0 keeps
+                // the bit-exact multi_t tile path.
+                static const bool rt_tc = [] {
+                    const char* e = getenv("FNX_GEMM_T_RT");
+                    return !(e && e[0] == '0');
+                    }();
                 static Act prb;
                 if (rt_batch && T > 1) {
                     prb.alloc_nz(T, NX);
@@ -4638,7 +4735,8 @@ namespace fnx {
                         L_name(L, "ffn_up_shexp.weight") };
                     float* my[3] = { prb.at(0), shg.at(0), shu.at(0) };
                     const int64_t ys[3] = { NX, FS, FS };
-                    gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                    if (rt_tc) gemv_gpu_group_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                    else       gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
                 }
                 for (int64_t t = 0; t < T; ++t) {
                     float* prv = pr.data();
