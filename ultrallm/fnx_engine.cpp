@@ -313,9 +313,13 @@ namespace ultra {
                     return false;
                 }
             }
-            int32_t best = 0; float bv = fo.logits[0];
-            for (size_t i = 1; i < fo.logits.size(); ++i)
-                if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+            // P10-T4: device argmax when available; host scan is the fallback.
+            int32_t best = fo.top1;
+            if (best < 0) {
+                best = 0; float bv = fo.logits[0];
+                for (size_t i = 1; i < fo.logits.size(); ++i)
+                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+            }
             if (is_stop(best)) break;
             gen.push_back(best);
             gen_ids.push_back(best);

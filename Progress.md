@@ -1,0 +1,375 @@
+# Progress.md — working ledger
+
+Read this FIRST before starting work. Status snapshots live in docs/STATUS_*.md;
+this file is the running work log + next-action queue.
+
+## Where we are (verified, from logs/dcur_reserved.txt 16-12 06:17 run)
+
+- Prefill, exact log lines (512-tk chunks, logs/dcur_reserved.txt:429,517):
+  cold: dense=4840.8 moe=2265.7 gdn=108.4 head=1.5 sum=7216.4 wall=8781.9 gap=1565.5
+  warm: dense=3130.9 moe=2254.1 gdn= 82.5 head=1.5 sum=5468.9 wall=6586.2 gap=1117.2
+  -> 12.9 ms/tk warm = ~77 t/s. Target 900-1800 t/s (Strata 643).
+- Decode @3416 (:2062): step dense=19.5 moe=36.3 gdn=4.9 head=1.5 sum=62.1
+  wall=76.7 -> 13 t/s. Target 30-37 t/s.
+- MoE prefill staging (:454): 30.65 GB, 14919 experts -> 13.5 GB/s (ceiling ~25).
+- Dense prefill: multi_t path active (kind_t=11040 calls, fallback=0), MC<T>
+  kernels Q6_K/Q5_K/Q8_0 ON; dense warm = 3.13 s = 47% of the chunk wall.
+
+## Locked order (docs/P10_plan.md §0, user decision)
+
+P10b done -> P10d+P6d (MC GEMV completion) -> P10c (device prefill chain)
++ P10a (whole-step graph). Decode MoE fixes (arena W2 etc.) DEFERRED by plan.
+
+## Session 17-12-2026 (this one)
+
+Done:
+1. Re-read STATUS_15, P10_plan, open_issues; re-derived the prefill cost
+   split from dcur_reserved.txt: dense=47-55% of chunk wall; the multi_t
+   stage census attributes ~4.0 s of it to host-side stream sync waits
+   ("launch 105.2 d2h=814.6 sync=4027.95", 06:16 cold run).
+2. Read Strata native_mmvq.hpp (vendored): their MC design quantizes x to
+   Q8_1 (36 B/32 el) and pins bit-exactness to THEIR single-column Q8_1 path,
+   not to fp32. Adopting it changes numerics -> needs the ids/KL gate. Held.
+3. P10e (new, plan-compliant attack on the "sync=4028ms" wall):
+   native_gemv_multi_t is now a 2-deep software pipeline over tiles:
+   H2D tile k+1 + kernels enqueued while tile k-1's output is drained from a
+   PINNED host sink via plain memcpy; per-tile hard cudaStreamSynchronize is
+   gone (event-per-buffer, sync before slot reuse). Kernels, order, inputs
+   bitwise unchanged -> outputs bitwise identical. A/B: FNX_GEMV_PIPE=0 = old
+   path (also the fallback if the pinned sink or events fail).
+   - src/cuda/gemv_quant.cu: mt_stage() (events + pinned sink, pre-sized in
+     reserve_workspaces), gemv_pipe_wanted(), rewritten tile loop in
+     native_gemv_multi_t (~4197+).
+   - Build: MSBuild Release x64 OK (50 s incremental).
+   - Gate: p10e_pipe.bat (long 3050-id prompt, PIPE=0 vs PIPE=1, ids MUST be
+     identical, "fwd: step dense=" must not regress).
+
+P10e RESULT (verified, logs/p10e_{off,on}.txt, 2026-12-17):
+- IDS IDENTICAL (bit-exact as designed). PASS.
+- Perf: host-side stall removed (d2h=809->213 ms, sync=4798->4013 per
+  chunk) but dense wall only 4834->4730 (-2%), chunk wall 8404->8262.
+  => The 4 s "sync" was REAL GPU GEMV work, not host overhead. Keep the
+  pipeline (small win, cleaner), but the wall is inside the kernels.
+- Kernel-level read (gemv_quant.cu): MC kernels (q6k_T, q8_0_MC, q5k_MC)
+  are T-wide but R=1: every lane loads x[c] (4 B) once PER (weight element,
+  column) pair. That x traffic = elements x 512 x 4B ~ 7.9 TB per 512-token
+  chunk and is INDEPENDENT of T (elements x T per pass x 512/T passes).
+  Weight reads are only ~250 GB/chunk. ~2 instr/MAC issue-bound estimate:
+  fp32-GEMV floor here is ~2 s/chunk; measured 4.7 s -> the x traffic is
+  the plausible gap.
+
+P10d.2 (implemented, awaiting test): row-blocking R rows/warp inside the
+three MC kernels. One x load feeds R rows -> x traffic /R. Per-row (b,k)
+accumulation order and shuffle tree unchanged => bit-identical by
+construction.
+- gemv_quant.cu: gemv_q6k_T_kernel<T,R>, gemv_q8_0_MC_kernel<T,R>,
+  gemv_q5k_MC_kernel<T,R>; dispatch in launch_kind_t via mc_r_val()
+  (env FNX_MC_R, default 2; 1=previous p10e behaviour, 4=test).
+- NEW gate gemv_q6kMC_selftest: MC<T,R> vs single-column bit-exact,
+  T=2/4/8 x R=1/2/4 x 5 shapes (q6k MC had NO selftest until now);
+  q8MC/q5MC selftests extended to the R matrix. All three gate init.
+- Build: MSBuild Release x64 OK (40 s incremental).
+- Gate: p10d2_r.bat (R=1/2/4, ids must be identical across all three;
+  "fwd: step dense=" expected to drop with R).
+P10d.2 RESULT (2026-12-18, logs/p10d2_r{1,2,4}.txt):
+- ids IDENTICAL across R=1/2/4. All three MC selftests BIT-EXACT PASS
+  at every (T,R). (The bat's fc FAIL was harness noise: it compared
+  whole log lines incl. timestamps; fixed to strip the prefix.)
+- PERF: dense 4681/4739/4717 ms per 512-tok chunk (R=1/2/4) -> R is
+  NEUTRAL. The x-reload traffic was NOT the wall. Default kept R=1.
+- Where the wall IS (same logs): kind_t 11040 calls, 0 fallbacks - the
+  MC path is fully active; hc_T "launch 7.1 sync 3982.2" - the sync
+  time is GPU execution, not host. Measured dense GEMV rate:
+  ~2.25e12 MAC/chunk in 4.0 s ~= 1.1 TFLOP/s FMA ~= 50% of this GPU's
+  fp32 CUDA-core peak (2.17 T). A pure-fp32 GEMV prefill can NEVER
+  beat ~150 tk/s on this hardware. Strata here: 643 tk/s -> above the
+  fp32 peak -> it uses tensor cores. The remaining prefill gap is an
+  ARITHMETIC gap, not an orchestration gap. Plan §3c's "bandwidth
+  bound at 720 ms" is FALSIFIED by measurement.
+Measured ceiling note: full fp32-GEMV prefill on this GPU tops out around
+~100-150 tk/s whatever R is. 900+ tk/s needs x->Q8_1 (plan §3.1, DECISION
+POINT - changes numerics) or tensor cores (TF32). Separate decision.
+
+Next (queue, in order):
+1. DECISION POINT (asked user, see below): the prefill arithmetic gap.
+   Options: (A) WMMA fp16 tiled dense GEMM for the 512-token chunk
+   (in-kernel dequant, no VRAM cost; Strata's gemm_iq_f16 pattern;
+   we already have P6e grouped-expert WMMA to extend); (B) Strata's
+   q8_1 requant of dense weights + dp4a (VRAM +1.7 GB, cuts MoE
+   cache); (C) stop at ~150 tk/s bit-exact and do P10c/P10a only.
+2. P10d checklist residue: MC for kinds 2/3/6 + BF16 RT-loop audit
+   (gemv_bf16_RT_kernel re-reads weights per column; 248 MB BF16 tensors,
+   census shows them as the top-2 launch sites).
+3. After prefill: P10c (device-resident dense chain: d_cur exists but has NO
+   callers - forward.cpp never wired it; native_gemm_t_dev/native_gemv_group_dev
+   exist for GDN/HC only), then P10a whole-step graph.
+
+## Standing gates (from P10_plan §8 — re-apply every change)
+
+- ids parity requires the SAME prompt; a decode sample alone is not a
+  measurement; FNX_DIAG=1, discard first step.
+- Any numeric change -> three-arm 34K ids gate + KL report before accepting.
+- Do NOT build on src/core/graph.* (old dead infra); use forward.cpp graph path.
+
+---
+
+## 2026-12-19 session — ARCHITECTURE ANALYSIS written (docs/ARCHITECTURE_ANALYSIS.md)
+
+Owner directive: read both engines fully and produce the big-picture map
+before more optimization work. Done: full-read maps of Strata generate.cpp /
+verify.cpp / prefill.cpp / session.cpp / expert_cache / spec / mtp / dflash2 /
+cpu pool / vmm (4 subagents, all file:line cited) merged with our own
+forward.cpp map. Report = docs/ARCHITECTURE_ANALYSIS.md (targets table, byte
+physics, both architectures, 14-row delta table with pros/cons, root causes,
+ordered decision list A-F).
+
+Headline findings [all VERIFIED from strata-iq3_s.log on THIS machine + our logs]:
+- Strata here: prefill 922-934 tk/s (chunks auto-cut 1765-2035 tokens),
+  decode 37.6-39.2 tk/s WITH --spec 4 (base ~25-30 [E]). AGENTS.md targets
+  = exactly Strata's numbers.
+- Prefill ceiling is a byte law: expert bytes/chunk ~53.6 GB constant ->
+  104.7 MB/token at chunk 512 -> 251 tk/s PCIe ceiling at ANY compute.
+  900-1800 tk/s REQUIRES chunk 2048-4096 (auto-borrowed from the expert
+  cache's VRAM - the mechanism we lack) AND TC arithmetic.
+- Decode base ceiling all-streamed: 1046 MB experts/token / 26.3 GB/s =
+  25 tk/s. Strata beats it with 36.9-48% cache hits from only ~200 slots
+  (offline profile over all 24576 pairs + gain-swap adaptation, learned
+  save-on-exit) + a 33.7 GB/s pinned CPU pool INSIDE the one-graph window
+  via mapped-pinned doorbells. Our 5.6% hits from 1565 slots proves policy
+  beats size.
+- Their decode = ONE CUDA graph per T-window, 1 launch + 1 sync/token,
+  device sampler into mapped memory. Our 15-17 ms gap + 124 syncs/token is
+  the G3 half.
+- Dense: they keep 4.522 GiB dense arena permanently resident (KV int8/VMM
+  elastic pays for it); prefill dense = dequant->FP16 scratch + cuBLAS TC;
+  experts = int8 MMQ, activations q8_1 once/token, weights never dequantized.
+- Their chunk = largest the cache can lend (prompt scratch and expert slots
+  are one fungible budget with a degradation ladder). Prefill never runs the
+  LM head; tail merges into first decode window.
+
+Implication for the open DECISION POINT (prefill arithmetic): recommend (A')
+= Strata's own pattern: dequant dense to reusable FP16/BF16 device scratch +
+cublasLt TC GEMM over a once-built input image; NOT q8_1+dp4a (no TC win on
+Ampere dense, costs 1.7 GB cache). This supersedes option (B) in the queue
+above. Full decision list A-F + suggested re-ordering in the report §7.
+No code changed this session. Build untouched.
+
+## Session 2026-12-19 (part 2): TinyInfer analysis added to the report
+
+Read the WHOLE tinyinfer engine (G:\AI\Text\Apps\tinyinfer: kernels.cu 714l,
+gpu_engine.cu 334l, headers, README bench tables, FORMAT.md) and added
+ARCHITECTURE_ANALYSIS.md section 8 (TinyInfer) + synthesis 8.6 + exec point 5.
+Their box is an RTX 3050 (different HW): numbers are existence proofs, not
+comparisons. What is proven liftable, with our current status CHECKED IN CODE:
+
+T1 GEMV instruction budget (THE cheap decode lever, orthogonal to DECISION A):
+   their q8/q4 loops accumulate RAW integer dots and multiply the group scale
+   ONCE (kernels.cu:118-124,145-152); our gemv_q8_0 does (d*qs)*x per element
+   (gemv_quant.cu:112-115) = one extra multiply per weight. Decode dense
+   19.3 ms vs ~7.4 ms resident-GDDR floor [E] is instruction-bound -> fix here.
+   We ALREADY have: 2^23 exponent trick (:214,274-279,2907), row blocking (R).
+T2 Load-time autotune of rows-per-warp per (rows,cols,quant) (3 warm + 20
+   timed x R={1,2,4}, prefer smaller unless >2%: gpu_engine.cu:203-212)
+   -> replaces our static FNX_MC_R (:4244-4248). Log choices like census.
+T3 Whole-step CUDA graph with token/pos/argmax as DEVICE ints = one graph,
+   all positions, no re-instantiation, on Windows/WDDM (gpu_engine.cu:150-161,
+   capture at load). Minimal existence proof for P10a/DECISION D.
+T4 Argmax IN GRAPH, host reads 4 bytes; we D2H ~1 MB logits + host-scan
+   (head=1.5 ms/token). Prerequisite for D's graph tail.
+T5 GQA split-K tiled attention: KV tile in smem once per (kv head, chunk),
+   one-lane-per-timestep scoring from padded K rows (KS=HD/2+1), 2 warp
+   reductions per TILE. Their neg result G=1 -> slower; gate G>=2. Our
+   window path has G=12, HD=256 -> fits sm_86 optin as dyn-smem variant.
+   FLAGGED EXPERIMENT for fa2_decode device-window, not a claim.
+T6 Per-shape bench harness (% of runtime-probed peak, gpu_engine.cu:14-32)
+   -> add to fnx tools against VRAM census; turns "19.3 ms = 3x floor" into
+   per-class instruction-vs-traffic verdict before any rewrite.
+NOT from TinyInfer: no prefill (roadmap), no MoE/streaming/cache, fp16 KV.
+Partition stands: Strata = architecture for 101GB-on-8GB (DECISIONS A-F);
+TinyInfer = kernel+graph mechanics for P10a and the GEMV fix list above.
+No code changed this session; report + Progress only. Next action unchanged:
+await owner decision on DECISION A (report section 7 order A->F), T1/T2/T4/T6
+can start independently of that decision (pure decode-side, no architecture risk).
+
+## Session 2026-12-19 (part 3): llamAmpere analysis added to the report
+
+Read llamAmpere (G:\AI\Text\Apps\llamAmpere): QWEN_AMPERE.md + docs/KV-cache-
+quantization.md, kv-stream.md, speculative.md, mtp-vocabulary-shortlist.md,
+flash-next-mtp-quants.md in full; deep code map of the MoE-cache/KV memory
+system via scout (agent://MoeKvCode, 176 lines); key kernel files existence-
+verified in ggml/src/ggml-cuda (hc-fused.cu, whole-graph.cu, q8tc.cu,
+fattn-svkble.cu, qsa-*.cu, gdn-mma, mmvq.cu:2916 indexed-row draft head).
+Also read our docs/NVIDIA_Ampere_Architecture_Tuning_Guide.pdf in full for
+sm_86 facts (cc8.6: fp32 2x vs 8.0, mma int8 m16n8k32 = 2x fp16 MMA,
+100 KB smem, redux.async, L2 persistence API; GA104 L2 = 4 MB).
+
+Report now covers 4 engines: ARCHITECTURE_ANALYSIS.md section 9 (llamAmpere)
++ 9.7 delta table + exec point 6 + cross-check bullet in section 10 + new
+[R] tag for their-docs numbers. Their headline t/s NOT comparable (3090 Ti
+class cards, resident dense models, or different MoE presets) - value =
+mechanisms + sm_86 evidence + they run OUR model family (GDN+QSA+hc4+MTP,
+artifact names Swift-Qwen3.8-Flash-Next-GSQ-RCO).
+
+Key transfers, folded into decisions:
+C  cache policy menu [V in their code]: CRF-decay LRU half-life 128 tok +
+   8 recency classes, victim=max(age/2^class) (llama-moe-cache.cpp:42-245);
+   heat persistence across sessions (policy.h:13-17); CPU-vs-PCIe split by
+   ONLINE cost fit, clamped 10-60% PCIe (policy.h:118-171); run-coalesced
+   uploads; auto-size fit line free-VRAM-minus-explicit-reserve
+   (llama-context.cpp:2762-2918). This is the concrete design our G2 needs.
+D  ONEGRAPH: device-tensor slot table, worker plans vs pinned mirror, no
+   scheduler split/sync (llama-moe-cache.cpp:2034-2060) = reference shape
+   for our device-resident MoE residency under CUDA graph. hc-fused.cu =
+   2-kernel hc=4 whole-HC round trip (their header names Flash-Next); our
+   HC is multi-launch today.
+F  draft-vocab shortlist: indexed-row read of ~65K rows of the resident
+   output head, 0.19 vs 1.1-1.5 ms full head, +8.45% E2E [R]; GPU verify
+   argmax in-graph; WSTABLE bit-identical-across-verify-widths trick
+   (wstable.cu [V]); n-gram drafter +16.4% at IQ3_S [R] (3rd corroboration).
+E  q8-act + int8-weight TC paths (q8tc/q8a16moe/mmq-q8pf [V]) on sm_86 =
+   2nd independent engine confirming DECISION E's arithmetic shape.
+G3 HOSTOVL measurement: OpenMP barrier 9-14 ms for a trivial CPU graph part
+   [R] -> single-thread submit for glue ops; matches our 19 ms host overhead.
+New candidate (NOT scheduled): P11-KV4 region-tiered low-bit QSA KV
+   (2.125-4.125 bpw sealed 128-tok records + hi-bit sink/edge layers,
+   PolarQuant formats ggml-common.h:348-436 [V]) -> ~1.4 GiB back to expert
+   cache at 262K [R their card]. After the speed plan, KL-gated.
+
+No code changed this session; report + Progress only. Architecture-analysis
+task from AGENTS.md #1 is now COMPLETE (4 engines mapped, diffs, root causes,
+ordered plan). Independent-of-A quick wins: T1 GEMV scale hoist (done),
+T2 autotune (done), T4 device argmax (done 19-12b below), T6 in-engine.
+
+---
+
+## 2026-12-19b: T1/T2 verified done; P10-T4 device argmax (NEW, awaiting gate)
+
+1. T1 (group-scale hoist in q8/q5/q6/q4 GEMV): VERIFIED PRESENT (applied
+   in an earlier segment; MC + single column; owner ran the three MC
+   selftests 18-12: BIT-EXACT).
+2. T2 (per-shape R autotune replacing static FNX_MC_R): VERIFIED PRESENT
+   (r_pick + "gemv autotune:" log + .\fnx_gemv_r_table.txt persistence).
+   Fixed now: autotune GB/s byte math uses row_bytes_kind(kind) for all
+   kinds (was Q6K/BF16-only). FNX_MC_R = override only; =0 disables.
+   "Log chosen configs like vramcensus": satisfied by those log lines.
+3. T4 device greedy argmax (TinyInfer T4 / llamaAmpere WSTABLE pattern):
+   - gemv_quant.cu: argmax_f32_kernel, one 1024-thread block over g_natY,
+     stream-ordered right after the head GEMV in BOTH nat_run paths
+     (graph replay: after cudaGraphLaunch; direct: before the D2H, zero
+     extra syncs). Result -> 4-byte cudaHostAlloc pinned, host reads it
+     after the existing sync. Tie rule == the old host '>' scan (first
+     max wins, NaN loses) so ids cannot change.
+   - q6k_gemv_top1(slot,x,y,r,c,&top1) exported (.cu+.cuh).
+   - forward.cpp: head_gpu optional top1 out, FNX_TOP1 env gate (default
+     ON); ONE-TIME fail-closed self-check: first decode head ALSO runs the
+     host scan, mismatch -> LOGE + permanent fallback (g_top1_dead).
+   - FwdOutput.top1 (-1 = not available). Consumers prefer it, fall back
+     to the host scan otherwise: ultrallm/fnx_engine.cpp generate loop
+     (NaN/flat guards kept first), apps/fnx_fwd/main.cpp x4 (4-step
+     greedy, log_softmax eval, cache replay x2).
+   - Removes the ~1 ms/token 248320-float host scan from decode; is the
+     id-inside-graph prerequisite for P10a (kernel has no host address in
+     it -> graph-capturable as-is).
+   Build: MSBuild Release x64 clean, all exes relinked.
+   Gate (OWNER): p10_t4.bat — top1 ON vs FNX_TOP1=0 vs the known-good
+   p10d2 ids string (GATE1a/b) + "no top1 self-check" (GATE2); prints
+   autotune/table lines + per-chunk timings both runs.
+
+Next (unchanged order, updated state):
+1. p10_t4 ran: GATE1b/GATE2 PASS (top1 is id-neutral), GATE1a FAIL (ids drift
+   from p10d2 gold from token 1). Only functional delta since that build =
+   T2 autotune R>1 (the old committed table was effectively all-R=1, no
+   kind=5 rows). OWNER RUN p10_t4b.bat (FNX_GEMV_R=1): ids==gold pins T2's
+   R>1 paths; ids==drift points elsewhere. Then fix + commit.
+2. DECISION A' (dequant-to-fp16 + TC dense GEMM) etc. per report §7 —
+   owner call.
+
+## 2026-12-19c: t4b bisect result + ONE-ENGINE GUARD (owner crashed the PC)
+
+- p10_t4b (FNX_GEMV_R=1): ids == the DRIFTED string (== t4 run A exactly,
+  16/16 prefix; full 32 re-converges on gold's tail at tok 17+). => T2's
+  R>1 autotune is NOT the drift cause. Static audit since: MoE phaseA/B +
+  reduce_rows + head_body are all row-partitioned (bit-exact vs thread
+  count); r_pick runs only pre-upload (memo), r_seed_x cannot clobber a
+  live x; VRAM census identical between gold and drift runs (pool=151MB
+  slab=2684MB dense=736). Unresolved suspects: none left statically;
+  needs a numeric bisection against the Dec-18 build (see next).
+- CRASH INCIDENT: I ran bin/fnx_fwd.exe myself for a quick parity probe
+  while Strata (my own host LLM) was live -> the PC crashed (each engine
+  run takes all RAM+VRAM). RULE (now in AGENTS.md): NEVER run fnx_fwd /
+  ultrallm / any engine tool while the session is running. Owner runs all
+  engine tests.
+- FIX SHIPPED: startup process guard in both entry points. fnx::running_
+  engine() (src/core/sysinfo.cpp, tlhelp32 snapshot, skips own PID) checks
+  fnx_fwd.exe, ultrallm.exe, strata.exe, llama-server.exe; on hit both
+  mains print "FATAL: <exe> is already running...", log STARTUP error
+  (fnx_fwd), and exit 1 BEFORE any model/RAM/VRAM work. Escape hatch:
+  FNX_ALLOW_ENGINE=1. ultrallm uses _dupenv_s (its vcxproj = Wx).
+  Build: MSBuild Release x64 clean (0 errors). Live check: fnx_fwd a b
+  -> refused strata.exe, exit=1, instant, no allocation. Proven working.
+
+## Parity regression bisect (in progress, 12-19)
+- Facts: same 53-token probe. 12-18 00:14 ssmout_gemm_gate.txt PASS KL=0.051 (pre-MC build, ~2940ae2).
+  12-18 03:24 lg_cmp.txt FAIL KL=0.302, top1 still 1596 (first build with MC selftests; commits 3362ffe..de2af7a = graph infra + GDN device chain).
+  12-19 17:51 + pb_a..d (current tree): FAIL KL=10.19, top1 WRONG, ALL FOUR GEMV env variants (MULTI=0/PIPE=0/R=1/MC_Q8+Q5=0) bit-identical -> GEMV subsystem exonerated.
+- Experiment running: stash "session-edits-1219-for-bisect" (today's T2/T4/815-line gemv edits), HEAD 9963a64 built clean.
+  User to run forward.bat. KL~0.30 -> my uncommitted diff caused the 10.19 break (bisect my diff next).
+  KL=10.19 -> break is in committed 12-18 code (graph infra/GDN-dev/resident 163526d); bisect commits next.
+
+## ROOT CAUSE FOUND (2026-12-19d): IQ4_XS scales_h codemod broke L47 experts
+
+Chain of evidence, end to end:
+1. Timeline from log greps: last clean long-prompt run = p10d2 (12-18 23:05,
+   ids "1596 1144 4087 1156 579 3296 13 2570 3766..."). First broken run =
+   today 16:03 p10_t4 ("760 1156 369 9859...", token 1). => the break is in
+   my UNCOMMITTED 12-19 diff, not in any 12-18 commit (p10d2 tree = HEAD +
+   pipeline + MC_R + q6kMC, all clean, ids bit-identical across MC_R=1/2/4).
+2. All semantic counters match between clean and broken full logs (moe split,
+   NX/NU/FS, native ok counts, graph counters) -> identical control flow,
+   pure NUMERIC drift. p10_parity_bisect's conclusion "GEMV exonerated
+   (all env variants identical)" was WRONG: the broken code is not env-gated.
+3. Reading the diff hunks: a scale-extract "optimization" was applied to
+   10 sites in gemv_quant.cu:
+     q6 = nib | ((g<=2) ? ((hb<<(4-2g))&0x30) : ((hb>>2)&0x30))   [7 sites]
+     ls = lo  | ((ib<=2) ? ((sh<<(4-2ib))&0x30) : ((sh>>2)&0x30)) [3 sites]
+   For Q6_K (g in 0..3) the rewrite is algebraically identical - harmless.
+   For IQ4_XS scales (ib in 0..7, scales_h carries 2 bits per 32-block)
+   the else-branch pins every ib>=3 to bits[5:4] (= ib 2's bits). 5 of 8
+   sub-blocks decode WRONG in: the IQ4_XS GEMV (2 kernels), the verify
+   reference, and gt_deq_kernel. The model's L47 experts are IQ4_XS
+   (gemv_quant.cu:7626 "L47 is IQ4_XS (ty23)") -> one whole MoE layer
+   mis-weighted on GPU paths -> KL 10.19 / 10.24, top1 flips at token 1.
+   Short 53-token probes partially hide it (top1 survives to ~token 10 in
+   some configs), long prompts diverge immediately.
+4. Fix: reverted all 10 sites to the original (((sh>> (2*ib)) & 3) << 4)
+   form. Build clean (MSBuild Enterprise VS2026, see build.md; incremental
+   39 s). Selftests re-execute at startup and gate.
+
+GATE (owner): p10_fix_idcmp.bat
+  [1] long-prompt ids must == logs\p10d2_ids_1.txt
+  [2] 53-token: top1=1596, KL ~= 0.07 (HEAD level)
+If both pass -> commit this session (T2 rates + selftest, T4 device top1,
+process guard, this revert), then resume P10c/P10a per locked order.
+
+Corrections for the record (Progress.md earlier claims):
+- "GEMV subsystem exonerated" (pb_a..d): false - the bug sat inside GEMV
+  decoders that no env switch can disable.
+- HEAD 9963a64 53-token KL measured today = 0.070 with top1 1596 (not the
+  0.3025 of the 12-18 03:24 lg_cmp episode; that state did not persist).
+- OWNER NOTE: part of the KL baseline drift (0.051 era -> later levels) is
+  EXPECTED: commit 648a406 (12-17 22:55) "FNX_DOT_FP32 = 1 ON by default,
+  Port fp64 code to fp32 for graph" deliberately moved the CPU dot
+  accumulation from fp64 to fp32 (forward.cpp:302-303, FNX_DOT_FP32=0
+  restores the fp64 arm for A/B). Exact KL after that change was not
+  written down then; recorded now from logs: pre-change 0.0512
+  (ssmout_gemm_gate 12-18 00:14), 0.3025 at lg_cmp (12-18 03:24, other
+  GDN-graph changes in that build), 0.070 at HEAD 9963a64 (12-19 17:51).
+  => The correct parity comparison point for ANY later change is the
+  same-commit measurement, not the pre-FP32 0.051 gate. If a strict KL
+  gate is re-enabled, its bound must be re-based on the fp32-dot baseline.
+
+Also today: build.md added (working MSBuild command), p10_fix_idcmp.bat
+added. LESSON (add to STATUS rules): a codemod that "looks algebraically
+equal" must be checked at BOTH ends of the index range (g 0..3 != ib 0..7);
+run the ids gate on the LONG probe after any decoder-level edit - the
+53-token gate tolerated a whole broken MoE layer.

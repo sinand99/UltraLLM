@@ -159,56 +159,127 @@ namespace fnx {
         // shared: T*cols*4 = 80 KB at T=8 is L2-resident and shared by all
         // warps, and it avoids the 48 KB shared wall (T*cols*4 would be 80 KB).
         // No s_x, no __syncthreads, smem = 0.
-        template<int T>
+        // P10d.2 R row-block: R consecutive rows per warp. One x load feeds R
+        // rows, so the per-chunk x traffic (at R=1: total dense elements 3.86e9
+        // x 512 columns x 4 B = 7.9 TB per 512-token chunk, ~4x the 195 GB of
+        // weight reads -- that is the sync=3.8s wall) is divided by R. Each row
+        // keeps its own acc and its own (b,k) sequence and shuffle tree, so
+        // every output bit equals R=1. GATE: gemv_mcR_selftest.
+        template<int T, int R>
         __global__ void gemv_q6k_T_kernel(const block_q6_K* __restrict__ M,
             const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
-            const int row = blockIdx.x * blockDim.y + threadIdx.y;
-            if (row >= rows) return;
+            const int row0 = blockIdx.x * (blockDim.y * R) + threadIdx.y * R;
             const int lane = threadIdx.x;
             const int nb = cols / QK_K;
-            const block_q6_K* rp = M + (size_t)row * nb;
             const int is = lane >> 4;
-            float acc[T];
+            const block_q6_K* rp[R];
+            bool act[R];
+            float acc[R][T];
 #pragma unroll
-            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int r = 0; r < R; ++r) {
+                act[r] = (row0 + r < rows);
+                // clamped load for past-the-end rows; results discarded.
+                rp[r] = M + (size_t)(act[r] ? row0 + r : rows - 1) * nb;
+#pragma unroll
+                for (int t = 0; t < T; ++t) acc[r][t] = 0.0f;
+            }
             for (int b = 0; b < nb; ++b) {
-                const block_q6_K* b6 = rp + b;
-                const float d = __half2float(__ushort_as_half(b6->d));
-                const uint8_t* ql = b6->ql;
-                const uint8_t* qh = b6->qh;
-                const int8_t* sc = b6->scales;
-                const uint8_t a0 = ql[lane], a1 = ql[lane + 32];
-                const uint8_t a2 = ql[lane + 64], a3 = ql[lane + 96];
-                const uint8_t h0 = qh[lane], h1 = qh[lane + 32];
+                const block_q6_K* b6[R];
+                float d[R];
+                uint8_t a0[R], a1[R], a2[R], a3[R], h0[R], h1[R];
+                const int8_t* sc[R];
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    b6[r] = rp[r] + b;
+                    d[r] = __half2float(__ushort_as_half(b6[r]->d));
+                    a0[r] = b6[r]->ql[lane]; a1[r] = b6[r]->ql[lane + 32];
+                    a2[r] = b6[r]->ql[lane + 64]; a3[r] = b6[r]->ql[lane + 96];
+                    h0[r] = b6[r]->qh[lane]; h1[r] = b6[r]->qh[lane + 32];
+                    sc[r] = b6[r]->scales;
+                }
                 const int xb0 = b * QK_K + lane;
 #pragma unroll
                 for (int k = 0; k < 8; ++k) {
                     const int h = k >> 2, g = k & 3;
-                    const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
-                    const uint8_t hb = h ? h1 : h0;
-                    const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
-                    const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
-                    const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
-                    const int s8 = (int)sc[8 * h + is + 2 * g];
-                    const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
-                    const float w = (d * sf) * qf;
                     const int xi = xb0 + k * 32;
+                    float xv[T];
 #pragma unroll
-                    for (int t = 0; t < T; ++t)
-                        acc[t] += w * x[(size_t)t * cols + xi];
+                    for (int t = 0; t < T; ++t) xv[t] = x[(size_t)t * cols + xi];
+#pragma unroll
+                    for (int r = 0; r < R; ++r) {
+                        const uint8_t qb = h ? ((g & 1) ? a3[r] : a2[r]) : ((g & 1) ? a1[r] : a0[r]);
+                        const uint8_t hb = h ? h1[r] : h0[r];
+                        const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                        const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                        const float qf = __int_as_float(0x4B000000 | q6) - 8388640.0f;
+                        const int s8 = (int)sc[r][8 * h + is + 2 * g];
+                        const float sf = __int_as_float(0x4B400000 + s8) - 12582912.0f;
+                        const float w = (d[r] * sf) * qf;
+#pragma unroll
+                        for (int t = 0; t < T; ++t) acc[r][t] += w * xv[t];
+                    }
                 }
             }
 #pragma unroll
-            for (int t = 0; t < T; ++t) {
-                float a = acc[t];
+            for (int r = 0; r < R; ++r) {
+                if (!act[r]) continue;
 #pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    a += __shfl_down_sync(0xffffffffu, a, off);
-                if (lane == 0) y[(size_t)t * rows + row] = a;
+                for (int t = 0; t < T; ++t) {
+                    float a = acc[r][t];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        a += __shfl_down_sync(0xffffffffu, a, off);
+                    if (lane == 0) y[(size_t)t * rows + row0 + r] = a;
+                }
             }
         }
 
         // ================= Q6_K =================
+        // =====================================================================
+        // P10d-T3: R rows per warp, ONE x staging per block -- same layout as
+        // gemv_q6k_R_kernel (dim3(32,8) blocks, full s_x, row0 = warp base *
+        // R). Per-row accumulation order and the 5-step shuffle tree mirror
+        // gemv_q8_0_kernel exactly, so every column is BIT-EXACT against the
+        // single-row kernel; the gemv_q8R gate enforces that, not luck.
+        // =====================================================================
+        template<int R>
+        __global__ void gemv_q8_0_R_kernel(const block_q8_0* __restrict__ M,
+            const float* __restrict__ x, float* __restrict__ y,
+            int rows, int cols) {
+            extern __shared__ float s_x[];
+            const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+            const int nth = blockDim.x * blockDim.y;
+            for (int i = tid; i < cols; i += nth) s_x[i] = x[i];
+            __syncthreads();
+
+            const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * R;
+            if (row0 >= rows) return;
+            const int lane = threadIdx.x;
+            const int nb = cols / QK8_0;
+
+            float acc[R];
+#pragma unroll
+            for (int r = 0; r < R; ++r) acc[r] = 0.0f;
+            for (int b = 0; b < nb; ++b) {
+                const float xv = s_x[b * QK8_0 + lane];
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    const int row = row0 + r;
+                    if (row >= rows) continue;
+                    const block_q8_0* bk = M + (size_t)row * nb + b;
+                    const float d = __half2float(__ushort_as_half(bk->d));
+                    acc[r] += (d * (float)bk->qs[lane]) * xv;
+                }
+            }
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                float a = acc[r];
+#pragma unroll
+                for (int off = 16; off > 0; off >>= 1)
+                    a += __shfl_down_sync(0xffffffffu, a, off);
+                if (lane == 0 && row0 + r < rows) y[row0 + r] = a;
+            }
+        }
         __global__ void gemv_q6k_kernel(const block_q6_K* __restrict__ M,
             const float* __restrict__ x,
             float* __restrict__ y, int rows, int cols) {
@@ -1938,59 +2009,91 @@ namespace fnx {
         // g ascending with low half before high, and the 5-step shuffle tree is
         // unchanged => BIT-IDENTICAL. ql/qh are loaded once per group instead of
         // twice; same bytes, same values.
-        template<int T>
+        // P10d.2: R rows per warp share each x load (see gemv_q6k_T_kernel).
+        // Per-row (b,g) sequence and both half-block order unchanged => bit-identical.
+        // GATE: gemv_mcR_selftest.
+        template<int T, int R>
         __global__ void gemv_q5k_MC_kernel(const block_q5_k* __restrict__ M,
             const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
-            const int row = blockIdx.x * blockDim.y + threadIdx.y;
-            if (row >= rows) return;
+            const int row0 = blockIdx.x * (blockDim.y * R) + threadIdx.y * R;
             const int lane = threadIdx.x;
             const int nb = cols / QK_K;
-            const block_q5_k* rp = M + (size_t)row * nb;
-            float acc[T];
+            const block_q5_k* rp[R];
+            bool act[R];
+            float acc[R][T];
 #pragma unroll
-            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int r = 0; r < R; ++r) {
+                act[r] = (row0 + r < rows);
+                rp[r] = M + (size_t)(act[r] ? row0 + r : rows - 1) * nb;
+#pragma unroll
+                for (int t = 0; t < T; ++t) acc[r][t] = 0.0f;
+            }
             for (int b = 0; b < nb; ++b) {
-                const block_q5_k* bk = rp + b;
-                const float d = __half2float(__ushort_as_half(bk->d));
-                const float dm = __half2float(__ushort_as_half(bk->dmin));
+                const block_q5_k* bk[R];
+                float d[R], dm[R];
+#pragma unroll
+                for (int r = 0; r < R; ++r) {
+                    bk[r] = rp[r] + b;
+                    d[r] = __half2float(__ushort_as_half(bk[r]->d));
+                    dm[r] = __half2float(__ushort_as_half(bk[r]->dmin));
+                }
                 const int xb0 = b * QK_K;
 #pragma unroll
                 for (int g = 0; g < 4; ++g) {
-                    int sc0, m0, sc1, m1;
-                    q4k_scale_min(2 * g, bk->scales, sc0, m0);
-                    q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
-                    const float d1 = d * (__int_as_float(0x4B400000 + sc0) - 12582912.0f);
-                    const float m1f = dm * (__int_as_float(0x4B400000 + m0) - 12582912.0f);
-                    const float d2 = d * (__int_as_float(0x4B400000 + sc1) - 12582912.0f);
-                    const float m2f = dm * (__int_as_float(0x4B400000 + m1) - 12582912.0f);
                     const int ql_base = 32 * g, ebase = 64 * g;
-                    const uint8_t ql_byte = bk->qs[ql_base + lane];
-                    const uint8_t qh_byte = bk->qh[lane];
-                    {
-                        const int q5 = (ql_byte & 0x0F) + ((qh_byte >> (2 * g)) & 1) * 16;
-                        const float w = d1 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m1f;
-                        const int xi = xb0 + ebase + lane;
+                    uint8_t qlb[R], qhb[R];
+                    float d1[R], m1f[R], d2[R], m2f[R];
 #pragma unroll
-                        for (int t = 0; t < T; ++t)
-                            acc[t] += w * x[(size_t)t * cols + xi];
+                    for (int r = 0; r < R; ++r) {
+                        int sc0, m0, sc1, m1;
+                        q4k_scale_min(2 * g, bk[r]->scales, sc0, m0);
+                        q4k_scale_min(2 * g + 1, bk[r]->scales, sc1, m1);
+                        d1[r] = d[r] * (__int_as_float(0x4B400000 + sc0) - 12582912.0f);
+                        m1f[r] = dm[r] * (__int_as_float(0x4B400000 + m0) - 12582912.0f);
+                        d2[r] = d[r] * (__int_as_float(0x4B400000 + sc1) - 12582912.0f);
+                        m2f[r] = dm[r] * (__int_as_float(0x4B400000 + m1) - 12582912.0f);
+                        qlb[r] = bk[r]->qs[ql_base + lane];
+                        qhb[r] = bk[r]->qh[lane];
                     }
                     {
-                        const int q5 = (ql_byte >> 4) + ((qh_byte >> (2 * g + 1)) & 1) * 16;
-                        const float w = d2 * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m2f;
-                        const int xi = xb0 + ebase + 32 + lane;
+                        const int xi = xb0 + ebase + lane;
+                        float xv[T];
 #pragma unroll
-                        for (int t = 0; t < T; ++t)
-                            acc[t] += w * x[(size_t)t * cols + xi];
+                        for (int t = 0; t < T; ++t) xv[t] = x[(size_t)t * cols + xi];
+#pragma unroll
+                        for (int r = 0; r < R; ++r) {
+                            const int q5 = (qlb[r] & 0x0F) + ((qhb[r] >> (2 * g)) & 1) * 16;
+                            const float w = d1[r] * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m1f[r];
+#pragma unroll
+                            for (int t = 0; t < T; ++t) acc[r][t] += w * xv[t];
+                        }
+                    }
+                    {
+                        const int xi = xb0 + ebase + 32 + lane;
+                        float xv[T];
+#pragma unroll
+                        for (int t = 0; t < T; ++t) xv[t] = x[(size_t)t * cols + xi];
+#pragma unroll
+                        for (int r = 0; r < R; ++r) {
+                            const int q5 = (qlb[r] >> 4) + ((qhb[r] >> (2 * g + 1)) & 1) * 16;
+                            const float w = d2[r] * (__int_as_float(0x4B400000 + q5) - 12582912.0f) - m2f[r];
+#pragma unroll
+                            for (int t = 0; t < T; ++t) acc[r][t] += w * xv[t];
+                        }
                     }
                 }
             }
 #pragma unroll
-            for (int t = 0; t < T; ++t) {
-                float a = acc[t];
+            for (int r = 0; r < R; ++r) {
+                if (!act[r]) continue;
 #pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    a += __shfl_down_sync(0xffffffffu, a, off);
-                if (lane == 0) y[(size_t)t * rows + row] = a;
+                for (int t = 0; t < T; ++t) {
+                    float a = acc[r][t];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        a += __shfl_down_sync(0xffffffffu, a, off);
+                    if (lane == 0) y[(size_t)t * rows + row0 + r] = a;
+                }
             }
         }
 
@@ -2033,33 +2136,52 @@ namespace fnx {
         // x from global: s_x[i] was a verbatim copy of x[i], so the values match
         // and smem drops to 0. No barriers, so the early return is safe (it is
         // also warp-uniform: every lane of a warp shares row).
-        template<int T>
+        // P10d.2: R rows per warp share each x load (see gemv_q6k_T_kernel).
+        // Per-row (b) sequence unchanged => bit-identical. GATE: gemv_mcR_selftest.
+        template<int T, int R>
         __global__ void gemv_q8_0_MC_kernel(const block_q8_0* __restrict__ M,
             const float* __restrict__ x, float* __restrict__ y, int rows, int cols) {
-            const int row = blockIdx.x * blockDim.y + threadIdx.y;
-            if (row >= rows) return;
+            const int row0 = blockIdx.x * (blockDim.y * R) + threadIdx.y * R;
             const int lane = threadIdx.x;
             const int nb = cols / QK8_0;
-            const block_q8_0* rp = M + (size_t)row * nb;
-            float acc[T];
+            const block_q8_0* rp[R];
+            bool act[R];
+            float acc[R][T];
 #pragma unroll
-            for (int t = 0; t < T; ++t) acc[t] = 0.0f;
+            for (int r = 0; r < R; ++r) {
+                act[r] = (row0 + r < rows);
+                rp[r] = M + (size_t)(act[r] ? row0 + r : rows - 1) * nb;
+#pragma unroll
+                for (int t = 0; t < T; ++t) acc[r][t] = 0.0f;
+            }
             for (int b = 0; b < nb; ++b) {
-                const block_q8_0* bk = rp + b;
-                const float d = __half2float(__ushort_as_half(bk->d));
-                const float w = d * (float)bk->qs[lane];
-                const int eidx = b * QK8_0 + lane;
+                const block_q8_0* bk[R];
+                float w[R];
 #pragma unroll
-                for (int t = 0; t < T; ++t)
-                    acc[t] += w * x[(size_t)t * cols + eidx];
+                for (int r = 0; r < R; ++r) {
+                    bk[r] = rp[r] + b;
+                    w[r] = __half2float(__ushort_as_half(bk[r]->d)) * (float)bk[r]->qs[lane];
+                }
+                const int eidx = b * QK8_0 + lane;
+                float xv[T];
+#pragma unroll
+                for (int t = 0; t < T; ++t) xv[t] = x[(size_t)t * cols + eidx];
+#pragma unroll
+                for (int r = 0; r < R; ++r)
+#pragma unroll
+                    for (int t = 0; t < T; ++t) acc[r][t] += w[r] * xv[t];
             }
 #pragma unroll
-            for (int t = 0; t < T; ++t) {
-                float a = acc[t];
+            for (int r = 0; r < R; ++r) {
+                if (!act[r]) continue;
 #pragma unroll
-                for (int off = 16; off > 0; off >>= 1)
-                    a += __shfl_down_sync(0xffffffffu, a, off);
-                if (lane == 0) y[(size_t)t * rows + row] = a;
+                for (int t = 0; t < T; ++t) {
+                    float a = acc[r][t];
+#pragma unroll
+                    for (int off = 16; off > 0; off >>= 1)
+                        a += __shfl_down_sync(0xffffffffu, a, off);
+                    if (lane == 0) y[(size_t)t * rows + row0 + r] = a;
+                }
             }
         }
 
@@ -2102,6 +2224,29 @@ namespace fnx {
         }
 
         // ---- one place that launches the right kernel (used by BOTH paths) ----
+        // Weight bytes per row for every kind, for the bandwidth census lines.
+        static int64_t row_bytes_kind(int kind, int64_t cols) {
+            switch (kind) {
+            case 0:  return q6k_row_bytes(cols);
+            case 1:  return bf16_row_bytes(cols);
+            case 2:  return q4k_row_bytes(cols);
+            case 3:  return iq4xs_row_bytes(cols);
+            case 4:  return q5k_row_bytes(cols);
+            case 5:  return q8_0_row_bytes(cols);
+            case 6:  return iq4nl_row_bytes(cols);
+            default: return 0;
+            }
+        }
+        // "[x% of peak]" suffix on every bandwidth line. The peak is NOT
+        // measured here: set FNX_GEMV_PEAK_GBS to the measured VRAM read
+        // number (fnx bench). Unset = no suffix.
+        static void peak_gbs_tail(double gbs, char* out, size_t n) {
+            static const double pk = [] { const char* e = getenv("FNX_GEMV_PEAK_GBS");
+                return (e && *e) ? atof(e) : 0.0; }();
+            out[0] = 0;
+            if (pk > 0.0 && gbs > 0.0)
+                snprintf(out, n, "  [%.1f%% of peak]", 100.0 * gbs / pk);
+        }
         static void launch_kind(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, cudaStream_t st) {
             const int wpb = 8;
@@ -2137,11 +2282,7 @@ namespace fnx {
         // take the original single-row kernel.
         static void launch_kind_r(int kind, const void* dM, const float* dX, float* dY,
             int rows, int cols, int R, cudaStream_t st) {
-            if (kind == 5) {
-                launch_kind(kind, dM, dX, dY, rows, cols, st);
-                return;
-            }
-            if (R <= 1 || (kind != 0 && kind != 1)) {
+            if (R <= 1 || (kind != 0 && kind != 1 && kind != 5)) {
                 launch_kind(kind, dM, dX, dY, rows, cols, st);
                 return;
             }
@@ -2154,6 +2295,12 @@ namespace fnx {
                     (const block_q6_K*)dM, dX, dY, rows, cols);
                 else        gemv_q6k_R_kernel<4> << <grd, blk, smem, st >> > (
                     (const block_q6_K*)dM, dX, dY, rows, cols);
+            }
+            else if (kind == 5) {
+                if (R == 2) gemv_q8_0_R_kernel<2> << <grd, blk, smem, st >> > (
+                    (const block_q8_0*)dM, dX, dY, rows, cols);
+                else        gemv_q8_0_R_kernel<4> << <grd, blk, smem, st >> > (
+                    (const block_q8_0*)dM, dX, dY, rows, cols);
             }
             else {
                 if (R == 2) gemv_bf16_R_kernel<2> << <grd, blk, smem, st >> > (
@@ -2567,7 +2714,8 @@ namespace fnx {
             // print. Report-only: R is not chosen, no correctness surface.
             // NOTE: wall-clock around a sync, so launch overhead (~6 us) is
             // included -- small shapes read LOW. Big shapes are the signal.
-            if (kind != 0 && kind != 1) {
+            if (kind != 0 && kind != 1 && kind != 5) {
+                // (Q8_0 got R variants in P10d; it goes to the tuner below.)
                 static std::map<RKey, bool> rate_seen;
                 const RKey kk(kind, rows, cols);
                 if (!rate_seen.count(kk) && tune_buf() && rows <= (int64_t)NAT_PREALLOC) {
@@ -2586,12 +2734,14 @@ namespace fnx {
                             if (rep > 0 && ms < best) best = ms;
                         }
                     }
-                    // Q8_0 row = (cols/32) blocks x 34 B: fp16 scale + 32 int8.
-                    const double by = (kind == 5) ? (double)rows * (double)(cols / 32) * 34.0 : 0.0;
-                    if (by > 0.0 && best < 1e29)
-                        fprintf(stderr, "gemv rate: kind=%d rows=%lld cols=%lld R=1 | %.3f ms | %.1f GB/s\n",
-                            kind, (long long)rows, (long long)cols, best, by / best / 1e6);
-                    else
+                    const double by = (double)rows * (double)row_bytes_kind(kind, cols);
+                    if (by > 0.0 && best < 1e29) {
+                        const double gbs = by / best / 1e6;
+                        char tail[64];
+                        peak_gbs_tail(gbs, tail, sizeof tail);
+                        fprintf(stderr, "gemv rate: kind=%d rows=%lld cols=%lld R=1 | %.3f ms | %.1f GB/s%s\n",
+                            kind, (long long)rows, (long long)cols, best, gbs, tail);
+                    } else
                         fprintf(stderr, "gemv rate: kind=%d rows=%lld cols=%lld R=1 | %.3f ms\n",
                             kind, (long long)rows, (long long)cols, best);
                 }
@@ -2640,7 +2790,7 @@ namespace fnx {
                     cudaEventRecord(b, g_natS);
                     if (cudaEventSynchronize(b) == cudaSuccess) {
                         float ms = 0.0f; cudaEventElapsedTime(&ms, a, b);
-                        const int64_t rb = (kind == 0) ? q6k_row_bytes(cols) : bf16_row_bytes(cols);
+                        const int64_t rb = row_bytes_kind(kind, cols);
                         if (ms > 0.0f && rb > 0) gbs = (float)((double)rows * rb * 3 / ((double)ms * 1e6));
                     }
                     else cudaGetLastError();
@@ -2706,7 +2856,7 @@ namespace fnx {
 
             if (best != 1 && !r_verify_exact(kind, rows, cols, dM, best)) best = 1;
 
-            const int64_t rb = (kind == 0) ? q6k_row_bytes(cols) : bf16_row_bytes(cols);
+            const int64_t rb = row_bytes_kind(kind, cols);
             const double bytes = (rb > 0) ? (double)rows * (double)rb : 0.0;
             const int bidx = (best == 1) ? 0 : ((best == 2) ? 1 : 2);
             const double gbs1 = (med[0] > 0.0f)
@@ -3223,7 +3373,66 @@ namespace fnx {
         // blocks by polling a user-mode fence; our pinned version adds two host
         // memcpys and turns that poll into an explicit cudaStreamSynchronize
         // (kernel-mode wait on WDDM). FNX_PINNED_XY=1 re-runs the A/B.
-        static bool nat_run(int slot, const float* x, float* y, int64_t rows, int64_t cols, int kind) {
+        // ================= P10-T4: device greedy argmax ===================
+        // One deterministic block over g_natY right after the head GEMV, on
+        // the same stream. Tie rule == the host scan the engine used before:
+        // strict '>', first (lowest) index wins ties; NaN never wins. The id
+        // lands in 4-byte pinned memory (device-visible), the host reads it
+        // after the stream sync -- no 248320-float host scan (~1 ms/token).
+        static __device__ inline bool argmax_better(float af, int ai, float bf, int bi) {
+            if (ai < 0) return false;
+            if (bi < 0) return true;
+            if (af != af) return false;   // NaN loses
+            if (bf != bf) return true;
+            if (af != bf) return af > bf;
+            return ai < bi;
+        }
+        __global__ void argmax_f32_kernel(const float* __restrict__ v, int n,
+            int32_t* __restrict__ out) {
+            float bv = 0.0f; int bi = -1;
+            for (int i = threadIdx.x; i < n; i += blockDim.x) {
+                const float f = v[i];
+                if (argmax_better(f, i, bv, bi)) { bv = f; bi = i; }
+            }
+            const unsigned m = 0xffffffffu;
+            for (int off = 16; off > 0; off >>= 1) {
+                const float of = __shfl_down_sync(m, bv, off);
+                const int oi = __shfl_down_sync(m, bi, off);
+                if (argmax_better(of, oi, bv, bi)) { bv = of; bi = oi; }
+            }
+            __shared__ float sf[32]; __shared__ int si[32];
+            const int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+            if (lane == 0) { sf[wid] = bv; si[wid] = bi; }
+            __syncthreads();
+            if (wid == 0) {
+                bv = 0.0f; bi = -1;
+                const int nw = (int)(blockDim.x >> 5);
+                if (lane < nw) { bv = sf[lane]; bi = si[lane]; }
+                for (int off = 16; off > 0; off >>= 1) {
+                    const float of = __shfl_down_sync(m, bv, off);
+                    const int oi = __shfl_down_sync(m, bi, off);
+                    if (argmax_better(of, oi, bv, bi)) { bv = of; bi = oi; }
+                }
+                if (lane == 0 && out) *out = bi;
+            }
+        }
+        static int32_t* g_pinTopH = nullptr;   // host view of the 4-byte id
+        static int32_t* g_pinTopD = nullptr;   // device pointer to it
+        static bool top1_ready() {
+            if (g_pinTopH) return true;
+            if (cudaHostAlloc((void**)&g_pinTopH, 16, cudaHostAllocDefault)
+                != cudaSuccess) {
+                cudaGetLastError(); g_pinTopH = nullptr; return false;
+            }
+            if (cudaHostGetDevicePointer((void**)&g_pinTopD, g_pinTopH, 0)
+                != cudaSuccess) {
+                cudaGetLastError(); cudaFreeHost(g_pinTopH);
+                g_pinTopH = nullptr; g_pinTopD = nullptr; return false;
+            }
+            return true;
+        }
+        static bool nat_run(int slot, const float* x, float* y, int64_t rows, int64_t cols, int kind,
+            int32_t* top1 = nullptr) {
             if (g_agPend && !native_gemv_group_finish()) return false;  // P4d: drain async group
             if (g_asPend && !native_gemv_finish()) return false;   // drain: g_natX/g_natY about to be reused
             if (!nat_valid(slot, rows, cols) || !x || !y) return false;
@@ -3240,8 +3449,14 @@ namespace fnx {
             if (graph_wanted() && pin_xy(rows, cols) && graph_get(slot, rows, cols, kind)) {
                 memcpy(g_pinX, x, xb);
                 if (cudaGraphLaunch(s.gexec, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                // P10-T4: argmax rides the same stream right after the graph.
+                const bool want_top1 = top1 && rows <= 0x7FFFFFFF && top1_ready();
+                if (want_top1)
+                    argmax_f32_kernel << <1, 1024, 0, g_natS >> > (
+                        g_natY, (int)rows, g_pinTopD);
                 if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                 memcpy(y, g_pinY, yb);
+                if (want_top1) *top1 = *g_pinTopH;
                 ++g_graph_launches;
                 return true;
             }
@@ -3269,6 +3484,11 @@ namespace fnx {
                 if (!w) { fprintf(stderr, "native launch: %s\n", cudaGetErrorString(le)); w = true; }
                 return false;
             }
+            // P10-T4: same-stream argmax, ordered after the GEMV, before D2H.
+            const bool want_top1 = top1 && rows <= 0x7FFFFFFF && top1_ready();
+            if (want_top1)
+                argmax_f32_kernel << <1, 1024, 0, g_natS >> > (
+                    g_natY, (int)rows, g_pinTopD);
             gb_mark(g_natS);
             const auto t2 = std::chrono::steady_clock::now();
 
@@ -3284,6 +3504,7 @@ namespace fnx {
             const auto t4 = std::chrono::steady_clock::now();
 
             if (pin) { memcpy(y, g_pinY, yb); ++g_pinned_calls; }
+            if (top1) *top1 = want_top1 ? *g_pinTopH : -1;
 
             typedef std::chrono::nanoseconds ns_t;
             g_ns_h2d += std::chrono::duration_cast<ns_t>(t1 - t0).count();
@@ -3635,6 +3856,10 @@ namespace fnx {
         }
 
         bool q6k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 0); }
+        bool q6k_gemv_top1(int slot, const float* x, float* y, int64_t r, int64_t c, int32_t* top1) {
+            if (top1) *top1 = -1;
+            return nat_run(slot, x, y, r, c, 0, top1);
+        }
         bool bf16_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 1); }
         bool q4k_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 2); }
         bool iq4xs_gemv(int slot, const float* x, float* y, int64_t r, int64_t c) { return nat_run(slot, x, y, r, c, 3); }
@@ -3840,6 +4065,25 @@ namespace fnx {
         // on growth, and a prefill batch must never invalidate the HC graphs.
         static float* g_mtX = nullptr; static size_t g_mtXcap = 0;
         static float* g_mtY = nullptr; static size_t g_mtYcap = 0;
+        // P10e pipelining: the Y sink is a PINNED host double buffer. D2H into
+        // pinned memory is a real async DMA; the host memcpy from the sink to
+        // the caller's (pageable) ys[] then overlaps the next tile's GPU work.
+        // The old code D2H'd straight into pageable ys[] and then hard-synced
+        // every tile: WDDM staged copies + a full pipeline drain per tile.
+        static float* g_mtYP = nullptr; static size_t g_mtYPcap = 0;
+        static cudaEvent_t g_mtEv[2] = { nullptr, nullptr };
+        static bool mt_stage(size_t nyp) {
+            if (!g_mtEv[0]) {
+                if (cudaEventCreate(&g_mtEv[0]) != cudaSuccess) { cudaGetLastError(); return false; }
+                if (cudaEventCreate(&g_mtEv[1]) != cudaSuccess) { cudaGetLastError(); cudaEventDestroy(g_mtEv[0]); g_mtEv[0] = nullptr; return false; }
+            }
+            if (nyp > g_mtYPcap) {
+                if (g_mtYP) { cudaFreeHost(g_mtYP); g_mtYP = nullptr; g_mtYPcap = 0; }
+                if (cudaHostAlloc((void**)&g_mtYP, nyp * 4, cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_mtYPcap = nyp;
+            }
+            return true;
+        }
         static bool mt_buf(size_t nx, size_t ny) {
             if (nx > g_mtXcap) {
                 if (g_mtX) cudaFree(g_mtX);
@@ -3861,6 +4105,12 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_GEMV_T"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
+        // P10e A/B: 0 = old per-tile H2D/launch/D2H/sync drain (default ON).
+        static bool gemv_pipe_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_GEMV_PIPE"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
         // P10d gate: MC<T> vs the EXISTING gemv_q8_0_T_kernel(..., T) loop, which
         // is already documented bit-exact per column. Stronger than comparing to
         // T single-column calls -- it pins both families to each other.
@@ -3870,7 +4120,91 @@ namespace fnx {
         // non-template functions).
         // Shapes: the real HC ones plus rows NOT a multiple of 8 (333, 7).
         // Scales are 2^-k, exact in FP16, so no host f16 rounding enters.
-        template<int T>
+        // P10d.2 gate for the Q6_K path (the biggest one: 1878 MB of weights;
+        // no selftest existed for its MC conversion either). Reference = the
+        // original single-column gemv_q6k_kernel launched once per column with
+        // the same x slices; MC must match it bit for bit at every R.
+        template<int T, int R>
+        static bool q6kMC_case(int rows, int cols, cudaStream_t st) {
+            const size_t nb = (size_t)cols / QK_K;
+            const size_t nw = (size_t)rows * nb;
+            std::vector<block_q6_K> hw(nw);
+            std::vector<float> hx((size_t)T * cols), hy((size_t)T * rows), hr((size_t)T * rows);
+            uint32_t sd = 2468013579u;
+            auto rnd = [&]() { sd = sd * 1664504441u + 1013904223u; return sd; };
+            for (size_t i = 0; i < nw; ++i) {
+                hw[i].d = (uint16_t)((15 - (int)(rnd() % 8 + 1)) << 10);
+                for (int j = 0; j < 128; ++j) hw[i].ql[j] = (uint8_t)(rnd() & 0xFF);
+                for (int j = 0; j < 64; ++j) hw[i].qh[j] = (uint8_t)(rnd() & 0xFF);
+                for (int j = 0; j < 16; ++j) hw[i].scales[j] = (uint8_t)(rnd() & 0xFF);
+            }
+            for (size_t i = 0; i < hx.size(); ++i)
+                hx[i] = (float)((int)(rnd() % 20001) - 10000) / 10000.0f;
+            block_q6_K* dM = nullptr; float* dX = nullptr; float* dY = nullptr;
+            bool ok = false;
+            do {
+                if (cudaMalloc(&dM, nw * sizeof(block_q6_K)) != cudaSuccess) break;
+                if (cudaMalloc(&dX, hx.size() * 4) != cudaSuccess) break;
+                if (cudaMalloc(&dY, hy.size() * 4) != cudaSuccess) break;
+                if (cudaMemcpy(dM, hw.data(), nw * sizeof(block_q6_K), cudaMemcpyHostToDevice) != cudaSuccess) break;
+                if (cudaMemcpy(dX, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                const int wpb = 8;
+                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
+                for (int t = 0; t < T; ++t) {
+                    gemv_q6k_kernel << <grd, blk, (size_t)cols * 4, st >> >
+                        (dM, dX + (size_t)t * cols, dY + (size_t)t * rows, rows, cols);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                }
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hr.data(), dY, hr.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                const dim3 grdR((unsigned)((rows + wpb * R - 1) / (wpb * R)));
+                gemv_q6k_T_kernel<T, R> << <grdR, blk, 0, st >> > (dM, dX, dY, rows, cols);
+                if (cudaGetLastError() != cudaSuccess) break;
+                if (cudaMemcpy(hy.data(), dY, hy.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                ok = true;
+            } while (false);
+            if (dM) cudaFree(dM);
+            if (dX) cudaFree(dX);
+            if (dY) cudaFree(dY);
+            if (!ok) { fprintf(stderr, "q6kMC: launch/copy failed T=%d R=%d %dx%d\n", T, R, rows, cols); return false; }
+            if (memcmp(hy.data(), hr.data(), hy.size() * 4) != 0) {
+                for (size_t i = 0; i < hy.size(); ++i)
+                    if (hy[i] != hr[i]) {
+                        fprintf(stderr, "q6kMC: DIFF T=%d R=%d %dx%d at %zu got %.9g want %.9g\n",
+                            T, R, rows, cols, i, hy[i], hr[i]);
+                        break;
+                    }
+                return false;
+            }
+            return true;
+        }
+
+        bool gemv_q6kMC_selftest() {
+            if (!iq_init()) return false;
+            cudaStream_t st = nullptr;
+            if (cudaStreamCreate(&st) != cudaSuccess) { cudaGetLastError(); return false; }
+            // cols must be a multiple of QK_K (256); rows deliberately NOT a
+            // multiple of 8 so the R tail guard is exercised.
+            const int SH[5][2] = { { 1024,2560 },{ 2560,1024 },{ 512,10240 },{ 333,512 },{ 7,256 } };
+            bool ok = true;
+            for (int i = 0; i < 5 && ok; ++i) {
+                ok = q6kMC_case<2, 1>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<4, 1>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<8, 1>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<2, 2>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<4, 2>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<8, 2>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<2, 4>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<4, 4>(SH[i][0], SH[i][1], st)
+                && q6kMC_case<8, 4>(SH[i][0], SH[i][1], st);
+            }
+            cudaStreamDestroy(st);
+            fprintf(stderr, "gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column %s\n",
+                ok ? "BIT-EXACT PASS" : "FAIL");
+            return ok;
+        }
+
+        template<int T, int R>
         static bool q8MC_case(int rows, int cols, cudaStream_t st) {
             const size_t nb = (size_t)cols / QK8_0;
             const size_t nw = (size_t)rows * nb;
@@ -3893,8 +4227,8 @@ namespace fnx {
                 if (cudaMemcpy(dM, hw.data(), nw * sizeof(block_q8_0), cudaMemcpyHostToDevice) != cudaSuccess) break;
                 if (cudaMemcpy(dX, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
                 const int wpb = 8;
-                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                gemv_q8_0_MC_kernel<T> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
+                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb * R - 1) / (wpb * R)));
+                gemv_q8_0_MC_kernel<T, R> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
                 if (cudaGetLastError() != cudaSuccess) break;
                 if (cudaMemcpy(hy.data(), dY, hy.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
                 gemv_q8_0_T_kernel << <grd, blk, (size_t)cols * 4, st >> >
@@ -3925,12 +4259,21 @@ namespace fnx {
             if (cudaStreamCreate(&st) != cudaSuccess) { cudaGetLastError(); return false; }
             const int SH[5][2] = { { 320,10240 },{ 4,10240 },{ 10240,320 },{ 333,1024 },{ 7,320 } };
             bool ok = true;
-            for (int i = 0; i < 5 && ok; ++i)
-                ok = q8MC_case<2>(SH[i][0], SH[i][1], st)
-                && q8MC_case<4>(SH[i][0], SH[i][1], st)
-                && q8MC_case<8>(SH[i][0], SH[i][1], st);
+            // R=1 is the P10d gate (MC vs T-loop). R=2/4 are the P10d.2
+            // row-block gate (must equal R=1 bit for bit).
+            for (int i = 0; i < 5 && ok; ++i) {
+                ok = q8MC_case<2, 1>(SH[i][0], SH[i][1], st)
+                && q8MC_case<4, 1>(SH[i][0], SH[i][1], st)
+                && q8MC_case<8, 1>(SH[i][0], SH[i][1], st)
+                && q8MC_case<2, 2>(SH[i][0], SH[i][1], st)
+                && q8MC_case<4, 2>(SH[i][0], SH[i][1], st)
+                && q8MC_case<8, 2>(SH[i][0], SH[i][1], st)
+                && q8MC_case<2, 4>(SH[i][0], SH[i][1], st)
+                && q8MC_case<4, 4>(SH[i][0], SH[i][1], st)
+                && q8MC_case<8, 4>(SH[i][0], SH[i][1], st);
+            }
             cudaStreamDestroy(st);
-            fprintf(stderr, "gemv_q8MC selftest: T=2/4/8 x 5 shapes %s\n",
+            fprintf(stderr, "gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes %s\n",
                 ok ? "BIT-EXACT PASS" : "FAIL");
             return ok;
         }
@@ -3942,7 +4285,7 @@ namespace fnx {
         // P10d gate: Q5_K MC<T> vs the EXISTING gemv_q5k_T_kernel(..., T) loop.
         // Real shapes from the rate table, plus rows NOT a multiple of 8.
         // Scales 2^-k exact in FP16; dmin likewise, so no host f16 rounding.
-        template<int T>
+        template<int T, int R>
         static bool q5MC_case(int rows, int cols, cudaStream_t st) {
             const size_t nb = (size_t)cols / QK_K;
             const size_t nw = (size_t)rows * nb;
@@ -3968,8 +4311,8 @@ namespace fnx {
                 if (cudaMemcpy(dM, hw.data(), nw * sizeof(block_q5_k), cudaMemcpyHostToDevice) != cudaSuccess) break;
                 if (cudaMemcpy(dX, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
                 const int wpb = 8;
-                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                gemv_q5k_MC_kernel<T> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
+                const dim3 blk(32, wpb), grd((unsigned)((rows + wpb * R - 1) / (wpb * R)));
+                gemv_q5k_MC_kernel<T, R> << <grd, blk, 0, st >> > (dM, dX, dY, rows, cols);
                 if (cudaGetLastError() != cudaSuccess) break;
                 if (cudaMemcpy(hy.data(), dY, hy.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
                 gemv_q5k_T_kernel << <grd, blk, (size_t)cols * 4, st >> >
@@ -4000,12 +4343,20 @@ namespace fnx {
             if (cudaStreamCreate(&st) != cudaSuccess) { cudaGetLastError(); return false; }
             const int SH[5][2] = { { 640,2560 },{ 2560,6144 },{ 10240,2560 },{ 333,2560 },{ 7,512 } };
             bool ok = true;
-            for (int i = 0; i < 5 && ok; ++i)
-                ok = q5MC_case<2>(SH[i][0], SH[i][1], st)
-                && q5MC_case<4>(SH[i][0], SH[i][1], st)
-                && q5MC_case<8>(SH[i][0], SH[i][1], st);
+            // R=1 = P10d gate (MC vs T-loop); R=2/4 = P10d.2 row-block gate.
+            for (int i = 0; i < 5 && ok; ++i) {
+                ok = q5MC_case<2, 1>(SH[i][0], SH[i][1], st)
+                && q5MC_case<4, 1>(SH[i][0], SH[i][1], st)
+                && q5MC_case<8, 1>(SH[i][0], SH[i][1], st)
+                && q5MC_case<2, 2>(SH[i][0], SH[i][1], st)
+                && q5MC_case<4, 2>(SH[i][0], SH[i][1], st)
+                && q5MC_case<8, 2>(SH[i][0], SH[i][1], st)
+                && q5MC_case<2, 4>(SH[i][0], SH[i][1], st)
+                && q5MC_case<4, 4>(SH[i][0], SH[i][1], st)
+                && q5MC_case<8, 4>(SH[i][0], SH[i][1], st);
+            }
             cudaStreamDestroy(st);
-            fprintf(stderr, "gemv_q5MC selftest: T=2/4/8 x 5 shapes %s\n",
+            fprintf(stderr, "gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes %s\n",
                 ok ? "BIT-EXACT PASS" : "FAIL");
             return ok;
         }
@@ -4032,6 +4383,24 @@ namespace fnx {
             if (v < 0) { const char* e = getenv("FNX_MC_Q5"); v = (e && e[0] == '0') ? 0 : 1; }
             return v != 0;
         }
+        // P10d.2: rows per warp for the three MC kernels. The per-chunk x load
+        // traffic is elements x 512 cols x 4 B = ~7.9 TB and is INDEPENDENT of
+        // T (per pass: elements x T x 4B, and 512/T passes); R is the only way
+        // to divide it without changing x's bit width. p10e measured sync=3.8 s
+        // per 512-token chunk of pure GPU GEMV time -- this is the target.
+        // NOT the r_pick value: that tuner measured the single-column kernels,
+        // not these. FNX_MC_R=1 disables, =4 tests the deeper block.
+        static int mc_r_val() {
+static int v = -2;
+if (v == -2) {
+const char* e = getenv("FNX_MC_R");
+// p10d2 A/B: R=2/4 neutral-to-worse (dense 4680/4740/4715 ms per
+// chunk) -> the kernels are NOT x-traffic-bound. Keep R=1.
+v = (e && e[0]) ? atoi(e) : 1;
+                if (v != 1 && v != 2 && v != 4) v = 1;
+            }
+            return v;
+        }
 
         // P5b census: multi_t's per-tile entry. T-kernel paths issue ONE launch
         // for T columns; the fallback issues T. Counters declared at the top.
@@ -4042,17 +4411,14 @@ namespace fnx {
             // keeps gemv_q6k_kernel's exact order. Partial tiles and other
             // kinds take the per-column path (still bit-exact).
             if (kind == 0 && gemv_t_wanted() && (T == 2 || T == 4 || T == 8)) {
-                const int wpb = 8;
-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                if (T == 2)
-                    gemv_q6k_T_kernel<2> << <grd, blk, 0, st >> > (
-                        (const block_q6_K*)dM, dX, dY, rows, cols);
-                else if (T == 4)
-                    gemv_q6k_T_kernel<4> << <grd, blk, 0, st >> > (
-                        (const block_q6_K*)dM, dX, dY, rows, cols);
-                else
-                    gemv_q6k_T_kernel<8> << <grd, blk, 0, st >> > (
-                        (const block_q6_K*)dM, dX, dY, rows, cols);
+                const int wpb = 8, rr = mc_r_val();
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+#define MC6K(T_, R_) gemv_q6k_T_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+                    (const block_q6_K*)dM, dX, dY, rows, cols)
+                if (T == 2) { if (rr == 1) MC6K(2, 1); else if (rr == 2) MC6K(2, 2); else MC6K(2, 4); }
+                else if (T == 4) { if (rr == 1) MC6K(4, 1); else if (rr == 2) MC6K(4, 2); else MC6K(4, 4); }
+                else { if (rr == 1) MC6K(8, 1); else if (rr == 2) MC6K(8, 2); else MC6K(8, 4); }
+#undef MC6K
                 return;
             }
             // P10d: Q8_0 TRUE multi-column. The kind-5 case below is a T-LOOP:
@@ -4062,17 +4428,14 @@ namespace fnx {
             // GATE: gemv_q8MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
             // smem 0 -- x is read from global, so no staging and no barriers.
             if (kind == 5 && mc_q8_wanted() && (T == 2 || T == 4 || T == 8)) {
-                const int wpb = 8;
-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                if (T == 2)
-                    gemv_q8_0_MC_kernel<2> << <grd, blk, 0, st >> > (
-                        (const block_q8_0*)dM, dX, dY, rows, cols);
-                else if (T == 4)
-                    gemv_q8_0_MC_kernel<4> << <grd, blk, 0, st >> > (
-                        (const block_q8_0*)dM, dX, dY, rows, cols);
-                else
-                    gemv_q8_0_MC_kernel<8> << <grd, blk, 0, st >> > (
-                        (const block_q8_0*)dM, dX, dY, rows, cols);
+                const int wpb = 8, rr = mc_r_val();
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+#define MC8Q(T_, R_) gemv_q8_0_MC_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+                    (const block_q8_0*)dM, dX, dY, rows, cols)
+                if (T == 2) { if (rr == 1) MC8Q(2, 1); else if (rr == 2) MC8Q(2, 2); else MC8Q(2, 4); }
+                else if (T == 4) { if (rr == 1) MC8Q(4, 1); else if (rr == 2) MC8Q(4, 2); else MC8Q(4, 4); }
+                else { if (rr == 1) MC8Q(8, 1); else if (rr == 2) MC8Q(8, 2); else MC8Q(8, 4); }
+#undef MC8Q
                 return;
             }
             // P10d: Q5_K TRUE multi-column. Four of its six shapes are
@@ -4083,17 +4446,14 @@ namespace fnx {
             // MB/tensor and a trivial unpack -- and gave only 0.65% of dense.
             // GATE: gemv_q5MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
             if (kind == 4 && mc_q5_wanted() && (T == 2 || T == 4 || T == 8)) {
-                const int wpb = 8;
-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb));
-                if (T == 2)
-                    gemv_q5k_MC_kernel<2> << <grd, blk, 0, st >> > (
-                        (const block_q5_k*)dM, dX, dY, rows, cols);
-                else if (T == 4)
-                    gemv_q5k_MC_kernel<4> << <grd, blk, 0, st >> > (
-                        (const block_q5_k*)dM, dX, dY, rows, cols);
-                else
-                    gemv_q5k_MC_kernel<8> << <grd, blk, 0, st >> > (
-                        (const block_q5_k*)dM, dX, dY, rows, cols);
+                const int wpb = 8, rr = mc_r_val();
+                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+#define MC5Q(T_, R_) gemv_q5k_MC_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+                    (const block_q5_k*)dM, dX, dY, rows, cols)
+                if (T == 2) { if (rr == 1) MC5Q(2, 1); else if (rr == 2) MC5Q(2, 2); else MC5Q(2, 4); }
+                else if (T == 4) { if (rr == 1) MC5Q(4, 1); else if (rr == 2) MC5Q(4, 2); else MC5Q(4, 4); }
+                else { if (rr == 1) MC5Q(8, 1); else if (rr == 2) MC5Q(8, 2); else MC5Q(8, 4); }
+#undef MC5Q
                 return;
             }
             // BF16: T columns in one launch, bit-exact. cols*4 of shared
@@ -4170,47 +4530,104 @@ namespace fnx {
                 sumrows += rows[i];
             }
             // Tile so the buffers are sized once and never grow mid-run.
+            // P10e pipelining: 2-deep software pipeline over tiles. While tile
+            // k runs on the GPU, tile k+1 is already enqueued, and tile k-1's
+            // output is drained from a PINNED host sink (real async D2H) with
+            // a plain memcpy to the caller's pageable ys. Every kernel and its
+            // inputs are bitwise identical to the old per-tile-sync path; only
+            // host staging and sync placement change. Event on a buffer is
+            // recorded after its D2H, so event completion == output in sink.
             const int TILE = gemv_t_tile();
-            if (!mt_buf((size_t)TILE * (size_t)C, (size_t)TILE * (size_t)sumrows)) return false;
+            const size_t xper = (size_t)TILE * (size_t)C;
+            const size_t yper = (size_t)TILE * (size_t)sumrows;
+            bool pipe = gemv_pipe_wanted();
+            if (pipe && !mt_stage(2 * yper)) pipe = false;   // fall back, do not fail
+            if (!mt_buf(pipe ? 2 * xper : xper, pipe ? 2 * yper : yper)) return false;
 
             int Rs[8];
             for (int i = 0; i < n; ++i)
                 Rs[i] = r_pick(kinds[i], rows[i], cols[i], g_nat[slots[i]].dM);
 
             typedef std::chrono::nanoseconds ns_t;
-            for (int t0 = 0; t0 < T; t0 += TILE) {
+            const int ntile = (T + TILE - 1) / TILE;
+            int64_t offP[2][8];
+            auto issue = [&](int ti, int buf) -> bool {
+                const int t0 = ti * TILE;
                 const int nt = (T - t0 < TILE) ? (T - t0) : TILE;
-                int64_t off[8]; int64_t a = 0;
-                for (int i = 0; i < n; ++i) { off[i] = a; a += rows[i] * nt; }
+                int64_t a = 0;
+                for (int i = 0; i < n; ++i) { offP[buf][i] = a; a += rows[i] * nt; }
 
                 const auto h0 = std::chrono::steady_clock::now();
-                if (cudaMemcpyAsync(g_mtX, xs + (size_t)t0 * C,
+                if (cudaMemcpyAsync(g_mtX + (size_t)buf * xper, xs + (size_t)t0 * C,
                     (size_t)nt * C * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
                     return false;
                 const auto h1 = std::chrono::steady_clock::now();
 
                 for (int i = 0; i < n; ++i)
-                    launch_kind_t(kinds[i], g_nat[slots[i]].dM, g_mtX,
-                        g_mtY + off[i], (int)rows[i], (int)C, Rs[i], nt, g_natS);
+                    launch_kind_t(kinds[i], g_nat[slots[i]].dM, g_mtX + (size_t)buf * xper,
+                        g_mtY + (size_t)buf * yper + offP[buf][i],
+                        (int)rows[i], (int)C, Rs[i], nt, g_natS);
                 if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
                 const auto h2 = std::chrono::steady_clock::now();
 
-                for (int i = 0; i < n; ++i)
-                    if (cudaMemcpyAsync(ys[i] + (size_t)t0 * rows[i], g_mtY + off[i],
+                for (int i = 0; i < n; ++i) {
+                    // pipe: async D2H into the pinned sink, drained after the
+                    // event. !pipe: straight into the caller's pageable ys,
+                    // exactly the old behavior (no sink required).
+                    float* dst = pipe ? g_mtYP + (size_t)buf * yper + offP[buf][i]
+                        : ys[i] + (size_t)t0 * rows[i];
+                    if (cudaMemcpyAsync(dst,
+                        g_mtY + (size_t)buf * yper + offP[buf][i],
                         (size_t)nt * rows[i] * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
                         return false;
+                }
+                if (pipe && cudaEventRecord(g_mtEv[buf], g_natS) != cudaSuccess) return false;
                 const auto h3 = std::chrono::steady_clock::now();
-                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
-                const auto h4 = std::chrono::steady_clock::now();
 
                 g_ns_h2d += std::chrono::duration_cast<ns_t>(h1 - h0).count();
                 g_ns_launch += std::chrono::duration_cast<ns_t>(h2 - h1).count();
                 g_ns_d2h += std::chrono::duration_cast<ns_t>(h3 - h2).count();
-                g_ns_sync += std::chrono::duration_cast<ns_t>(h4 - h3).count();
                 g_direct_calls += (int64_t)n * nt;
                 ++g_group_calls;
                 ++g_mt_tiles;
                 g_mt_launch_ns += (uint64_t)std::chrono::duration_cast<ns_t>(h2 - h1).count();
+                return true;
+            };
+            auto harvest = [&](int ti, int buf) {
+                if (!pipe) return;   // !pipe already wrote straight into ys
+                const int t0 = ti * TILE;
+                const int nt = (T - t0 < TILE) ? (T - t0) : TILE;
+                for (int i = 0; i < n; ++i)
+                    memcpy(ys[i] + (size_t)t0 * rows[i],
+                        g_mtYP + (size_t)buf * yper + offP[buf][i],
+                        (size_t)nt * rows[i] * 4);
+            };
+
+            if (!pipe) {
+                for (int ti = 0; ti < ntile; ++ti) {
+                    const auto s0 = std::chrono::steady_clock::now();
+                    if (!issue(ti, 0)) return false;
+                    if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                    const auto s1 = std::chrono::steady_clock::now();
+                    g_ns_sync += std::chrono::duration_cast<ns_t>(s1 - s0).count();
+                    harvest(ti, 0);
+                }
+                return true;
+            }
+
+            for (int ti = 0; ti < ntile; ++ti) {
+                if (ti >= 2) {
+                    const int pb = (ti - 2) & 1;
+                    if (cudaEventSynchronize(g_mtEv[pb]) != cudaSuccess) { cudaGetLastError(); return false; }
+                    harvest(ti - 2, pb);
+                }
+                if (!issue(ti, ti & 1)) return false;
+            }
+            for (int ti = ntile - 2; ti < ntile; ++ti) {
+                if (ti < 0) continue;
+                const int pb = ti & 1;
+                if (cudaEventSynchronize(g_mtEv[pb]) != cudaSuccess) { cudaGetLastError(); return false; }
+                harvest(ti, pb);
             }
             return true;
         }
@@ -6765,6 +7182,80 @@ namespace fnx {
             }
         }
 
+        // P10f: dense formats through the same WMMA tile kernel. Element map
+        // y[t*32+lane] == the (k0/256 block, element t*32+lane) contract of the
+        // dq3xxs/dq2s/dq3s/dq4xs helpers above; the value expressions are the
+        // exact per-element arithmetic of the matching gemv_* kernels.
+        __device__ __forceinline__ void dq6k_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const block_q6_K* b6 = (const block_q6_K*)vx + ib;
+            const float d = __half2float(__ushort_as_half(b6->d));
+            const int is = lane >> 4;
+            const uint8_t a0 = b6->ql[lane], a1 = b6->ql[lane + 32];
+            const uint8_t a2 = b6->ql[lane + 64], a3 = b6->ql[lane + 96];
+            const uint8_t h0 = b6->qh[lane], h1 = b6->qh[lane + 32];
+#pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int h = k >> 2, g = k & 3;
+                const uint8_t qb = h ? ((g & 1) ? a3 : a2) : ((g & 1) ? a1 : a0);
+                const uint8_t hb = h ? h1 : h0;
+                const int nib = (g < 2) ? (qb & 0x0F) : (qb >> 4);
+                const int q6 = nib | (((hb >> (2 * g)) & 3) << 4);
+                const int s8 = (int)b6->scales[8 * h + is + 2 * g];
+                y[k * 32 + lane] = __float2half((d * (float)s8) * (float)(q6 - 32));
+            }
+        }
+        __device__ __forceinline__ void dq5k_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const block_q5_k* bk = (const block_q5_k*)vx + ib;
+            const float d = __half2float(__ushort_as_half(bk->d));
+            const float dm = __half2float(__ushort_as_half(bk->dmin));
+#pragma unroll
+            for (int g = 0; g < 4; ++g) {
+                int sc0, m0, sc1, m1;
+                q4k_scale_min(2 * g, bk->scales, sc0, m0);
+                q4k_scale_min(2 * g + 1, bk->scales, sc1, m1);
+                const float d1 = d * (float)sc0, m1f = dm * (float)m0;
+                const float d2 = d * (float)sc1, m2f = dm * (float)m1;
+                const uint8_t qlb = bk->qs[32 * g + lane];
+                const uint8_t qhb = bk->qh[lane];
+                const int qa = (qlb & 0x0F) + ((qhb >> (2 * g)) & 1) * 16;
+                const int qb = (qlb >> 4) + ((qhb >> (2 * g + 1)) & 1) * 16;
+                y[(2 * g) * 32 + lane] = __float2half(d1 * (float)qa - m1f);
+                y[(2 * g + 1) * 32 + lane] = __float2half(d2 * (float)qb - m2f);
+            }
+        }
+        __device__ __forceinline__ void dq4k_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const block_q4_K* bk = (const block_q4_K*)vx + ib;
+            const float d = __half2float(__ushort_as_half(bk->d));
+            const float dm = __half2float(__ushort_as_half(bk->dmin));
+            const uint8_t b0 = bk->qs[lane], b1 = bk->qs[lane + 32];
+            const uint8_t b2 = bk->qs[lane + 64], b3 = bk->qs[lane + 96];
+#pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                int sc, m;
+                q4k_scale_min(k, bk->scales, sc, m);
+                const uint8_t bb = (k < 2) ? b0 : (k < 4) ? b1 : (k < 6) ? b2 : b3;
+                const int nib = (k & 1) ? (bb >> 4) : (bb & 0x0F);
+                y[k * 32 + lane] = __float2half((d * (float)sc) * (float)nib - (dm * (float)m));
+            }
+        }
+        __device__ __forceinline__ void dq80_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const block_q8_0* bk = (const block_q8_0*)vx + ib;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const float d = __half2float(__ushort_as_half(bk[t].d));
+                y[t * 32 + lane] = __float2half(d * (float)bk[t].qs[lane]);
+            }
+        }
+        __device__ __forceinline__ void dqbf16_s(const void* vx, int64_t ib, __half* y, int lane) {
+            const uint16_t* p = (const uint16_t*)vx + ib * 256;
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const uint32_t u = (uint32_t)p[t * 32 + lane] << 16;
+                y[t * 32 + lane] = __float2half(__uint_as_float(u));
+            }
+        }
+
+        // P10d: Strata's gemm_iq_f16_w2_kernel guards the mma at TWO
         // P10d: Strata's gemm_iq_f16_w2_kernel guards the mma at TWO
         // granularities -- `if (wc*32 < ncol)` (warp-uniform) and
         // `if (wc*32 + fa*16 >= ncol) break` (16-row fragment). Ours has NEITHER:
@@ -9417,7 +9908,10 @@ namespace fnx {
             if (!hd_ensure()) return false;   // HC dev, fixed HD_* sizes
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
+            // Sized for the P10e 2-deep pipeline (2 * per-tile buffers) plus
+            // the pinned D2H sink, so the first prefill never allocates.
             if (!mt_buf((size_t)64 * 10240, (size_t)64 * 16384)) return false;
+            if (!mt_stage((size_t)64 * 16384 * 2)) return false;
             vram_mark("rw: after fixed bufs + mt_buf");
 
             // gemm_t. Floors from native_gemm_t; documented real maxima are
@@ -9533,6 +10027,7 @@ namespace fnx {
             // P9d two-pass top-k gate. Nothing consumes tau until this passes.
             if (!qsa_tau_selftest()) return false;
             if (!qsa_pick_selftest()) return false;
+            if (!gemv_q6kMC_selftest()) return false;
             if (!gemv_q8MC_selftest()) return false;
             if (!gemv_q5MC_selftest()) return false;
             // QSA pool scoring: nq = n_head*dim, nk = n_vis*dim, ns = n_vis.

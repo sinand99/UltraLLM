@@ -10,6 +10,7 @@ namespace fnx {
         // Per-slot scratch: safe to call concurrently from distinct slots.
         static constexpr int IQ4NL_MAX_SLOTS = 64;
         bool iq4_nl_available();
+        bool gemv_q6kMC_selftest();
         bool gemv_q8MC_selftest();
         bool gemv_q5MC_selftest();
         // P10d grouped-driver stage times (ms), HOST submission except G_SYNC.
@@ -47,6 +48,10 @@ namespace fnx {
 
         bool q6k_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
         bool q6k_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
+        // P10-T4: same GEMV + a stream-ordered device argmax of y; *top1 is
+        // the greedy id (-1 if unavailable). Tie rule == a host '>' scan.
+        bool q6k_gemv_top1(int slot, const float* x, float* y, int64_t rows, int64_t cols,
+                           int32_t* top1);
         bool bf16_upload(int slot, const void* M_host, int64_t rows, int64_t cols);
         bool bf16_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
         bool q4k_upload(int slot, const void* M_host, int64_t rows, int64_t cols);

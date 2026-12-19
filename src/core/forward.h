@@ -68,6 +68,9 @@ namespace fnx {
 
     struct FwdOutput {
         std::vector<float> logits;
+        // P10-T4: device-computed greedy id (same tie rule as a host scan:
+        // first max wins). -1 when the head ran on CPU or the path declined.
+        int32_t top1 = -1;
         int  layers_run = 0;
         bool finished = false;
     };

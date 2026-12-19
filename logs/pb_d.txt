@@ -1,0 +1,235 @@
+18:14:54.627 [INFO ] [MODEL-LOAD ] [t12436] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: shard 0 data_off=11024384 (align 32)
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: shard 1 data_off=192 (align 32)
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+18:14:54.631 [INFO ] [MODEL-LOAD ] [t12436] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+18:14:54.719 [INFO ] [RESERVE    ] [t12436] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+18:14:54.731 [INFO ] [RESERVE    ] [t12436] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+18:14:54.755 [INFO ] [RESERVE    ] [t12436] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+18:14:54.755 [INFO ] [RESERVE    ] [t12436] native: requant ... (rest suppressed; total in vram census)
+18:14:57.851 [INFO ] [RESERVE    ] [t12436] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+18:14:58.010 [INFO ] [RESERVE    ] [t12436] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=3145728 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3404.7 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3322.9 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3322.9 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3220.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+vram: rw: after FA2 + decode partials free  3159.4 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3157.3 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+vram: after rd_buf_reserve         free  3081.8 MB  total  8589.4 MB
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.13 MB | total 260.7 MB
+vram: after gdn_dev_reserve        free  2817.5 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free   133.2 MB  total  8589.4 MB
+vram: after reserve_workspaces     free   133.2 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free   133.2 MB  total  8589.4 MB
+18:14:58.345 [INFO ] [RESERVE    ] [t12436] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+18:14:58.345 [INFO ] [ARENA      ] [t12436] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.85 GB faults=1430251
+18:14:58.456 [INFO ] [ARENA      ] [t12436] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+18:14:58.456 [INFO ] [ARENA      ] [t12436] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+18:15:01.072 [INFO ] [ARENA      ] [t12436] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+18:15:01.072 [INFO ] [ARENA      ] [t12436] ExpertArena: right after register, before any write: meminfo=no error free=11 MB total=8191 MB
+18:15:13.759 [INFO ] [ARENA      ] [t12436] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+18:15:13.759 [INFO ] [ARENA      ] [t12436] spec: pinned 144 expert tensors (50.29 GB) in 12.7 s (3.96 GB/s, 4 readers)
+18:15:14.106 [INFO ] [ARENA      ] [t12436] spec: 2 views released across registration
+18:15:14.106 [INFO ] [ARENA      ] [t12436] ExpertArena: after the 50 GB write, before tail lock: no error free=76 MB total=8191 MB
+18:15:15.687 [INFO ] [ARENA      ] [t12436] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+18:15:15.687 [INFO ] [ARENA      ] [t12436] ExpertArena: after tail VirtualLock: no error free=105 MB total=8191 MB
+18:15:15.687 [INFO ] [ARENA      ] [t12436] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.88 GB
+18:15:15.696 [INFO ] [ARENA      ] [t12436] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.12 GiB
+18:15:15.696 [INFO ] [ARENA      ] [t12436] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.71 -> 9.88 GB, page faults +426736
+18:15:15.742 [INFO ] [ARENA      ] [t12436] ExpertArena: after cudaFreeHost(soft reserve): no error free=17 MB total=8191 MB
+18:15:15.742 [INFO ] [ARENA      ] [t12436] spec: CUDA error state after registration: no error
+18:15:15.742 [INFO ] [ARENA      ] [t12436] spec: views restored (all)
+18:15:15.819 [INFO ] [TOKENIZER  ] [t12436] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+18:15:15.821 [INFO ] [TOKENIZER  ] [t12436] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+18:15:15.821 [WARN ] [TOKENIZER  ] [t12436] reference: COMPILED TABLE — provenance unknown, prompt may not match
+18:15:15.821 [INFO ] [TOKENIZER  ] [t12436] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+18:15:15.821 [INFO ] [TOKENIZER  ] [t12436] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+18:15:15.821 [INFO ] [PREFILL    ] [t12436] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=OFF pos_start=0
+18:15:15.821 [INFO ] [PREFILL    ] [t12436] cpu probe: 204 ns (entry)
+gemv R table: loaded 14 entries from fnx_gemv_r_table.txt
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 178.9 GB/s
+gemv R table: kind=5 rows=4 cols=10240 -> R=1 (cached) | 2.5 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 291.4 GB/s
+18:15:15.875 [INFO ] [PREFILL    ] [t12436] gemm_t: warm-up done (rows=10240 cols=2560 T=53)
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 192.0 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.015 ms | 60.2 GB/s
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.029 ms | 30.2 GB/s
+18:15:15.924 [INFO ] [PREFILL    ] [t12436] moe x4: bit-exact self-check OK (type=18)
+18:15:15.924 [INFO ] [PREFILL    ] [t12436] fwd: L0 GDN  moe experts=221/512 gpu=0 cpu=530
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 540.8 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 456.5 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+18:15:15.940 [INFO ] [PREFILL    ] [t12436] fwd: L1 PLE done
+18:15:15.973 [INFO ] [PREFILL    ] [t12436] moe x4: bit-exact self-check OK (type=22)
+18:15:15.973 [INFO ] [PREFILL    ] [t12436] fwd: L1 GDN  moe experts=181/512 gpu=0 cpu=530
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 78.8 GB/s
+18:15:16.019 [INFO ] [PREFILL    ] [t12436] fwd: L2 GDN  moe experts=158/512 gpu=0 cpu=530
+18:15:16.051 [INFO ] [PREFILL    ] [t12436] fwd: L3 QSA  moe experts=99/512 gpu=0 cpu=530
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.015 ms | 75.6 GB/s
+18:15:16.082 [INFO ] [PREFILL    ] [t12436] fwd: L4 GDN  moe experts=114/512 gpu=0 cpu=530
+18:15:16.114 [INFO ] [PREFILL    ] [t12436] fwd: L5 GDN  moe experts=149/512 gpu=0 cpu=530
+18:15:16.146 [INFO ] [PREFILL    ] [t12436] fwd: L6 GDN  moe experts=172/512 gpu=0 cpu=530
+18:15:16.194 [INFO ] [PREFILL    ] [t12436] fwd: L7 QSA  moe experts=169/512 gpu=0 cpu=530
+18:15:16.226 [INFO ] [PREFILL    ] [t12436] fwd: L8 GDN  moe experts=119/512 gpu=0 cpu=530
+18:15:16.242 [INFO ] [PREFILL    ] [t12436] fwd: L9 GDN  moe experts=104/512 gpu=0 cpu=530
+18:15:16.274 [INFO ] [PREFILL    ] [t12436] fwd: L10 GDN  moe experts=125/512 gpu=0 cpu=530
+18:15:16.305 [INFO ] [PREFILL    ] [t12436] fwd: L11 QSA  moe experts=116/512 gpu=0 cpu=530
+18:15:16.337 [INFO ] [PREFILL    ] [t12436] fwd: L12 GDN  moe experts=152/512 gpu=0 cpu=530
+18:15:16.369 [INFO ] [PREFILL    ] [t12436] fwd: L13 GDN  moe experts=127/512 gpu=0 cpu=530
+18:15:16.400 [INFO ] [PREFILL    ] [t12436] fwd: L14 GDN  moe experts=140/512 gpu=0 cpu=530
+18:15:16.432 [INFO ] [PREFILL    ] [t12436] fwd: L15 QSA  moe experts=72/512 gpu=0 cpu=530
+18:15:16.448 [INFO ] [PREFILL    ] [t12436] fwd: L16 GDN  moe experts=81/512 gpu=0 cpu=530
+18:15:16.495 [INFO ] [PREFILL    ] [t12436] moe x4: bit-exact self-check OK (type=21)
+18:15:16.495 [INFO ] [PREFILL    ] [t12436] fwd: L17 GDN  moe experts=124/512 gpu=0 cpu=530
+18:15:16.527 [INFO ] [PREFILL    ] [t12436] fwd: L18 GDN  moe experts=159/512 gpu=0 cpu=530
+18:15:16.558 [INFO ] [PREFILL    ] [t12436] fwd: L19 QSA  moe experts=130/512 gpu=0 cpu=530
+18:15:16.590 [INFO ] [PREFILL    ] [t12436] fwd: L20 GDN  moe experts=147/512 gpu=0 cpu=530
+18:15:16.621 [INFO ] [PREFILL    ] [t12436] fwd: L21 GDN  moe experts=149/512 gpu=0 cpu=530
+18:15:16.669 [INFO ] [PREFILL    ] [t12436] fwd: L22 GDN  moe experts=198/512 gpu=0 cpu=530
+18:15:16.701 [INFO ] [PREFILL    ] [t12436] fwd: L23 QSA  moe experts=116/512 gpu=0 cpu=530
+18:15:16.732 [INFO ] [PREFILL    ] [t12436] fwd: L24 GDN  moe experts=142/512 gpu=0 cpu=530
+18:15:16.774 [INFO ] [PREFILL    ] [t12436] fwd: L25 GDN  moe experts=127/512 gpu=0 cpu=530
+pool: slow wake 2.03 ms (nth=11 spin=20000 region=2.10 ms)
+18:15:16.795 [INFO ] [PREFILL    ] [t12436] fwd: L26 GDN  moe experts=128/512 gpu=0 cpu=530
+18:15:16.842 [INFO ] [PREFILL    ] [t12436] fwd: L27 QSA  moe experts=118/512 gpu=0 cpu=530
+18:15:16.874 [INFO ] [PREFILL    ] [t12436] fwd: L28 GDN  moe experts=167/512 gpu=0 cpu=530
+18:15:16.912 [INFO ] [PREFILL    ] [t12436] fwd: L29 GDN  moe experts=125/512 gpu=0 cpu=530
+18:15:16.943 [INFO ] [PREFILL    ] [t12436] fwd: L30 GDN  moe experts=137/512 gpu=0 cpu=530
+18:15:16.969 [INFO ] [PREFILL    ] [t12436] fwd: L31 QSA  moe experts=89/512 gpu=0 cpu=530
+18:15:17.001 [INFO ] [PREFILL    ] [t12436] fwd: L32 GDN  moe experts=86/512 gpu=0 cpu=530
+18:15:17.033 [INFO ] [PREFILL    ] [t12436] fwd: L33 GDN  moe experts=126/512 gpu=0 cpu=530
+18:15:17.064 [INFO ] [PREFILL    ] [t12436] fwd: L34 GDN  moe experts=174/512 gpu=0 cpu=530
+18:15:17.111 [INFO ] [PREFILL    ] [t12436] fwd: L35 QSA  moe experts=141/512 gpu=0 cpu=530
+18:15:17.127 [INFO ] [PREFILL    ] [t12436] fwd: L36 GDN  moe experts=141/512 gpu=0 cpu=530
+18:15:17.175 [INFO ] [PREFILL    ] [t12436] fwd: L37 GDN  moe experts=158/512 gpu=0 cpu=530
+18:15:17.207 [INFO ] [PREFILL    ] [t12436] fwd: L38 GDN  moe experts=181/512 gpu=0 cpu=530
+18:15:17.238 [INFO ] [PREFILL    ] [t12436] fwd: L39 QSA  moe experts=95/512 gpu=0 cpu=530
+18:15:17.270 [INFO ] [PREFILL    ] [t12436] fwd: L40 GDN  moe experts=105/512 gpu=0 cpu=530
+18:15:17.301 [INFO ] [PREFILL    ] [t12436] fwd: L41 GDN  moe experts=143/512 gpu=0 cpu=530
+18:15:17.349 [INFO ] [PREFILL    ] [t12436] fwd: L42 GDN  moe experts=165/512 gpu=0 cpu=530
+18:15:17.380 [INFO ] [PREFILL    ] [t12436] fwd: L43 QSA  moe experts=128/512 gpu=0 cpu=530
+18:15:17.412 [INFO ] [PREFILL    ] [t12436] fwd: L44 GDN  moe experts=148/512 gpu=0 cpu=530
+18:15:17.459 [INFO ] [PREFILL    ] [t12436] fwd: L45 GDN  moe experts=143/512 gpu=0 cpu=530
+18:15:17.507 [INFO ] [PREFILL    ] [t12436] fwd: L46 GDN  moe experts=160/512 gpu=0 cpu=530
+  hc_T: 96 sites | stage-in 7.4 launch 5.8 sync 329.6 stage-out 2.6 ms | 0.26 GB host memcpy
+18:15:17.554 [INFO ] [PREFILL    ] [t12436] fwd: L47 QSA  moe experts=152/512 gpu=0 cpu=530
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 439.0 GB/s
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: logits computed for last position (248320 vocab)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: step dense=566.5 moe=963.7 gdn=34.0 head=10.3 sum=1574.5 wall=1756.9 gap=182.4 | ok=33817 gpu=25440 str=0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: layerloop=1687.4 ms of gap 182.4 ms (925%) -- rest is outside the loop
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: GPU native: uploads=0 ok=33817 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: MoE down: uploads=0 gpu=25440 fused=25440 cpu=0 streamed=0 (0.0 MB)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 50880 rows | cpu_now=0.0 GB/s (n/a, T>1)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: pcie f_eff=0.000 of 25440 misses vs f=0.523  <-- coverage-bound
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: graph: builds=0 replays=0 direct=18553 pinned=0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: gemv multi: merged=53 launches_saved=53
+launch sites (step): total 239
+  multi_t : 336 tiles, launch 8.1 ms | kind_t 1296 calls, 26 fallback (130 cols) -> 1270 batched
+  gemm_t  : 144 calls, 408 launches, launch 61.1 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  rows=640     cols=2560   kind=0  n=130        54.4%
+  rows=2560    cols=2560   kind=1  n=53         22.2%
+  rows=10240   cols=2560   kind=1  n=53         22.2%
+  rows=320     cols=10240  kind=5  n=1           0.4%
+  rows=10240   cols=320    kind=5  n=1           0.4%
+  rows=248320  cols=2560   kind=0  n=1           0.4%
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: sub ms: weights=7.55 hc_norm=0.0 hc_comb=0.0 hc_inj=4.1
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=963.7
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: sub ms: moe plan=1.96 submit=0.00 wait=0.00 shexp=22.03 | wall=1756.9 gap=182.4
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: grp ms: gather=2.4 copy=203.6 bcopy=3.6 gemm_gu=5.7 swiglu=2.4 gemm_dn=2.5 | rdPin=1.3 rdA=0.6 rdMap=0.7 rdKern=0.4 rdD2H=0.4 | SUBMIT=223.6 SYNC=733.5
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: sub ms: gdn ab=7.8 conv=7.9 epi=17.6 | qsa att=46.7
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: sub ms: router=7.68 embed=0.13 ple=6.32 | NX=512 NU=10 FS=640
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: gap ms: alloc=9.8 copy=0.7 norm=8.1 rope=5.7 idxmask=0.0 kvwrite=0.0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: moe staging: 13.53 GB, 6601 experts -> 14.0 GB/s of moe wall
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: gemv ms/step: h2d=20.22 launch=76.00 d2h=30.64 sync=391.39 (over 1 passes, n=18553 groups=533)
+gemv size/step: calls=3 total=1.58 ms
+  <4M    calls=2       elems=6553600      ms=   0.11    7.0% of time
+  >=4M   calls=1       elems=635699200    ms=   1.47   93.0% of time
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: hc fused calls=0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] cpu probe: 210 ns (exit)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] fwd: mem: faults=14499040 (+106856) ws=6239 MB (+286) peak=55552 MB availPhys=11.05 GB vramFree=0.10 GB cpu=2250.0 ms
+18:15:17.570 [WARN ] [PREFILL    ] [t12436] fwd: VRAM residency risk: 0.10 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] === our top-20 ===
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 0] id=   760  lp=-0.000383  'The'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 1] id=  1421  lp=-8.513614  'User'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 2] id= 90700  lp=-9.417384  'Thinking'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 3] id=  1596  lp=-10.953117  'We'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 4] id= 31248  lp=-10.962691  'Okay'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 5] id=  9658  lp=-11.003045  'Just'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 6] id=   846  lp=-11.015609  'user'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 7] id= 77264  lp=-11.144881  'Hmm'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 8] id= 97237  lp=-13.012956  'çĶ¨æĪ·'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [ 9] id= 11569  lp=-13.268258  'Oh'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [10] id= 31391  lp=-13.278385  'Got'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [11] id=  6651  lp=-13.594011  'They'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [12] id=   561  lp=-14.471563  'ĠThe'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [13] id= 14773  lp=-14.620835  'Good'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [14] id=  9419  lp=-14.872834  'Hello'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [15] id=248069  lp=-14.885458  '</think>'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [16] id=  2523  lp=-15.108321  'You'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [17] id=    40  lp=-15.196589  'I'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [18] id=  4111  lp=-15.264065  'just'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   [19] id=  1156  lp=-15.268603  'Ġuser'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436] === golden comparison (aligned by ID, all 20 entries) ===
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=  1596  gold=-0.131304  ours=-10.953117  delta=-10.82181  rank=  3      'We'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=  1421  gold=-2.236172  ours=-8.513614  delta=-6.27744  rank=  1      'User'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id= 77264  gold=-5.046459  ours=-11.144881  delta=-6.09842  rank=  7      'Hmm'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=   760  gold=-5.249029  ours=-0.000383  delta=+5.24865  rank=  0      'The'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id= 90700  gold=-5.996677  ours=-9.417384  delta=-3.42071  rank=  2      'Thinking'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id= 31248  gold=-7.599081  ours=-10.962691  delta=-3.36361  rank=  4      'Okay'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id= 15893  gold=-8.192230  ours=-15.424429  delta=-7.23220  rank= 23 OUT  'Simple'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id= 22916  gold=-8.586409  ours=-16.927939  delta=-8.34153  rank= 53 OUT  'Need'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=  7730  gold=-9.386726  ours=-19.272891  delta=-9.88616  rank=235 OUT  'Our'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=  9658  gold=-9.533579  ours=-11.003045  delta=-1.46947  rank=  5      'Just'
+18:15:17.570 [INFO ] [PREFILL    ] [t12436]   id=  8160  gold=-9.685052  ours=-15.770732  delta=-6.08568  rank= 27 OUT  'Here'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id=  3793  gold=-9.744208  ours=-17.698671  delta=-7.95446  rank= 78 OUT  'OK'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id=    40  gold=-10.077901  ours=-15.196589  delta=-5.11869  rank= 17      'I'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 11245  gold=-10.078453  ours=-16.363197  delta=-6.28474  rank= 40 OUT  'Ok'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 12675  gold=-10.265961  ours=-16.116035  delta=-5.85007  rank= 33 OUT  'Hi'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id=  2244  gold=-10.797649  ours=-19.235737  delta=-8.43809  rank=230 OUT  'System'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 14773  gold=-10.897702  ours=-14.620835  delta=-3.72313  rank= 13      'Good'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 31391  gold=-10.914739  ours=-13.278385  delta=-2.36365  rank= 10      'Got'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 97237  gold=-10.972690  ours=-13.012956  delta=-2.04027  rank=  8      'çĶ¨æĪ·'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   id= 63611  gold=-11.034626  ours=-19.743562  delta=-8.70894  rank=319 OUT  'Nous'
+18:15:17.586 [INFO ] [PREFILL    ] [t12436] === verdict ===
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   top1            = id 760 'The'  -> MISMATCH
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   top1 margin     = 8.513231  (gold 2.104868)
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   top20 overlap   = 11/20
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   logprob RMS(20) = 6.468937
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   linear fit      : ours = 0.9403*gold -5.9083   R2=0.3892  resid RMS=3.539831
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   KL(gold||ours)  = 10.189381 nats   over 99.9440% of gold mass
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   band            : Strata-vs-llama.cpp 0.022 | llama.cpp CPU-vs-GPU 0.058
+18:15:17.586 [INFO ] [PREFILL    ] [t12436]   PARITY: FAIL  (gate: top1 match, mass > 99%, KL < 0.060)

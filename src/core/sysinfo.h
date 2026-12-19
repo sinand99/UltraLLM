@@ -15,4 +15,11 @@ struct SysInfo {
 };
 SysInfo collect_sysinfo();
 void log_sysinfo(const SysInfo& s);
+
+// One engine per box: fnx_fwd.exe, ultrallm.exe, strata.exe and
+// llama-server.exe each take the machine's full RAM+VRAM; a second one
+// running at the same time has crashed the machine (AGENTS.md).
+// Returns the exe name of the first such process that is NOT us,
+// or nullptr. Callers quit unless FNX_ALLOW_ENGINE=1 overrides.
+const char* running_engine();
 } // namespace fnx

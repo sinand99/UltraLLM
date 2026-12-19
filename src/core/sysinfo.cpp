@@ -1,12 +1,35 @@
 #include "sysinfo.h"
 #include "log.h"
 #include <windows.h>
+#include <tlhelp32.h>
 #include <intrin.h>
 #include <cstring>
 #include <cstdio>
 #include <cuda_runtime.h>
 
 namespace fnx {
+
+    const char* running_engine() {
+        static const char* kEngines[] = {
+            "fnx_fwd.exe", "ultrallm.exe", "strata.exe", "llama-server.exe" };
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return nullptr;
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof(pe);
+        const DWORD self = GetCurrentProcessId();
+        const char* hit = nullptr;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+            if (pe.th32ProcessID == self) continue;
+            for (const char* n : kEngines) {
+                wchar_t w[64] = { 0 };
+                mbstowcs(w, n, 63);
+                if (_wcsicmp(pe.szExeFile, w) == 0) { hit = n; break; }
+            }
+            if (hit) break;
+        }
+        CloseHandle(snap);
+        return hit;
+    }
 
     namespace {
 

@@ -1173,7 +1173,17 @@ namespace fnx {
     // Native-only by design: on ANY failure return false and let the caller use
     // the parallel CPU fused path. We must NEVER mat_load() here — that would
     // allocate V*E*4 = 2.54 GB of host RAM on top of the locked 48 GiB arena.
-    static bool head_gpu(const ModelSpec& m, const float* x, float* y, std::string& err) {
+    // P10-T4 gate: device greedy argmax rides the head GEMV (default on).
+    // g_top1_dead flips off permanently if the one-time self-check disagrees
+    // with the host scan (fail-closed, same pattern as multi_decide).
+    static bool g_top1_dead = false;
+    static int top1_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_TOP1"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v && !g_top1_dead;
+    }
+    static bool head_gpu(const ModelSpec& m, const float* x, float* y, std::string& err,
+                         int32_t* top1 = nullptr) {
         (void)err;
         const ModelSpec::Tensor* t = m.find("output.weight");
         if (!t || t->n_dims != 2 || t->type != 14) return false;   // Q6_K only
@@ -1199,7 +1209,26 @@ namespace fnx {
         }
         const NativeEntry e = it->second;
         if (e.kind != 0 || e.rows != rows || e.cols != cols) return false;
-        if (!cuda::q6k_gemv(e.slot, x, y, rows, cols)) return false;
+        // P10-T4: with top1 requested the kernel also reduces the greedy id
+        // device-side into 4-byte pinned memory; the caller skips its own
+        // 248320-float host scan.
+        if (top1) { if (!cuda::q6k_gemv_top1(e.slot, x, y, rows, cols, top1)) return false; }
+        else if (!cuda::q6k_gemv(e.slot, x, y, rows, cols)) return false;
+        // One-time identity check against the host scan. Runs once (the first
+        // decode head); every later call trusts the device id.
+        static bool checked = false;
+        if (top1 && !checked) {
+            checked = true;
+            int32_t hb = 0; float bv = y[0];
+            for (int64_t j = 1; j < rows; ++j)
+                if (y[j] > bv) { bv = y[j]; hb = (int32_t)j; }
+            if (*top1 >= 0 && *top1 != hb) {
+                LOGE("top1 self-check: device %d != host %d -- device path disabled",
+                     *top1, hb);
+                g_top1_dead = true;
+                *top1 = hb;   // keep this token correct on the host answer
+            }
+        }
         g_native_ok_count.fetch_add(1);
         return true;
     }
@@ -5870,7 +5899,8 @@ namespace fnx {
             // 521 MB stays resident in VRAM; per token we read it at VRAM bandwidth
             // instead of streaming 521 MB through the host mmap on 8 CPU threads.
             cuda::probe_state("before head_gpu");
-            if (!head_gpu(m, head.data(), out.logits.data(), err)) {
+            if (!head_gpu(m, head.data(), out.logits.data(), err,
+                          top1_wanted() ? &out.top1 : nullptr)) {
                 // Fallback: parallel CPU fused Q6_K. Rows are independent,
                 // partitions exact and disjoint -> bit-identical to the serial loop.
                 const bool ofused = fused_ok(ow->type, E);

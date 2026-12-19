@@ -23,6 +23,7 @@
 #include "forward.h"
 #include "tokenizer.h"
 #include "log.h"
+#include "sysinfo.h"
 #include "../core/expert_arena.h"
 #include "fnx_refmath.h"
 #include "fnx_dump.h"
@@ -521,9 +522,12 @@ static int nan_sweep(fnx::ModelSpec& m, fnx::Tokenizer& tk, int threads) {
         std::string got;
         for (int s = 0; s < 4; ++s) {
             if (fo.logits.empty()) break;
-            int32_t best = 0; float bv = fo.logits[0];
-            for (size_t k = 1; k < fo.logits.size(); ++k)
-                if (fo.logits[k] > bv) { bv = fo.logits[k]; best = (int32_t)k; }
+            int32_t best = fo.top1;
+            if (best < 0) {
+                best = 0; float bv = fo.logits[0];
+                for (size_t k = 1; k < fo.logits.size(); ++k)
+                    if (fo.logits[k] > bv) { bv = fo.logits[k]; best = (int32_t)k; }
+            }
             got += std::to_string(best); got += " ";
             std::vector<int32_t> one = { best };
             fo.logits.clear();
@@ -548,6 +552,19 @@ static int nan_sweep(fnx::ModelSpec& m, fnx::Tokenizer& tk, int threads) {
 int main(int argc, char** argv) {
     Log::inst().open("fwd");
     if (argc < 3) { usage(); Log::inst().close(); return 1; }
+    // ONE ENGINE PER BOX (AGENTS.md): every engine run takes the full
+    // RAM+VRAM; two at once has crashed the machine. Refuse to start.
+    {
+        const char* other = running_engine();
+        if (other && !(getenv("FNX_ALLOW_ENGINE") && getenv("FNX_ALLOW_ENGINE")[0])) {
+            fprintf(stderr, "FATAL: %s is already running. Only one engine may run on "
+                "this machine at a time (each run uses all RAM+VRAM). Stop the other "
+                "engine first, or set FNX_ALLOW_ENGINE=1 to override.\n", other);
+            LOGE("startup: refused - %s already running", other);
+            Log::inst().close();
+            return 1;
+        }
+    }
 
     FwdConfig cfg;
     // VERIFIED: strided is correct. Set it explicitly so forward.h's default
@@ -1261,9 +1278,12 @@ int main(int argc, char** argv) {
                 break;
             }
             std::vector<double> lp; log_softmax(fo.logits, lp);
-            int32_t best = 0; float bv = fo.logits[0];
-            for (size_t i = 1; i < fo.logits.size(); ++i)
-                if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+            int32_t best = fo.top1;
+            if (best < 0) {
+                best = 0; float bv = fo.logits[0];
+                for (size_t i = 1; i < fo.logits.size(); ++i)
+                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+            }
             const double ours = lp[(size_t)tf[p].id];
             const double d = ours - tf[p].lp;
             se += d * d;
@@ -1500,9 +1520,12 @@ int main(int argc, char** argv) {
                 if (!fo.finished || fo.logits.empty()) {
                     LOGE("cached step %d: no logits", step); break;
                 }
-                int32_t best = 0; float bv = fo.logits[0];
-                for (size_t i = 1; i < fo.logits.size(); ++i)
-                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                int32_t best = fo.top1;
+                if (best < 0) {
+                    best = 0; float bv = fo.logits[0];
+                    for (size_t i = 1; i < fo.logits.size(); ++i)
+                        if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                }
                 gen.push_back(best);
                 printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());
                 LOGI("  greedy step %2d: id=%6d '%s'", step, best, name_of(best).c_str());
@@ -1534,10 +1557,12 @@ int main(int argc, char** argv) {
                     LOGE("greedy step %d: no logits", step);
                     break;
                 }
-                int32_t best = 0;
-                float   bv = fo.logits[0];
-                for (size_t i = 1; i < fo.logits.size(); ++i)
-                    if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                int32_t best = fo.top1;
+                if (best < 0) {
+                    best = 0; float bv = fo.logits[0];
+                    for (size_t i = 1; i < fo.logits.size(); ++i)
+                        if (fo.logits[i] > bv) { bv = fo.logits[i]; best = (int32_t)i; }
+                }
                 gen.push_back(best);
                 seq.push_back(best);
                 printf("  step %2d: id=%6d  '%s'\n", step, best, name_of(best).c_str());

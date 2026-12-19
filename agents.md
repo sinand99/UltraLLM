@@ -153,10 +153,10 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 
 ## Testing:
 
-- You will work phase by phase, apply code changes carefully and build the project successfully, create a test bat file, then tell me to test. (See test.bat in the root folder)
+- You will work phase by phase, apply code changes carefully and build the project (fnx.sln) successfully via existing VS2026 build system (Release mode x64), create a test bat file, then tell me to test. (See test.bat in the root folder)
 - You cannot test the engine yourself because you are an LLM too, so you are using all RAM and GPU on the machine while working.
 - So, I will stop you, test the engine and re-start your system, then you will read the latest engine log, your progress file and see if your changes are applied correctly.
-- If everything is ok, then we move to the next phase until the project is complete.
+- If everything is ok, apply the git commit with detailed review text (do not push to the repo, I will do that later), then we move to the next phase until the project is complete.
 - When you are unsure about something, you will pause and ask me. You will not proceed without taking my approval, especially about critical architectural changes.
 
 ## Notes
@@ -166,6 +166,10 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 - Gold parity files for comparing with Strata and llama.cpp tokens are also in the root folder.
 - The default test the fnx_fwd tools uses 53 fixed tokens only. Long prompt test files are in probe_long folder.
 
+## Critical warning:
+
+- NEVER run the engine yourself! Do NOT use any commands, batch files, probes etc. which launches: fnx_fwd.exe, fnx_infer.exe or ultrallm.exe
+- Otherwise this will bring the computer to a halt and cause Windows to crash.
 
 
 

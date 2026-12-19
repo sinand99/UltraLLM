@@ -3,10 +3,12 @@
 #include "fnx_engine.h"
 #include "tool_parse.h"
 #include "core/log.h"
+#include "core/sysinfo.h"
 #include <fstream>
 #include <sstream>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <algorithm>
 
@@ -152,6 +154,21 @@ int main(int argc, char** argv) {
         }
         catch (...) {}
         if (!s1.empty() && !s2.empty()) {
+            // ONE ENGINE PER BOX (AGENTS.md): every engine run takes the full
+            // RAM+VRAM; two at once has crashed the machine. Refuse to start.
+            {
+                const char* other = fnx::running_engine();
+                char* ov = nullptr; size_t ovn = 0;
+                _dupenv_s(&ov, &ovn, "FNX_ALLOW_ENGINE");
+                const bool allow = ov && *ov;
+                free(ov);
+                if (other && !allow) {
+                    fprintf(stderr, "FATAL: %s is already running. Only one engine may run on "
+                        "this machine at a time (each run uses all RAM+VRAM). Stop the other "
+                        "engine first, or set FNX_ALLOW_ENGINE=1 to override.\n", other);
+                    return 1;
+                }
+            }
             static ultra::FnxEngine real;
             std::string err;
             if (!real.load(s1, s2, mc, th, err)) {
