@@ -1674,11 +1674,30 @@ namespace fnx {
     // and carries almost no signal about decode. That is the placement bug.
     static bool moe_profile_load(const ModelSpec& m,
         std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err) {
+        // Resolution order: explicit env, then the project file next to the
+        // exe (bin\.. and x64\Release\.. are two dirs up; a colocated exe finds
+        // it one dir up), then cwd. Measured 2026-12-20, 256-token decode:
+        // resident 13.3% -> 24.5%, CPU 237 -> 192, wall -4.5%. Strata uses a
+        // fixed offline profile (tools/make_profile.py) the same way; only
+        // --serve saves learned counts. Missing file -> old histogram path.
         const char* e = getenv("FNX_EXPERT_PROFILE");
-        if (!e || !e[0]) { err = "FNX_EXPERT_PROFILE unset"; return false; }
-        const std::string path = e;
-        FILE* f = fopen(path.c_str(), "rb");
-        if (!f) { err = "cannot open " + path; return false; }
+        std::vector<std::string> cand;
+        if (e && e[0]) cand.push_back(e);
+        else {
+            char exe[MAX_PATH] = { 0 };
+            if (GetModuleFileNameA(nullptr, exe, MAX_PATH) > 0) {
+                std::string d = exe;
+                size_t sl = d.find_last_of('\\');
+                if (sl != std::string::npos) d = d.substr(0, sl);
+                cand.push_back(d + "\\..\\..\\data\\expert-profile.bin");
+                cand.push_back(d + "\\..\\data\\expert-profile.bin");
+            }
+            cand.push_back("data\\expert-profile.bin");
+        }
+        std::string path; FILE* f = nullptr;
+        for (const auto& c : cand) { f = fopen(c.c_str(), "rb"); if (f) { path = c; break; } }
+        if (!f) { err = "no profile at FNX_EXPERT_PROFILE or data\\expert-profile.bin"; return false; }
+        LOGI("moe cache: expert profile: %s", path.c_str());
         char magic[4] = { 0,0,0,0 };
         uint32_t hdr[5] = { 0,0,0,0,0 };
         if (fread(magic, 1, 4, f) != 4 || fread(hdr, 4, 5, f) != 5) {

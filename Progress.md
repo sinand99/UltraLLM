@@ -631,3 +631,23 @@ P11-C0 MoE tier census (built fd6eb3aab6, owner test 2026-12-20):
   start? p11c0b.bat runs 256 --no-stop tokens; the census trend at tokens
   100-250 decides whether C-1 (produce+load a calibration profile) and C-2
   (decay/half-life) are the fix or whether replacement policy is broken.
+
+P11-C1 profile A/B (p11c1.bat, 2026-12-20, 256 tok no-stop):
+- Strata's STRP file HELPS: resident 13.3% -> 24.5% (63.7 -> 117.8 of 480/step),
+  CPU 237.5 -> 191.8, median decode wall 80.6 -> 77.1 ms (+4.5% t/s),
+  slots 1289 -> 1261 (different size classes taken first, still capacity-fill).
+- STRATA FACTS (source read): expert-profile.bin is FIXED, built offline by
+  tools/make_profile.py from --dump-routing traces; --serve-only
+  --expert-profile-save writes learned adaptive counts. Not vocabulary based.
+  Their own doc: make_profile says 94% predicted vs 69% measured at 5805 slots -
+  the ranking is approximate even for them.
+- STRATA BENCHMARK (their log): decode hit 35-45% VRAM + ~20% PCIe-served.
+  Us with their profile: 24.5% + 35% = same GPU-served total, weaker first
+  tier. Gap = calibration on OUR workload, not loader bugs.
+- CHANGE: profile is now DEFAULT-ON. data/expert-profile.bin (their file,
+  byte-identical) + moe_profile_load resolves FNX_EXPERT_PROFILE, else
+  exe-dir ../ [../] data\expert-profile.bin, else cwd. Logs the path used.
+- NEXT (C-1b): our own calibration: --dump-routing trace writer + make_profile
+  port, calibrate on coding prompts (probe_long + OMP sessions), replace the
+  default file. C-2 (adaptive decay/half-life tuning) after that, judged on
+  the resident-% line.
