@@ -670,3 +670,20 @@ P11-C1 profile A/B (p11c1.bat, 2026-12-20, 256 tok no-stop):
 - OWNER DECISION: keep Strata machine values 1/160/0.97 as default even
   with the -3.3 ms/step cost; re-evaluate AFTER the thread-wake fix makes
   VRAM hits pay off (that fix is where the moe time actually lives).
+
+## P11-C CLOSED (owner 2026-12-20) - remaining items -> OPEN ISSUES
+P11-C cache-policy half met its gate (ids bit-neutral across all arms, hit
+bar 35% reached, defaults = Strata machine values). CPU-tier half deferred:
+OI-1. FEWROW_CPU: misses routed to <=R CPU rows, lowest-CRF first, and
+      zero-slot CPU fallback (v8 §2c item "miss = decision, not stall").
+OI-2. Replace static FNX_PCIE_F autotune with llamAmpere online cost fit
+      (a+d*n_pcie vs g+g*n_pcie, minimize max, EWMA, >=8 samples, clamp
+      [0.10,0.60]) (ARCH §9.1).
+OI-3. Warm cpu_now re-probe (current cold probe assumes 10-12 GB/s).
+OI-4. Pool default single-socket-core layout + main thread participates in
+      pool tasks (FNX_CORE_PIN exists, default off/legacy).
+OI-5. Thread-pool wake latency: moe time floors at ~35-40 ms in BOTH A/B
+      arms regardless of hit rate. Revisit when P11-D doorbell lands; if
+      still dominant after the graph, fix the pool itself.
+OI-6. Batched gap-bridged DMA upload coalescing for swaps (address-run
+      merge across planes; per-swap async is sufficient for now).
