@@ -655,3 +655,18 @@ P11-C1 profile A/B (p11c1.bat, 2026-12-20, 256 tok no-stop):
   over long serve sessions, not from any second profile. Decision: skip the
   learned/extra-profile layer entirely. The gap closer is C-2: tune our P3f
   runtime admission (interval/decay/admission rule) against the census line.
+
+## P11-C C-2 MEASURED (2026-12-20, p11c2 A/B, fixed async binary)
+- A/B (same session, 32-step decode): interval=1 vs 64:
+  dense +0.8 (per-step scan), gap +3.8 (~10 swaps x 2 MB PCIe/step even
+  async), moe -1.6, wall NET +3.3. Hit rate 25% -> 35.4% still rising.
+- Swap budget NEVER binds: max 29 tries/tick of the 160 cap. 64 vs 160 is
+  a no-op; the cost is tick COUNT x swap DMA, not the cap.
+- moe time barely responds to hit rate because CPU-expert cost is dominated
+  by thread-pool wake latency (known bottleneck), not queue volume.
+- ASYNC FIX (commit 402ac87): tick used moe_down_upload (stream-sync per
+  2 MB segment) = +5.6 ms/step before the fix. Now moe_down_upload_async
+  on g_natS, stream-ordered, proven ids-identical both arms.
+- OWNER DECISION: keep Strata machine values 1/160/0.97 as default even
+  with the -3.3 ms/step cost; re-evaluate AFTER the thread-wake fix makes
+  VRAM hits pay off (that fix is where the moe time actually lives).
