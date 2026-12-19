@@ -6237,9 +6237,15 @@ namespace fnx {
                             for (size_t q = 0; q < NC; ++q) done[q] = true;
                             break;
                         }
-                        bool ok = cuda::moe_down_upload(sg, m.hot_base() + he->off, bg);
-                        ok = ok && cuda::moe_down_upload(su, m.hot_base() + he->off + bg, bu);
-                        ok = ok && cuda::moe_down_upload(sd, m.hot_base() + he->off + bg + bu, bd);
+                        // Async on g_natS: the tick sits after logits, so the
+                        // queued copies are ordered after this step's kernels and
+                        // before any kernel that reads the new slots. A sync per
+                        // 2 MB segment cost ~5 ms/step at interval=1 (p11c2:
+                        // wall 82.4 vs 76.8 ms, all of it in the gap). Source is
+                        // the pinned hot arena - alive for the process lifetime.
+                        bool ok = cuda::moe_down_upload_async(sg, m.hot_base() + he->off, bg);
+                        ok = ok && cuda::moe_down_upload_async(su, m.hot_base() + he->off + bg, bu);
+                        ok = ok && cuda::moe_down_upload_async(sd, m.hot_base() + he->off + bg + bu, bd);
                         if (ok) {
                             g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
                             ++swaps;
