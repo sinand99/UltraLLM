@@ -647,7 +647,11 @@ P11-C1 profile A/B (p11c1.bat, 2026-12-20, 256 tok no-stop):
 - CHANGE: profile is now DEFAULT-ON. data/expert-profile.bin (their file,
   byte-identical) + moe_profile_load resolves FNX_EXPERT_PROFILE, else
   exe-dir ../ [../] data\expert-profile.bin, else cwd. Logs the path used.
-- NEXT (C-1b): our own calibration: --dump-routing trace writer + make_profile
-  port, calibrate on coding prompts (probe_long + OMP sessions), replace the
-  default file. C-2 (adaptive decay/half-life tuning) after that, judged on
-  the resident-% line.
+- C-1b CLOSED WITHOUT CODE (owner, 2026-12-20): expert-profile.bin was shipped
+  inside Strata's first commit - a fixed asset the author pre-generated with
+  make_profile.py; nothing runs on the user PC produce it. expert_profile_save
+  (learned file) is a separate opt-in Strata feature that was NEVER enabled
+  here, so their 35-45% steady-state hits come from the RUNTIME adaptive tier
+  over long serve sessions, not from any second profile. Decision: skip the
+  learned/extra-profile layer entirely. The gap closer is C-2: tune our P3f
+  runtime admission (interval/decay/admission rule) against the census line.
