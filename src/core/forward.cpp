@@ -3399,7 +3399,15 @@ namespace fnx {
                 {
                     SubNs _t(P_GDN_AB);
                     const int64_t tot = 2 * Hv;
-                    parallel_for(nt, [&](int tid, int nth) {
+                    // P11-Q.5: this is GLUE, not compute. 2*Hv row-vectors cost
+                    // ~2.2 ms serial at T=1; pool wake measures 2-16 ms on this
+                    // box (pool header comment, "pool: slow wake" lines). Below
+                    // this many row-vectors the single-thread schedule is the
+                    // FASTER one, not a fallback. partition(nth=1) covers every
+                    // row on the caller; dots are row-independent -> identical
+                    // bits at any split.
+                    const int pnt = (tot * T <= 128) ? 1 : nt;
+                    parallel_for(pnt, [&](int tid, int nth) {
                         const int64_t j0 = (tot * tid) / nth, j1 = (tot * (tid + 1)) / nth;
                         for (int64_t t = 0; t < T; ++t) {
                             const float* x = cur.at(t);

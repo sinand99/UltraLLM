@@ -373,3 +373,137 @@ added. LESSON (add to STATUS rules): a codemod that "looks algebraically
 equal" must be checked at BOTH ends of the index range (g 0..3 != ib 0..7);
 run the ids gate on the LONG probe after any decoder-level edit - the
 53-token gate tolerated a whole broken MoE layer.
+
+## 2026-12-19e: MAIN_PLAN_v8 created (plan replaced)
+
+Owner decision: v8 replaces MAIN_PLAN_v7 as the executable plan (single
+whole-plan approval model). AGENTS.md now points at docs/MAIN_PLAN_v8.md
+and ARCHITECTURE_ANALYSIS.md §5-10 (evidence). docs/P10_plan.md closed as
+a plan: P10b/P10d done, P10a -> P11-D re-scoped, P10c -> P11-F.
+
+v8 content written from: ARCHITECTURE_ANALYSIS §7 ordering + §8 (TinyInfer)
++ §9 (llamAmpere) + web survey (graph O(1) launch, grouped GEMM in cuBLAS
+12.9+/13.x, MoE prefetch research: PreScope/SP-MoE/KTransformers/Klotski/
+fMoE/cross-layer prediction) + local NVIDIA docs (Ampere Tuning Guide,
+CUDA Best Practices, CUBLAS Library - §1 plan-reuse semantics cited).
+New sections v7 did not have: Optimization Notes (§5 incl. rejected list),
+Environment Variables register (§6, all 107 FNX_* vars enumerated from
+source, defaults verified from code comments; list in logs/fnx_env_names.txt).
+
+Locked invariants (v8 §1, the no-rework list): L1 fp16 device activation
+image; L2 dense weights stay resident GGUF-quant (no q8_1 arena); L3 experts
+never dequantized - MMQ int8 TC + q8_1 contract both tiers; L4 KV stays Q8
+(llamAmpere K4V4 = P13-KV4 opt-in only, never default); L3/L4 VRAM: one
+fungible expert-cache<->KV<->scratch budget; L5 device-int graph state +
+device slot table; L6 KL/top-1 gate replaces bit-exactness at TC/int8
+boundaries; L7 GGUF geometry + CPU reference kept.
+
+Order: P11-Q (instruction budget: per-group scale, R autotune, % -of-peak
+bench) -> P11-A (DECISION A, extend existing FNX_GEMM_T to all dense) ->
+P11-B (fungible budget + streamed walk) -> P11-C (cache policy + CPU tier)
+-> P11-D (whole-step graph) -> P11-E (MMQ) -> P11-F (suffix spec) ->
+P12 (MTP/DFlash2) -> P13 (KV4 etc., opt-in).
+Reasoning for A-before-B-before-C-before-D is in v8 §1a; the owner-approved
+principle: no core decision may change later, so every cross-cutting
+contract (activation dtype, residency tables, VRAM budget, KL gate) is
+decided before its consumers are written.
+
+Awaiting: owner approval of v8 as a whole, then P11-Q starts.
+
+--------------------------------------------------------------------------------
+P11-Q IMPLEMENTED - 2026-12-19 (build clean, gates pending owner run of p11q.bat)
+
+v8 approved by owner ("Ok, approved. Start P11-Q."). All four code items landed
+in one work session on top of 3fbcf19. Files touched: src/cuda/gemv_quant.cu
+(+226/-46), src/core/forward.cpp (+10/-2), new p11q.bat. No behaviour was
+wired in without its selftest gate; all pre-existing MC/Q8 selftests still
+pass per the last owner-run transcript.
+
+Q1 INSTRUCTION BUDGET - what was actually harvestable (finding):
+- Added i8_to_f() (bitcast(0x4B000000+v) - 2^23, exact for |v|<2^23). I2F is
+  quarter-rate on sm_86 [NVIDIA Tuning Guide, integer->float]; replaced the
+  remaining `(float)` I2Fs in: q8_0 scalar (gemv_quant.cu:126), q8_0 T/R/MC
+  unpack (282, 2131, 2174, 2976), IQ4_XS scalar+T scale decode (424, 1940).
+  NOT a reassociation - expression order untouched => bit-identical by
+  construction (same precedent as P4b).
+- The "apply scale once per group" part of [Tik 8.2] does NOT transfer to our
+  layout in q5k/q6k/q4k: one element per lane per scale-group there, so every
+  (scale, element) product is already computed exactly once (verified by
+  reading every hot kernel). q8_0 is at 470-540 of ~608 GB/s (near-peak,
+  instruction slack does not pay). No-op recorded, not forced.
+
+Q2 MC R AUTOTUNE (v8 P11-Q.2):
+- FNX_MC_R semantics changed: unset = MEASURED. mc_r_measure(): x=seeded
+  g_natX, y=g_tuneY (never real output), events on g_natS via ev_pool_init(2);
+  warm 3 + 3 timed per R in {1,2,4}, adopt only on >=3% win, median of 2nd
+  round (driver floor ~0.12 ms round 1 [VERIFIED p10-series]).
+- Persisted to fnx_gemv_mc_r_table.txt keyed (kind,rows,cols), version-guarded
+  like the existing R table; one census line per shape with GB/s + % of peak.
+- Shared launch_mc_kernel() is now the ONE launch site for q6k/q8_0/q5k MC
+  (real path and tuner), so the measured kernel is exactly the launched one.
+- Expected outcome per p10d2 full-prefill A/B: R=1 wins most shapes; the
+  autotune exists to catch the exceptions per-shape, and to make FNX_MC_R A/B
+  arms explicit again.
+
+Q4 PEAK-GBS PROBE (v8 P11-Q.4):
+- peak_gbs_probe(): cudaDeviceGetAttribute(MemoryClockRate, GlobalMemoryBusWidth)
+  -> 2*memclk*buswidth (DDR). 3070 Ti: 9.5 GHz * 2 * 32 B = 608 GB/s
+  [DERIVED; matches the hand-measured census numbers]. CUDA 13 removed these
+  fields from cudaDeviceProp - build caught it, attributes API is the fix.
+  FNX_GEMV_PEAK_GBS still wins if set. Every GEMV census/bench line now prints
+  "x% of peak" -> instruction-vs-bandwidth verdict per class is now automatic.
+
+Q5 GLUE SINGLE-THREAD SUBMIT (v8 P11-Q.5, llamAmpere 9.5 wake lesson):
+- forward.cpp GDN a/b projections (the one default-path glue region; 2*Hv=96
+  rows at T=1, ~2.2 ms serial vs 2-16 ms pool wake): parallel_for(pnt) with
+  pnt=1 below 128 row-vectors. Row dots independent => bit-identical at any
+  split. Other parallel_for regions are real compute (thousands of rows) - left
+  on the pool by design.
+
+GATES (owner runs p11q.bat; I do NOT run the engine):
+1 long ids == p10d2 gold line; 2 53-token: top1=1596, 18/20, KL ~0.070;
+3 FNX_GEMV_R=1+FNX_MC_R=1 arm == arm A ids bit-for-bit (R-independence);
+4 exactly one "gemv peak: probed ... GB/s" line.
+Q1 changes are bit-exact by construction, so ANY id move = a bug, not drift.
+
+Build note: build.md command verified again, unchanged (VS18 path is correct;
+my first build attempt used a wrong path and lost - ignore that failure).
+
+Reference added by owner: llama.cpp local clone at G:\AI\Text\Apps\llama.cpp
+(ggml/src/ggml-common.h for block layouts, ggml-cuDA mmvq.cu for per-group
+scale reference implementations - use before P11-A dequant work).
+
+## 2026-12-19 evening - P11-Q REGRESSION, one-step bisection
+
+p11q run (owner) FAILED: both arms MISMATCH (top1 17, overlap 7/20, KL 2.15;
+p10d2 gold: top1 1596, 18/20, KL 0.070). Long ids match gold for 16 tokens
+then diverge. Same binary reproduced FAIL, and run B (FNX_GEMV_R=1 FNX_MC_R=1,
+no MC picker effect at all) FAILed identically -> MC R selection is NOT the
+cause. Prime suspect: the i8_to_f helper (7 q8_0/iq4xs decode sites) despite
+its exhaustive exactness argument.
+
+BISECTION RULES (owner, standing):
+- One change at a time. git commit + owner test after every step.
+- NEVER edit a live kernel: copy it under a new name (variant) and gate, or
+  follow the spike_ pattern (spike_deq_q6k_fp16 / spike_dense_gemm,
+  gemv_quant.cu:3899+). Reverting to HEAD text in place is allowed.
+- NEVER run the engine; NEVER anything that could end strata.exe. Owner runs
+  all tests.
+
+STEP 1 (owner test 21:51 - PASS on all discriminating gates):
+- LONG IDS A == p10d2 baseline: PASS
+- R-PATH BITEQUALITY A==B: PASS (MC picker provably bit-inert, as designed)
+- 53-token: top1 1596 MATCH, 18/20, KL 0.070191 == accepted p10d2 number
+  (the KL<0.060 PARITY line is the pre-existing strict gate, same as p10d2)
+- peak probe line present once: 608.1 GB/s (9501000 kHz x 256 bit) - fixed.
+
+VERDICT: the i8_to_f 2^23-binade trick WAS the regression, despite the
+exhaustive scalar exactness argument (0x4B000000+v then -8388608.0f is
+value-exact for every int8). Lesson: a per-value exactness proof does NOT
+cover compiler reassociation/contraction at the call sites in a hot kernel.
+Any future int8->float fast path must land as a VARIANT kernel (copy under a
+new name, env gate) and pass the same ids/KL gate before touching live code.
+
+The remaining P11-Q pieces (MC R autotune picker, corrected peak probe,
+single-row glue pnt) are now the committed baseline; MC picker bit-inert is
+directly verified by the A==B arm.

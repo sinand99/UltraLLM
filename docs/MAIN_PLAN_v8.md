@@ -1,0 +1,307 @@
+# MAIN_PLAN_v8 — the executable plan
+**Written:** 2026-12-19 · **Box:** Ryzen 9 5900X (12c/24t, AVX2, no AVX-512) · 64 GB DDR4 · RTX 3070 Ti 8 GB (sm_86, 48 SM, unlocked: FP16/BF16 68 TF, TF32 37 TF, INT8 ~136 TOPS [E]) · Windows/WDDM
+**Model:** Qwen3.8-Flash-Next GSQ-RCO IQ3_S · 48 layers (36 GDN + 12 QSA) · E=2560 hc=4 W=10240 · 512 experts top-10 · FE=640 · vocab 248320 · 101.71 GiB
+
+## 0. What this document is
+
+* **MAIN_PLAN_v8 REPLACES MAIN_PLAN_v7 as the executable plan.** v7 stays as the archive of original goals, the P0–P9 history, and the quant/format decisions. Its P-numbers through P9 are history; nothing in v8 renumbers them.
+* **docs/ARCHITECTURE_ANALYSIS.md is the evidence base**, not a schedule. Every phase here cites its §-number. Read §5–§10 before touching any phase.
+* **docs/P10_plan.md is closed as a plan.** Its P10b (acceptance probes) and P10d (multi-column verify GEMV, MC kernels) are built and shipped; its P10a (graph) is superseded and re-scoped as **P11-D** here; its P10c (ngram) becomes **P11-F**. §0's ceiling model ("graph alone = 7 t/s") is falsified — do not price anything from it.
+* **Progress.md is the running ledger.** All new findings, numbers, and failed assumptions go there; this file only carries decisions, order, and gates.
+* **Ordering is final.** The rule that sets the order (§1) is: *decide every core, cross-cutting invariant before any consumer of it is built*, so no phase is written twice. If a future result forces a core change, it is a plan amendment with owner approval, not a silent one.
+
+**Owner goals (unchanged from AGENTS.md):** decode 45+ tk/s (60–70+ with MTP/DFlash2), prefill 2000+ tk/s at 262K-class use. Honest reachable line from ARCHITECTURE_ANALYSIS §2 [E]: prefill 900–1800, base decode 30–37, served 45–60 with speculation. v8 targets that line; 2000+ stays a stretch goal after P12.
+
+## 1. Locked core decisions (the no-rework list)
+
+These are the decisions that would force a rewrite if changed late. Locked now, with the reason. Amending any of them needs owner approval.
+
+| # | Decision | Choice | Why (evidence) |
+|---|---|---|---|
+| L1 | Activation contract: **device-resident FP16 activation image** per chunk; scalar paths keep fp32 where they already are (GDN chain, QSA scores) | Strata `native_proj` (D1); our FNX_GEMM_T dequant+FP16+cublasLt-32F-accum path is already ON by default for ssm_out/attn_out/shexp — P11-A extends the existing plumbing, it is not a new engine | ARCH §5 D1, §6.1 |
+| L2 | **Dense weights stay resident** in their GGUF quant (Q6_K/Q8_0 class, ~4.5 GB); dense decode = instruction-budget GEMV, prefill/verify = TC GEMM over the fp16 image. No dense→fp16 dequant arena (bloats 4.5 GB→9 GB, no TC win at T=1) | DECISION A as written: "not q8_1-dense+dp4a"; TinyInfer §8.2 covers the T=1 side | §7.1, §8.2 |
+| L3 | **Expert weights are never dequantized for compute.** GPU experts run MMQ-style int8 TC (q8_1 activations, weights in GGUF block form); CPU tier uses the same q8_1 activation contract. Grouped submission, id-ordered | §5 D3: int8 IMMA m16n8k32 = 2× fp16 MMA on GA10x (68→~136 TOPS [E]); confirmed by llamAmpere q8tc/q8a16moe on sm_86 (§9.4) and Strata PF_FUSED | §5 D3, §9.4 |
+| L4 | **KV = Q8 + FWHT rotation only.** No quant below Q8 for the live KV path. The region-tiered sealed-KV scheme (llamAmpere "K4V4", 2.125–4.125 bpw sealed records + hi-bit sink/edge) is a **future optional phase (P13-KV4)** and NOT the default — it was never part of our KV design and stays out of every core decision until then | Owner: "for accuracy we will use Q8 only. Nothing below." Our Q8+rot KL 0.0091 [M] | §9.2 |
+| L4b | KV budget and expert-cache budget are **one fungible VRAM negotiation** (Strata ladder + llamAmpere auto-fit). Decided before KV sizing and cache sizing are built out; P11-B owns the allocator | §5 D9, §9.1 (kvtail/elastic), AGENTS.md VRAM-load-order item | §9.1 |
+| L5 | **Decode control flow ends on-device**: device token/pos/argmax ints in one per-verify-width CUDA graph per step family; MoE residency is a **device slot table**; CPU expert rows land in graph-visible buffers | Strata D6/D10 + §8.1 device-int pattern + §9.1 ONEGRAPH slot table | §5 D6, §8.2, §9.1 |
+| L6 | **Parity discipline unchanged**: fail-closed CPU reference + ids/KL gates. From P11-A on, "bit-exact vs reference" is no longer the gate for TC/int8 paths — the gate becomes **top-1 match + top-20 overlap ≥18/20 + mass >99% + KL < 0.060** (band: Strata-vs-llama.cpp 0.022, llama.cpp CPU-vs-GPU 0.058). Every gated path keeps its env-OFF fallback arm until its phase closes | §5 D14, owner ruling 12-19 ("KL is the decisive one") | — |
+| L7 | GGUF-driven geometry stays (no compiled-in geometry). CPU reference paths (i-quant AVX2) stay maintained as the gate reference | §5 D13 (we win here) | — |
+| L5b | Speculation is **exact-acceptance only**. Draft vocab shortlist rides the existing resident head (no new tensor). Any verify kernel must be width-invariant bit-wise (llamAmpere WSTABLE discipline) or the drafter's acceptance wobbles | §9.3 | — |
+
+## 1a. Phase order (the whole plan in one line)
+
+**P11-Q → P11-A → P11-B → P11-C → P11-D → P11-E → P11-F → P12 → P13.**
+
+Why this order and no other:
+* A before B: a bigger chunk only pays once the chunk's GEMMs hide under DMA (§6.1 — chunking first just exposes the dense cost).
+* C before D: the whole-step graph's MoE doorbell presumes a host that mostly does not wait; graphing a step where 48 layers stall on cache misses converts a host stall into a graph stall and proves nothing (ARCH §7.4 rationale, kept).
+* D before E: MMQ kernels need the slot-table/slot-map device structure from C+D; building MMQ before the graph would re-do its launch plumbing twice.
+* F last among P11: the drafter needs D's graph (in-graph verify argmax) and C (verify width changes the cache economics — the cost model is the point). P10d's MC kernels are already built, so verify GEMV is NOT on the critical path.
+* P12 (MTP/DFlash2) after P11-F: same verify machinery, +0.9 GB must come from the L4 negotiation that P11-B builds.
+* P13 (KV4, 262K extras) after the speed plan, per its own "only after the speed plan" rule (§9.7).
+
+Targets per stage (cumulative, [E] from §2 unless noted):
+
+| Stage | Prefill | Decode base | Served |
+|---|---|---|---|
+| today (12-19) | ~140 s → ~60–300 t/s varies | ~93 ms → 10.8 t/s | — |
+| +A | ceiling 500–700 | ~85 | — |
+| +B | **900–1000** | — | — |
+| +C | — | **−15…−20 ms** | — |
+| +D | — | **30+ t/s** | — |
+| +E | +~30% MoE | +3–5 | — |
+| +F | — | served **45–60** | 45–60 |
+| P12 | — | 60–70 with MTP/DFlash2 | 60–70 |
+
+## 2. Phase P11-Q — instruction budget & graph mechanics (no architectural risk)
+
+The cheap half lifted from TinyInfer §8.2–§8.4 and llamAmpere §9.5. Independent of everything else; lands first and every later phase inherits it.
+
+1. **Per-group scale in the scalar/MC GEMV paths** — apply the block scale once per group, not per weight (`gemv_quant.cu` q8/q5/q6 scalar: `acc += (d*s_x)*qs[lane]*s_w` → accumulate raw, one `fmaf(acc, s_w, out)`). TinyInfer measured 7–30 % per matrix from this + load pipelining. Bit-wise identical only if fp reassociation holds — gate by KL (L6). [Tik §8.2: `kernels.cu:118-152`]
+2. **R autotune at load** — replace the static `FNX_MC_R` with TinyInfer's `tune_gemv()` table: per (rows, cols, quant), warm 3 + timed 3 on {1,2,4}, choices logged in the census. Our p10d2 A/B found R=1 best for MC at T≥2 *without* this recipe; re-measure after (1) changes the x-traffic balance.
+3. **In-graph argmax + 4-byte readback is already built** (P10-T4 device argmax, FNX_TOP1); keep it, it is the L5 proof point. Extend to the Verify path in F.
+4. **%-of-peak bench harness** in fnx bench tools: runtime-probe `2·memclk·buswidth` like TinyInfer `gpu_info`, print every GEMV/GEMM class against it — turns "dense 19.3 ms ≈ 2.6× floor" into per-class instruction-vs-traffic verdicts. [Tik §8.4]
+5. **Single-thread submit for glue regions** (llamAmpere HOSTOVL lesson: a 24-thread pool barrier costs 9–14 ms on a trivial region): regions whose real work is ≤64 rows or pure copies bypass the pool. [§9.5]
+*Gates:* ids 32/32 expected (reassociation aside) + KL band; bench numbers in Progress.md. No env-gate needed for the bench tool itself.
+
+## 2a. Phase P11-A — DECISION A: full dense TC path over the once-built input image (ARCH §7.1)
+
+**Change:** the whole dense projection set (qkv/gate/up/down per GDN+QSA layer, HC mixes, shared expert, head) consumes the **device-resident fp16 activation image** for T>1 via the existing cublasLt path (already used for ssm_out/attnto/shexp — default ON today). Finish what's partial:
+* QKV/qsa-indexer projections today use `FNX_IDX_T` GEMV_T tiles — move them onto the GEMM_T dequant path (weights dequant per tile into the reusable fp16 scratch, `native_proj` shape `gemm.hpp:4-7`). Tile re-reads are why tile cost is 10× unique bytes (§6.1): the dequant scratch is per-half-layer, reused across the chunk's tiles — one dequant per half-layer per chunk, not per tile.
+* Same for GDN projections, HC projections, router projections at T>1 (router already batched FNX_ROUTER_T).
+* T=1 stays quantized GEMV on resident quant weights (L2); T=2..8 verify uses MC kernels (already shipped).
+* The activation image itself is P11-B's, but the GEMM side must accept fp16 input at the image base from day one; until B lands, feed it per chunk exactly as today's tiles do.
+**Do NOT:** q8_1-dense arena (L1/L2), bf16 (same rate, no benefit), TF32 (37 < 68 TF [M]).
+**Gate:** this is where bit-exactness ends by design. Gate = top-1 + top-20 overlap ≥18/20 + KL < 0.060 @53 and @long probe, plus the long-ids comparison (`p10_fix_idcmp` style). A/B arm FNX_GEMM_T_T=all vs per-class. Keep the old tiles behind the per-class flags until the phase closes.
+**Expected:** dense 4.7 s/chunk → ~2× faster wall (fp32 SIMT 1.1 TF [M] → TC path bounded by dequant+DMA, ceiling ~500–700 t/s [E]). This is what makes B's chunk worth building.
+
+## 2b. Phase P11-B — DECISION B: fungible VRAM budget + streamed expert walk (ARCH §7.2)
+
+**Change 1 — one budget.** Prompt scratch and expert cache slots are one VRAM pool with a priority floor: ≥128 cache slots, then chunk scratch = max that fits, chosen from a 256-grid (256→4096 grid like Strata's 256-chunk ladder). Startup follows AGENTS.md load order (weights → head → hot experts → KV → scratch); implement Strata's `relayout`/degradation-ladder style (`fit_out_rule`, `generate.cpp:5622-8760` [V]) and llamAmpere's explicit reserve line (`900 MiB + 2 KiB/cell + row terms` shape, §9.1) into our `FNX_VRAMCENSUS` output. `FNX_CORE_CHUNK`/`FNX_CORE_LADDER` become the override knobs for the auto choice.
+**Change 2 — streamed-walk expert supply for prefill.** At chunk ≥1024: per-layer all-experts in id order through pinned-ring → copy stream → device ring, events only, no per-token residency decisions, no per-pair f-split (Strata §4.4; law: expert bytes/token = totals/T, so at T=4096 streaming IS the floor [E]). Our per-pair resident/stream/CPU split (P3c/ADAPT) stays for decode — decode keeps using it.
+**Gates:** ids character-identical between chunk sizes (this is arithmetic-neutral; any id change = bug, not drift), VRAM census printed, peak VRAM under guard. 53-token and long-prompt runs.
+**Expected:** prefill 900–1000 t/s [E]. Also builds the fungible allocator P12 needs for the MTP head.
+
+## 2c. Phase P11-C — DECISION C: expert cache policy + CPU tier (ARCH §7.3)
+
+**Cache policy** (§9.1 is the menu, Strata D7 is the baseline):
+1. Offline profile corpus: harvest our own prefill routing profiles (we already write full-prompt profiles, `FNX_MOE_PROFILE_FULL`); persist/load learned profiles (Strata `--expert-profile-save`; llamAmpere heat persistence: per-key rates, half-life 128 tokens, warm start).
+2. Fill 100 % of slots at startup from the profile (our current 1565-slot set comes from a chunk-0 ranking — the 5.6 % hit rate is a ranking failure, not a size failure: Strata gets 40 % on ~200 slots).
+3. Runtime: gain-based swaps every round — CRF-decay counters (half-life 128), recency classes, victim = max(age/2^class) [§9.1 llamAmpere], batched gap-bridged DMA uploads (address-run coalescing — our Q8 interleave makes runs per-plane), incremental device-table patch + byte-compare guard (Strata `res_patch` discipline), in-flight slot guard.
+4. Device slot table (expert→slot) as the single residency truth — built here, consumed by D's graph.
+**CPU tier:** pinned pool on physical cores (we have FNX_HOST_CORE/CORE_PIN — adopt default single-socket-core layout), main thread participates, warm `cpu_now` re-probe instead of cold 10–12 GB/s assumption, and replace the static `FNX_PCIE_F` with the llamAmpere online cost fit (`a + d·n_pcie` vs `g + g·n_pcie`, minimize the max, EWMA, ≥8 samples, clamp [0.10,0.60]) [§9.1].
+**Miss = decision, not stall:** adopt FEWROW_CPU (misses routed to ≤R CPU rows, lowest-CRF first) and zero-slot CPU fallback [§9.1].
+**Gate:** decode hit-rate report (slots, hits, streamed bytes) in the census; ≥35 % hits on current 2.5 GB is the pass bar [E]; ids unchanged (cache policy must be bit-neutral: same experts, same order — if a hit changes order, that is a bug); KL inside band only if CPU/GPU expert paths diverge (they don't today).
+**Expected:** decode −15…20 ms [E] (595 MB/token stream+CPU share → ~0.4×bytes at 40 % hits).
+
+## 2d. Phase P11-D — whole-step graph (re-scoped P10a; ARCH §7.4)
+
+Prerequisites (all real now): L5 device-int state pattern proven (T4), C's device slot table, GDN/QSA/HC/router device chains already exist and self-test.
+**Change:** capture dense+GDN+QSA+router+head for one token in per-width graph families (T=1, verify widths 2/4/8; capture-at-width, no `cudaGraphExecUpdate` — Strata's per-width family, 109.5 MiB total [V]). MoE splits the graph: MoE plans publish through a **mapped-pinned doorbell** (host pool + device read their own plan rows), CPU expert rows written into graph-visible buffers; one sync per token (or zero with mapped doorbell readback). Host CUDA calls per step → O(width).
+Keep the P10a.0 cost-probe result (already run) as the design doc; P10a.1–6 items map directly: device GDN state+recurrence (done, FNX_GDN_DEV), spin-flag handshake → now the doorbell, device sampler (done, FNX_TOP1), device pos/n_kv (new — do first).
+**Gate:** one decode step wall (FNX_DIAG deep, discard cold step, ≥10 steps), graph-replay count > 0, `graph_replay` census line, ids character-identical T=1 vs eager (same buffers, so any change = capture bug), 34K re-measure rule applies.
+**Expected:** host overhead 19 ms + sync cost removed [E]; with C's cache this is the 30+ t/s step.
+
+## 2e. Phase P11-E — DECISION E: device MMQ for experts (ARCH §7.5)
+
+q8_1 activations quantized once/token/device; expert weights consumed in GGUF block form by MMQ-style INT8 TC kernels (`mma.sync m16n8k32`, cp.async tile staging, redux warp reduce — §9.4 llamAmpere q8pf shape; Strata PF_FUSED [V]). Same q8_1 contract on the CPU tier so CPU/GPU experts stay interchangeable (ARCH §10 note: port both sides or accept asymmetric KL). Replaces the WMMA fp16 grouped prefill path and the GPU-resident decode expert path; grouped launch per expert-run like Strata.
+**Gate:** KL band (both tiers), grouped-identical selftest (reuse the qtest infra), 34K decode + prefill re-measure. Do last of the speed core because prefill is DMA-bound by then — this buys the last ~30 % plus decode-resident expert rate.
+
+## 2f. Phase P11-F — DECISION F: speculation, suffix first (ARCH §7.6)
+
+1. **Suffix/ngram drafter** (free, weightless): n-match window like Strata `ngram.cpp` + our P10c spec; prompt-window + session-window. llamAmpere's n-gram cache +16.4 % at IQ3_S is third confirmation [§9.3].
+2. **Verify with exact acceptance:** FwdPhase::Verify exists; MC verify GEMVs exist (P10d); in-graph argmax per verify row (L5b); rollback = KV/GDN state rollback (park/restore already built for tests). Width-invariant verify bit-wise (WSTABLE discipline).
+3. **Round cost model** (Strata §4.6 economics): accept-window size chosen from measured per-token cost + hit rate, not fixed depth.
+4. **Draft-vocab shortlist** for any draft head later (P12): indexed-row reads over the resident head, 0.19 ms vs 1.1–1.5 ms [§9.3].
+**Gate:** served tk/s (not base), acceptance-rate log, ids parity under exact acceptance = base ids exactly. PARITY note: with spec on, the 53-token prefix must still reproduce.
+**Expected:** 30+ base → 45–60 served [E].
+
+## 2g. Phase P12 — MTP + DFlash2 (plan v7 §spec items, unchanged intent)
+
+MTP head (+~0.9 GB — paid from L4 negotiation), DFlash2 taps (needs prefill-loop taps — the P11-B chunked loop is the place), adaptive depth controller with hysteresis [§9.3], shortlist head read (P11-F.4). Targets: 60–70+ served [owner].
+
+## 2h. Phase P13 — long-context & options (after the speed plan, per §9.7)
+
+P13-KV4 region-tiered QSA KV (opt-in, KL-gated; ~1.4 GiB back to cache at 262K [R]) — **off by default, Q8 stays the product setting (L4)**; KV↔cache elastic funding extended to 262K; PLE DirectIO store hardening (exists: FNX_PLE_*); Windows large-page (2 MiB) arena pages for the arena to attack page-table churn (§9.1 THP analogue); session/conversation management parity (Strata §4.5).
+
+## 3. What v8 replaces (nothing disappears silently)
+
+| v7/P10 item | v8 disposition |
+|---|---|
+| P10a.1–6 whole-step graph | → P11-D, re-scoped after C; parts already built (GDN dev, device argmax, GDN graph) |
+| P10c ngram drafter | → P11-F.1 |
+| P10d multi-column verify GEMV | **built** (MC kernels, shipped, default on) |
+| P10b acceptance/cost probes | done (T1/T2, T4 probes in Progress.md) |
+| P10b "device GDN state + recurrence" | already shipped (FNX_GDN_DEV default on) |
+| v7 P8/P9 KV stream, KVA, QSA design | kept as built; kv-stream reuse idea parked into P13 (P9 note: not built) |
+| P10 §0 ceiling model | falsified (ARCH §10) — do not price from it |
+| FNX_GEMV_R autotune tables, MC row-guard etc. | keep; C's R-autotune (P11-Q.2) supersedes the fixed FNX_MC_R default |
+
+## 4. Gates & method (standing rules, restated so no phase skips them)
+
+1. **Bit-exactness is no longer the universal gate** (L6): top-1 match + top-20 overlap ≥18/20 + mass >99% + KL <0.060 @53 tokens AND @long probe; PARITY line keeps its 20/20 gate — KL is the verdict, per owner. Band refs: Strata-vs-llama 0.022, llama CPU-vs-GPU 0.058.
+2. A phase gate **must be re-measured at ≥34K context** before the phase closes (three-session rule).
+3. Ids parity requires the same prompt; `parity_check.txt` + `ssmout_gemm_gate.txt` are the reference lines; never delete user files.
+4. `FNX_DIAG=1`, discard the cold first decode step; one sample is not a measurement; report sub-timer vs wall separately.
+5. **NEVER run the engine** (fnx_fwd/ultrallm) — the user runs every test; build only (see build.md). The startup engine-guard aborts if one is already running.
+6. Every new behavior lands behind an `FNX_*` env gate, default OFF, flip default ON only after its gate passes, keep the OFF arm until the phase closes.
+7. Build via the saved VS2026 command in build.md; commit with detailed review text (no push); Progress.md updated before each commit.
+
+## 5. Optimization Notes
+
+Research inputs: docs/ARCHITECTURE_ANALYSIS.md §8–§9 (TinyInfer, llamAmpere), docs/Strata_* docs, NVIDIA docs in `docs/` (Ampere Tuning Guide, CUDA C++ Best Practices, C++ Language/Best Practices, CUBLAS Library 13.5, CUDA Runtime/Math API), targeted web searches (2026-12), llamAmpere docs (`G:/AI/Text/Apps/llamAmpere/docs/*`), TinyInfer source (`G:/AI/Text/Apps/tinyinfer`).
+
+### 5.1 sm_86 facts we will use (Ampere Tuning Guide §1.4, our copy)
+* **INT8 MMA `mma.sync m16n8k32` = 2× FP16 MMA rate** — the whole reason L3 (MMQ) is ~136 TOPS vs 68 TF [E]. §1.4.1.5.
+* `redux.sync` warp-level int/fp min/max — one instruction replaces shuffle-reduce chains: use in router top-k, MMQ reductions, argmax. §1.4.1.5-6.
+* **Split arrive/wait barriers (`bar.arrive`/`bar.sync`)** — producer/consumer overlap inside a block: MMQ tile load vs mma pipeline; split-K attention. §1.4.1.3.
+* **`cp.async`** (L2→shared, register-bypass, double/triple buffering): stage expert/KV tiles in MMQ + attention kernels; llamAmpere picks pipeline depth via the occupancy API at load [V §9.4] — copy that: autotune stage depth per kernel at startup, not a compile constant. §1.4.1.2.
+* **sm_86 budgets:** 48 warps/SM, 16 blocks/SM, 64K registers/SM, **100 KB unified L1/shared, up to 99 KB dynamic per block** — the TinyInfer G≥2 tiled attention tile (≈45 KB) and our MMQ half-tiles both fit without occupancy loss. §1.4.1.1.
+* **L2 residency control** (`cudaStreamSetAttribute` access-policy window): pin the device slot table + hot activation image rows in L2 while expert streaming blasts through — cheap experiment at D/C. §1.4.2.2.
+
+### 5.2 CUDA runtime & host (CUDA Best Practices 13.5 + web)
+* Pinned host memory + async DMA is the only way to hit near-link rates on Windows; our pinned arena/RD_PIN_SRC already do it. Never launch from pageable pages. [BPG §3.2/§8.2 analogue; our own + Strata measurements confirm the effect.]
+* **WDDM is command-submission-bound**: batch submits, never per-op sync; `FNX_SPIN_SYNC` (spin-wait bounded by clock) already recovers dispatch latency — the graph (P11-D) is the structural fix. [BPG WDDM guidance; our 124-sync/token measurement §3.2.]
+* **Graphs:** CUDA ≥12.3 has constant-time graph launch for straight-line graphs (NVIDIA blog, 2023) — replay cost is no longer O(nodes); per-width families beat `cudaGraphExecUpdate` on WDDM (vLLM/NVIDIA practice; Strata uses families [V]). Node *arguments* are baked at capture; buffers are re-read — so all per-token state must be device memory (L5). Device-graph-launch / conditional nodes: skip, host replay is already O(1).
+* Stream-ordered allocation inside capture is legal (our grouped driver's fixed-pool discipline stays simpler — keep fixed pools under graphs).
+* cuBLASLt: plan/algorithm objects are created once and reused across calls with new pointers ("create a plan and reuse" — cuBLAS Library 13.5 §1 intro [V local PDF]); `cublasLtMatmulAlgoGetHeuristic` per shape at load, cache the algo — our FNX_GEMM_T already does this; extend per-shape Lt plan cache to every new GEMM_T call site in P11-A. Lt matmuls are graph-capturable.
+* **Grouped GEMM**: cuBLAS/cuBLASLt gained grouped-GEMM APIs (NVIDIA blog, cuBLAS 12.9+/13.x, docs/CUBLAS_Library.pdf ch.2–3) — for P11-E verify availability in the installed toolkit before choosing between it and hand-written grouped MMQ launches; llama.cpp MMQ + Strata PF_FUSED prove hand-written is fine on Ampere.
+
+### 5.3 Prefill / attention
+* Auto-chunk + chunked pipeline is the proven structure (Strata §4.4; every modern engine does it). [E] 1/T byte law: 251 t/s @512 → 2008 t/s @4096 [E] — the ceiling is arithmetic, no trick beats it; that is why B is a budget decision, not a kernel decision.
+* FA2-style tiled attention for our prefill (already shipped) stays; no sm_86 flash-next rewrite worth doing (FA3 features are Hopper-only).
+* llamAmpere split-K G≥2 tiled decode attention [§8.3] — flagged experiment inside P11-D (device-window path only), gate: existing fa2_decode timings at 34K.
+
+### 5.4 MoE (beyond C/E)
+* Research (PreScope, SP-MoE, Cross-Layer Gate, fMoE, Klotski, KTransformers SOSP'25, HybriMoE) converges on: **prefetch experts ahead of routing using prediction** (previous-layer or cross-layer routing prediction), and **speculation doubles as routing prediction** — a draft token tells layer-L experts for the next step early. Adoption: C's runtime swap loop takes a prefetch hint from (a) the current round's remaining layers and (b) after F, the accepted-draft tail. No separate predictor model — the literature's standalone predictors only help when the cache is tiny; ours runs at 40 %+ hits. [R]
+* Klotski-style cross-request expert batching: not applicable (single-session engine today); revisit only if we ever serve concurrent sessions. [R]
+
+### 5.5 Rejected, with reasons (keep this list growing)
+* q8_1 dense arena (L2), TF32/BF16 paths (L1 note), TF32 rate < FP16 rate on this unlocked card [M].
+* KV quantization below Q8 (L4, owner); PolarQuant/TurboQuant sealed KV = P13-KV4 only.
+* AVX-512/AMX paths (KTransformers' AMX expert kernels): 5900X has neither [M].
+* Compiled-in geometry, pack formats, GGUF rewrite (L5/GGUF stays).
+* Standalone routing-prediction model (5.4), device-side graph launch, `cudaGraphExecUpdate`-per-step (5.2), nvJPEG/whatever-unrelated.
+* TinyInfer's "everything resident" premise — impossible for 101.7 GB on 8 GB (§8.5).
+
+## 6. Environment variables (107 today; all `FNX_`)
+
+Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless marked DEFAULT ON; numbers are plain values. **Rule for v8:** every new phase ships its behavior default-OFF behind one variable; the default flips ON only when the phase gate passes, and the OFF arm is kept until the phase closes. Variables below marked ⚠ are the ones the user should ever need; others are measurement/diagnostic.
+
+### 6.1 VRAM, arenas, pinning
+| Var | Default | Meaning |
+|---|---|---|
+| ⚠`FNX_ARENA_PIN_GIB` | auto (WDDM-aware) | hard-cap GPU-registration of the expert arena; 0 disables |
+| FNX_ARENA_MONOLITHIC | ON | one big registration vs sliced; =0 restores slices |
+| FNX_ARENA_PREFAULT | OFF | 1 GiB-step pre-fault on registration (Windows: costs 2 MiB/copy, off) |
+| FNX_ARENA_THREADS | 4 | parallel readers for the arena build (NVMe queue depth) |
+| FNX_HOT_GIB | 2.0 | hot-arena target size |
+| FNX_HOT_RESERVE_GIB | 2.5 | free-RAM reserve before sizing the hot arena |
+| FNX_HOT_ELASTIC | OFF | grow the hot arena to the ceiling when RAM is plentiful |
+| FNX_PIN_RESERVE_MIB | 800 | reserve kept out of page-locking |
+| FNX_PIN_CEILING_MIB | none | hard ceiling on page-locked bytes |
+| FNX_PIN_HEADROOM_GIB | off (clamp only if set) | clamp pinning to availPhys−N GiB |
+| FNX_VRAM_RESERVE_MIB | 768 | VRAM left for KV/scratch after expert arena (256–4096) |
+| FNX_PLE_IO_CTX / FNX_PLE_GIB | 32768 / 1.5 | above this ctx, PLE rows use the DirectIO LRU store of this size |
+| FNX_HEAD_RELOAD_PROBE | off | diag: time head re-upload |
+
+### 6.2 MoE tiering, cache, PCIe split
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_MOE_GPU | ON | routed experts use the GPU hot/cache path |
+| FNX_PCIE_TIER | ON | allow the PCIe-streaming tier for uncached experts |
+| FNX_PCIE_F | auto-tune | fixed stream fraction (unset = tune toward CPU/PCIe balance) |
+| FNX_ADAPT / FNX_ADAPT_INTERVAL | ON / 64 | continuous cache adaptation ticks; every N decode steps |
+| FNX_EXPERT_PROFILE | unset | path to a prefill routing profile to seed cache ranking |
+| FNX_MOE_PROFILE_FULL | ON | rank the full-prompt profile (0 = legacy chunk-0) |
+| FNX_MOE_FUSED | 7 | bitmask gate/up/down CPU fused-dot selection |
+| FNX_MOE_PF_GPU | ON | prefill streaming experts on GPU |
+| FNX_MOE_X4 / FNX_MOE_DN4 | ON | 4-token batched gate/up and down CPU kernels |
+| FNX_MOE_DOWN_ONCE | OFF | single-pass down (measured neutral, not bit-exact) |
+| FNX_MOE_GRID_SMEM | ON | expert grid per-launch shared block |
+| FNX_MOE_GATE_TEST | off | cache fault-injection selftest |
+| FNX_MOE_MALLOC_FAIL / FNX_MOE_FREE_FAIL | off | fail expert alloc/free call #N (fault injection) |
+
+### 6.3 Dense GEMV / GEMM kernels
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_GEMM_T | ON | all dense T>1 paths: dequant+cuBLASLt FP16 TC. Per-class: FNX_GEMM_T_SSMOUT / _ATTNO / _SHEXP (same default) |
+| FNX_SSMOUT_MT / FNX_SHEXP_MT | ON | multi-tile grouped GEMM submission for ssm_out / shared-expert |
+| FNX_GEMV_T | ON | tiled multi-token GEMV (non-T-class projections) |
+| FNX_GEMV_PIPE | ON | pipeline tile H2D/launch/D2H instead of per-tile sync |
+| FNX_GEMV_TILE | 8 | rows-tile width for tiled GEMV (2/4/8) |
+| FNX_GEMV_MULTI | ON | merged multi-tensor single-launch GEMV (T=1 dense) |
+| FNX_MC_Q8 / FNX_MC_Q5 | ON | multi-column verify GEMV (P10d) |
+| FNX_MC_R | unset | P11-Q.2 live: unset = per-shape measured autotune (fnx_gemv_mc_r_table.txt, one census line per shape); 1/2/4 force that R |
+| FNX_MC_ROWGUARD | ON | bit-identical row guard in MC kernels |
+| FNX_GEMV_R | auto-tune | force rows-per-warp (1/2/4) instead of runtime table |
+| FNX_GEMV_R_TABLE / FNX_GEMV_R_RETUNE | fnx_gemv_r_table / OFF | tune-table path / force re-tune |
+| FNX_GEMV_PEAK_GBS | 0 | override the runtime-probed theoretical peak (memclk x bus x2) used for the "% of peak" suffix |
+| FNX_RD_PIN_SRC / FNX_LAND_PINNED / FNX_PINNED_XY / FNX_ACT_PINNED | ON/OFF/OFF/OFF | pinned read/dst staging variants |
+| FNX_MAIN_STREAM | ON | use the main stream for grouped launches |
+| FNX_GRP_EVENTS / FNX_GPU_BUSY / FNX_GT_SPLIT | OFF | per-kernel event timing probes |
+
+### 6.3a Graphs (P10a remnants → P11-D)
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_GRAPH_CAPTURE / FNX_GRAPH_REPLAY | OFF | P10a whole-step capture+replay (live until P11-D replaces them) |
+| FNX_CUDA_GRAPH | OFF | legacy single-GEMV graph experiment |
+| FNX_RT_GRAPH | ON | device-router graph |
+| FNX_HC_DEV_GRAPH | ON | HC-chain graph |
+| FNX_RT_PROBE | off | diag: graph-launch overhead probe |
+
+### 6.4 QSA / attention / KV
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_FA2 | ON | FA2 prefill (T>1) + fa2_decode (≥FNX_FA2_DEC_MIN, default 512 cells) |
+| FNX_QSA_GPU / FNX_QSA_FUSED / FNX_QSA_HOIST | ON | device indexer scores / fused score+top-k / hoisted selection |
+| FNX_QSA_IDX | ON | sparse selection (0 = dense, inert below 2051) |
+| FNX_QSA_TILE | ON | tiled multi-head indexer batch |
+| FNX_QSA_FP32 | OFF | fp32 QSA scoring (experiment arm) |
+| FNX_IDX_T / FNX_IDX_F16 | ON | batched indexer projections / f16 index dot |
+| FNX_QSA_ROPE_DEV | ON | rope on device with the GDN chain |
+| FNX_QSA_PAR_MIN | 512 | min cells before parallel-for for attention heads |
+| FNX_FA2_PIN_SRC | OFF | pinned staging for fa2 inputs |
+| FNX_KV_Q8 | ON | int8 QSA KV (Q8 interleaved) |
+| FNX_KV_ROT | ON | V rotated by FWHT-256 (recovers Q8 rounding loss); FNX_FWHT_CHECK ON validates |
+| FNX_KV_F16 | OFF | fp16 KV debug path |
+
+### 6.5 GDN / HC / router / head
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_GDN_DEV | ON | device GDN conv/norm/recurrence chain |
+| FNX_GDN_OVERLAP | ON | overlap chain stages across tokens |
+| FNX_GDN_SELFTEST | ON (gate) | =0 skips the one-time chain verification (not recommended) |
+| FNX_HC_DEV / FNX_HC_FUSED / FNX_HC_T | ON | device HC mix / fused down+inject+silu+up / T-batched HC |
+| FNX_HC_Q8 | ON | HC weights in Q8 |
+| FNX_HC_T_CHECK | OFF | diag: device-vs-host HC compare (doubles the call) |
+| FNX_DEV_ROUTER | ON | device softmax+top-10 (T=1) |
+| FNX_ROUTER_T | ON | batched router projection tiles |
+| FNX_TOP1 | ON | device argmax fused with head GEMV (fail-closed self-check) |
+| FNX_FAST_SIG | ON | vectorized sigmoid |
+| FNX_ROPE_GPTJ | OFF | 1 = GPT-J interleaved rope (0 = split-half, correct for this model) |
+
+### 6.6 Threads, pools
+| Var | Default | Meaning |
+|---|---|---|
+| FNX_CORE_PIN | ON | pin pool threads to cores |
+| FNX_HOST_CORE | last | host-side worker placement (off/first/last/sibling) |
+| FNX_POOL_SPIN | 20000 | worker spin before parking (~150 µs; measured default) |
+| FNX_SPIN_SYNC | ON | spin-wait CUDA syncs (dispatch latency on WDDM) |
+
+### 6.7 Speculation (P11-F/P12 — names reserved, not implemented yet)
+`FNX_SPEC` (OFF until P11-F), `FNX_SPEC_WINDOW`, `FNX_SPEC_NGRAM`, `FNX_MTP`, `FNX_SHORTLIST`. They will land with this table updated; the reserved names are documented so tests can already set them harmlessly.
+
+### 6.8 Diagnostics & safety
+| Var | Default | Meaning |
+|---|---|---|
+| ⚠ FNX_ALLOW_ENGINE | OFF | allow startup when another engine is running (the guard otherwise refuses — one-engine rule) |
+| FNX_ALLOW_CPU_FALLBACK | OFF | allow the ~9-minute CPU path if CUDA init fails (refuses by default, fatal instead) |
+| FNX_DIAG | 10 | deep per-step decode diagnostics every N steps |
+| FNX_VERBOSE | OFF | per-tensor requant/decision logs |
+| FNX_CUDA_PROBE | OFF | cudaMemGetInfo segments at each phase |
+| FNX_WRITE_PROBE / FNX_PARK_ROUNDTRIP / FNX_PARK_SAVE / FNX_PARK_LOAD | off | arena-write, park-restore latency probes; park state save/restore to a file |
+| FNX_ALLOW_CPU_FALLBACK | OFF | allow the ~9-minute CPU path when CUDA init fails (default: fatal refusal) |
+
+---
+*End of MAIN_PLAN_v8. Phases are owner-gated: after each phase's gate passes and the owner approves, the next starts. Progress.md records every number.*
