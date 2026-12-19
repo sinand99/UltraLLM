@@ -1552,20 +1552,22 @@ namespace fnx {
         if (v < 0) { const char* e = getenv("FNX_ADAPT"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
+    // Defaults = Strata's machine-tuned values for this PC (strata-iq3_s.json:
+    // --adapt-every 1, --adapt-swaps 160, --adapt-decay 0.97). Do not drift
+    // from them without a measurement. FNX_ADAPT_* are A/B seams only.
     static int adapt_interval() {
-        // 64 was sized for long serve sessions. Measured 2026-12-20 (p11c1):
-        // a 256-token run ticks 4 times -> the tier never tracks the decode
-        // distribution. 16 keeps the same swap cost (64 tries/tick, ~2 MB
-        // upload each = 0.08 ms at 26 GB/s, hidden) but reacts 4x sooner.
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 16; if (v < 1) v = 1; }
+        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 1; if (v < 1) v = 1; }
+        return v;
+    }
+    static int adapt_swaps() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_ADAPT_SWAPS"); v = (e && *e) ? atoi(e) : 160; if (v < 0) v = 0; }
         return v;
     }
     static double adapt_decay() {
-        // Keep the effective window when shrinking the interval:
-        // 0.97^64 ~ 0.90^16 ~ 0.15. FNX_ADAPT_DECAY overrides (A/B).
         static double v = -1.0;
-        if (v < 0.0) { const char* e = getenv("FNX_ADAPT_DECAY"); v = (e && *e) ? atof(e) : 0.90; if (v <= 0.0 || v >= 1.0) v = 0.90; }
+        if (v < 0.0) { const char* e = getenv("FNX_ADAPT_DECAY"); v = (e && *e) ? atof(e) : 0.97; if (v <= 0.0 || v >= 1.0) v = 0.97; }
         return v;
     }
     static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
@@ -1974,7 +1976,7 @@ namespace fnx {
         if (adapt_wanted()) {
             g_adapt_cnt.assign((size_t)m.hp.n_layers * m.hp.n_expert, 0.0);
             g_adapt_step = 0;
-            LOGI("moe cache: adaptive admission armed (interval=%d, decay=%.2f)", adapt_interval(), adapt_decay());
+            LOGI("moe cache: adaptive admission armed (interval=%d, swaps=%d, decay=%.2f)", adapt_interval(), adapt_swaps(), adapt_decay());
         }
 
         // Probe an ADMITTED expert, not c[0]. c[0] is the top CANDIDATE, and the
@@ -6194,12 +6196,13 @@ namespace fnx {
                 for (const auto& c : out_cache) { int k = cls_of(c.L, c.e); if (k >= 0) hot_c[k].push_back(c);  else ++unclassed; }
 
                 int swaps = 0, tries = 0;
+                const int max_tries = adapt_swaps();
                 std::vector<size_t> j(NC, 0);
                 std::vector<bool>   done(NC, false);
-                // round-robin: one class cannot spend the whole 64-attempt budget
-                for (bool progress = true; progress && tries < 64; ) {
+                // round-robin: one class cannot spend the whole swap budget
+                for (bool progress = true; progress && tries < max_tries; ) {
                     progress = false;
-                    for (size_t k = 0; k < NC && tries < 64; ++k) {
+                    for (size_t k = 0; k < NC && tries < max_tries; ++k) {
                         if (done[k]) continue;
                         const size_t i = j[k];
                         if (i >= cold_c[k].size() || i >= hot_c[k].size()) { done[k] = true; continue; }
