@@ -211,7 +211,8 @@ Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless mar
 | FNX_MOE_GPU | ON | routed experts use the GPU hot/cache path |
 | FNX_PCIE_TIER | ON | allow the PCIe-streaming tier for uncached experts |
 | FNX_PCIE_F | auto-tune | fixed stream fraction (unset = tune toward CPU/PCIe balance) |
-| FNX_ADAPT / FNX_ADAPT_INTERVAL | ON / 64 | continuous cache adaptation ticks; every N decode steps |
+| FNX_ADAPT / FNX_ADAPT_INTERVAL / FNX_ADAPT_SWAPS / FNX_ADAPT_DECAY | ON / 1 / 160 / 0.97 | cache adaptation tick = Strata machine json (adapt-every/swaps/decay); A/B seams only |
+| FNX_HOT_PROFILE | ON | 0 = rank the pinned hot arena by prompt histogram instead of the calibration profile |
 | FNX_EXPERT_PROFILE | unset | path to a prefill routing profile to seed cache ranking |
 | FNX_MOE_PROFILE_FULL | ON | rank the full-prompt profile (0 = legacy chunk-0) |
 | FNX_MOE_FUSED | 7 | bitmask gate/up/down CPU fused-dot selection |
