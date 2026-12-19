@@ -1553,8 +1553,19 @@ namespace fnx {
         return v != 0;
     }
     static int adapt_interval() {
+        // 64 was sized for long serve sessions. Measured 2026-12-20 (p11c1):
+        // a 256-token run ticks 4 times -> the tier never tracks the decode
+        // distribution. 16 keeps the same swap cost (64 tries/tick, ~2 MB
+        // upload each = 0.08 ms at 26 GB/s, hidden) but reacts 4x sooner.
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 64; if (v < 1) v = 1; }
+        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 16; if (v < 1) v = 1; }
+        return v;
+    }
+    static double adapt_decay() {
+        // Keep the effective window when shrinking the interval:
+        // 0.97^64 ~ 0.90^16 ~ 0.15. FNX_ADAPT_DECAY overrides (A/B).
+        static double v = -1.0;
+        if (v < 0.0) { const char* e = getenv("FNX_ADAPT_DECAY"); v = (e && *e) ? atof(e) : 0.90; if (v <= 0.0 || v >= 1.0) v = 0.90; }
         return v;
     }
     static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
@@ -1872,8 +1883,12 @@ namespace fnx {
         }
         struct Cand { uint32_t cnt; uint32_t L; int32_t e; };
         std::vector<Cand> c;
+        // Kept for the hot arena too (P11-C-2): ranking ONLY the VRAM fill by
+        // the profile left the miss tier on the prompt histogram - the
+        // adaptive tier and the PCIe ring could only ever serve what the
+        // current prompt guessed, capping stream coverage at ~35%.
+        std::vector<std::pair<int32_t, int32_t>> prof;
         {
-            std::vector<std::pair<int32_t, int32_t>> prof;
             int64_t pslots = 0; std::string perr;
             if (moe_profile_load(m, prof, pslots, perr)) {
                 // File order IS rank order -- no sort. cnt is synthetic so the
@@ -1959,7 +1974,7 @@ namespace fnx {
         if (adapt_wanted()) {
             g_adapt_cnt.assign((size_t)m.hp.n_layers * m.hp.n_expert, 0.0);
             g_adapt_step = 0;
-            LOGI("moe cache: adaptive admission armed (interval=%d, decay=0.97)", adapt_interval());
+            LOGI("moe cache: adaptive admission armed (interval=%d, decay=%.2f)", adapt_interval(), adapt_decay());
         }
 
         // Probe an ADMITTED expert, not c[0]. c[0] is the top CANDIDATE, and the
@@ -2027,13 +2042,30 @@ namespace fnx {
         // produce the same resident set, hence the same miss vector. Rebuilding
         // it would cost ~0.5 s and churn 2.15 GB of pinned pages for nothing.
         if (!m.hot_base()) {
-            std::vector<uint32_t> miss((size_t)(m.hp.n_layers * m.hp.n_expert), 0u);
-            for (uint32_t L = 0; L < m.hp.n_layers; ++L)
-                for (int32_t e = 0; e < m.hp.n_expert; ++e) {
-                    if (moe_lookup(L, e)) continue;              // resident -> not a miss
-                    miss[(size_t)L * m.hp.n_expert + e] =
-                        g_moe_route[(size_t)L * m.hp.n_expert + e];
+            const int64_t NXh = m.hp.n_expert;
+            std::vector<uint32_t> miss((size_t)(m.hp.n_layers * NXh), 0u);
+            static const bool hot_prof_wanted =
+                !getenv("FNX_HOT_PROFILE") || getenv("FNX_HOT_PROFILE")[0] != '0';
+            if (!prof.empty() && hot_prof_wanted) {
+                // Same file order as the VRAM fill (descending synthetic
+                // counts; every non-resident pair gets a unique rank > 0).
+                const uint32_t base = (uint32_t)prof.size();
+                for (size_t r = 0; r < prof.size(); ++r) {
+                    const uint32_t L = (uint32_t)prof[r].first;
+                    const uint32_t e = (uint32_t)prof[r].second;
+                    if (moe_lookup(L, (int32_t)e)) continue;    // resident -> not a miss
+                    miss[(size_t)L * NXh + e] = base - (uint32_t)r;
                 }
+                LOGI("hot arena: ranked by calibration profile (%zu pairs)", prof.size());
+            }
+            else {
+                for (uint32_t L = 0; L < m.hp.n_layers; ++L)
+                    for (int32_t e = 0; e < m.hp.n_expert; ++e) {
+                        if (moe_lookup(L, e)) continue;         // resident -> not a miss
+                        miss[(size_t)L * NXh + e] =
+                            g_moe_route[(size_t)L * NXh + e];
+                    }
+            }
             const_cast<ModelSpec&>(m).build_hot_arena(miss);
         }
 
@@ -6123,7 +6155,8 @@ namespace fnx {
         if (use_cache && T == 1 && !g_adapt_cnt.empty() && g_moe_on) {
             g_adapt_step++;
             if (g_adapt_step % adapt_interval() == 0) {
-                for (auto& c : g_adapt_cnt) c *= 0.97;
+                const double decay = adapt_decay();
+                for (auto& c : g_adapt_cnt) c *= decay;
                 struct Cand { double cnt; uint32_t L; int32_t e; };
                 std::vector<Cand> in_cache, out_cache;
                 for (uint32_t L = 0; L < hp.n_layers; ++L) {

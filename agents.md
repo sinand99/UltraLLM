@@ -6,7 +6,8 @@ This is a custom LLM inference engine project for IQ3_S version of Qwen3.8-Flash
 Project's Github repository: https://github.com/sinand99/UltraLLM
 Project's current local location: D:\dev\proj\personal\UltraLLM
 
-- Read docs/MAIN_PLAN_v7.md file to learn the details.
+- Read docs/MAIN_PLAN_v8.md file to learn the details. (v8 is the executable plan; v7 is the archive of goals and history.)
+- Read docs/ARCHITECTURE_ANALYSIS.md sections 5-10 for the evidence behind the v8 plan.
 - Read docs/STATUS_*.md files to read the progress and findings.
 - Read docs/Model_README.md file to learn about the model.
 - Read docs/Strata_Engine_DETAILS.md to learn how Strata works.
