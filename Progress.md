@@ -700,10 +700,14 @@ OI-6. Batched gap-bridged DMA upload coalescing for swaps (address-run
   at capture is free if the VALUE lives in device memory and the kernel
   reads it (g_step). This is what P10b graphs need for per-token positions.
 
-## P11-D step 2: device-scalar QSA chain (coded, BUILT, NOT YET RUN)
-- p11d.bat run A/B now gates the QSA dev-scalar arm too (no new gate in
-  the bat - the qsa_dev_selftest line + "dev-scalar" tag in the qsa topk
-  log line are the gates; ids A==B==baseline is the end-to-end gate).
+## P11-D step 2 CLOSED: device-scalar QSA chain (owner 2026-12-20, p11d A/B)
+- GATES (p11d 04:14, fresh exe 04:10): qsa_dev selftest BIT-EXACT PASS in
+  both logs; run A prints the dev-scalar arm tag, run B (FNX_QSA_DEV=0)
+  prints arg; greedy ids A == B == p10d2 baseline, character-identical.
+- LESSON (owner 12-20): I handed off p11d.bat with a stale exe (built
+  03:17, sources last written 03:44-03:51) - the first run proved nothing.
+  build.md now requires build + mtime proof + marker-strings check in the
+  SAME turn as any handoff; verify exe freshness before asking for a test.
 - What: verbatim copies qsa_score_TM_dev (grid-stride over the FIXED
   buffer extent T*n_stride, row bounds from g_step.n_vis), qsa_tau_dev,
   qsa_pick_dev (same order, same reductions; only nv -> g_step.n_vis and
