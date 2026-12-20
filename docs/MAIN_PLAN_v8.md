@@ -233,7 +233,7 @@ Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless mar
 |---|---|---|
 | FNX_MOE_GPU | ON | routed experts use the GPU hot/cache path |
 | FNX_PCIE_TIER | ON | allow the PCIe-streaming tier for uncached experts |
-| FNX_PCIE_F | auto-tune | fixed stream fraction (unset = tune toward CPU/PCIe balance) |
+| FNX_PCIE_F | fixed 0.35 | stream fraction. Unset = pinned 0.35 (Strata's tuned value for this box, strata-iq3_s.json; p11d6 A/B: 0.35 beat 0.523 ~2%). FNX_PCIE_F=<v> pins v; FNX_PCIE_F=-1 opts into the balance autotune (currently biased high: R measured as bytes/moe-wall, not pool rate — see §9.1 llamAmpere fit for the fix) |
 | FNX_ADAPT / FNX_ADAPT_INTERVAL / FNX_ADAPT_SWAPS / FNX_ADAPT_DECAY | ON / 1 / 160 / 0.97 | cache adaptation tick = Strata machine json (adapt-every/swaps/decay); A/B seams only |
 | FNX_HOT_PROFILE | ON | 0 = rank the pinned hot arena by prompt histogram instead of the calibration profile |
 | FNX_EXPERT_PROFILE | auto | prefill routing profile seeding cache ranking; data\expert-profile.bin is found automatically (integrated 12-20) - do NOT set this in test scripts

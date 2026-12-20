@@ -1669,3 +1669,35 @@ Two honest caveats found while verifying (NOT regressions, document-only):
    run B drift at step 12. Options if it ever bites: (a) retry the
    upload once before cold fallback, (b) raise ring slots for the hot
    class, (c) accept: rare near-tie only, gates currently stable.
+
+## pcie share k-factor port (2026-12-21 02:20, PENDING p11d6 test)
+User caught: Strata json pins pcie-frac 0.35, our seed is 0.523.
+Same knob (share of VRAM-missing experts streamed vs CPU'd).
+Cause of the gap: Strata's share = L/(L + k(R)*R), k=1.85 for pools
+>=30 GB/s down to 0.8 at <=12 (DETAILS.md:1054) — pool reads and H2D
+DMA contend for DRAM, so measured pool rate overestimates absorbable
+load. Our seed used naive L/(L+R) = 25.6/(25.6+23) = 0.523. With k:
+~0.44 -> 0.45 grid; at k=1.85 -> 0.35 = their pinned value. Their 0.35
+is a hand-tuned value on THIS box -> strong prior.
+Done: strata_pool_k() ported into the autotune (forward.cpp:1634,6510);
+autotune line now logs k. Seed 0.523 UNCHANGED for now (gates stay
+byte-identical: 16-token probes never reach the step-24 autotune).
+Test: p11d6.bat A=0.523 B=0.35 C=autotune, compare decode wall/moe.
+If B wins -> change seed (needs user approval, it changes FP domain
+mix and may flip near-tie ids in the first 24 tokens).
+
+## D6/D7 result: FNX_PCIE_F pinned 0.35 by default (2026-12-21 02:38)
+p11d6 A/B/C (32 steps, medians/trimmed): f=0.35 beats 0.523 ~2%
+(wall 79.7 vs 81.8 trimmed); ids identical in ALL arms. Autotune
+opt-in test (C) landed f=0.70 -> biased high: our R = cpu_bytes /
+moe-wall is throughput incl. wake overhead (13.2 GB/s), not pool rate;
+k(13.2)=0.87 -> f up instead of down. Strata measure pool time per
+missed expert over windows, <=3 refinements.
+OWNER DECISIONS:
+- Default g_pcie_f pinned 0.35 (= Strata's tuned value for this box).
+- Autotune ONLY when FNX_PCIE_F=-1 set explicitly (opt-in); FNX_PCIE_F=
+  <v> pins v. Implemented in pcie_f_override(); seed literal now 0.35.
+- v8 plan env table updated (FNX_PCIE_F row).
+Gate: p11d7.bat (A: default logs "f=0.350 (code default)", ids ==
+baseline; B: FNX_PCIE_F=-1 shows autotune line at step 24).
+Build 02:36:29 exit=0.

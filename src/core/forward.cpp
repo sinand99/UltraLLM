@@ -1617,7 +1617,10 @@ namespace fnx {
     // in the same grid cell -> stable expert->tier assignment. We keep our
     // measured link (hot-arena H2D probe) and measured r inputs, but apply
     // the same clamp [0.10,0.90] + 0.05-round below (autotune site).
-    static double g_pcie_f = 0.523;  // active split fraction (seed)
+    // DEFAULT: pinned 0.35 by pcie_f_override() (Strata's tuned value on
+    // this box). Autotune ONLY runs when FNX_PCIE_F=-1 is set explicitly.
+    // The old 0.523 naive-balance seed is retired (p11d6 A/B: 0.35 wins).
+    static double g_pcie_f = 0.35;  // active split fraction (seed)
     static double g_pcie_bw_gbs = 0.0;    // probed H2D bandwidth
     static double g_cpu_bw_gbs = 0.0;    // measured CPU expert bandwidth
     static bool   g_f_tuned = false;
@@ -1628,11 +1631,29 @@ namespace fnx {
     // (02:31 and 04:23 runs). Six samples + median reject up to two outliers.
     static std::vector<double> g_tune_rates;
 
+    // pcie_share_rule.hpp pcie_pool_k(): pool-rate factor. 1.85 at
+    // R >= 30 GB/s (pool reads compete with the H2D copies for DRAM),
+    // falling linearly to 0.8 at R <= 12 (a weak pool is compute-bound).
+    static double strata_pool_k(double r) {
+        if (r >= 30.0) return 1.85;
+        if (r <= 12.0) return 0.8;
+        return 0.8 + (r - 12.0) / 18.0 * (1.85 - 0.8);
+    }
+
     static double pcie_f_override() {
         static double v = -2.0;
         if (v < -1.5) {
             const char* e = getenv("FNX_PCIE_F");
-            v = (e && *e) ? atof(e) : -1.0;   // -1.0 = autotune
+            // PINNED DEFAULT 0.35 = Strata's hand-tuned value for this exact
+            // box (strata-iq3_s.json --pcie-frac 0.35). p11d6 A/B, 32 decode
+            // steps: 0.35 beat the old 0.523 seed (trimmed wall 79.7 vs
+            // 81.8 ms, split 19.4/45.2 vs 30.6/34.0), ids identical in all
+            // arms. Autotune is biased HIGH (R = bytes/moe-wall measures
+            // throughput, not pool rate -> k(13.2)=0.87 -> f=0.70), so it
+            // stays off until R is measured their way (windowed pool time
+            // per missed expert, <=3 refinements).
+            // FNX_PCIE_F=<v> pins v; FNX_PCIE_F=-1 re-enables autotune.
+            v = (e && *e) ? atof(e) : 0.35;
         }
         return v;
     }
@@ -6500,13 +6521,21 @@ namespace fnx {
                 std::sort(v.begin(), v.end());
                 // 75th percentile: wake-contaminated samples sit in the low tail.
                 g_cpu_bw_gbs = v[(v.size() * 3) / 4];
-                const double f = g_pcie_bw_gbs / (g_cpu_bw_gbs + g_pcie_bw_gbs);
+                // Strata's exact share (pcie_share_rule.hpp): L/(L + k(R)*R).
+                // The k factor matters: pool reads and H2D DMA share DRAM
+                // bandwidth, so a pool measuring R GB/s alone cannot absorb
+                // R worth of the miss load without slowing the PCIe leg.
+                // Without k our old L/(L+R) gave 25.6/(25.6+23)=0.523;
+                // with Strata's k it gives ~0.45 here, and their json pins
+                // 0.35 by hand on this box (k=1.85 end -> 0.37 -> 0.35).
+                const double kk = strata_pool_k(g_cpu_bw_gbs);
+                const double f = g_pcie_bw_gbs / (g_pcie_bw_gbs + kk * g_cpu_bw_gbs);
                 // clamp + 0.05-round exactly as the Strata rule comment at
                 // g_pcie_f explains (p11d5 run B id drift was the symptom).
                 g_pcie_f = std::max(0.10, std::min(0.90, std::round(f * 20.0) / 20.0));
                 g_f_tuned = true;
-                LOGI("pcie tier: autotune cpu=%.1f GB/s (median of %zu) pcie=%.1f GB/s -> f=%.3f",
-                    g_cpu_bw_gbs, v.size(), g_pcie_bw_gbs, g_pcie_f);
+                LOGI("pcie tier: autotune cpu=%.1f GB/s (p75 of %zu) k=%.2f pcie=%.1f GB/s -> f=%.3f",
+                    g_cpu_bw_gbs, v.size(), kk, g_pcie_bw_gbs, g_pcie_f);
                 g_tune_rates.clear();
             }
         }
