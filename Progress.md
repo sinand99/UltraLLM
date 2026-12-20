@@ -917,3 +917,48 @@ Also probe.cu measures what FastMath actually costs for our elementwise:
 Current measured hc combine vs host formula: max abs 1.53e-05, rel 3.99e-07.
 Build+run loop without touching the engine:
   MSBuild fnx.sln ... && bin\ktest.exe   (exit code = failed count)
+
+# P11-D D2 PLAN - device-resident residual chain for T=1 decode (concrete)
+Evidence (two scout maps, 2026-12-21):
+- ONE layer loop: forward_run (forward.cpp:3102), loop :3367-5818. :4831/:5805
+  are hc_attn/hc_ffn combines of the SAME layer. T=1 decode is this loop.
+- Per decode token per layer: ~4 H2D + 5 D2H + 5 stream syncs. The hc_mix
+  islands (native_hc_mix, cu:6441+) H2D the 40 KB res row twice per layer and
+  D2H cur/inj back; GDN re-uploads cur at :3548; ssm-out D2Hs at :3898.
+- Already device: native_gemv_group_dev (cuh:186), native_gemm_t_dev, GDN
+  device chain (gdn_dev_*), hc_combine_dev (graph_step), boundary nodes,
+  HostGraphLaunch. Orphan device residual mirror d_cur_* (cu:3302, reserved
+  pre-pin cu:10656, NO consumer) - the pattern to promote, not duplicate.
+- Strata (StrataRef map): one bump cudaMalloc arena (verify.cpp:1078-1123),
+  residual in-place via fused_gr (R_out==R, :1602), host crossings ONLY
+  through mapped-pinned + doorbell/wait_flag kernels; graph-safe because
+  addresses are permanent.
+
+D2 slice (gated FNX_RES_DEV, default ON after parity gate):
+1. gemv_quant: permanent chain buffers reserved pre-pin in reserve_workspaces
+   (fixed size, NOT in release_grown_workspaces - hd_ensure pattern cu:10565):
+   res_d[10240], cur_d[2560], blk_d[2560], inj_d[8] floats + pinned mirrors
+   cur_p, blk_p. ~60 KB device + 20 KB pinned. T=1 only; prefill/verify
+   untouched (T>1 keeps the host path).
+2. native_hc_mix_dev: same HcDevG graph machinery, but boundary edges become
+   D2D: read res_d directly (kills the 2x40 KB H2D per layer), write cur_d,
+   inj_d, plus one D2H edge cur_d->cur_p for host consumers (router/experts
+   keep reading host). Graph keyed separately ("dev" suffix) since edges bake.
+3. forward.cpp sites (T==1 decode only):
+   - seed: after res.alloc/embed fill at :3283, upload res once per token.
+   - :3478/:4836 -> native_hc_mix_dev (cur_p mirror feeds existing host reads;
+     keep the one sync before host consumers - doorbell removes it in D3).
+   - GDN :3548 H2D removed: native_gemv_group_dev reads cur_d directly.
+   - ssm-out :3893 y = blk_d directly (no :3898 D2H).
+   - :4831/:5805 -> cuda::hc_combine_dev(res_d, blk_d, inj_d).
+   - QSA 12 layers keep host ao/attn path; their blk Act gets one H2D edge
+     (unchanged bytes; device-resident producer comes with the graph).
+   - end: one D2H res_d -> Act before output_hc/head (:6148). Per token
+     instead of per layer.
+4. Numerics: hc_combine_dev w uses device fast-math sigmoid (measured rel
+   2.3e-6 vs MSVC); gate = long ids + KL band like P11-A (0.071095 was the
+   drift reference), NOT bit-exact. FNX_RES_DEV=0 arm = exact old path.
+Value: removes ~90 KB/token/layer of PCIe + most per-layer syncs; it is the
+hard prerequisite for whole-step capture (D3 = graph record/replay).
+Test bat: p11d2.bat run A (FNX_RES_DEV=1 default) vs run B (0, must equal
+p11a baseline byte-exact).
