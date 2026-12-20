@@ -145,7 +145,23 @@ namespace fnx {
             return false;
         }
 
+        // Strata capture discipline (graph.cpp:4556): instantiate, and on an
+        // OOM evict the OTHER cached graphs and retry once. Multiple width
+        // families coexist; the budget can fail any single one.
         cuda_err = cudaGraphInstantiate(&state.exec, state.graph, nullptr, nullptr, 0);
+        if (cuda_err == cudaErrorMemoryAllocation) {
+            size_t freed = 0;
+            for (auto& kv : graphs_) {
+                if (kv.second.exec) { cudaGraphExecDestroy(kv.second.exec); ++freed; }
+                if (kv.second.graph) cudaGraphDestroy(kv.second.graph);
+            }
+            graphs_.clear();
+            cudaGetLastError();
+            if (freed)
+                fprintf(stderr, "graph registry: instantiate OOM, evicted %zu "
+                    "cached graphs, retrying\n", freed);
+            cuda_err = cudaGraphInstantiate(&state.exec, state.graph, nullptr, nullptr, 0);
+        }
         if (cuda_err != cudaSuccess) {
             cudaGraphDestroy(state.graph);
             state.graph = nullptr;
@@ -153,6 +169,11 @@ namespace fnx {
                 cudaGetErrorString(cuda_err);
             return false;
         }
+        // Upload once so the first launch does not pay the copy (Strata:
+        // instantiate then GraphUpload+sync at build time).
+        if (cudaGraphUpload(state.exec, capture_stream_) == cudaSuccess)
+            cudaStreamSynchronize(capture_stream_);
+        cudaGetLastError();
 
         cuda_err = cudaEventCreateWithFlags(&state.done, cudaEventDisableTiming);
         if (cuda_err != cudaSuccess) {
