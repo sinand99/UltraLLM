@@ -1387,3 +1387,133 @@ lines; "db:" stats line shows waits == replays per site; wall A/B from
 the host path; honest ceiling 2-5 ms/token, report wall only).
 NOTE for the run: graph identity changed (publish nodes), so ALL mix +
 rt graphs re-capture on first run - warm-up cost identical to p11d3.
+
+## P11-D remaining: staged plan to the window graph (2026-12-21, after D3c 9e95afa)
+p11db result: ALL gates PASS (ids A==B==baseline, 36/36 captures, zero
+timeouts, pokes=0 - every wait resolved from memory). WALL NEUTRAL:
+A 80.2 vs B 78.5 us/token (+-2 noise). Honest read: those syncs were
+never blocking (tiny payload, GPU done first); the launch API is the
+real per-op cost. Doorbell stays ON as the protocol prerequisite.
+P11-D checklist now:
+  DONE: device GDN state+recurrence (FNX_GDN_DEV), GDN body graph
+  (FNX_GDN_BODY), device sampler (FNX_TOP1), device pos/n_kv
+  (FNX_POS_DEV/FNX_ATTN_DEV), mix+router graphs (FNX_RT_GRAPH, chain),
+  doorbell publish/wait (FNX_DB), graph_step_selftest + HostGraphLaunch
+  port (ktest green).
+  TODO (stages, each bit-exact-gated, own bat, own commit):
+  D4  QSA layer device-resident (12/48 layers are still host-staged
+      islands per DecodeFlowInv scout §1-QSA). Sub-stages:
+      D4a projections device-fed (native_gemv_group_dev like GDN :3593
+          pattern) + NEW qsa_split_norm device kernel (port of the
+          host per-head rms_norm_w+split loop, exact op order) +
+          rope stays via a device-args variant of the existing rope
+          kernel (no host staging). Host mirror ONCE (q,k,v,g) for the
+          still-host cache write + fa2 q feed. Fallback arm = today's
+          code, FNX_QSA_DEV=0 bit-exact.
+      D4b indexer: q/k projections device-fed; pool append stays host
+          (F16 rounding order), pool window H2D stays; DONE when the
+          whole QSA layer has no host GEMV landing (s_land).
+      D4c selection expand (fill_cells/fill_mask) -> device (qsa_pick
+          selftest kernels already exist); fa2 q feed device-D2D;
+          ao stays host (fa2_out pinned), fwht stays host for now.
+      D4d pool device mirror (kill per-layer pool H2D - the single
+          biggest QSA upload, scout §1 step 8q).
+  D5  MoE boundary device-side: expert result rows into graph-visible
+      device buffer (resident experts already g_mx_o; CPU rows via
+      pinned), device reduce+shexp-collect (port :5745-5854), blk ->
+      g_rcRes directly (kill host blk). Host keeps: plan, CPU pool
+      execution, flag raise. This is the MoE half of the window.
+  D6  Verifier (src/core/verify.{h,cpp} + graph_capture extension):
+      T=1 window capture of the whole 48-layer step with MoE split
+      (pre[l] ends at route+doorbell; host serves plan; wait_flag_ge
+      in-graph), T=1 SELF-COMMIT (plan 2d fact: no commit graph at
+      T=1), eager path stays fallback (FNX_VERIFY=0). Capture
+      discipline per graph.cpp: GetLastError BEFORE EndCapture,
+      zero-node = hard error, instantiate+upload+sync, OOM evict other
+      widths, all buffers pre-reserved (NOTE 3).
+Rules that keep applying: no cudaMalloc after pinning (all new buffers
+in reserve_workspaces); no new bats with findstr; agent reads logs;
+ktest for kernel selftests (no model load); one commit per green gate.
+
+## P11-D D4a - QSA head chain on device (BUILT 2026-12-21, owner test p11d4)
+What: the 12 QSA layers' front half (attn_q/k/v GEMV -> split+rms_norm ->
+rope) now runs as ONE device sequence at T=1, like the GDN chain, instead of
+host-staged GEMV + per-head AVX loop on CPU + separate rope staging.
+- src/cuda/gemv_quant.cu: GdnDev gets oqf/oqa/okq/oqv/ogq/onq/onk regions
+  (single T=1 frame, bounds Hq<=32 Hkv<=4 Dh<=256). Raw Kf/Vf use the orq
+  rope-staging block (unused while this path runs) - no new allocations,
+  reserve_workspaces unchanged. New fnx_qsa_split_norm_kernel: thread per
+  head row, reproduces sq_sum_f32's EXACT two-accumulator AVX order
+  (a0/a1 per 16, s[j]=a0+a1, t[j]=s[j]+s[j+4], acc=(t0+t1)+(t2+t3), no
+  tail since Dh%16==0 is a hard gate) and (x*sc)*w order -> bit-exact vs
+  forward.cpp rms_norm_w. q rows also copy the gate row (Qf interleaved
+  [q|g]); k rows write normed k; v is raw.
+- native_qsa_head_dev(): lazy selftest at the REAL shape (24/2/256) vs a
+  scalar host reproduction of the same order ("qsa head selftest: split_norm
+  BIT-EXACT PASS"), then group GEMV (device dx = rc_cur_dev when mixA ran on
+  chain, else one H2D into gdn_dev_x) -> split_norm -> rope via the existing
+  device-args table (same pos_dev+rope_dev_selftest gate as rope_staged)
+  -> ONE D2H of q,k,v,g + ONE sync. FNX_POS_DEV off => refuse (no capture
+  of the host-args rope in this path).
+- src/core/forward.cpp QSA branch: qsaDev computed BEFORE the old blocks;
+  GEMV group and split loop skipped when qsaDev; rope block gets
+  rope_dev=qsaDev so both rope arms are skipped. FNX_QSA_DEV=0 = old code.
+Gates (p11d4.bat, I read the logs myself): ids A (default) vs ids B
+(FNX_QSA_DEV=0) MUST be byte-identical; A must show "qsa head selftest:
+split_norm BIT-EXACT PASS" + "qsa dev: head chain engaged"; B must show
+neither. If split_norm is not bit-exact the ids will drift after step ~7
+(like the p10_fix episode) - that is the fail signal, not a tuning issue.
+Perf target: removes 3 host GEMV launches + 26 rms_norm_w calls + rope
+staging per QSA layer per token -> kills ~24 P_GEMV/P_NORM timers worth of
+host work; D3b measurement shows hc graph 28-30 us/replay launch cost, the
+GEMV group path was ~3 launches + 1 sync per QSA layer = the rest of the
+window cost for those layers.
+
+D4b STATUS (2026-12-21, p11d4): run B (FNX_QSA_DEV=0) PASS - 16/16 ids
+match p11d3 baseline. Run A (chain ON) died mid first-decode-step: log
+stops right after "gdn chain: L2 captured 10 nodes" + the rows=640 indexer
+GEMV R-table line, i.e. at QSA layer 1's attn head. No selftest/chain
+print reached. Static review clean: scratch regions in-bounds (new oqf..
+onk appended after orq, scr sized), group-dev declines on null dM, kernel
+configs match rope_staged usage. Binary 23:51 adds one-shot stderr stage
+markers: "qsa dev: block reached layer N" (forward.cpp), "qsa dev: enter/
+stage gemv/stage rope/stage tail-sync", "qsa selftest: enter/kernel done".
+p11d4.bat now runs A only; next run localizes the death to one stage.
+
+D4b RESOLVED (2026-12-22, two root causes found via ktest loop):
+1) CRASH: selftest host reference reduced with `for j<8 t[j]=...` into a
+   float t[4] - stack smash, process died before any marker. Fixed to j<4
+   (matches sq_sum_f32 fold order exactly: s=a0+a1, t[j]=s[j]+s[j+4],
+   acc=(t0+t1)+(t2+t3)).
+2) 2655/6656 ULP diffs: fnx.common.props sets CudaCompile FastMath=true ->
+   kernel `1.0f/sqrtf(acc/Dh+eps)` compiled to div.approx+rsqrt.approx.
+   Fixed kernel to __fdiv_rn/__fsqrt_rn (exact, matches host SSE divss/
+   sqrtss bit-for-bit). LESSON: every new device kernel that must be
+   bit-exact vs host must use _rn intrinsics for any /, sqrt, sin, exp -
+   FastMath is ON for the whole .cu translation unit.
+VERIFIED: ktest "qsa head selftest: split_norm BIT-EXACT PASS".
+ktest now runs the real gate standalone: fnx::cuda::qsa_head_selftest()
+(nat_init + tiny gdn_dev_reserve inside). ktest builds need
+-p:SolutionDir="D:\\dev\\proj\\personal\\UltraLLM\\" when building
+apps/ktest/ktest.vcxproj directly (Import uses SolutionDir).
+Next: owner runs p11d4.bat - expect PASS lines + ids A == B == p11d3.
+
+D4b GATE1 FAIL analysis (p11d4 run A, ids diverged at token 8):
+Chain ran all 192 calls, GEMV bits provably equal (group and group_dev
+both use r_pick per-member R; P4c merge is bit-verified by multi_verify
+or falls back), split_norm BIT-EXACT in ktest. ROOT CAUSE: my chain
+called fnx_rope_table_dev_kernel WITHOUT step_upload() - the table reads
+g_step.pos_start, so it used the PREVIOUS token's pos (off-by-one rope
+for the first QSA consumer each step). rope_staged always uploads its
+own StepParams; the chain now does too (same zero-filled n_vis fields,
+matching run B's interleaving). LESSON: any kernel reading g_step MUST
+be preceded by an upload in the same stream position - the address is
+stable, the VALUES are not.
+
+D4a CLOSED (p11d4 rerun, 00:42): run A ids == baseline byte-for-byte
+(16/16), 192/192 chain runs, selftests green. dense 21.7 -> 19.0 ms/tok
+(QSA head GEMVs + split_norm + rope all device, zero host round-trips
+per layer). GATE = ids equality; verdict/KL not run (no --gold-file in
+bat - id parity is the phase gate). Next: D5 = drop the chain tail-sync
+(Qf/Kf/Vf D2H) by feeding attn from device regions; then D6 whole-layer
+graph capture incl. this chain.

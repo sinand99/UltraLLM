@@ -1379,6 +1379,10 @@ namespace fnx {
             float* pin_out = nullptr;   // [inner] slot per gidx (gd_pin_ab)
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
             size_t ox = 0, osm = 0, ort = 0, orq = 0;
+            // P11-D D4a QSA head chain (T=1): raw Qf (q/gate interleaved),
+            // normed q/k, v, gate rows, norm weights. Bounds Hq<=32, Hkv<=4,
+            // Dh<=256 like the rope staging below.
+            size_t oqf = 0, oqa = 0, okq = 0, oqv = 0, ogq = 0, onq = 0, onk = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
@@ -1426,6 +1430,14 @@ namespace fnx {
             // rope: table 2*half per t (half <= 128), then q/k staging.
             g_gd.ort = o; o += TT * 256;
             g_gd.orq = o; o += TT * (size_t)(32 + 4) * 256;   // Hq<=32, Hkv<=4, Dh<=256
+            // P11-D D4a QSA head chain: single T=1 frame, same bounds.
+            g_gd.oqf = o; o += (size_t)(32 * 2) * 256;
+            g_gd.oqa = o; o += (size_t)32 * 256;
+            g_gd.okq = o; o += (size_t)4 * 256;
+            g_gd.oqv = o; o += (size_t)4 * 256;
+            g_gd.ogq = o; o += (size_t)32 * 256;
+            g_gd.onq = o; o += 256;
+            g_gd.onk = o; o += 256;
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -7158,6 +7170,238 @@ static bool rope_dev_selftest() {
                 cudaStreamSynchronize(g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
+            return true;
+        }
+
+        // ---- P11-D D4a: QSA head chain (projections -> split/norm -> rope) ----
+        // One stream sequence for the QSA layer's front half at T=1, replacing
+        // the host-staged gemv_gpu_group_t + per-head rms_norm_w loop +
+        // native_rope_staged staging. Split/norm is BIT-EXACT with forward.cpp
+        // rms_norm_w: same two-accumulator AVX order as sq_sum_f32 (which has
+        // no tail for Dh % 16 == 0, the only shapes this path admits), the same
+        // 1.0f/sqrtf(sc/n + eps), and the same (x*sc)*w rounding order.
+        // Thread = one head row; q threads also copy the gate row (Qf layout is
+        // per-head [q|gate] interleaved), k rows also copy v.
+        __global__ void fnx_qsa_split_norm_kernel(
+            const float* __restrict__ Qf, const float* __restrict__ Kf,
+            const float* __restrict__ Vf, const float* __restrict__ wq,
+            const float* __restrict__ wk,
+            float* __restrict__ q, float* __restrict__ k,
+            float* __restrict__ v, float* __restrict__ g,
+            int Hq, int Hkv, int Dh, float eps)
+        {
+            const int row = blockIdx.x * blockDim.x + threadIdx.x;
+            const bool isQ = row < Hq;
+            const bool isK = !isQ && row < Hq + Hkv;
+            if (!isQ && !isK) return;
+            const float* src = isQ ? (Qf + (size_t)row * 2 * Dh)
+                : (Kf + (size_t)(row - Hq) * Dh);
+            float* dst = isQ ? (q + (size_t)row * Dh) : (k + (size_t)(row - Hq) * Dh);
+            const float* w = isQ ? wq : wk;
+            float a0[8], a1[8];
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) { a0[j] = 0.f; a1[j] = 0.f; }
+            for (int i = 0; i + 16 <= Dh; i += 16) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) a0[j] = fmaf(src[i + j], src[i + j], a0[j]);
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) a1[j] = fmaf(src[i + 8 + j], src[i + 8 + j], a1[j]);
+            }
+            // Host tail (acc += x*x sequentially) is unreachable here: the
+            // wrapper admits Dh % 16 == 0 only. Assert-by-refusal, not here.
+            float s[8];
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) s[j] = a0[j] + a1[j];
+            float t[4];
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) t[j] = s[j] + s[j + 4];
+            const float acc = (t[0] + t[1]) + (t[2] + t[3]);
+            // FastMath is ON for this translation unit; only the _rn variants
+            // match the host's SSE divss/sqrtss bit for bit.
+            const float sc = __fdiv_rn(1.0f, __fsqrt_rn(__fdiv_rn(acc, (float)Dh) + eps));
+            #pragma unroll 4
+            for (int i = 0; i < Dh; ++i) dst[i] = (src[i] * sc) * w[i];
+            if (isQ) {
+                const float* gsrc = src + Dh; float* gdst = g + (size_t)row * Dh;
+                #pragma unroll 4
+                for (int i = 0; i < Dh; ++i) gdst[i] = gsrc[i];
+            }
+            else {
+                const float* vsrc = Vf + (size_t)(row - Hq) * Dh;
+                float* vdst = v + (size_t)(row - Hq) * Dh;
+                #pragma unroll 4
+                for (int i = 0; i < Dh; ++i) vdst[i] = vsrc[i];
+            }
+        }
+
+        // Selftest at the real QSA shape; compares against a host copy of the
+        // forward.cpp reference (AVX order re-emitted in scalar float with fmaf).
+        static bool qsa_split_norm_selftest() {
+            const int Hq = 24, Hkv = 2, Dh = 256; const float eps = 1e-6f;
+            std::vector<float> Qf((size_t)Hq * 2 * Dh), Kf((size_t)Hkv * Dh),
+                Vf((size_t)Hkv * Dh), wq(Dh), wk(Dh);
+            uint64_t s0 = 0x9E3779B97F4A7C15ull;
+            auto rnd = [&]() { s0 ^= s0 << 13; s0 ^= s0 >> 7; s0 ^= s0 << 17;
+                return (float)((double)(s0 >> 11) / 9007199254740992.0) * 2.f - 1.f; };
+            for (auto& x : Qf) x = rnd();
+            for (auto& x : Kf) x = rnd();
+            for (auto& x : Vf) x = rnd();
+            for (auto& x : wq) x = rnd() * 2.f;
+            for (auto& x : wk) x = rnd() * 2.f;
+            std::vector<float> q((size_t)Hq * Dh), k((size_t)Hkv * Dh),
+                v((size_t)Hkv * Dh), g((size_t)Hq * Dh);
+            // Host reference, same order as the kernel and forward.cpp.
+            auto ref_norm = [&](const float* x, float* y, const float* w) {
+                float a0[8], a1[8];
+                for (int j = 0; j < 8; ++j) { a0[j] = 0.f; a1[j] = 0.f; }
+                for (int i = 0; i + 16 <= Dh; i += 16) {
+                    for (int j = 0; j < 8; ++j) a0[j] = fmaf(x[i + j], x[i + j], a0[j]);
+                    for (int j = 0; j < 8; ++j) a1[j] = fmaf(x[i + 8 + j], x[i + 8 + j], a1[j]);
+                }
+                float t[4];
+                for (int j = 0; j < 4; ++j) t[j] = (a0[j] + a1[j]) + (a0[j + 4] + a1[j + 4]);
+                const float acc = (t[0] + t[1]) + (t[2] + t[3]);
+                const float sc = 1.0f / sqrtf(acc / (float)Dh + eps);
+                for (int i = 0; i < Dh; ++i) y[i] = (x[i] * sc) * w[i];
+            };
+            for (int h = 0; h < Hq; ++h) {
+                ref_norm(&Qf[(size_t)h * 2 * Dh], &q[(size_t)h * Dh], wq.data());
+                for (int i = 0; i < Dh; ++i) g[(size_t)h * Dh + i] = Qf[(size_t)h * 2 * Dh + Dh + i];
+            }
+            for (int h = 0; h < Hkv; ++h) {
+                ref_norm(&Kf[(size_t)h * Dh], &k[(size_t)h * Dh], wk.data());
+                for (int i = 0; i < Dh; ++i) v[(size_t)h * Dh + i] = Vf[(size_t)h * Dh + i];
+            }
+            // Device run through the real scratch regions. Raw Kf/Vf inputs use
+            // the orq staging area (TT*(32+4)*256 floats, unused while this runs).
+            if (!g_gd.ok || !g_natS) return false;
+            fprintf(stderr, "  qsa selftest: enter\n");
+            float* dQf = g_gd.scr + g_gd.oqf; float* dqa = g_gd.scr + g_gd.oqa;
+            float* dka = g_gd.scr + g_gd.okq; float* dva = g_gd.scr + g_gd.oqv;
+            float* dga = g_gd.scr + g_gd.ogq; float* dnq = g_gd.scr + g_gd.onq;
+            float* dnk = g_gd.scr + g_gd.onk;
+            float* dKf = g_gd.scr + g_gd.orq; float* dVf = dKf + (size_t)4 * 256;
+            bool ok = true;
+            ok = cudaMemcpyAsync(dQf, Qf.data(), Qf.size() * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess && ok;
+            ok = cudaMemcpyAsync(dKf, Kf.data(), Kf.size() * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess && ok;
+            ok = cudaMemcpyAsync(dVf, Vf.data(), Vf.size() * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess && ok;
+            ok = cudaMemcpyAsync(dnq, wq.data(), (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess && ok;
+            ok = cudaMemcpyAsync(dnk, wk.data(), (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess && ok;
+            if (!ok || cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            fnx_qsa_split_norm_kernel<<<1, 32, 0, g_natS>>>(
+                dQf, dKf, dVf, dnq, dnk, dqa, dka, dva, dga, Hq, Hkv, Dh, eps);
+            ok = cudaGetLastError() == cudaSuccess &&
+                cudaStreamSynchronize(g_natS) == cudaSuccess;
+            if (!ok) { cudaGetLastError(); return false; }
+            fprintf(stderr, "  qsa selftest: kernel done\n");
+            std::vector<float> gq(q.size()), gk(k.size()), gv(v.size()), gg(g.size());
+            ok = cudaMemcpy(gq.data(), dqa, gq.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess && ok;
+            ok = cudaMemcpy(gk.data(), dka, gk.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess && ok;
+            ok = cudaMemcpy(gv.data(), dva, gv.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess && ok;
+            ok = cudaMemcpy(gg.data(), dga, gg.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess && ok;
+            if (!ok) { cudaGetLastError(); return false; }
+            size_t bad = 0;
+            auto cmp = [&](const float* got, const float* exp, size_t n, const char* tag) {
+                for (size_t i = 0; i < n; ++i) if (got[i] != exp[i]) {
+                    if (!bad) {
+                        float hv = exp[i], dv = got[i];
+                        unsigned hb, db; memcpy(&hb, &hv, 4); memcpy(&db, &dv, 4);
+                        fprintf(stderr, "  qsa selftest: first %s[%zu] host=%.9g (0x%08X) dev=%.9g (0x%08X)\n",
+                            tag, i, hv, hb, dv, db);
+                    }
+                    ++bad;
+                }
+            };
+            cmp(gq.data(), q.data(), q.size(), "q");
+            cmp(gk.data(), k.data(), k.size(), "k");
+            cmp(gv.data(), v.data(), v.size(), "v");
+            cmp(gg.data(), g.data(), g.size(), "g");
+            if (bad) fprintf(stderr, "  qsa head selftest: split_norm %zu BITS DIFFER\n", bad);
+            else fprintf(stderr, "  qsa head selftest: split_norm BIT-EXACT PASS\n");
+            cudaGetLastError();
+            return bad == 0;
+        }
+
+        // ktest entry: standalone, no model. Reserves a tiny GDN workspace
+        // (the QSA chain reuses g_gd.scr regions) and runs the real gate.
+        bool qsa_head_selftest() {
+            if (!nat_init()) return false;
+            if (!g_gd.ok && !gdn_dev_reserve(1, 4, 1, 64, 128, 128, 4, 512)) return false;
+            return qsa_split_norm_selftest();
+        }
+
+        // P11-D D4a entry point. dcur is the on-device mixA residual row (T=1).
+        // qkv GEMV -> split/norm -> rope all queue on g_natS; ONE sync at the
+        // tail returns normed+roped q/k, raw v and the gate row to host.
+        // Graph-capturable once the caller drops that tail sync (D6).
+        static int g_qsn_ok = -1;
+        static int64_t g_qsn_calls = 0, g_qsn_refus = 0;
+        bool native_qsa_head_dev(const int* sl, const int* kd, const int64_t* rr,
+            const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
+            float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
+            long long pos_start,
+            float* h_q, float* h_k, float* h_v, float* h_g)
+        {
+            static bool entered = false;
+            if (!entered) {
+                entered = true;
+                fprintf(stderr, "  qsa dev: enter Hq=%d Hkv=%d Dh=%d nr=%d eps=%g\n",
+                    Hq, Hkv, Dh, nr, (double)eps);
+            }
+            if (!g_gd.ok || !g_natS || !sl || !kd || !rr || !cc || !dcur ||
+                !h_nq || !h_nk || !h_q || !h_k || !h_v || !h_g) { ++g_qsn_refus; return false; }
+            if (Hq < 1 || Hq > 32 || Hkv < 1 || Hkv > 4) { ++g_qsn_refus; return false; }
+            if (Dh < 16 || Dh > 256 || (Dh & 15)) { ++g_qsn_refus; return false; }
+            if (nr < 2 || nr > Dh || (nr & 1)) { ++g_qsn_refus; return false; }
+            if (g_qsn_ok < 0) g_qsn_ok = qsa_split_norm_selftest() ? 1 : 0;
+            if (!g_qsn_ok) { ++g_qsn_refus; return false; }
+            // rope must use the device pos table (same gate as native_rope_staged)
+            static const bool pos_dev = []() { const char* e = getenv("FNX_POS_DEV"); return !e || *e != '0'; }();
+            static int rope_dev_ok = -1;
+            if (pos_dev && rope_dev_ok < 0) rope_dev_ok = rope_dev_selftest() ? 1 : 0;
+            if (!(pos_dev && rope_dev_ok == 1)) { ++g_qsn_refus; return false; }
+            float* dqf = g_gd.scr + g_gd.oqf;
+            float* dqa = g_gd.scr + g_gd.oqa;
+            float* dka = g_gd.scr + g_gd.okq;
+            float* dva = g_gd.scr + g_gd.oqv;
+            float* dga = g_gd.scr + g_gd.ogq;
+            float* dnq = g_gd.scr + g_gd.onq;
+            float* dnk = g_gd.scr + g_gd.onk;
+            float* dkf = g_gd.scr + g_gd.orq;
+            float* dvf = dkf + (size_t)4 * 256;
+            float* dy[3] = { dqf, dkf, dvf };
+            fprintf(stderr, "  qsa dev: stage gemv (rows %lld/%lld/%lld)\n",
+                (long long)rr[0], (long long)rr[1], (long long)rr[2]);
+            if (!native_gemv_group_dev(3, sl, kd, rr, cc, dcur, dy)) { ++g_qsn_refus; return false; }
+            if (cudaMemcpyAsync(dnq, h_nq, (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(dnk, h_nk, (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); ++g_qsn_refus; return false; }
+            fnx_qsa_split_norm_kernel<<<(Hq + Hkv + 31) / 32, 32, 0, g_natS>>>(
+                dqf, dkf, dvf, dnq, dnk, dqa, dka, dva, dga, Hq, Hkv, Dh, eps);
+            const int half = nr / 2;
+            // The table kernel reads pos from g_step: upload it exactly like
+            // native_rope_staged does. Without this the table used the PREVIOUS
+            // consumer's pos (off-by-one from the last decode token).
+            StepParams p; p.pos_start = pos_start;
+            p.n_vis = p.n_kv = p.nsplit = p.pad = 0;
+            if (!step_upload(p)) { ++g_qsn_refus; return false; }
+            float* cs = g_gd.scr + g_gd.ort;
+            fnx_rope_table_dev_kernel<<<(half + 127) / 128, 128, 0, g_natS>>>(cs, half, nr, 1, rope_base);
+            if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
+            fnx_rope_apply_kernel<<<Hq, half, 0, g_natS>>>(dqa, cs, half, Hq, 1, Dh, gj);
+            fnx_rope_apply_kernel<<<Hkv, half, 0, g_natS>>>(dka, cs, half, Hkv, 1, Dh, gj);
+            if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
+            fprintf(stderr, "  qsa dev: stage rope\n");
+            bool ok = cudaMemcpyAsync(h_q, dqa, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                && cudaMemcpyAsync(h_k, dka, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                && cudaMemcpyAsync(h_v, dva, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                && cudaMemcpyAsync(h_g, dga, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess;
+            ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
+            if (!ok) { cudaGetLastError(); ++g_qsn_refus; return false; }
+            fprintf(stderr, "  qsa dev: stage tail-sync\n");
+            if (g_qsn_calls == 0)
+                fprintf(stderr, "  qsa dev: head chain engaged (one sync per QSA layer)\n");
+            ++g_qsn_calls;
             return true;
         }
 

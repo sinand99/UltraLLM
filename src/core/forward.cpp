@@ -4043,14 +4043,50 @@ namespace fnx {
                 Qf.alloc_nz(T, 2 * Hq * Dh); Kf.alloc_nz(T, Hkv* Dh); Vf.alloc_nz(T, Hkv* Dh);
                 q.alloc_nz(T, Hq* Dh); k.alloc_nz(T, Hkv* Dh); v.alloc_nz(T, Hkv* Dh);
                 g.alloc_nz(T, Hq* Dh); ao.alloc_nz(T, Hq* Dh);
-                {
+                // P11-D D4a: run the whole head chain on device at T=1 - qkv
+                // group GEMV, split/rms_norm (bit-exact with the host loop) and
+                // rope (device pos table) queued on native_stream, one D2H+sync
+                // at the tail. FNX_QSA_DEV=0 restores the host path below.
+                static const bool qsa_dev_want = [] {
+                    const char* e = getenv("FNX_QSA_DEV"); return !(e && e[0] == '0'); }();
+                bool qsaDev = false;
+                if (qsa_dev_want && T == 1 && !g_ref.on &&
+                    Hq <= 32 && Hkv <= 4 && Dh <= 256 && (Dh % 16) == 0 &&
+                    hp.rope_dims >= 2 && (hp.rope_dims % 2) == 0 && hp.rope_dims <= Dh &&
+                    cuda::gdn_dev_ready()) {
+                    static bool qsa_block_logged = false;
+                    if (!qsa_block_logged) {
+                        qsa_block_logged = true;
+                        fprintf(stderr, "  qsa dev: block reached layer %u\n", L);
+                    }
+                    NativeEntry e0, e1, e2;
+                    if (native_resolve(m, L_name(L, "attn_q.weight"), e0) &&
+                        native_resolve(m, L_name(L, "attn_k.weight"), e1) &&
+                        native_resolve(m, L_name(L, "attn_v.weight"), e2) &&
+                        e0.cols == E && e1.cols == E && e2.cols == E &&
+                        e0.rows == 2 * Hq * Dh && e1.rows == Hkv * Dh && e2.rows == Hkv * Dh) {
+                        const int sl[3] = { e0.slot, e1.slot, e2.slot };
+                        const int kd[3] = { e0.kind, e1.kind, e2.kind };
+                        const int64_t rr[3] = { e0.rows, e1.rows, e2.rows };
+                        const int64_t cc[3] = { e0.cols, e1.cols, e2.cols };
+                        float* dx = mixA_chain ? cuda::rc_cur_dev() : cuda::gdn_dev_x();
+                        if (dx && (mixA_chain || cudaMemcpyAsync(dx, cur.at(0), (size_t)E * 4,
+                            cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess))
+                            qsaDev = cuda::native_qsa_head_dev(sl, kd, rr, cc, dx,
+                                nq.data(), nk.data(), eps, (int)Hq, (int)Hkv, (int)Dh, (int)hp.rope_dims,
+                                hp.rope_base, rope_gptj_wanted() ? 1 : 0, (long long)pos_start,
+                                q.at(0), k.at(0), v.at(0), g.at(0));
+                        if (!qsaDev) cudaGetLastError();
+                    }
+                }
+                if (!qsaDev) {
                     const std::string qn[3] = { L_name(L, "attn_q.weight"), L_name(L, "attn_k.weight"),
                                                 L_name(L, "attn_v.weight") };
                     float* qy[3] = { Qf.at(0), Kf.at(0), Vf.at(0) };
                     const int64_t ys3[3] = { 2 * Hq * Dh, Hkv * Dh, Hkv * Dh };
                     gemv_gpu_group_t(m, qn, 3, cur.at(0), E, qy, ys3, (int)T, err);
                 }
-                for (int64_t t = 0; t < T; ++t) {
+                for (int64_t t = 0; !qsaDev && t < T; ++t) {
                     if (g_ref.on && g_ref.qsplit == 1) {
                         const int64_t n = Hq * Dh;
                         for (int64_t h = 0; h < Hq; ++h)
@@ -4100,8 +4136,9 @@ namespace fnx {
                         const char* e = getenv("FNX_QSA_ROPE_DEV");
                         return !(e && e[0] == '0');
                         }();
-                    bool rope_dev = false;
-                    if (rdev && !g_ref.on && cuda::gdn_dev_ready()) {
+                    // qsaDev already roped q/k on device; skip both arms.
+                    bool rope_dev = qsaDev;
+                    if (rdev && !qsaDev && !g_ref.on && cuda::gdn_dev_ready()) {
                         rope_dev = cuda::native_rope_staged(q.at(0), k.at(0),
                             (int)Hq, (int)Hkv, (int)Dh, (int)nr, (int)T,
                             (long long)pos_start, (double)hp.rope_base,

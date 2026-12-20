@@ -187,6 +187,8 @@ namespace fnx {
             const float* d_x, float* const* d_ys);
         int64_t gdn_dev_calls();
         bool gdn_dev_verified();   // workspace ready AND step kernel gated OK
+        // ktest-only: runs the QSA head split_norm gate standalone.
+        bool qsa_head_selftest();
         // Ownership transfer of state + conv history. acquire pulls host->device
         // once; release pushes device->host before any CPU recurrence reads them.
         bool gdn_dev_acquire(int gidx, const float* h_state, const float* h_hist);
@@ -214,6 +216,14 @@ namespace fnx {
             const float* h_gg, const float* h_be, const float* h_inj,
             int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc);
         bool native_gdn_chain_harvest(int gidx, float* h_o);
+        // P11-D D4a: QSA head chain on device at T=1: qkv group GEMV ->
+        // split/rms_norm (bit-exact with forward.cpp rms_norm_w) -> rope
+        // (device pos table) -> one D2H. dcur = device mixA residual row.
+        bool native_qsa_head_dev(const int* sl, const int* kd, const int64_t* rr,
+            const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
+            float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
+            long long pos_start,
+            float* h_q, float* h_k, float* h_v, float* h_g);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,

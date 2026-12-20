@@ -9,6 +9,7 @@
 // exit code: number of failed tests (0 = all pass).
 #include "probe.cuh"
 #include "graph_step.cuh"
+#include "gemv_quant.cuh"
 
 #include <cstdio>
 
@@ -18,6 +19,7 @@ int main() {
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;
+    if (!fnx::cuda::qsa_head_selftest()) ++fails;
     printf("ktest: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails;
 }
