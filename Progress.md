@@ -1058,3 +1058,8 @@ p11a baseline byte-exact).
 Test bat: p11d3.bat - one engine run, gate = startup shows all three
 selftest PASS lines and ids == p10d2 gold (pure no-regression gate; the
 doorbell itself is not on any data path yet).
+
+## P11-D D3a engine run CONFIRMED (2026-12-20, logs/p11d3_a.txt)
+- All three startup proofs PASS in-engine: graph step / hc combine /
+  "doorbell selftest: PASS". qsa_dev + all older selftests PASS.
+- 0 ERROR lines; greedy ids == p10d2 gold exactly. D3a closed.
