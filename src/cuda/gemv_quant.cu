@@ -784,6 +784,49 @@ namespace fnx {
         static uint64_t g_mt_tiles = 0, g_mt_launch_ns = 0;
         static uint64_t g_gt_calls = 0, g_gt_launches = 0, g_gt_launch_ns = 0;
         static uint64_t g_hc_replays = 0, g_hc_launch_ns = 0;
+
+        // ---- P11-D D3c: per-site publish doorbells (v8 plan 2d) -------------
+        // The mix and router graphs end with a device node that fences and
+        // bumps a mapped-pinned counter; the host spins that counter (with
+        // the ~2 ms stream-query poke, Strata graph.cpp NOTE 1) instead of
+        // paying a full cudaStreamSynchronize round trip per layer. Payload
+        // still lands in the existing pinned mirrors (g_hdHy/g_rtHy); the
+        // publish node runs AFTER their D2H edges, so seq >= want means the
+        // mirror is written. One doorbell per call site, host strictly
+        // alternates wait->launch per site, so `want = *h_seq + 1` before
+        // any launch is exact. FNX_DB=0: no publish node is captured, the
+        // old sync path stays - the graph and the protocol switch together.
+        static Doorbell g_db_mixA, g_db_mixF, g_rt_db;   // mix attn / mix ffn / router
+        static uint64_t g_db_timeouts = 0;
+        static bool db_wanted() {
+            static int v = -1;
+            if (v < 0) { const char* e = getenv("FNX_DB"); v = (e && e[0] == '0') ? 0 : 1; }
+            return v != 0;
+        }
+        // MUST run in reserve_workspaces: cudaHostAlloc after the arena's
+        // cudaHostRegister has no WDDM budget left (see release_grown_workspaces).
+        static bool db_init_all() {
+            if (!db_wanted()) return false;
+            // n_ids=1: seq-only use, the ids slot is unused padding.
+            bool ok = doorbell_init(g_db_mixA, 1);
+            ok = doorbell_init(g_db_mixF, 1) && ok;
+            ok = doorbell_init(g_rt_db, 1) && ok;
+            fprintf(stderr, "  db: doorbells %s (FNX_DB=0 disables)\n",
+                ok ? "mixA/mixF/router ready" : "partial - sync path stays");
+            return ok;
+        }
+        // Chain graphs are keyed by the mix prefix (L_name(L,"hc_attn") etc.);
+        // the suffix names the call site. Any other key gets no doorbell.
+        static Doorbell* db_for_key(const char* key) {
+            if (!db_wanted() || !key) return nullptr;
+            const std::string k = key;
+            const char* attn = "hc_attn"; const char* ffn = "hc_ffn";
+            if (k.size() >= strlen(attn) && k.compare(k.size() - strlen(attn), strlen(attn), attn) == 0)
+                return g_db_mixA.mapped ? &g_db_mixA : nullptr;
+            if (k.size() >= strlen(ffn) && k.size() - strlen(ffn) >= 0 && k.compare(k.size() - strlen(ffn), strlen(ffn), ffn) == 0)
+                return g_db_mixF.mapped ? &g_db_mixF : nullptr;
+            return nullptr;
+        }
         void native_stage_take(int64_t& h2d, int64_t& launch, int64_t& d2h, int64_t& sync) {
             h2d = g_ns_h2d; launch = g_ns_launch; d2h = g_ns_d2h; sync = g_ns_sync;
             g_ns_h2d = g_ns_launch = g_ns_d2h = g_ns_sync = 0;
@@ -3389,6 +3432,11 @@ namespace fnx {
             fprintf(stderr, "  hc graph: %llu replays, launch %.1f ms (%.2f us/replay)\n",
                 (unsigned long long)g_hc_replays, (double)g_hc_launch_ns / 1e6,
                 g_hc_replays ? (double)g_hc_launch_ns / 1e3 / (double)g_hc_replays : 0.0);
+            fprintf(stderr, "  db: mixA w=%llu p=%llu | mixF w=%llu p=%llu | rt w=%llu p=%llu | t/o=%llu\n",
+                (unsigned long long)g_db_mixA.waits, (unsigned long long)g_db_mixA.pokes,
+                (unsigned long long)g_db_mixF.waits, (unsigned long long)g_db_mixF.pokes,
+                (unsigned long long)g_rt_db.waits, (unsigned long long)g_rt_db.pokes,
+                (unsigned long long)g_db_timeouts);
             for (int i = 0; i < 12 && i < 64; ++i) {
                 if (!t[i].n) break;
                 fprintf(stderr, "  rows=%-7lld cols=%-6lld kind=%d  n=%-9llu %5.1f%%\n",
@@ -6321,6 +6369,11 @@ namespace fnx {
             // contains and which buffer the norm kernel reads, so the graph is
             // keyed separately and this flag is part of the identity check.
             bool chain = false;
+            // P11-D D3c: the publish node is part of the captured body, so the
+            // doorbell instance is part of the graph identity too - a graph
+            // recorded with a publish must never be replayed by a caller that
+            // is not waiting on that counter, and vice versa.
+            Doorbell* db = nullptr;
         };
         static std::map<std::string, HcDevG>  g_hcg;
         static std::map<std::string, float*> g_hcnw;
@@ -6466,6 +6519,9 @@ namespace fnx {
                 // on-device for hc_combine; the host mirror above feeds the
                 // unchanged host consumers (router, experts, experts dots).
                 cudaMemcpyAsync(g_rcInj, g_hdY + lr, (size_t)hc * 4, cudaMemcpyDeviceToDevice, g_natS);
+                // D3c: publish LAST - stream order makes seq>=want imply the
+                // g_hdHy mirrors above are already written.
+                if (G.db) doorbell_publish(G.db->d_seq, g_natS);
             }
         }
 
@@ -6498,6 +6554,7 @@ namespace fnx {
             if (it == g_hcg.end()) {
                 HcDevG G;
                 G.chain = chain;
+                G.db = chain ? db_for_key(key) : nullptr;
                 G.nw = nw;
                 G.Mg = g_nat[sg].dM; G.Mi = g_nat[si].dM; G.Mu = g_nat[su].dM;
                 G.kg = kg; G.ki = ki; G.ku = ku;
@@ -6553,8 +6610,14 @@ namespace fnx {
                 G.Mu != g_nat[su].dM || G.lr != lr || G.Wr != Wr ||
                 G.E != E || G.hc != hc ||
                 G.kg != kg || G.ki != ki || G.ku != ku ||
-                G.chain != chain) return false;
+                G.chain != chain ||
+                G.db != (chain ? db_for_key(key) : nullptr)) return false;
 
+            // D3c: the expected counter value, read BEFORE the launch (the
+            // host has waited for every previous publish of this site, so
+            // *h_seq is exactly the count of past publishes here).
+            Doorbell* db = G.db;
+            const uint32_t db_want = db ? (uint32_t)(*(volatile uint32_t*)db->h_seq) + 1u : 0u;
             const auto t0 = std::chrono::steady_clock::now();
             if (!chain) memcpy(g_hdHx, x, (size_t)Wr * 4);
             const auto t1 = std::chrono::steady_clock::now();
@@ -6571,7 +6634,17 @@ namespace fnx {
                 if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             }
             const auto t2 = std::chrono::steady_clock::now();
-            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            bool db_ok = false;
+            if (db) {
+                ++db->waits;
+                db_ok = doorbell_wait(*db, db_want, g_natS, 500);
+                if (!db_ok) {
+                    ++g_db_timeouts;
+                    fprintf(stderr, "  db: mix timeout (want=%u have=%u) -> streamSync fallback\n",
+                        db_want, (unsigned)*(volatile uint32_t*)db->h_seq);
+                }
+            }
+            if (!db_ok && cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             const auto t3 = std::chrono::steady_clock::now();
             memcpy(out, g_hdHy, (size_t)E * 4);
             memcpy(inj, g_hdHy + E, (size_t)hc * 4);
@@ -10906,6 +10979,7 @@ static bool rope_dev_selftest() {
             if (!ag_ensure()) return false;   // async group pinned pair
             if (!hd_ensure()) return false;   // HC dev, fixed HD_* sizes
             if (!rc_ensure()) return false;   // P11-D D2 device residual chain
+            db_init_all();                    // P11-D D3c (mapped pinned, pre-pin only)
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
             // Sized for the P10e 2-deep pipeline (2 * per-tile buffers) plus
@@ -11211,6 +11285,9 @@ static bool rope_dev_selftest() {
                 g_rt_d_logits, g_rt_d_ids, g_rt_d_weights);
             cudaMemcpyAsync(g_rtHy, g_rt_d_ids, RT_K * 4, cudaMemcpyDeviceToHost, g_natS);
             cudaMemcpyAsync(g_rtHy + RT_K, g_rt_d_weights, RT_K * 4, cudaMemcpyDeviceToHost, g_natS);
+            // D3c: same protocol as the mix graphs - publish after both D2H
+            // edges; the caller's wait proves the ids/weights mirror is set.
+            if (db_wanted() && g_rt_db.mapped) doorbell_publish(g_rt_db.d_seq, g_natS);
         }
 
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights) {
@@ -11278,12 +11355,27 @@ static bool rope_dev_selftest() {
                 }
                 memcpy(g_rtHx, h_logits, RT_N * 4);
                 const auto t0 = std::chrono::steady_clock::now();
+                // D3c: the graph carries its publish node (rt_enqueue); the
+                // probe replays above also published, so read `want` now,
+                // immediately before this launch.
+                const bool use_db = db_wanted() && g_rt_db.mapped;
+                const uint32_t want = use_db ? (uint32_t)*g_rt_db.h_seq + 1u : 0u;
                 const bool ok = (cudaGraphLaunch(g_rtEx, g_natS) == cudaSuccess);
                 g_rt_launch_ns += (uint64_t)std::chrono::duration_cast<
                     std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
                 ++g_rt_replays;
                 if (!ok) { cudaGetLastError(); return false; }
-                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                bool db_ok = false;
+                if (use_db) {
+                    ++g_rt_db.waits;
+                    db_ok = doorbell_wait(g_rt_db, want, g_natS, 500);
+                    if (!db_ok) {
+                        ++g_db_timeouts;
+                        fprintf(stderr, "  db: rt timeout (want=%u have=%u) -> streamSync fallback\n",
+                            want, (unsigned)*g_rt_db.h_seq);
+                    }
+                }
+                if (!db_ok && cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                 memcpy(h_ids, g_rtHy, RT_K * 4);
                 memcpy(h_weights, g_rtHy + RT_K, RT_K * 4);
                 if (g_rt_replays % 1536 == 0) {

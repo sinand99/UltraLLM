@@ -1278,3 +1278,112 @@ REMAINING DECODE WALL (~80 ms/token): moe window ~32-50 (avg ~37), dense
 NEXT per plan SS5b: P10a.0 gap attribution (0.2 d) - instrument the 19-22 ms
 outside the windows (moe worker wake/join, sync points, Act flush) before
 any whole-step capture. Owner approval required before that build.
+
+## AUTHORITY CORRECTION (2026-12-21, owner)
+docs/MAIN_PLAN_v8.md + docs/ARCHITECTURE_ANALYSIS.md (sections 5-10) are the
+ONLY authoritative plan/evidence sources. docs/P10_plan.md is OBSOLETE - the
+"P10a/P10b/P10c/P10d/P6d" items DO NOT EXIST any more. All work, naming and
+planning follows v8 from here on. (Earlier "P10x is next" proposals in this
+session were hallucinated from the obsolete file - withdrawn.)
+
+## D3c DOORBELL WIRING - design locked (2026-12-21, before code)
+Goal (v8 2d, last P11-D sync item): replace the per-layer `cudaStreamSynchronize`
+that follows the mix-graph and router-graph D2H mirrors with the mapped-pinned
+doorbell (spin + ~2 ms `cudaStreamQuery` poke, Strata graph.hpp NOTE 1).
+No numeric change: ids must stay bit-exact vs the p11d3 baseline.
+
+ALL PRIMITIVES EXIST (graph_step.cuh/.cu, D3a): `Doorbell` struct,
+`doorbell_init/free`, `doorbell_publish(volatile uint32_t* seq, stream)` node,
+`doorbell_wait(db, want, poke_stream, timeout_ms)`. Wiring only.
+
+### Sites (verified anchors, gemv_quant.cu line numbers of current file)
+1. hc mix chain graphs (`native_hc_mix_impl`, key "<pfx>#rc", built at ~6473):
+   - `hd_enqueue` (~6450-6472): after the last chain edge
+     (`cudaMemcpyAsync(g_rcInj, g_hdY+lr, D2D)`) add
+     `if (G.db) doorbell_publish(G.db->d_seq, g_natS);`.
+     hd_enqueue is used by BOTH capture and eager-enqueue arms -> protocol
+     identical in both. No graph-identity key change needed IF the graph is
+     only ever replayed by a caller that knows db (chain key guarantees it;
+     non-chain graphs never get a publish node).
+   - replay tail (~6574): `if (G.db) { uint32_t want = *G.db->h_seq + 1;
+     <launch>; doorbell_wait(G.db, want, g_natS, 500); if timeout ->
+     cudaStreamSynchronize fallback + count }` else the existing streamSync.
+     Then unchanged `memcpy(out/inj, g_hdHy, ...)`.
+   - `want` exactness: one db per site, host strictly alternates
+     wait->launch per site, so before any launch `*h_seq` == published count.
+     Prefill uses non-chain graphs (no publish) -> seq untouched -> safe when
+     decode resumes. Fallback to non-chain mid-run (resdev off) -> host stops
+     waiting, seq just stops advancing. Consistent.
+   - site choice: key suffix "hc_attn" -> g_db_mixA, "hc_ffn" -> g_db_mixF
+     (forward.cpp passes pfx = L_name(L,"hc_attn"/"hc_ffn"), forward.cpp:3533,
+     4939; same match the code already does at forward.cpp:893). Store
+     `Doorbell* db` in HcDevG at creation; identity check must compare
+     `G.db == wanted(key,chain)` so a re-keyed graph can never replay without
+     its publish consumer.
+2. router graph (rt, ~11181-11300): capture region records the two D2H
+   memcpyAsync into g_rtHy (~11212-13); add publish node after them (gate on
+   db ok at capture; FNX_DB latched once at startup -> one g_rtEx, stable).
+   Replay (~11281-88): same want/wait/fallback replacement, then unchanged
+   memcpy(h_ids/h_weights). The FNX_RT_PROBE block's extra launches advance
+   seq; the real call recomputes `want` from current `*h_seq` AFTER the probe
+   (code order already does that) -> safe.
+
+### Init / lifecycle
+- `cudaHostAlloc(...cudaHostAllocMapped...)` x3 (64 B each) MUST happen in
+  `reserve_workspaces` next to `rc_ensure()` (~line 10994), BEFORE arena
+  cudaHostRegister pinning (rule: no cudaMalloc after pinning).
+  On any failure -> db inactive, old sync path (fail-closed).
+- Env: `FNX_DB` default ON; =0 -> no publish nodes recorded, host keeps
+  streamSync. Read once (latched), like other graph switches.
+- Diagnostics: extend the existing per-1536 stats lines ("hc graph:",
+  "rt graph:") with `db: waits= pokes= max_spin_us= timeouts=` per site.
+
+### Ordering note (NOT in this slice)
+Reordering so the qkv group launch rides between mix-launch and wait
+(device-input groups make it legal) is deferred to the Verifier step
+(v8: record_step window, one launch). D3c keeps current submit order; the
+ab-dot still overlaps the qkv GEMV exactly as today.
+
+### Gates (p11d3.bat + small bat additions, no PS in bats)
+- ids A (defaults, db ON) == ids B (FNX_DB=0) == p11d3 baseline, `fc` clean.
+- no "db timeout" lines in run A.
+- wall A/B on 16 decode steps; expect the ~48 mix syncs (2/token-layer x 24
+  ... actually 48 mix graph waits/token = 2 x (36 GDN + 12 QSA ... mix runs
+  every layer? mix = 48/token: attn+ffn per 24-layer? -> count from log
+  "hc graph: N replays" and verify) gone from the host critical path.
+  Measured target: remove ~100-200 us WDDM round-trip x 96/token max.
+  Honest ceiling: ~2-5 ms/token of the 19-22 ms gap. Sub-timer win != wall
+  win; report wall only.
+
+### Post-D3c remaining P11-D ledger (v8 2d)
+- Verifier record_step(1): pre[l]/post[l] split + MoE plan/flagA/flagB
+  handshake (Strata verify.cpp:2763/3390/3440 pattern) = the T=1
+  self-commit window.
+- Capture discipline lines (upload-once, no-alloc-in-capture audit) - mostly
+  in place, needs an explicit audit pass.
+- Then P11-E per v8 plan.
+
+### D3c implementation (2026-12-21, awaiting p11db.bat run)
+DONE in one pass, all in gemv_quant.cu (design above was correct):
+- statics at :787: g_db_mixA/g_db_mixF/g_rt_db, db_wanted() (FNX_DB,
+  default ON), db_init_all() called right after rc_ensure() in
+  reserve_workspaces (pre-pin, fail-closed), db_for_key() suffix match.
+- HcDevG.db field; set at create (chain only), part of graph identity.
+- hd_enqueue chain tail: doorbell_publish(G.db->d_seq) after the g_rcInj
+  D2D edge (covers capture AND eager-chain arms, both call hd_enqueue).
+- mix replay tail: want read pre-launch, doorbell_wait(500 ms), timeout ->
+  fprintf "db: mix timeout" + cudaStreamSynchronize fallback + t/o count.
+- rt_enqueue: publish after both D2H edges; rt replay: same wait/fallback
+  ("db: rt timeout"). Direct (FNX_RT_GRAPH=0) path untouched.
+- stats: "db: mixA w= p= | mixF ... | rt ... | t/o=" line in the
+  launch-sites report.
+BUILD: MSBuild Release green (50 s). Fresh-exe proof: exe mtime > source,
+3 new marker strings in fnx_fwd.exe. ktest.exe: PASS 0 failed (doorbell
+selftest PASS re-ran).
+TEST: p11db.bat (A defaults, B FNX_DB=0). Gates: ids A == B == p11d3
+baseline (1596 1144 4087 ...); no "db: mix timeout"/"db: rt timeout"
+lines; "db:" stats line shows waits == replays per site; wall A/B from
+"step dense" lines (expect the 48x2 mix syncs + 48 rt syncs gone from
+the host path; honest ceiling 2-5 ms/token, report wall only).
+NOTE for the run: graph identity changed (publish nodes), so ALL mix +
+rt graphs re-capture on first run - warm-up cost identical to p11d3.
