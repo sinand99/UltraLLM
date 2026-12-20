@@ -895,3 +895,25 @@ selftest lives in fnx_fwd only, same gate as graph_step_selftest).
 Next (P11-D D2): device-resident res/cur scratch for T=1 decode; re-wire
 native_* in/out to device pointers; then the pre-graph boundary at 4841 and
 the hc_combine kernels go in together (ids-bit-exact gate).
+
+### ktest tool + selftest fixes (2026-12-21, p11d1 follow-up)
+p11d1 showed "hc combine selftest: FAIL (max ulp 1584)". Diagnosis: the
+kernel is correct; the METRIC was wrong - ulp of the SUM is meaningless
+where the test pattern lets res cancel blk*w, and -use_fast_math puts
+~1e-6 on w (measured, below). Selftest leg 1 now bounds the error on the
+PRODUCT: max|got-want|/(1+|blk|) <= 1e-5. Legs 2/3 = bit-identical
+(mapped-pinned, and after capture->instantiate->replay).
+Real bug found and fixed: gs_run_selftest() printed PASS but ended with
+`return false` (success never reached the latch; engine callers ignore the
+return, so it was latent). `pass` hoisted to function scope, returned.
+New app (user suggestion): apps/ktest = fnx_ktest.vcxproj in fnx.sln,
+bin\ktest.exe. Links fnx_core and runs the ENGINE's selftest functions
+(no model, no engine boot - safe to run, unlike fnx_fwd/ultrallm).
+Also probe.cu measures what FastMath actually costs for our elementwise:
+  fastmath probe (sm_86, project flags): max|w-ref| proj=1.023e-06
+  __expf=1.023e-06 __fdividef=1.023e-06 | max rel(|x|<=20) = 2.281e-06
+  -> with -use_fast_math, plain expf and __expf compile IDENTICAL; no
+  accuracy is available from explicit intrinsics, none is lost either.
+Current measured hc combine vs host formula: max abs 1.53e-05, rel 3.99e-07.
+Build+run loop without touching the engine:
+  MSBuild fnx.sln ... && bin\ktest.exe   (exit code = failed count)

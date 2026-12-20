@@ -46,10 +46,14 @@ namespace fnx {
         // until the residual chain is device-resident - that conversion is
         // the real P11-D enabler; this kernel is its node. The host
         // elementwise it replaces is forward.cpp:4831 and :5805. expf here is
-        // CUDA's, not MSVC's -> <=2 ulp on w, same <=2 ulp tolerance the
-        // default-on device chains already accept (native_hc_mix). Selftest
-        // checks the formula within 4 ulp, the mapped-pinned path, and that
-        // the node records into a captured graph; ids parity is the gate.
+        // CUDA's, not MSVC's, and FastMath makes it ~1e-6 off on w (measured
+        // by apps/ktest probe); that is the same tolerance the default-on
+        // device chains already accept (native_hc_mix). Selftest leg 1 bounds
+        // the error on the PRODUCT (|diff|/(1+|blk|) <= 1e-5; ulp of the SUM
+        // is meaningless where res cancels the product - the p11d1 run
+        // false-failed at max_ulp 1584 that way), leg 2 requires bit-identical
+        // through mapped-pinned, leg 3 bit-identical after capture ->
+        // instantiate -> replay. ids parity stays the engine-level gate.
         bool hc_combine_dev(float* res, const float* blk, const float* inj,
             int64_t E, int hc, cudaStream_t stream);
 

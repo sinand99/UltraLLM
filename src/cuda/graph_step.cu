@@ -92,15 +92,6 @@ namespace fnx {
             hc_combine_kernel<<<grid, block, 0, stream>>>(res, blk, inj, e, (int)hc);
             return cudaGetLastError() == cudaSuccess;
         }
-        // ulp distance between two floats (sign-aware)
-        static int ulp_dist(float a, float b) {
-            int ia, ib;
-            std::memcpy(&ia, &a, 4); std::memcpy(&ib, &b, 4);
-            if ((ia < 0) != (ib < 0))
-                return (int)(std::labs((long)ia) + std::labs((long)ib));
-            return (int)std::labs((long)ia - (long)ib);
-        }
-
         static bool hc_selftest_run() {
             const int E = 1024, HC = 4;
             const size_t ne = (size_t)E * (size_t)HC;
@@ -132,30 +123,40 @@ namespace fnx {
                 && cudaMalloc((void**)&di, (size_t)HC * 4) == cudaSuccess
                 && cudaHostAlloc((void**)&pin, ne * 4, cudaHostAllocMapped) == cudaSuccess;
             if (!ok) fprintf(stderr, "hc combine selftest: FAIL alloc\n");
-            int max_ulp = 0;
+            double max_abs = 0.0, max_rel = 0.0;
+            std::vector<float> ref_dev(ne, 0.0f);
             if (ok) {
                 cudaMemcpy(di, inj.data(), (size_t)HC * 4, cudaMemcpyHostToDevice);
                 cudaMemcpy(db, blk.data(), (size_t)E * 4, cudaMemcpyHostToDevice);
                 cudaMemcpy(dr, res_in.data(), ne * 4, cudaMemcpyHostToDevice);
-                // leg 1: all-device buffers
+                // leg 1: all-device buffers vs the host reference. The bound is
+                // on the PRODUCT blk*w: -use_fast_math gives sigmoid abs error
+                // ~1e-6, so |diff| <= 1e-6 * |blk| dominates. ulp of the sum is
+                // meaningless where res_in cancels the product.
                 ok = hc_combine_dev(dr, db, di, E, HC, stream)
                     && cudaStreamSynchronize(stream) == cudaSuccess
                     && cudaMemcpy(got.data(), dr, ne * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
-                if (ok)
+                if (ok) {
+                    ref_dev = got;
                     for (size_t i = 0; i < ne; ++i) {
-                        const int d = ulp_dist(want[i], got[i]);
-                        if (d > max_ulp) max_ulp = d;
+                        const double d = std::fabs((double)got[i] - (double)want[i]);
+                        const int e_col = (int)(i % (size_t)E);
+                        const double scale = 1.0 + std::fabs((double)blk[e_col]);
+                        if (d > max_abs) max_abs = d;
+                        if (d / scale > max_rel) max_rel = d / scale;
                     }
-                if (max_ulp > 4) ok = false;
+                    if (max_rel > 1e-5) ok = false;
+                }
             }
-            // leg 2: res through mapped pinned host memory (production shape)
+            // leg 2: res through mapped pinned host memory (production shape);
+            // same kernel + same inputs must give BIT-IDENTICAL results
             if (ok) {
                 std::memcpy(pin, res_in.data(), ne * 4);
                 ok = hc_combine_dev(pin, db, di, E, HC, stream)
                     && cudaStreamSynchronize(stream) == cudaSuccess;
                 if (ok)
                     for (size_t i = 0; i < ne && ok; ++i)
-                        if (ulp_dist(want[i], pin[i]) > 4) ok = false;
+                        if (pin[i] != ref_dev[i]) ok = false;
             }
             // leg 3: capture -> instantiate -> launch records the node
             if (ok) {
@@ -172,20 +173,16 @@ namespace fnx {
                         cudaGraphExecDestroy(gx);
                     } else { ok = false; if (g) cudaGraphDestroy(g); }
                 } else { ok = false; }
-                // dr held the leg-1 result before replay: expected = want + blk*w again
+                // replay must be BIT-EXACT with leg 1 (isolates capture, not math)
                 if (ok)
-                    for (int h = 0; h < HC && ok; ++h) {
-                        const float w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * inv_hc))));
-                        for (int i = 0; i < E; ++i) {
-                            const float w2 = want[(size_t)h * E + (size_t)i] + blk[i] * w;
-                            if (ulp_dist(w2, got[(size_t)h * E + (size_t)i]) > 4) { ok = false; break; }
-                        }
-                    }
+                    for (size_t i = 0; i < ne && ok; ++i)
+                        if (got[i] != ref_dev[i]) ok = false;
             }
             cudaFree(dr); cudaFree(db); cudaFree(di);
             if (pin) cudaFreeHost(pin);
             if (stream) cudaStreamDestroy(stream);
-            fprintf(stderr, "hc combine selftest: %s (max ulp %d)\n", ok ? "PASS" : "FAIL", max_ulp);
+            fprintf(stderr, "hc combine selftest: %s (max abs %.2e, max rel %.2e)\n",
+                ok ? "PASS" : "FAIL", max_abs, max_rel);
             return ok;
         }
 
@@ -244,6 +241,7 @@ namespace fnx {
                 gs_fail("end capture"); return false;
             }
             size_t nodes = 0;
+            bool pass = false;   // single result flag; cleanup always runs
             cudaGraphGetNodes(graph, nullptr, &nodes);
             if (nodes == 0) {
                 cudaGraphDestroy(graph);
@@ -280,7 +278,7 @@ namespace fnx {
                 }
                 done = true;
                 watchdog.join();
-                bool pass = ok;
+                pass = ok;
                 if (timed_out) { gs_fail("host service deadlocked behind the launch"); pass = false; }
                 unsigned count = 0;
                 if (pass && (cudaMemcpy(&count, value, sizeof(count), cudaMemcpyDeviceToHost) != cudaSuccess ||
@@ -319,7 +317,7 @@ namespace fnx {
             cudaFree(value);
             cudaFreeHost(host);
             cudaStreamDestroy(stream);
-            return false;
+            return pass;
         }
 
         bool graph_step_selftest() {
