@@ -803,3 +803,34 @@ not set FNX_EXPERT_PROFILE at all; the default lookup applies.
  and an early-returning launcher releases the GPU waits and still drains (#267).
 - Next: Verifier record_step(1) per-layer pre/post split + doorbell handshake
  (verify.{h,cpp}); per-layer decode-loop audit first (fixed-pointer check).
+
+## P11-D step 4b: capture-feasibility audit of the decode layer loop (static, 2026-12-21)
+- Owner clarification recorded in MAIN_PLAN_v8 §2d: keep Strata's window shape
+  exactly (doorbell family, per-layer pre/post split); "MoE on GPU" is served by
+  P11-C hit-rate + P11-E device MMQ, NOT by a graph restructure.
+- Existing pieces found (no new work needed to USE them in the graph):
+  * device router exists: cuda::native_router_top10 (gemv_quant.cuh:94, P5a port).
+  * attention decode is already graph-safe: FNX_ATTN_DEV device args pos/n_kv/split
+    via g_step (forward.cpp:4729), default on, fa2_dev_selftest gates it.
+  * fa2 grid ns=min(24,(n_kv+63)/64) is host-computed -> graph bakes the grid;
+    V1: re-capture when ns bucket changes (<= every 64 tokens), documented.
+- Insertion points in the layer loop (forward.cpp):
+  * pre-segment = layer body start (3367 loop body) .. end of router logits D2H,
+    before the eager MoE block (MoE region 4841-5645: router group GEMVs 4856-4924,
+    shared expert 4925, resident-experts GPU 4983, PCIe miss tier 5025, GPU MoE
+    T>1 5227, CPU phase B 5524, collect GPU batch 5646).
+  * MoE region stays eager in V1 (host reads logits -> plans -> launches),
+    exactly Strata's host-served window; doorbell (mapped-pinned plan publish,
+    no D2H+sync) is step 4c.
+  * post-segment = after "collect the GPU batch" .. hc_combine (5805) .. end of
+    layer. NOTE: hc_combine is a HOST function on host vectors at 5805; the post
+    "graph" may be empty for many layers until dev HC path is used - fine,
+    zero-node captures are hard errors, so skip graphing empty segments.
+- Capture-illegal calls in the layer range: exactly ONE cudaStreamSynchronize in
+  forward.cpp (3900, ssm output D2H) - becomes the pre/post boundary itself, no
+  change needed. The real blockers are the TERMINAL cudaStreamSynchronize calls
+  inside gemv_quant.cu wrappers (723, 997, 1527, 1815, 2699, 3105, 3161...):
+  add a capture-safe variant - skip the final sync iff the launching stream is
+  in thread-local capture (cudaStreamIsCapturing); eager behaviour untouched.
+- Next slice 4c: verify.{h,cpp} skeleton + capture guards + per-layer pre-graph
+  for T=1 decode; gate: graph ids == eager ids bit-exact, then measure wall.
