@@ -9,6 +9,7 @@
 #include "fnx_engine.h"
 #include "core/forward.h"
 #include "core/log.h"
+#include "cuda/graph_step.cuh"
 #include <algorithm>
 #include <cstring>
 #include <cmath>
@@ -87,6 +88,11 @@ namespace ultra {
         if (!fnx::sha256_selftest()) { err = "sha256 selftest failed"; return false; }
         if (!fnx::crc32_selftest()) { err = "crc32 selftest failed"; return false; }
         if (!fnx::kv_q8_selftest()) { err = "kv_q8 selftest failed"; return false; }
+        // P11-D first step (plan §2d): prove this box can capture, upload and
+        // launch a graph with in-graph host-flag waits under WDDM before any
+        // graph path depends on it. Not fatal while the eager path is the only
+        // consumer; the line in the log is the gate. FNX_GRAPH_STEP=0 skips.
+        fnx::cuda::graph_step_selftest();
         ctx->set_model_fp({ s1, s2 }, "IQ3_S");
         {   // Per-layer expert types: decides which layers can take the fused
             // staged kernels (sw_on: IQ3_XXS/IQ3_S/IQ4_XS) and which keep MMQ.

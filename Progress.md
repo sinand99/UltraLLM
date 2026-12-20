@@ -762,3 +762,44 @@ not set FNX_EXPERT_PROFILE at all; the default lookup applies.
   are the capture harness itself: verify.{h,cpp} + graph_step.cu boundary
   kernels (copy_i32_from_mapped / wait_flag_ge / doorbell) + per-width
   capture, per ARCH/plan P11-D file shape.
+
+## P11-D step 4a (NEW): graph_step.cu boundary kernels + WDDM capture proof (awaiting owner test)
+- New files (plan §2d file shape): `src/cuda/graph_step.cu/.cuh` -
+  `wait_flag_ge` (1x1 spin node, __nanosleep backoff, system fence),
+  `copy_i32_from_mapped` (grid-stride volatile reads, <=64x128 blocks),
+  `doorbell_publish` (fence + seq++ to mapped pinned) - transcribed from
+  Strata verify_kernels.cu / elementwise.cu. `src/core/host_graph_launch.hpp`
+  = clone of Strata host_graph_launch.hpp (helper-thread cudaGraphLaunch +
+  release-waits-on-early-return).
+- `graph_step_selftest()` = the plan's "WDDM proof to clone"
+  (host_graph_launch_test.cu): capture wait-node + 4096 tick nodes ->
+  instantiate + cudaGraphUpload + launch threaded; prove the graph WAITS for
+  host service (query()==NotReady), service drains it (count==4096), then
+  early-return destructor releases flag and drains (#267 path, count==8192).
+  Prints "graph step selftest: PASS (4097-node graph, ...)". FNX_GRAPH_STEP=0 skips.
+- Call sites: apps/fnx_fwd/main.cpp startup (test harness) AND
+  ultrallm/fnx_engine.cpp init (owner rule 2026-12-20: anything fnx_fwd
+  gets must live in the product too - shared engine, both binaries).
+- Flag protocol confirmed from Strata verify.cpp: window-local ring counter
+  (reset 0 at :3084, host raises = cur_layer+1 at :3798), wait value baked
+  at capture; host may run ahead within a window. Our next step uses the
+  same protocol in the Verifier.
+- GraphRegistry (graph_capture.*) exists and is unused so far; it already
+  carries zero-node check + bounded wait_ms. Verifier will extend it.
+- Build green (logs\build_p11d_graph.txt), gate strings present in both
+  bin\fnx_fwd.exe and x64\Release\ultrallm.exe. Test: p11dgraph.bat
+  (A default must PASS, B FNX_GRAPH_STEP=0 must print skipped, ids A==B).
+- R1 FAIL (owner run): selftest test-2 checked `released` INSIDE the scope;
+  release happens in the destructor. Fixed (check after scope), rebuilt.
+  LESSON: re-audit the test's control flow against the original before
+  handoff - wasted one owner test cycle (owner note 2026-12-21).
+
+## P11-D step 4a CLOSED (owner run 2026-12-21, p11dgraph A/B)
+- GATES: run A prints "graph step selftest: PASS (4097-node graph, in-graph
+ host-flag wait, helper-thread launch, early-release drain)"; run B prints
+ "skipped"; greedy ids A==B identical. WDDM graph proof holds on this box:
+ capture -> instantiate -> cudaGraphUpload -> helper-thread launch, an in-graph
+ wait_flag_ge node really stalls the graph, host service drains all 4097 nodes,
+ and an early-returning launcher releases the GPU waits and still drains (#267).
+- Next: Verifier record_step(1) per-layer pre/post split + doorbell handshake
+ (verify.{h,cpp}); per-layer decode-loop audit first (fixed-pointer check).

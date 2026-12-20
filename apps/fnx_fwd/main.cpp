@@ -27,6 +27,7 @@
 #include "../core/expert_arena.h"
 #include "fnx_refmath.h"
 #include "fnx_dump.h"
+#include "graph_step.cuh"
 
 #include <cstdio>
 #include <cstring>
@@ -565,6 +566,10 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    // P11-D first step (plan §2d): the WDDM graph-capture/launch proof, same
+    // gate as in ultrallm's init (fnx_fwd is the test harness for it). One
+    // line in the log: "graph step selftest: PASS (...)". FNX_GRAPH_STEP=0 skips.
+    fnx::cuda::graph_step_selftest();
 
     FwdConfig cfg;
     // VERIFIED: strided is correct. Set it explicitly so forward.h's default
