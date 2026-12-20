@@ -328,7 +328,11 @@ namespace fnx {
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
             double* rep = nullptr,
-            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr);
+            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr,
+            bool dev_args = false);
+        // P11-D: true once the DEVP (graph-safe) args path passed its
+        // bit-exact selftest. Callers gate their dev_args choice on this.
+        bool    fa2_dev_ready();
         bool     kv_dev_reserve(int n_layers, int n_cells, int row_bytes);
         uint8_t* kv_dev_ptr(int qidx, bool is_v, int cell);
         int      kv_dev_cells();

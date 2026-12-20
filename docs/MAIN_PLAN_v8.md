@@ -234,7 +234,7 @@ Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless mar
 | FNX_PCIE_F | auto-tune | fixed stream fraction (unset = tune toward CPU/PCIe balance) |
 | FNX_ADAPT / FNX_ADAPT_INTERVAL / FNX_ADAPT_SWAPS / FNX_ADAPT_DECAY | ON / 1 / 160 / 0.97 | cache adaptation tick = Strata machine json (adapt-every/swaps/decay); A/B seams only |
 | FNX_HOT_PROFILE | ON | 0 = rank the pinned hot arena by prompt histogram instead of the calibration profile |
-| FNX_EXPERT_PROFILE | unset | path to a prefill routing profile to seed cache ranking |
+| FNX_EXPERT_PROFILE | auto | prefill routing profile seeding cache ranking; data\expert-profile.bin is found automatically (integrated 12-20) - do NOT set this in test scripts
 | FNX_MOE_PROFILE_FULL | ON | rank the full-prompt profile (0 = legacy chunk-0) |
 | FNX_MOE_FUSED | 7 | bitmask gate/up/down CPU fused-dot selection |
 | FNX_MOE_PF_GPU | ON | prefill streaming experts on GPU |
@@ -282,6 +282,9 @@ Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless mar
 | FNX_QSA_FP32 | OFF | fp32 QSA scoring (experiment arm) |
 | FNX_IDX_T / FNX_IDX_F16 | ON | batched indexer projections / f16 index dot |
 | FNX_QSA_ROPE_DEV | ON | rope on device with the GDN chain |
+| FNX_POS_DEV | ON | P11-D: rope reads pos_start from the device g_step block (gated bit-exact by rope_dev selftest) |
+| FNX_QSA_DEV | ON | P11-D: QSA score/tau/pick chain reads c/n_vis from g_step (gated bit-exact by qsa_dev selftest) |
+| FNX_ATTN_DEV | ON | P11-D: fa2_decode graph-safe args (n_kv/nsplit via g_step, fixed slot stride 24); gated bit-exact by fa2_dev selftest |
 | FNX_QSA_PAR_MIN | 512 | min cells before parallel-for for attention heads |
 | FNX_FA2_PIN_SRC | OFF | pinned staging for fa2 inputs |
 | FNX_KV_Q8 | ON | int8 QSA KV (Q8 interleaved) |

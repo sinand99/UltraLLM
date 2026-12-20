@@ -8872,22 +8872,33 @@ static bool rope_dev_selftest() {
         // output is UNNORMALIZED partials, and a merge pass combines them.
         // grid (Hkv, T, nsplit). At T=1 the prefill grid is (2,1)=2 blocks on
         // 48 SMs; nsplit=24 gives 48 blocks, one wave.
-        template<int DH, int GRP, int ST, bool Q8>
+        // DEVP (P11-D graph path): n_kv/pos_start/split-count come from
+        // g_step (uploaded by the entry, the same pattern the QSA chains
+        // use), so a captured graph needs NO per-context scalars. The
+        // nsplit FUNCTION argument becomes the fixed slot stride (grid.z =
+        // NSFZ); the real split count is g_step.nsplit and blocks past it
+        // return without writing partials. Gated bit-exact by
+        // fa2_dev_selftest() before the dev path is ever used.
+        template<int DH, int GRP, int ST, bool Q8, int NSFZ = 0, bool DEVP = false>
         __global__ void fa2_decode_kernel(
             const float* __restrict__ q, const float* __restrict__ K,
             const float* __restrict__ V, const uint8_t* __restrict__ mk,
             int n_kv, int Hkv, int Hq, int64_t pos_start, float kqsc,
-            int nsplit, float* __restrict__ pO,
-            float* __restrict__ pM, float* __restrict__ pL,
+            int nsplit, float* __restrict__ pO, float* __restrict__ pM, float* __restrict__ pL,
             const uint8_t* __restrict__ K8, const uint8_t* __restrict__ V8,
             int row_bytes) {
             const int hk = blockIdx.x, t = blockIdx.y, z = blockIdx.z;
             const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
             const int kv_dim = Hkv * DH;
-            const int64_t lim = pos_start + t;
-            const int64_t nv = min((int64_t)n_kv, lim + 1);
+            const int nkv_g = DEVP ? (int)g_step.n_kv : n_kv;
+            const int ns_g = DEVP ? (int)g_step.nsplit : nsplit;
+            const int64_t pos_g = DEVP ? g_step.pos_start : pos_start;
+            const int stride = DEVP ? NSFZ : nsplit;
+            if (DEVP && z >= ns_g) return;
+            const int64_t lim = pos_g + t;
+            const int64_t nv = min((int64_t)nkv_g, lim + 1);
             const int nth = blockDim.x;
-            const int slot = (hk * nsplit + z) * GRP + warp;
+            const int slot = (hk * stride + z) * GRP + warp;
 
             extern __shared__ float sm[];
             float* s_q = sm;
@@ -8898,7 +8909,7 @@ static bool rope_dev_selftest() {
             float* s_l = s_m + GRP;
 
             // ST-aligned so every tile but the last is full.
-            const int64_t per = ((nv + nsplit - 1) / nsplit + ST - 1) / ST * ST;
+            const int64_t per = ((nv + ns_g - 1) / ns_g + ST - 1) / ST * ST;
             const int64_t sb = (int64_t)z * per;
             const int64_t se = min(nv, sb + per);
 
@@ -8910,7 +8921,7 @@ static bool rope_dev_selftest() {
             if (tid < GRP) { s_m[tid] = -1e9f; s_l[tid] = 0.0f; }
             __syncthreads();
 
-            const uint8_t* mrow = mk ? (mk + (size_t)t * n_kv) : nullptr;
+            const uint8_t* mrow = mk ? (mk + (size_t)t * nkv_g) : nullptr;
             const float* qw = s_q + warp * DH;
             float* Ow = s_O + warp * DH;
 
@@ -8981,19 +8992,22 @@ static bool rope_dev_selftest() {
 
         // Merge in split order. Sentinel -1e9f matches the kernel's init, so an
         // empty split contributes nothing (Strata's m == -FLT_MAX skip).
-        template<int DH, int GRP>
+        // DEVP mirror of the decode kernel: split count from g_step, fixed
+        // slot stride NSFZ (the captured grid.z).
+        template<int DH, int GRP, int NSFZ = 0, bool DEVP = false>
         __global__ void fa2_merge_kernel(
             const float* __restrict__ pO, const float* __restrict__ pM,
-            const float* __restrict__ pL, int nsplit, int Hq,
-            float* __restrict__ ao) {
+            const float* __restrict__ pL, int nsplit, int Hq, float* __restrict__ ao) {
             const int h = blockIdx.x, t = blockIdx.y, d = threadIdx.x;
             const int hk = h / GRP, hl = h % GRP;
+            const int ns_g = DEVP ? (int)g_step.nsplit : nsplit;
+            const int stride = DEVP ? NSFZ : nsplit;
             float M = -1e9f;
-            for (int z = 0; z < nsplit; ++z)
-                M = fmaxf(M, pM[(hk * nsplit + z) * GRP + hl]);
+            for (int z = 0; z < ns_g; ++z)
+                M = fmaxf(M, pM[(hk * stride + z) * GRP + hl]);
             float L = 0.0f, acc = 0.0f;
-            for (int z = 0; z < nsplit; ++z) {
-                const int slot = (hk * nsplit + z) * GRP + hl;
+            for (int z = 0; z < ns_g; ++z) {
+                const int slot = (hk * stride + z) * GRP + hl;
                 const float m = pM[slot];
                 if (m == -1e9f) continue;
                 const float w = expf(m - M);
@@ -9177,11 +9191,14 @@ static bool rope_dev_selftest() {
         // kernel's 41,056 B unchanged, so occupancy is 1 block/SM.
         // rep[0]=upload rep[1]=kernel rep[2]=merge+d2h rep[3]=total.
         // Non-null adds two extra stream syncs; production passes nullptr.
+        // dev_args (P11-D): pos/n_kv/split-count come from g_step (uploaded
+        // here); grid.z and the partial slot stride stay FIXED at 24 so a
+        // captured graph never bakes per-context values. Needs dev_kv.
         bool fa2_decode(const float* q, const float* K, const float* V,
             const uint8_t* K8, const uint8_t* V8, int row_bytes,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
-            double* rep, const uint8_t* dK8, const uint8_t* dV8) {
+            double* rep, const uint8_t* dK8, const uint8_t* dV8, bool dev_args) {
             const auto tt0 = std::chrono::steady_clock::now();
             // P9c: device-resident KV. No bulk upload, no g_faK8/g_faV8.
             const bool dev_kv = (dK8 && dV8);
@@ -9226,7 +9243,8 @@ static bool rope_dev_selftest() {
                 }
             }
             // dev_kv: the KV is already on the device. Nothing to allocate.
-            if (!fa2_decode_reserve(Hq, nsplit)) {
+            if (dev_args && !dev_kv) return false;
+            if (!fa2_decode_reserve(Hq, dev_args ? (nsplit > 24 ? nsplit : 24) : nsplit)) {
                 size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
                 fprintf(stderr, "fa2_decode: partials FAILED Hq=%d ns=%d free=%.1f MB err=%s\n",
                     Hq, nsplit, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
@@ -9234,7 +9252,10 @@ static bool rope_dev_selftest() {
             }
             constexpr int GRP = 12, ST = 8;
             const size_t smem = ((size_t)GRP * DH * 2 + (size_t)ST * DH * 2 + GRP * 2) * 4;
-            const dim3 grid((unsigned)Hkv, (unsigned)T, (unsigned)nsplit);
+            // dev mode: grid.z and the partial slot stride are FIXED (24 =
+            // the ns cap in every caller). Blocks past g_step.nsplit return
+            // without writing; merge only reads the real split count.
+            const dim3 grid((unsigned)Hkv, (unsigned)T, (unsigned)(dev_args ? 24 : nsplit));
             const dim3 blk(GRP * 32);
             if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
@@ -9261,9 +9282,19 @@ static bool rope_dev_selftest() {
             if (mk && cudaMemcpyAsync(g_faM, mk, nm, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
+            if (dev_args) {
+                StepParams p; memset(&p, 0, sizeof(p));
+                p.pos_start = pos_start; p.n_kv = n_kv; p.nsplit = nsplit;
+                if (!step_upload(p)) return false;
+            }
             mark(0);
-            if (q8)
-                fa2_decode_kernel<256, GRP, ST, true> << <grid, blk, smem, g_natS >> >
+            if (dev_args)
+                fa2_decode_kernel<256, GRP, ST, true, 24, true> <<<grid, blk, smem, g_natS>>>
+                (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr, n_kv, Hkv, Hq,
+                    pos_start, kqsc, 24, g_fdPO, g_fdPM, g_fdPL,
+                    dK8, dV8, row_bytes);
+            else if (q8)
+                fa2_decode_kernel<256, GRP, ST, true> <<<grid, blk, smem, g_natS>>>
                 (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr, n_kv, Hkv, Hq,
                     pos_start, kqsc, nsplit, g_fdPO, g_fdPM, g_fdPL,
                     dev_kv ? dK8 : g_faK8, dev_kv ? dV8 : g_faV8, row_bytes);
@@ -9281,7 +9312,11 @@ static bool rope_dev_selftest() {
                 }
             }
             mark(1);
-            fa2_merge_kernel<256, GRP> << <dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS >> >
+            if (dev_args)
+                fa2_merge_kernel<256, GRP, 24, true> <<<dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS>>>
+                (g_fdPO, g_fdPM, g_fdPL, nsplit, Hq, g_faO);
+            else
+                fa2_merge_kernel<256, GRP> <<<dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS>>>
                 (g_fdPO, g_fdPM, g_fdPL, nsplit, Hq, g_faO);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             if (cudaMemcpyAsync(g_faH, g_faO, nq * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
@@ -9298,6 +9333,60 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        static int g_fa2_dev_ok = -1;
+        // DEVP bit-exactness gate (P11-D): run the graph-safe argument form
+        // and the argument form over the SAME device KV, compare BIT-EXACT.
+        // Shapes cover both branches of ns = min(24, (n_kv+63)/64).
+        static bool fa2_dev_selftest() {
+            constexpr int Hkv = 2, Hq = 24, DH = 256;
+            constexpr int RB = (Hkv * DH / 32) * 34;
+            const int NK = 8540;
+            uint8_t* dk = nullptr; uint8_t* dv = nullptr;
+            if (cudaMalloc(&dk, (size_t)NK * RB) != cudaSuccess ||
+                cudaMalloc(&dv, (size_t)NK * RB) != cudaSuccess) {
+                cudaGetLastError();
+                if (dk) cudaFree(dk); if (dv) cudaFree(dv);
+                fprintf(stderr, "fa2 dev selftest: alloc FAIL\n");
+                return false;
+            }
+            std::vector<uint8_t> kb((size_t)NK * RB), vb((size_t)NK * RB);
+            uint32_t s = 99991u;
+            auto rnd = [&s](int m) { s = s * 1664525u + 1013904233u; return (int)((s >> 16) % (unsigned)m); };
+            for (size_t i = 0; i < kb.size(); ++i) {
+                const size_t c = i % 32;
+                kb[i] = (c == 1) ? 0x38 : (uint8_t)rnd(256);
+                vb[i] = (c == 1) ? 0x39 : (uint8_t)rnd(256);
+            }
+            cudaMemcpy(dk, kb.data(), kb.size(), cudaMemcpyHostToDevice);
+            cudaMemcpy(dv, vb.data(), vb.size(), cudaMemcpyHostToDevice);
+            std::vector<float> q((size_t)Hq * DH);
+            for (auto& v : q) v = (float)(rnd(2001) - 1000) * 0.001f;
+            std::vector<float> a1((size_t)Hq * DH), a2((size_t)Hq * DH);
+            bool ok = true;
+            const int nvs[3] = { 513, 2562, 8540 };
+            for (int nkv : nvs) {
+                const int ns = std::min(24, (nkv + 63) / 64);
+                const bool r1 = fa2_decode(q.data(), nullptr, nullptr,
+                    nullptr, nullptr, RB, nullptr, 1, nkv, Hq, Hkv, DH,
+                    nkv - 1, 0.0625f, ns, a1.data(), nullptr, dk, dv, false);
+                const bool r2 = fa2_decode(q.data(), nullptr, nullptr,
+                    nullptr, nullptr, RB, nullptr, 1, nkv, Hq, Hkv, DH,
+                    nkv - 1, 0.0625f, ns, a2.data(), nullptr, dk, dv, true);
+                if (!r1 || !r2 || memcmp(a1.data(), a2.data(), a1.size() * 4) != 0) {
+                    ok = false;
+                    fprintf(stderr, "fa2 dev selftest: nkv=%d ns=%d args=%d devp=%d MISMATCH\n",
+                        nkv, ns, (int)r1, (int)r2);
+                }
+            }
+            cudaFree(dk); cudaFree(dv);
+            fprintf(stderr, "fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args %s\n",
+                ok ? "BIT-EXACT PASS" : "FAIL");
+            return ok;
+        }
+        bool fa2_dev_ready() {
+            if (g_fa2_dev_ok < 0) g_fa2_dev_ok = fa2_dev_selftest() ? 1 : 0;
+            return g_fa2_dev_ok == 1;
+        }
         // Gather the n selected rows per plane into the pinned stage, upload
         // ONCE, then run the split-K decode over the COMPACT rows. mk is not
         // passed: every staged cell is selected and causally valid already.
@@ -10590,6 +10679,7 @@ static bool rope_dev_selftest() {
             // P9d.3: gate first, reserve only on PASS. A failed gate leaves
             // g_faC null, so fa2_prefill_sparse refuses and dense is used.
             if (fa2_sel_selftest() && !fa2_sel_reserve(512, 2051)) return false;
+            g_fa2_dev_ok = fa2_dev_selftest() ? 1 : 0;
             vram_mark("rw: after FA2 + decode partials");
 
             // P9d two-pass top-k gate. Nothing consumes tau until this passes.

@@ -4726,11 +4726,20 @@ namespace fnx {
                             const int ns = (int)std::min<int64_t>(24,
                                 (n_kv_total + 63) / 64);
                             double rp[4] = { 0,0,0,0 };
+                            // P11-D: graph-safe args (pos/n_kv/split via
+                            // g_step, fixed slot stride). Off with
+                            // FNX_ATTN_DEV=0; only valid on this device-KV
+                            // path, bit-exactness gated by fa2_dev_selftest.
+                            static const bool attn_dev = [] {
+                                const char* e = getenv("FNX_ATTN_DEV");
+                                return !e || e[0] != '0';
+                            }();
+                            const bool dva = attn_dev && cuda::fa2_dev_ready();
                             fa2_done = cuda::fa2_decode(q.at(0), nullptr, nullptr,
                                 nullptr, nullptr, (int)ctx->kv_row_bytes(), mk,
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
                                 pos_start, kqsc, ns > 0 ? ns : 1, ao.at(0),
-                                rp, dK, dV);
+                                rp, dK, dV, dva);
                             const bool rp_ok = true;
                             static double acc[4] = { 0,0,0,0 };
                             static int nacc = 0;
@@ -4744,7 +4753,7 @@ namespace fnx {
                                 }
                             }
                             static int n_ok = 0, n_bad = 0;
-                            if (fa2_done) { if (++n_ok == 1) LOGI("fa2 dec: device KV window live (n_kv=%lld ns=%d)", (long long)n_kv_total, ns); }
+                            if (fa2_done) { if (++n_ok == 1) LOGI("fa2 dec: device KV window live (n_kv=%lld ns=%d devargs=%d)", (long long)n_kv_total, ns, (int)dva); }
                             else if (++n_bad == 1) LOGW("fa2 dec: device path REFUSED (n_kv=%lld ns=%d)", (long long)n_kv_total, ns);
                         }
                     }

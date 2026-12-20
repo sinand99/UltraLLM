@@ -722,3 +722,43 @@ OI-6. Batched gap-bridged DMA upload coalescing for swaps (address-run
   end-to-end (score bits, tau bits, pick indices) - BIT-EXACT required.
 - Risk noted: no perf gain expected now (extra D2H already gone); the win
   is that the chain becomes capturable for P10b whole-step graphs.
+
+## P11-D step 3 IN TESTING: fa2_decode DEVP (graph-safe decode attention args)
+- fa2_decode_kernel/fa2_merge_kernel gained <NSFZ, DEVP> template arms:
+  n_kv / split-count / pos read from g_step (same StepParams the rope/QSA
+  chains already use); the partial-slot STRIDE and grid.z become the FIXED
+  constant 24 (the ns cap every caller uses). Blocks with z >= g_step.nsplit
+  return without writing partials; the merge loops only the real split count
+  with the same stride. Bit-exact by construction: same work partitioning,
+  only slot addressing differs (g_step.nsplit IS the runtime ns).
+- Entry fa2_decode(..., bool dev_args): uploads g_step via step_upload() on
+  every call (a graph replaces this with an in-graph mapped-copy node in the
+  capture step); dev_args requires dev_kv (device KV window path only).
+- fa2_dev_selftest(): DEVP vs argument path over the SAME device KV at
+  n_kv 513/2562/8540 (both ns branches), BIT-EXACT required; runs at init,
+  result gates fa2_dev_ready().
+- forward.cpp: FNX_ATTN_DEV=0 falls back to the argument path; default uses
+  it only when fa2_dev_ready(). First-success log now prints devargs=0/1.
+- Files: src/cuda/gemv_quant.cu (kernels + entry + selftest), gemv_quant.cuh
+  (dev_args param, fa2_dev_ready), src/core/forward.cpp (call-site gate).
+- TEST: p11dattn.bat. run A default (expect "fa2 dev selftest ... BIT-EXACT
+  PASS" and "device KV window live (..., devargs 1)"); run B FNX_ATTN_DEV=0.
+  Gate: ids A == B == p11a/p10d2 baseline, character-identical.
+  NOT YET RUN by owner.
+
+## Owner rule (2026-12-21): NEVER put FNX_EXPERT_PROFILE= in test bats
+The Strata expert-profile.bin is already integrated (default path search:
+data\expert-profile.bin fallback in forward.cpp:1705-1708). Test scripts must
+not set FNX_EXPERT_PROFILE at all; the default lookup applies.
+- Owner rule (2026-12-21): do NOT pass --threads 11 in test commands; it is
+  the code default now. Same for FNX_EXPERT_PROFILE (auto-loaded).
+
+## P11-D step 3 CLOSED: fa2_decode DEVP (owner 2026-12-21, p11dattn A/B)
+- GATES: fa2_dev selftest BIT-EXACT PASS in both logs; run A devargs=1,
+  run B (FNX_ATTN_DEV=0) devargs=0; ids first-16 A == B == p11a baseline.
+  Decode walls unchanged (83-94 ms) - expected: graph-readiness, not speed.
+- Now ALL per-token scalars for rope, QSA chain, and FA decode live in
+  g_step device memory with fixed grids/strides. The remaining P11-D items
+  are the capture harness itself: verify.{h,cpp} + graph_step.cu boundary
+  kernels (copy_i32_from_mapped / wait_flag_ge / doorbell) + per-width
+  capture, per ARCH/plan P11-D file shape.
