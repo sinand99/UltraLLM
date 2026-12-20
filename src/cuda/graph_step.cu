@@ -64,6 +64,163 @@ namespace fnx {
             doorbell_publish_kernel<<<1, 1, 0, stream>>>(seq);
         }
 
+        // ---- mapped doorbell with payload (D3a) ------------------------------
+        // One block, one warp: copy the plan row into host-visible memory,
+        // fence for the system, then bump seq. The host spin on seq is safe
+        // only because the payload writes are ordered before it.
+        __global__ void doorbell_publish_ids_kernel(
+            int32_t* __restrict__ h_ids, float* __restrict__ h_w,
+            const int32_t* __restrict__ ids, const float* __restrict__ w,
+            int n, volatile uint32_t* seq) {
+            for (int i = threadIdx.x; i < n; i += blockDim.x) {
+                h_ids[i] = ids[i];
+                h_w[i] = w[i];
+            }
+            __syncthreads();
+            __threadfence_system();
+            if (threadIdx.x == 0) *seq += 1;
+        }
+
+        void doorbell_publish_ids(const Doorbell& db, const int32_t* ids_dev,
+            const float* weights_dev, cudaStream_t stream) {
+            if (!db.mapped || !ids_dev || !weights_dev || db.n_ids <= 0) return;
+            doorbell_publish_ids_kernel<<<1, 32, 0, stream>>>(
+                db.h_ids, db.h_weights, ids_dev, weights_dev, db.n_ids,
+                (volatile uint32_t*)db.d_seq);
+        }
+
+        bool doorbell_init(Doorbell& db, int n_ids) {
+            if (db.mapped) return true;
+            if (n_ids <= 0) return false;
+            // [seq + pad:64B][ids][weights] - payload never shares the seq line.
+            const size_t bytes = 64 + (size_t)n_ids * 4 * 2;
+            void* p = nullptr;
+            if (cudaHostAlloc(&p, bytes, cudaHostAllocMapped) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memset(p, 0, bytes);
+            db.h_seq = (volatile uint32_t*)p;
+            db.h_ids = (int32_t*)((char*)p + 64);
+            db.h_weights = (float*)((char*)p + 64 + (size_t)n_ids * 4);
+            uint32_t* dp = nullptr;
+            if (cudaHostGetDevicePointer((void**)&dp, p, 0) != cudaSuccess) {
+                cudaGetLastError(); cudaFreeHost(p); db = Doorbell{}; return false;
+            }
+            db.mapped = p;
+            db.d_seq = dp;
+            db.d_ids = (int32_t*)((char*)dp + 64);
+            db.d_weights = (float*)((char*)dp + 64 + (size_t)n_ids * 4);
+            db.n_ids = n_ids;
+            return true;
+        }
+
+        void doorbell_free(Doorbell& db) {
+            if (db.mapped) cudaFreeHost(db.mapped);
+            db = Doorbell{};
+        }
+
+        bool doorbell_wait(Doorbell& db, uint32_t want, cudaStream_t poke_stream,
+            int timeout_ms) {
+            if (!db.mapped) return false;
+            const auto t0 = std::chrono::steady_clock::now();
+            auto last_poke = t0;
+            for (;;) {
+                if (*(volatile uint32_t*)db.h_seq >= want) return true;
+                const auto now = std::chrono::steady_clock::now();
+                const auto el = std::chrono::duration_cast<
+                    std::chrono::milliseconds>(now - t0).count();
+                if (el >= timeout_ms) return false;
+                // A pure memory spin never runs the GPU under WDDM: poke the
+                // driver every ~2 ms (Strata graph.cpp NOTE 1).
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - last_poke).count() >= 2) {
+                    cudaStreamQuery(poke_stream ? poke_stream : (cudaStream_t)0);
+                    ++db.pokes;
+                    last_poke = now;
+                }
+                std::this_thread::yield();
+            }
+        }
+
+        bool doorbell_selftest() {
+            static int latch = -1;
+            if (latch >= 0) return latch == 1;
+            Doorbell db;
+            const int N = 8;
+            bool pass = doorbell_init(db, N);
+            if (!pass) { fprintf(stderr, "doorbell selftest: FAIL init\n"); latch = 0; return false; }
+            cudaStream_t s = nullptr;
+            if (cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) {
+                pass = false;
+            }
+            int32_t* di = nullptr; float* dw = nullptr;
+            if (pass && (cudaMalloc((void**)&di, N * 4) != cudaSuccess ||
+                cudaMalloc((void**)&dw, N * 4) != cudaSuccess)) {
+                cudaGetLastError(); pass = false;
+            }
+            int32_t hi[N]; float hw[N];
+            for (int i = 0; i < N; ++i) { hi[i] = i + 1; hw[i] = (float)i * 0.5f; }
+            if (pass && (cudaMemcpy(di, hi, N * 4, cudaMemcpyHostToDevice) != cudaSuccess ||
+                cudaMemcpy(dw, hw, N * 4, cudaMemcpyHostToDevice) != cudaSuccess)) {
+                pass = false;
+            }
+            // Three replays: every launch must publish its payload and bump seq
+            // exactly once - that is the host's "no sync" contract. seq starts
+            // at 0 and each replay increments it, so want = rep + 1.
+            cudaGraph_t g = nullptr; cudaGraphExec_t ex = nullptr;
+            if (pass) {
+                if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                    cudaGetLastError(); pass = false;
+                }
+                else {
+                    doorbell_publish_ids(db, di, dw, s);
+                    if (cudaGetLastError() != cudaSuccess) {
+                        cudaGraph_t junk = nullptr; cudaStreamEndCapture(s, &junk);
+                        if (junk) cudaGraphDestroy(junk);
+                        pass = false;
+                    }
+                    else if (cudaStreamEndCapture(s, &g) != cudaSuccess || !g) pass = false;
+                }
+            }
+            if (pass) {
+                size_t nn = 0; cudaGraphGetNodes(g, nullptr, &nn);
+                if (nn == 0 || cudaGraphInstantiate(&ex, g, 0) != cudaSuccess) {
+                    pass = false; cudaGetLastError();
+                }
+            }
+            for (int rep = 0; pass && rep < 3; ++rep) {
+                if (db.h_seq) *(volatile uint32_t*)db.mapped = 0;   // reset once
+                const uint32_t want = rep + 1;
+                // (seq starts at 0; each replay increments it exactly once)
+                if (rep > 0) *(volatile uint32_t*)db.mapped = rep;  // keep monotonic
+                if (cudaGraphLaunch(ex, s) != cudaSuccess) { pass = false; break; }
+                if (!doorbell_wait(db, want, s, 3000)) { pass = false; break; }
+                if (cudaStreamSynchronize(s) != cudaSuccess) { pass = false; break; }
+                bool bad = false;
+                for (int i = 0; i < N; ++i)
+                    if (db.h_ids[i] != hi[i] || db.h_weights[i] != hw[i]) bad = true;
+                if (bad) { pass = false; break; }
+            }
+            if (pass) {
+                // timeout behaviour: a wait for a seq that will never come
+                // must fail in bounded time and must NOT deadlock the caller.
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool to = doorbell_wait(db, 999999u, s, 20);
+                const auto el = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+                if (to || el < 15 || el > 200) pass = false;
+            }
+            if (ex) cudaGraphExecDestroy(ex);
+            if (g) cudaGraphDestroy(g);
+            if (di) cudaFree(di);
+            if (dw) cudaFree(dw);
+            if (s) cudaStreamDestroy(s);
+            doorbell_free(db);
+            fprintf(stderr, "doorbell selftest: %s\n", pass ? "PASS" : "FAIL");
+            latch = pass ? 1 : 0;
+            return pass;
+        }
+
         // ---- layer residual merge (plan v8 2d work item 1) ------------------
         // Mirrors forward.cpp hc_combine exactly:
         //   w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * (1.0f/(float)hc)))));

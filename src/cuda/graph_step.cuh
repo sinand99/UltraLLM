@@ -57,6 +57,42 @@ namespace fnx {
         bool hc_combine_dev(float* res, const float* blk, const float* inj,
             int64_t E, int hc, cudaStream_t stream);
 
+        // ---- mapped-pinned doorbell (plan v8 2d; D3a) -----------------------
+        // GPU publishes payload into host-visible memory and increments seq;
+        // the host spins instead of paying a stream-sync round trip. Same
+        // shape as Strata's doorbell_publish/seq (verify.cpp:2270).
+        struct Doorbell {
+            void* mapped = nullptr;          // cudaHostAlloc(Mapped) block
+            volatile uint32_t* h_seq = nullptr;
+            int32_t* h_ids = nullptr;
+            float* h_weights = nullptr;
+            uint32_t* d_seq = nullptr;       // device views of the same block
+            int32_t* d_ids = nullptr;
+            float* d_weights = nullptr;
+            int n_ids = 0;
+            // host-side observability (filled by doorbell_wait callers)
+            uint64_t waits = 0, pokes = 0;
+            uint64_t spin_ns_sum = 0, spin_ns_max = 0;
+        };
+        bool doorbell_init(Doorbell& db, int n_ids);
+        void doorbell_free(Doorbell& db);
+
+        // Capture-safe: copy ids/weights (device buffers) into the mapped
+        // block, THEN increment seq (fenced). Publish order == stream order.
+        // (Separate from the bare doorbell_publish(seq) boundary node.)
+        void doorbell_publish_ids(const Doorbell& db, const int32_t* ids_dev,
+            const float* weights_dev, cudaStream_t stream);
+
+        // Spin until seq >= want. Every ~2 ms poke the driver with a stream
+        // query - a pure memory spin never runs the GPU work under WDDM
+        // (Strata graph.cpp NOTE 1). Returns false on timeout, no sync.
+        bool doorbell_wait(Doorbell& db, uint32_t want, cudaStream_t poke_stream,
+            int timeout_ms);
+
+        // One-shot proof: capture+replay of publish, host spin sees every
+        // payload exactly. Runs at engine start (fnx_fwd) and in ktest.
+        bool doorbell_selftest();
+
         // One-shot start-up check of that kernel against the host formula.
         // Prints "hc combine selftest: PASS/FAIL (...)"; latched.
         // FNX_GRAPH_STEP=0 skips (same switch as graph_step_selftest).

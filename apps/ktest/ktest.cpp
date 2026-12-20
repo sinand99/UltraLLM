@@ -17,6 +17,7 @@ int main() {
     ktest::probe_fastmath();
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
+    if (!fnx::cuda::doorbell_selftest()) ++fails;
     printf("ktest: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails;
 }

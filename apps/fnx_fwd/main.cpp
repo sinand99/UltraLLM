@@ -573,6 +573,9 @@ int main(int argc, char** argv) {
     // P11-D D1: device hc_combine node proof (bit-exact vs host formula,
     // mapped-pinned path, capture round-trip). "hc combine selftest: PASS".
     fnx::cuda::hc_combine_selftest();
+    // P11-D D2: mapped-pinned doorbell proof (capture-safe publish, host
+    // spin sees every payload, bounded timeout). "doorbell selftest: PASS".
+    fnx::cuda::doorbell_selftest();
 
     FwdConfig cfg;
     // VERIFIED: strided is correct. Set it explicitly so forward.h's default

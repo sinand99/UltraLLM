@@ -1000,3 +1000,61 @@ p11a baseline byte-exact).
   whole-step graph removes the sync structure (D3) and P11-C fixes MoE.
 - Verdict: commit as structural prerequisite. Per P10 rule, this is a
   sub-timer change, not a throughput change; D3 cannot exist without it.
+
+## P11-D step 4 verdict (QSA device-scalar chain, logs/p11d_a.txt logs/p11d_b.txt)
+- qsa_dev selftest BIT-EXACT PASS both runs; "DEV-SCALAR arm active" only
+  in run A (gate respected); zero ERROR lines; ids A == B == p10d2 gold.
+- The one "qsa score: GPU path failed, CPU" line at pos_start=2048 exists
+  identically in the p11a baseline (pre-existing, same count 1/1/1). NOT a
+  regression from this change.
+- Perf: decode A == B (the chain is plumbing for D3 capture, no win alone).
+  Decode wall 94->82 ms/tk vs p11a appears in BOTH arms and is entirely in
+  the moe column (51->38) = MoE cache-hit session variance, not this change.
+- VERDICT: commit as structural prerequisite (graph-capturable QSA chain).
+
+## P11-D remaining-item status audit (user asked: Doorbell / T=1 self-commit /
+##   Overlap / Capture discipline)
+- Doorbell: kernels existed (bare seq++), no payload block, no host spin,
+  not tested. NOW BUILT as D3a (below).
+- T=1 windows SELF-COMMIT: already satisfied for GDN - device state is
+  advanced in place by the device chain (gemv_quant.cu:1240 "State is
+  DEVICE-AUTHORITATIVE"), no commit step needed; Verifier must keep that.
+- Overlap inside graph (shared-expert side stream, event fork/join): NOT
+  built. Strata gates it ON by default but it is an after-single-group
+  candidate; do not start before Verifier replays green.
+- Capture discipline: WDDM proof DONE (D1-era: graph_step_selftest =
+  cloned host_graph_launch_test, 4097 nodes + in-graph flag wait + helper-
+  thread launch; PASS in ktest + engine gate). graph_capture.cpp record()
+  checks GetLastError BEFORE EndCapture + zero-node hard error. Missing:
+  GraphUpload+evict-retry on the GraphRegistry path (production graphs all
+  upload themselves e.g. g_rtEx) - low priority, registry path unused.
+- g_step input path exists: step_upload() = pinned memcpy + async
+  cudaMemcpyToSymbol(g_step) -> capturable, re-read every replay (the
+  "inputs cross as kernels, never as args" contract; copy_i32_from_mapped
+  and wait_flag_ge exist in graph_step.cu, used only by the selftest).
+
+## P11-D D3 slices (final order; user approved splitting P11-D finer)
+- D3a (THIS commit, built + ktest-green, NOT wired): mapped-pinned
+  doorbell in graph_step.cu: Doorbell block (seq + ids + weights, 64B
+  apart), doorbell_publish_ids (one warp copies payload, fence.sys, seq++
+  - capture-safe graph node), doorbell_wait (host spin, ~2 ms
+  cudaStreamQuery poke per Strata NOTE 1, bounded timeout), doorbell_free.
+  doorbell_selftest: capture+instantiate+3 replays, host spin sees every
+  payload, bounded-timeout probe (20 ms, fails as expected). Wired into
+  ktest (ktest exit code) and fnx_fwd startup gate ("doorbell selftest:
+  PASS"). No production call site yet.
+- D3b: src/core/verify.{h,cpp} Verifier per earlier plan (per-layer pre-
+  graph = layer body .. before MoE block; MoE+router eager; capture on
+  token 1, replay 2+; FNX_GRAPH_DECODE default 0; gate ids bit-exact ==
+  p11a baseline + 53-tok KL 0.070191, then A/B wall).
+- D3c: doorbell wiring: router publishes plan rows (ids/weights) into the
+  mapped block instead of D2H+streamSync (the existing rt graph body gains
+  one publish node); host plans MoE from the mapped mirror. Removes 48
+  D2H+sync round-trips/token. Only after D3b green.
+
+## P11-D D3a build evidence
+- MSBuild exit=0; bin/fnx_fwd.exe + bin/ktest.exe newer than sources;
+- bin\ktest.exe: "doorbell selftest: PASS", ktest: PASS (0 failed).
+Test bat: p11d3.bat - one engine run, gate = startup shows all three
+selftest PASS lines and ids == p10d2 gold (pure no-regression gate; the
+doorbell itself is not on any data path yet).
