@@ -18,3 +18,9 @@ VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental reli
 From git-bash use the /c/... path form and `-p:` switches (NOT `/p:` — MSBuild.exe rejects the doubled slash that git-bash produces). Log to a file: `> logs\build_now.txt 2>&1`, then check `exit=0` and tail.
 
 CUDA toolkit used by the project: v13.4 (picked up automatically by the vcxproj).
+
+## ktest (kernel tests, no model - safe to run)
+Build: same MSBuild command as above (fnx_ktest is in fnx.sln).
+Run: `bin\ktest.exe` - runs engine kernel selftests + fast-math probe,
+exit code = number of failures. Never loads the model; does NOT replace
+the p11* engine test bats.
