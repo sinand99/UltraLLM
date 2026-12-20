@@ -6745,6 +6745,45 @@ namespace fnx {
         // Table per (t,i) shared by ALL heads -- the host recomputes cos/sin per
         // head, 26x redundant. double pow/cos/sin then cast to float, matching
         // the host's `(float)cos((double)pos * freq[i])` exactly.
+        // ================= P11-D: device-side per-step scalars (L5) ============
+        // Graph nodes freeze kernel ARGUMENTS at capture; buffers are re-read at
+        // replay. Every per-step scalar therefore lives in device memory. A
+        // __device__ symbol's address is fixed for the process lifetime, so a
+        // captured node may reference it directly. It is filled from pinned
+        // scratch on g_natS before any reader (stream order). Consumers as of
+        // P11-D: rope pos_start; (next) QSA n_vis/pos, FA2 n_kv/pos/nsplit.
+        struct StepParams {
+            long long pos_start;
+            int n_vis, n_kv, nsplit, pad;
+        };
+        __device__ StepParams g_step;
+
+        static StepParams* g_stepPin = nullptr;
+        static bool step_upload(const StepParams& p) {
+            if (!g_natS) return false;
+            if (!g_stepPin && cudaHostAlloc((void**)&g_stepPin, sizeof(StepParams),
+                cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(g_stepPin, &p, sizeof(StepParams));
+            if (cudaMemcpyToSymbolAsync(g_step, g_stepPin, sizeof(StepParams), 0,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+
+        // Same computation as fnx_rope_table_kernel, position read from g_step
+        // (bit-identical: identical inputs, identical fp64 chain).
+        __global__ void fnx_rope_table_dev_kernel(float* __restrict__ cs, int half, int nr,
+            int T, double base) {
+            const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+            const int total = T * half;
+            if (idx >= total) return;
+            const int t = idx / half, i = idx - t * half;
+            const long long pos_start = g_step.pos_start;
+            const double f = 1.0 / pow(base, (double)(2 * i) / (double)nr);
+            const double posd = (double)(pos_start + t) * f;
+            cs[(size_t)idx] = (float)cos(posd);
+            cs[(size_t)total + (size_t)idx] = (float)sin(posd);
+        }
+
         __global__ void fnx_rope_table_kernel(float* __restrict__ cs, int half, int nr,
             int T, long long pos_start, double base) {
             const int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -6756,6 +6795,38 @@ namespace fnx {
             cs[(size_t)idx] = (float)cos(th);
             cs[(size_t)total + (size_t)idx] = (float)sin(th);
         }
+// GATE: both paths must produce bit-identical cs tables, or the dev
+// path is disabled (fail-closed) and the arg path runs.
+static bool rope_dev_selftest() {
+    const int half = 64, nr = 128, T = 4, tot = T * half;
+    const double base = 1000000.0;
+    float* c1 = nullptr; float* c2 = nullptr;
+    if (cudaMalloc(&c1, tot * 2 * 4) != cudaSuccess ||
+        cudaMalloc(&c2, tot * 2 * 4) != cudaSuccess) {
+        cudaGetLastError(); if (c1) cudaFree(c1); if (c2) cudaFree(c2); return false;
+    }
+    const long long posv[4] = { 0, 1, 4095, 34160 };
+    bool ok = true;
+    for (int s = 0; s < 4 && ok; ++s) {
+        fnx_rope_table_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
+            c1, half, nr, T, posv[s], base);
+        StepParams p; p.pos_start = posv[s]; p.n_vis = p.n_kv = p.nsplit = p.pad = 0;
+        if (!step_upload(p)) { ok = false; break; }
+        fnx_rope_table_dev_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
+            c2, half, nr, T, base);
+        if (cudaStreamSynchronize(g_natS) != cudaSuccess) { ok = false; break; }
+        std::vector<float> a(tot * 2), b(tot * 2);
+        if (cudaMemcpy(a.data(), c1, tot * 8, cudaMemcpyDeviceToHost) != cudaSuccess ||
+            cudaMemcpy(b.data(), c2, tot * 8, cudaMemcpyDeviceToHost) != cudaSuccess) { ok = false; break; }
+        if (memcmp(a.data(), b.data(), tot * 8) != 0) {
+            fprintf(stderr, "  rope_dev selftest: pos=%lld BITS DIFFER\n", posv[s]);
+            ok = false;
+        }
+    }
+    cudaFree(c1); cudaFree(c2); cudaGetLastError();
+    fprintf(stderr, "  rope_dev selftest: pos 0/1/4095/34160 %s\n", ok ? "BIT-EXACT PASS" : "FAIL");
+    return ok;
+}
 
         __global__ void fnx_rope_apply_kernel(float* __restrict__ x,
             const float* __restrict__ cs, int half, int rows_per_t, int T,
@@ -6794,7 +6865,20 @@ namespace fnx {
                 cudaMemcpyAsync(dk, h_k, nk * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
-            fnx_rope_table_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
+            static const bool pos_dev = []() {
+                const char* e = getenv("FNX_POS_DEV"); return !e || *e != '0';
+            }();
+            // fail-closed: dev path only after its bit-exact selftest passed
+            static int rope_dev_ok = -1;
+            if (pos_dev && rope_dev_ok < 0) rope_dev_ok = rope_dev_selftest() ? 1 : 0;
+            if (pos_dev && rope_dev_ok == 1) {
+                StepParams p; p.pos_start = pos_start;
+                p.n_vis = p.n_kv = p.nsplit = p.pad = 0;
+                if (!step_upload(p)) return false;
+                fnx_rope_table_dev_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
+                    cs, half, nr, T, base);
+            }
+            else fnx_rope_table_kernel << <(tot + 127) / 128, 128, 0, g_natS >> > (
                 cs, half, nr, T, pos_start, base);
             fnx_rope_apply_kernel << <T * Hq, half, 0, g_natS >> > (
                 dq, cs, half, Hq, T, Dh, gj);
