@@ -146,6 +146,19 @@ P13-KV4 region-tiered QSA KV (opt-in, KL-gated; ~1.4 GiB back to cache at 262K [
 5. **NEVER run the engine** (fnx_fwd/ultrallm) — the user runs every test; build only (see build.md). The startup engine-guard aborts if one is already running.
 6. Every new behavior lands behind an `FNX_*` env gate, default OFF, flip default ON only after its gate passes, keep the OFF arm until the phase closes.
 7. Build via the saved VS2026 command in build.md; commit with detailed review text (no push); Progress.md updated before each commit.
+8. **Source files: task-based, Strata-style, need-basis only.**
+   `src/cuda/gemv_quant.cu` (~10.6k lines) stays as-is — splitting existing
+   code loses cross-function inlining in the hot host dispatch (nat_run →
+   launch_kind → r_pick) for no correctness gain. Instead, each new body of
+   subsystem code lands in its own file, named like Strata's:
+   `native_gdn.cu`, `native_moe.cu`, `qsa.cu`, `fa.cu`, `rope.cu`,
+   `hc.cu`, `router.cu`, `gemm_t.cu`, `graph_step.cu` (whole-step graph
+   capture/replay, P11-D), `native_spec.cu` (P11-F ngram/suffix).
+   A new file is created when a phase writes a new subsystem or a new
+   kernel family, not for small additions to existing families. Shared
+   device symbols (g_step, block layouts) are declared extern in
+   `gemv_quant.cuh` when a new file must read them. Never refactor
+   existing code into these files during a perf phase.
 
 ## 5. Optimization Notes
 
