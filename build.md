@@ -1,5 +1,12 @@
 # Build
 
+**MANDATORY before every owner handoff ("run X.bat"): run the build command
+below in the SAME turn, then prove the binary is fresh — `ls -l` the exe and
+the edited sources, the exe mtime must be newer than the last source write,
+and grep the new log-marker strings out of the exe (strings | grep). A green
+build line in an old message is not evidence. (2026-12-20: owner ran p11d.bat
+against a stale exe; the test proved nothing.)**
+
 **There is NO VS 2022 on this machine and no vcvars probing: do not look for
 "2022" install dirs or vcvars64.bat, do not run cmd //c batch tricks. The only
 compiler path is the command below.**
