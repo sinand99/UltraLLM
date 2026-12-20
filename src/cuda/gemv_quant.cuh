@@ -291,6 +291,30 @@ namespace fnx {
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
             float eps, float inv_hc, bool use_graph);
 
+        // ---- P11-D D2: permanent device-residual chain (T=1 decode) ----
+        // Graph-capturable edges over res/cur/blk/inj; fixed device buffers,
+        // reserved in reserve_workspaces, never freed. The caller keeps the
+        // host Act as a lazy mirror: it is refreshed by rc_res_download only
+        // at the points where host code reads res (PLE, dumps, head, MoE
+        // island entry). All chain traffic rides g_natS (native stream).
+        bool    rc_chain_ok();
+        float*  rc_res_dev();   // [HD_WR] residual
+        float*  rc_cur_dev();   // [HD_E]  mix output (GDN input)
+        float*  rc_blk_dev();   // [HD_E]  mixer output (combine input)
+        float*  rc_inj_dev();   // [8]     inject vector
+        bool    rc_res_upload(const float* h, int64_t n);
+        bool    rc_blk_upload(const float* h, int64_t n);
+        bool    rc_inj_upload(const float* h, int64_t hc);
+        bool    rc_res_download(float* h, int64_t n);   // SYNCS
+        // Chain variant of native_hc_mix: graph reads res on-device, writes
+        // cur on-device; host out/inj mirrors are still filled. Returns false
+        // (caller must fall back to the host path) if the chain is absent.
+        bool native_hc_mix_dev(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host,
+            const float* x, float* out, float* inj,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, bool use_graph);
+
         void native_shutdown();
 
         // ---------------- resident MoE down-projection cache -----------------------

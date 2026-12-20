@@ -6310,6 +6310,11 @@ namespace fnx {
             int kg = -1, ki = -1, ku = -1;
             int64_t lr = 0, Wr = 0, E = 0, hc = 0;
             float eps = 0.f, inv_hc = 0.f;
+            // P11-D D2: edges attached to the permanent device chain instead of
+            // the pinned host staging. Changes which memcpy/D2D nodes the graph
+            // contains and which buffer the norm kernel reads, so the graph is
+            // keyed separately and this flag is part of the identity check.
+            bool chain = false;
         };
         static std::map<std::string, HcDevG>  g_hcg;
         static std::map<std::string, float*> g_hcnw;
@@ -6322,6 +6327,56 @@ namespace fnx {
         static const size_t  HD_WR = 16384;   // >= hc_width 10240
         static const size_t  HD_E = 4096;    // >= n_embd 2560
         static int64_t g_hd_calls = 0, g_hd_graphs = 0;
+
+        // ---- P11-D D2: permanent device-residual chain (T=1 decode) ----------
+        // v8 plan 2d item 1. Pageable Act memory cannot form graph nodes
+        // (plan 2d audit: "pageable cudaMemcpyAsync does not record as a graph
+        // node"), so the decode residual chain becomes permanent device
+        // buffers: fixed addresses, reserved PRE-pin in reserve_workspaces,
+        // never released (hd_ensure pattern, NOT the d_cur try-and-free ladder).
+        // Sizes cover the whole model (HD_WR=16384 >= W=10240, HD_E >= E=2560).
+        static float* g_rcRes = nullptr;  // device [HD_WR]
+        static float* g_rcCur = nullptr;  // device [HD_E]
+        static float* g_rcBlk = nullptr;  // device [HD_E]
+        static float* g_rcInj = nullptr;  // device [8]
+        static bool   g_rcOk  = false;
+        static bool rc_ensure() {
+            if (cudaMalloc(&g_rcRes, HD_WR * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcCur, HD_E * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcBlk, HD_E * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcInj, 8 * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            cudaMemset(g_rcRes, 0, HD_WR * 4);
+            cudaMemset(g_rcCur, 0, HD_E * 4);
+            cudaMemset(g_rcBlk, 0, HD_E * 4);
+            cudaMemset(g_rcInj, 0, 8 * 4);
+            g_rcOk = true;
+            return true;
+        }
+
+        bool rc_chain_ok() { return g_rcOk; }
+        float* rc_res_dev() { return g_rcRes; }
+        float* rc_cur_dev() { return g_rcCur; }
+        float* rc_blk_dev() { return g_rcBlk; }
+        float* rc_inj_dev() { return g_rcInj; }
+
+        // Host<->chain edges. Uploads are stream-ordered against the chain's own
+        // kernels (all on g_natS) - no sync. Downloads SYNC: the caller reads
+        // host memory the moment the call returns.
+        static bool rc_xfer(float* dst, const float* src, size_t nb, cudaMemcpyKind k, bool sync) {
+            if (!g_rcOk || !dst || !src || nb == 0 || (nb / 4) > HD_WR) return false;
+            if (cudaMemcpyAsync(dst, src, nb, k, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (sync && cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+        bool rc_res_upload(const float* h, int64_t n) { return rc_xfer(g_rcRes, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
+        bool rc_blk_upload(const float* h, int64_t n) { return rc_xfer(g_rcBlk, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
+        bool rc_inj_upload(const float* h, int64_t hc) {
+            if (!rc_chain_ok() || !h || hc <= 0 || hc > 8 || !g_natS) return false;
+            return cudaMemcpyAsync(g_rcInj, h, (size_t)hc * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess;
+        }
+        bool rc_res_download(float* h, int64_t n) { return rc_xfer(h, g_rcRes, (size_t)n * 4, cudaMemcpyDeviceToHost, true); }
+        // The combine kernel itself is graph_step.cu's hc_combine_dev (D1,
+        // self-tested there); the chain only supplies device buffers to it.
 
         static bool hd_ensure() {
             static bool tried = false, ok = false;
@@ -6362,9 +6417,13 @@ namespace fnx {
 
         static void hd_enqueue(const HcDevG& G) {
             const int E = (int)G.E, Wr = (int)G.Wr, hc = (int)G.hc, lr = (int)G.lr;
-            cudaMemcpyAsync(g_hdX, g_hdHx, (size_t)Wr * 4, cudaMemcpyHostToDevice, g_natS);
+            // chain mode reads the permanent device residual directly; the
+            // pageable host Act takes no part in the graph's copies.
+            const float* xsrc = G.chain ? g_rcRes : g_hdX;
+            if (!G.chain)
+                cudaMemcpyAsync(g_hdX, g_hdHx, (size_t)Wr * 4, cudaMemcpyHostToDevice, g_natS);
             hc_norm_kernel << <hc, 256, 256 * sizeof(double), g_natS >> > (
-                g_hdX, (const float*)G.nw, g_hdX + Wr, E, G.eps);
+                xsrc, (const float*)G.nw, g_hdX + Wr, E, G.eps);
             if (G.multi) {
                 const void* Ms[2] = { G.Mg, G.Mi };
                 const int64_t mr[2] = { G.lr, G.hc };
@@ -6377,17 +6436,24 @@ namespace fnx {
             }
             hc_silu_scale_kernel << <(int)((lr + 255) / 256), 256, 0, g_natS >> > (g_hdY, lr, G.inv_hc);
             launch_kind_r(G.ku, G.Mu, g_hdY, g_hdY + HD_UP, Wr, lr, G.Ru, g_natS);
+            float* outd = G.chain ? g_rcCur : g_hdO;
             hc_comb_kernel << <(int)((E + 255) / 256), 256, 0, g_natS >> > (
-                g_hdX + Wr, g_hdY + HD_UP, g_hdO, E, hc, G.inv_hc);
-            cudaMemcpyAsync(g_hdHy, g_hdO, (size_t)E * 4, cudaMemcpyDeviceToHost, g_natS);
+                g_hdX + Wr, g_hdY + HD_UP, outd, E, hc, G.inv_hc);
+            cudaMemcpyAsync(g_hdHy, outd, (size_t)E * 4, cudaMemcpyDeviceToHost, g_natS);
             cudaMemcpyAsync(g_hdHy + E, g_hdY + lr, (size_t)hc * 4, cudaMemcpyDeviceToHost, g_natS);
+            if (G.chain) {
+                // cur already landed on-device (outd == g_rcCur). inj continues
+                // on-device for hc_combine; the host mirror above feeds the
+                // unchanged host consumers (router, experts, experts dots).
+                cudaMemcpyAsync(g_rcInj, g_hdY + lr, (size_t)hc * 4, cudaMemcpyDeviceToDevice, g_natS);
+            }
         }
 
-        bool native_hc_mix(int sg, int kg, int si, int ki, int su, int ku,
+        static bool native_hc_mix_impl(int sg, int kg, int si, int ki, int su, int ku,
             const char* key, const float* nw_host,
             const float* x, float* out, float* inj,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-            float eps, float inv_hc, bool use_graph) {
+            float eps, float inv_hc, bool use_graph, bool chain) {
             if (g_agPend && !native_gemv_group_finish()) return false;
             if (g_asPend && !native_gemv_finish()) return false;
             if (!key || !nw_host || !x || !out || !inj) return false;
@@ -6404,10 +6470,14 @@ namespace fnx {
             float* nw = hd_norm_dev(key, nw_host, Wr);
             if (!nw) return false;
 
-            const std::string k(key);
+            // Chain graphs differ from host-stage graphs in three edges
+            // (norm input, comb output, extra inj D2D) - separate key, and
+            // G.chain is part of the identity check below.
+            const std::string k = chain ? std::string(key) + "#rc" : std::string(key);
             auto it = g_hcg.find(k);
             if (it == g_hcg.end()) {
                 HcDevG G;
+                G.chain = chain;
                 G.nw = nw;
                 G.Mg = g_nat[sg].dM; G.Mi = g_nat[si].dM; G.Mu = g_nat[su].dM;
                 G.kg = kg; G.ki = ki; G.ku = ku;
@@ -6462,10 +6532,11 @@ namespace fnx {
             if (G.nw != nw || G.Mg != g_nat[sg].dM || G.Mi != g_nat[si].dM ||
                 G.Mu != g_nat[su].dM || G.lr != lr || G.Wr != Wr ||
                 G.E != E || G.hc != hc ||
-                G.kg != kg || G.ki != ki || G.ku != ku) return false;
+                G.kg != kg || G.ki != ki || G.ku != ku ||
+                G.chain != chain) return false;
 
             const auto t0 = std::chrono::steady_clock::now();
-            memcpy(g_hdHx, x, (size_t)Wr * 4);
+            if (!chain) memcpy(g_hdHx, x, (size_t)Wr * 4);
             const auto t1 = std::chrono::steady_clock::now();
             if (G.ex) {
                 const auto _gl0 = std::chrono::steady_clock::now();
@@ -6497,8 +6568,32 @@ namespace fnx {
             return true;
         }
 
-        int64_t native_hc_dev_calls() { return g_hd_calls; }
-        int64_t native_hc_dev_graphs() { return g_hd_graphs; }
+            bool native_hc_mix(int sg, int kg, int si, int ki, int su, int ku,
+                const char* key, const float* nw_host,
+                const float* x, float* out, float* inj,
+                int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+                float eps, float inv_hc, bool use_graph) {
+                return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
+                    x, out, inj, lr, Wr, E, hc, eps, inv_hc, use_graph, false);
+            }
+
+            // P11-D D2 chain variant: the graph reads x from the permanent
+            // device residual and writes out to the device cur; out/inj host
+            // mirrors are still filled (host MoE consumers are unchanged).
+            // The caller MUST have seeded the chain (rc_res_upload) for this
+            // token/layer, and must not be on the g_ref (reference) path.
+            bool native_hc_mix_dev(int sg, int kg, int si, int ki, int su, int ku,
+                const char* key, const float* nw_host,
+                const float* x, float* out, float* inj,
+                int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+                float eps, float inv_hc, bool use_graph) {
+                return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
+                    x, out, inj, lr, Wr, E, hc, eps, inv_hc, use_graph,
+                    rc_chain_ok());
+            }
+
+            int64_t native_hc_dev_calls() { return g_hd_calls; }
+            int64_t native_hc_dev_graphs() { return g_hd_graphs; }
 
         // ---- P10a.4: device-only GEMV group --------------------------------
         // Appended at END of file deliberately: g_asPend, nat_valid,
@@ -10563,6 +10658,7 @@ static bool rope_dev_selftest() {
             if (!as_ensure()) return false;   // async submit pinned pair
             if (!ag_ensure()) return false;   // async group pinned pair
             if (!hd_ensure()) return false;   // HC dev, fixed HD_* sizes
+            if (!rc_ensure()) return false;   // P11-D D2 device residual chain
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
             // Sized for the P10e 2-deep pipeline (2 * per-tile buffers) plus

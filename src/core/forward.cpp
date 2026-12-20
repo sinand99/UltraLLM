@@ -7,6 +7,7 @@
 #include "expert_arena.h"   // ExpertArena is only forward-declared via model_spec.h
 #include "../cuda/gpu_mat.cuh"
 #include "../cuda/gemv_quant.cuh"
+#include "../cuda/graph_step.cuh"   // D2 combine kernel (hc_combine_dev, D1)
 #include "qsa_pool.h"
 
 // P10a: CUDA Graph capture/replay infrastructure
@@ -2750,11 +2751,14 @@ namespace fnx {
         const float* x, float* out, float* inject_out,
         int64_t E, int64_t hc, float eps,
         std::vector<float>& xn, std::vector<float>& lo, std::vector<float>& gate,
-        std::string& err) {
+        std::string& err, bool chain = false, bool* chain_out = nullptr) {
         const float inv_hc = 1.0f / (float)hc;
         // P5a: try the fully device-side chain first. On success `out` and
         // `inject_out` are already final and we return before any host norm/comb.
         // On any refusal we fall through to the unchanged host path.
+        // P11-D D2: `chain` additionally attaches the graph to the permanent
+        // device residual (`x` aliases res). On refusal the device chain is
+        // authoritative, so the host mirror is refreshed before the host path.
         if (hc_dev_wanted() && !g_ref.on && inject_out && W.have_inject) {
             NativeEntry a, b, c;
             if (native_resolve(m, pfx + "_down.weight", a) &&
@@ -2763,14 +2767,22 @@ namespace fnx {
                 bool ok;
                 {
                     ScopedNs _t(g_ns_dense);
-                    ok = cuda::native_hc_mix(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
-                        pfx.c_str(), W.norm->data(),
-                        x, out, inject_out,
-                        (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
-                        eps, inv_hc, hc_dev_graph_wanted());
+                    ok = chain
+                        ? cuda::native_hc_mix_dev(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
+                            pfx.c_str(), W.norm->data(),
+                            x, out, inject_out,
+                            (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
+                            eps, inv_hc, hc_dev_graph_wanted())
+                        : cuda::native_hc_mix(a.slot, a.kind, b.slot, b.kind, c.slot, c.kind,
+                            pfx.c_str(), W.norm->data(),
+                            x, out, inject_out,
+                            (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
+                            eps, inv_hc, hc_dev_graph_wanted());
                 }
-                if (ok) { g_native_ok_count.fetch_add(3); return; }
+                if (ok) { if (chain_out) *chain_out = true; g_native_ok_count.fetch_add(3); return; }
             }
+            if (chain && cuda::rc_chain_ok())
+                cuda::rc_res_download(const_cast<float*>(x), (int64_t)gate.size());
         }
         {
             SubNs _t(P_HC_NORM);
@@ -2875,8 +2887,15 @@ namespace fnx {
         Act& res, Act& cur, Act& inj, int64_t T,
         int64_t E, int64_t hc, float eps,
         std::vector<float>& xn, std::vector<float>& lo, std::vector<float>& gate,
-        std::string& err) {
+        std::string& err, bool chain = false, bool* chain_out = nullptr) {
         const float inv_hc = 1.0f / (float)hc;
+        // P11-D D2: T=1 chain decode takes the single-token device path; the
+        // T-batched paths never see chain (resdev is T==1 only).
+        if (chain && T == 1) {
+            hc_mix(W, pfx, m, res.at(0), cur.at(0), inj.at(0), E, hc, eps,
+                xn, lo, gate, err, true, chain_out);
+            return;
+        }
         static const bool want = [] {
             const char* e = getenv("FNX_HC_T");
             return !(e && e[0] == '0');
@@ -3284,6 +3303,20 @@ namespace fnx {
             for (int64_t h = 0; h < HC; ++h)
                 std::copy(emb.at(t), emb.at(t) + E, res.at(t) + h * E);
 
+        // ---- P11-D D2: device-resident residual chain (T=1 decode) ----
+        // Once seeded, the DEVICE copy of res is authoritative for every
+        // HC mix and both combines until a host island (PLE, head, dump)
+        // or a device failure flushes it back. Host res stays a mirror.
+        static const bool resdev_want = [] {
+            const char* e = getenv("FNX_RES_DEV");
+            return !(e && e[0] == '0');
+            }();
+        bool resdev = resdev_want && T == 1 && !g_ref.on &&
+            hc_dev_wanted() && cuda::rc_chain_ok();
+        if (resdev && !cuda::rc_res_upload(res.at(0), W)) resdev = false;
+        if (resdev) { static bool said = false; if (!said) { said = true;
+            LOGI("fwd: D2 device residual chain active (T=1)"); } }
+
         // ---- PLE embeddings ----
         Act ple_emb;
         std::vector<int32_t> ple_idx;
@@ -3374,6 +3407,10 @@ namespace fnx {
 
             // ---------- PLE ----------
             if (have_ple && hp.has_ple(L)) {
+                // Host island: PLE's query reads res (rms_norm_w below) and
+                // the block adds into res, so the device copy is flushed to
+                // host first and re-seeded at the end of the block.
+                if (resdev && !cuda::rc_res_download(res.at(0), W)) resdev = false;
                 const std::vector<float>* pnk = cached_vec(m, L_name(L, "ple_norm_key.weight"), err);
                 const std::vector<float>* pnq = cached_vec(m, L_name(L, "ple_norm_query.weight"), err);
                 const std::vector<float>* pnc = cached_vec(m, L_name(L, "ple_norm_conv.weight"), err);
@@ -3469,14 +3506,16 @@ namespace fnx {
                         else if (g_ref.on && g_ref.ple_add == 2) res.at(t)[c] += gated.at(t)[c];
                         else res.at(t)[c] += gated.at(t)[c] + cout.at(t)[c];
                     }
+                if (resdev && !cuda::rc_res_upload(res.at(0), W)) resdev = false;
                 if (cfg.verbose) LOGI("fwd: L%u PLE done", L);
             }
 
             // ---------- HC mix (attn) ----------
             HcW ha;
             if (!hc_load(m, L_name(L, "hc_attn"), ha, true, err)) return false;
+            bool mixA_chain = false;
             hc_mix_T(ha, L_name(L, "hc_attn"), m, res, cur, inj, T,
-                E, HC, eps, xn, lo, gate, err);
+                E, HC, eps, xn, lo, gate, err, resdev, &mixA_chain);
 
             // ---------- token mixer ----------
             if (!full) {
@@ -3540,13 +3579,15 @@ namespace fnx {
                             const int64_t rr[2] = { e0.rows, e1.rows };
                             const int64_t cc[2] = { e0.cols, e1.cols };
                             float* dy[2] = { cuda::gdn_dev_qkv(), cuda::gdn_dev_z() };
-                            float* dx = cuda::gdn_dev_x();
+                            // D2: when the attn mix ran on the chain, cur is
+                            // already device-resident - read it directly.
+                            float* dx = mixA_chain ? cuda::rc_cur_dev() : cuda::gdn_dev_x();
                             // cur is a contiguous T x E block. T=1 uses the GEMV
                             // group; T>1 uses the device-output GEMM (one weight
                             // read per chunk, cuBLAS writes straight to d_ys).
                             if (dx && dy[0] && dy[1] &&
-                                cudaMemcpyAsync(dx, cur.at(0), (size_t)(T * E) * 4,
-                                    cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess) {
+                                (mixA_chain || cudaMemcpyAsync(dx, cur.at(0), (size_t)(T * E) * 4,
+                                    cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess)) {
                                 ScopedNs _t(g_ns_dense);
                                 gdn_dev = (T == 1)
                                     ? cuda::native_gemv_group_dev(2, sl, kd, rr, cc, dx, dy)
@@ -4828,13 +4869,28 @@ namespace fnx {
                 }
             }
 
-            for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+            // D2 combine (attn): blk/inj are host-produced here (the output
+            // GEMVs write host y), so they are uploaded and the combine runs
+            // on the chain. Any failure flushes res back and restores the
+            // host combine for this and every later layer of this token.
+            if (resdev) {
+                bool ok = cuda::rc_blk_upload(blk.at(0), E)
+                    && cuda::rc_inj_upload(inj.at(0), HC)
+                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
+                if (ok) { /* device stays authoritative */ }
+                else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
+                else { err = "rc: combine/flush failed"; return false; }
+            }
+            if (!resdev)
+                for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
 
             // ---------- HC mix (ffn) ----------
             HcW hf;
             if (!hc_load(m, L_name(L, "hc_ffn"), hf, true, err)) return false;
+            bool mixF_chain = false;
             hc_mix_T(hf, L_name(L, "hc_ffn"), m, res, cur, inj, T,
-                E, HC, eps, xn, lo, gate, err);
+                E, HC, eps, xn, lo, gate, err, resdev, &mixF_chain);
 
             // ---------- MoE ----------
             {
@@ -5802,7 +5858,21 @@ namespace fnx {
                         active.size(), (long long)NX, ngpu, (long long)ncr);
             }
 
-            for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+            // D2 combine (MoE): same pattern as the attn combine.
+            if (resdev) {
+                bool ok = cuda::rc_blk_upload(blk.at(0), E)
+                    && cuda::rc_inj_upload(inj.at(0), HC)
+                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
+                if (ok) { /* device stays authoritative */ }
+                else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
+                else { err = "rc: combine/flush failed"; return false; }
+            }
+            if (!resdev)
+                for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+            // The dump scans host res; flush the authoritative copy first.
+            if (resdev && cfg.dump_layer == (int)L)
+                cuda::rc_res_download(res.at(0), W);
 
             if (cfg.dump_layer == (int)L) {
                 double mn = 1e30, mx = -1e30, s = 0; size_t n = 0, nnan = 0, ninf = 0;
@@ -6147,6 +6217,9 @@ namespace fnx {
         HcW ho;
         if (!hc_load(m, "output_hc", ho, false, err)) return false;
         std::vector<float> head((size_t)E);
+        // D2: the head is a host island; flush the authoritative residual
+        // back before the output_hc mix reads it.
+        if (resdev) { cuda::rc_res_download(res.at(T - 1), W); resdev = false; }
         hc_mix(ho, "output_hc", m, res.at(T - 1), head.data(), nullptr, E, HC, eps, xn, lo, gate, err);
 
         const ModelSpec::Tensor* ow = m.find("output.weight");

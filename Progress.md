@@ -962,3 +962,41 @@ Value: removes ~90 KB/token/layer of PCIe + most per-layer syncs; it is the
 hard prerequisite for whole-step capture (D3 = graph record/replay).
 Test bat: p11d2.bat run A (FNX_RES_DEV=1 default) vs run B (0, must equal
 p11a baseline byte-exact).
+
+# P11-D D2 - AS BUILT (2026-12-20, build green, awaiting p11d2 run)
+- One production combine kernel: graph_step.cu's hc_combine_dev (D1, self-
+  tested). My first cut duplicated it in gemv_quant.cu - removed; the chain
+  only supplies device buffers. forward.cpp calls it with native_stream().
+- Chain graph rides the hd graph machinery (hd_ensure/g_hd*), keyed
+  "mixA_dev"/"mixF_dev" when the chain is active - same boundary nodes, one
+  D2D (rc->hdR) in, one D2D (cur->rc) out, one D2H edge cur->host.
+  host-mix variant keeps the old keys, never sees the chain.
+- rc_res_upload runs after PLE islan + act emb (res final at that point);
+  combine after MoE (and after attention QSA block, line ~4874) uploads
+  host blk+inj then combines on-device; D2H only at head (line ~6222) and
+  before any host read path (logprob/dump arms force the flush).
+- Fallback ladder: chain graph refuses -> host mix + host combine, res stays
+  host-authoritative; combine launch fails -> rc_res_download flush, resdev
+  flips false mid-token (rare). GDN dx keeps xn host source (its device GEMV
+  path unchanged) - the GDN xk/rc_cur device feed is the D3 step.
+- Gates (p11d2.bat): A default - log must show "fwd: D2 device residual
+  chain active (T=1)", no "rc:" errors, decode wall/dense down, ids within
+  near-tie tolerance of p11a baseline; B arm FNX_RES_DEV=0 - byte-identical
+  ids to p11a baseline. Run A/B + 53-tok, all with --ids-file long prompt.
+- NOT expected: bit-exactness. Same float ops, but D2 removes 2 per-layer
+  D2H+H2D of res (40 KB/layer/token) and their syncs on the decode path.
+
+## P11-D D2 run verdict (2026-12-20, logs/p11d2_{a,53,b}.txt)
+- "D2 device residual chain active (T=1)" exactly once; zero rc: errors,
+  zero fallback lines in run A.
+- ids GATE: 3416-token greedy-16 A == B == p11a baseline (bit-identical
+  ids despite ulp-different device combine - no near-tie crossed in 16
+  steps). 53-token run A: top1 1596, normal continuation; no older 53-id
+  baseline exists to diff, top1 gate only.
+- Timing (same-session A/B, n=16 steady-state decode steps):
+  dense 21.6 -> 18.7 ms, sum 66.7 -> 63.2 ms (-3.5); wall 83.9 -> 84.9
+  (flat, within noise); gap 17.2 -> 21.7 (+4.5). The removed D2H/H2D was
+  NOT on the critical path - it overlaps; wall gain comes only when the
+  whole-step graph removes the sync structure (D3) and P11-C fixes MoE.
+- Verdict: commit as structural prerequisite. Per P10 rule, this is a
+  sub-timer change, not a throughput change; D3 cannot exist without it.
