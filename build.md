@@ -16,6 +16,12 @@ VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental reli
     "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" fnx.sln -p:Configuration=Release -p:Platform=x64 -m -v:m
 
 From git-bash use the /c/... path form and `-p:` switches (NOT `/p:` — MSBuild.exe rejects the doubled slash that git-bash produces). Log to a file: `> logs\build_now.txt 2>&1`, then check `exit=0` and tail.
+**NEVER omit `-p:Configuration=Release`.** Without it each project picks its
+own default config (apps default to Debug, ultrallm's include dirs exist only
+in the Release item groups) and the result is a mix of Debug/Release objects
+in `bin\fnx_core.lib` -> LNK2038/LNK1319 failures on every app link and
+"cannot open nlohmann/json.hpp" in ultrallm. Recovery: one full
+`-t:Rebuild -p:Configuration=Release` pass (2026-12-20/21).
 
 CUDA toolkit used by the project: v13.4 (picked up automatically by the vcxproj).
 

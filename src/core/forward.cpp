@@ -3525,6 +3525,11 @@ namespace fnx {
             HcW ha;
             if (!hc_load(m, L_name(L, "hc_attn"), ha, true, err)) return false;
             bool mixA_chain = false;
+            // D3b-2: set when the whole attention body ran as one graph
+            // (chain + ssm_out GEMV + combine); the host paths between the
+            // chain call and the combine are then skipped. Declared at the
+            // mix so the combine site can see it too.
+            bool attnBody = false;
             hc_mix_T(ha, L_name(L, "hc_attn"), m, res, cur, inj, T,
                 E, HC, eps, xn, lo, gate, err, resdev, &mixA_chain);
 
@@ -3701,7 +3706,27 @@ namespace fnx {
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
                     ScopedNs _gd(g_ns_gdn);
-                    if (ok) ok = (T == 1)
+                    // D3b-2: with the device residual AND the mix chain both
+                    // live, the chain + ssm_out GEMV + combine go into ONE
+                    // graph per layer: blk is written straight into the device
+                    // rc blk and combined there. No D2H of o or blk, no sync,
+                    // no uploads. Refuses (chain-only path) on any miss.
+                    static int gbOn = -1;
+                    if (gbOn < 0) { const char* e = getenv("FNX_GDN_BODY"); gbOn = (e && e[0] == '0') ? 0 : 1; }
+                    if (ok && gbOn && T == 1 && resdev && mixA_chain) {
+                        NativeEntry esB;
+                        if (native_resolve(m, L_name(L, "ssm_out.weight"), esB) &&
+                            esB.cols == inner && esB.rows == E) {
+                            if (cuda::native_gdn_body(gdn_gidx,
+                                (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
+                                eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
+                                gg.at(0), be.at(0), inj.at(0),
+                                esB.slot, esB.kind, esB.rows, esB.cols, (int)HC)) {
+                                attnBody = true;
+                            } else cudaGetLastError();
+                        } else cudaGetLastError();
+                    }
+                    if (ok && !attnBody) ok = (T == 1)
                         ? cuda::native_gdn_chain(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
@@ -3710,6 +3735,7 @@ namespace fnx {
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner, (int)T,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
                             gg.at(0), be.at(0), o.at(0));
+                    if (attnBody) g_native_ok_count.fetch_add((int64_t)T);
                     if (!ok) {
                         // Fail closed: recompute qkv/z on host and let every
                         // guarded block below run the CPU path unchanged.
@@ -3928,7 +3954,7 @@ namespace fnx {
                     // blk feeds the host HC/residual path. Removing THAT sync
                     // needs the residual on device, which is the whole-step work.
                     bool ssm_dev = false;
-                    if (gdn_dev) {
+                    if (gdn_dev && !attnBody) {
                         NativeEntry es;
                         float* dxs = cuda::gdn_dev_o();
                         float* dys = cuda::gdn_dev_ssm();
@@ -3957,7 +3983,7 @@ namespace fnx {
                             else cudaGetLastError();
                         }
                     }
-                    if (ssm_dev) { /* blk filled from device */ }
+                    if (ssm_dev || attnBody) { /* blk: device via ssm GEMV or the body graph */ }
                     else {
                         // Every fallback reads o on the host. If the chain ran
                         // deferred, sync once and pull it back before use.
@@ -4892,7 +4918,9 @@ namespace fnx {
             // GEMVs write host y), so they are uploaded and the combine runs
             // on the chain. Any failure flushes res back and restores the
             // host combine for this and every later layer of this token.
-            if (resdev) {
+            // attnBody: the graph wrote blk into the device rc blk and ran
+            // the combine inside itself -- nothing to upload or fold.
+            if (resdev && !attnBody) {
                 bool ok = cuda::rc_blk_upload(blk.at(0), E)
                     && cuda::rc_inj_upload(inj.at(0), HC)
                     && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),

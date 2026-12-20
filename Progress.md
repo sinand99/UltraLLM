@@ -1097,3 +1097,184 @@ Test bat: p11d3b.bat (A = defaults, B = FNX_GDN_SYNC=1). Gates:
      decode wall 80-90 per chunk;
   3. A vs that baseline: removes 36 host round-trips/token - watch
      decode wall + gap; expect a few ms/token, not more at this step.
+
+## P11-D D3b-1 engine run CONFIRMED (2026-12-20, logs/p11d3b_a/b.txt)
+- ids A == B == p10d2 gold; 0 ERROR; 3 startup selftests PASS. D3b-1 closed.
+- Subtimer shift worked as designed: gdn 4.7 -> 1.0 ms (the sync left the
+  gdn timer), B arm (FNX_GDN_SYNC=1) == p11d3_a baseline (off arm inert).
+- HONEST RESULT: wall is UNCHANGED (~80-82 ms/chunk both arms; gap grew
+  19->25 ms because the wait moved from the gdn timer into gap, not into
+  overlap). Why: after the ssm blk D2H the host MUST wait anyway (MoE host
+  path reads blk), and the next layer's GG/BE dots need the mix mirror -
+  the dependency chain GG/BE(N) -> chain(N) -> ssm(N) -> blk-sync is
+  strict, so removing the chain sync moves latency, it cannot hide it.
+  This is the proven prerequisite for D3b-2 (pre-graph per layer): only a
+  captured graph removes the per-layer submit/launch overhead as a unit.
+- Keep D3b-1 merged: fewer host ops, per-layer slots are what the pre-
+  graph and the doorbell both need.
+
+## P11-D D3b-2 plan (CONCRETE, 2026-12-20): attn-body graph per GDN layer
+Read of the real decode path (forward.cpp 3528-3990, 4893-4905):
+per GDN layer today = mix graph(+mirror sync) -> host GG/BE dots ->
+qkv/gate gemv_group_dev (submitted BEFORE the dots, overlaps CPU) ->
+chain graph launch -> ssm gemv_group_dev -> blk D2H + FULL STREAM SYNC
+-> rc_blk_upload + rc_inj_upload + hc_combine_dev -> FFN mix -> MoE.
+KEY FACT: on the resdev+mixA_chain path the host blk copy is DEAD -
+host blk is only re-uploaded to rc_blk_dev for the combine. The D2H
+36x40 KB + the 36 stream syncs exist only because the combine inputs
+were host-produced. With resdev they are not.
+D3b-2 (one graph, per gidx, "attn body"):
+  [chain body (unchanged nodes, reads pinned gg/be + device qkv/z from
+   the already-submitted gemv group) + ssm gemv_group_dev (slot baked)
+   + D2D gdn_dev_z -> rc_blk_dev + hc_combine_dev(res,blk,inj)]
+captured once per layer on g_natS; launched right after the host
+GG/BE dots write pinned ab. qkv/gate group stays a separate submit
+BEFORE the dots (keeps the CPU-dot/GPU overlap - P4d design).
+Result per layer: 5 submits + 1 sync -> 1 submit + 0 sync. The next
+sync is the FFN-mix mirror sync (MoE needs host cur) - unchanged.
+Arm gate: T==1 && gdn_dev && resdev && mixA_chain && ssm tensor
+resolvable; any miss -> the exact today-path (flag attnBodyDone=false
+also skips the dead blk D2H, rc_blk_upload, and combine when done).
+Gates: FNX_GDN_PRE=0 must be BIT-EXACT == p11d3b_b; ON ids == same.
+Fallback inside: graph refuse -> chain path as today.
+Expected: -36 stream syncs, -4 submits x36, -36x40 KB dead D2H/token.
+Budget at stake: the 19-25 ms gap. QSA layers + MoE unchanged (next).
+
+## Log: D3b-2 whole-GDN-layer graph — BUILT, handed to the owner 2026-12-20 20:40
+
+:::steps
+- ✓ `gemv_quant.cu`: `gdn_chain_body()` (chain ops minus the o D2H; the
+  chain path itself untouched) + `native_gdn_body()`: per-layer graph =
+  chain body + ssm_out GEMV (device out straight into the rc blk buffer,
+  no z D2D needed) + hc_combine into the device residual. Keyed by layer;
+  refuses on any pointer/value change or API error; first call syncs,
+  captures, instantiates, uploads — later tokens only write the pin
+  inputs (320 B H2D) and launch.
+- ✓ `forward.cpp` `attnBody` flag: arm needs T==1 + resdev + mixA_chain +
+  ssm_out resolvable at (inner,E). When set, host skips the ssm GEMV, the
+  blk D2H + full-stream sync, the rc uploads, and the combine.
+- ✓ Kill-switch `FNX_GDN_BODY=0` restores the exact pre-D3b-2 path.
+- ✓ build.md command, full `fnx.sln`: exit=0, only the pre-existing
+  C4018/LNK4020 warnings; `bin/fnx_fwd.exe` (20:37) newer than the last
+  source write (20:35); marker "whole-body graph" grep-able in the exe;
+  `bin/ktest.exe` exit=0 — all selftests PASS (hc combine, graph step).
+- ○ Not run on the model (agents.md: the owner runs the engine bats).
+:::
+
+What to look for in the run: `graph: GDN layer N whole-body graph, X nodes`
+for all 36 GDN layers; the `decode.sample phase=gdn` `sync` sub-entry gone
+(-19..-25 ms/token, up to ~+3 t/s); `p11d` ids vs gold UNCHANGED.
+:::warning
+Self-warming design: if the ssm R-config isn't in the table at capture
+time the group GEMV refuses inside capture -> that layer falls back for
+ONE token and arms the next. If a layer NEVER prints the marker, send
+the log instead of fighting it.
+:::
+NEXT after owner verification: measure, commit, then the D3b verdict
+decides P10a.
+
+### p11d3 run A result (2026-12-20 20:40) + fix
+
+Arming: `graph: GDN layer N whole-body graph` x36 ✓. Timing: gap
+24.6 -> 18.4/18.7 ms, gdn 1.0 -> 0.8, wall 82-87 -> 78-82 (noisy, one
+sample each; dense attribution moved 17.1 -> 21.7 - the old ssm-GEMV
+submit + D2H + sync was counted there). Not a throughput conclusion yet.
+
+**Ids FAIL at step 9**: ours `... 2570 2640 25 328 9333 ...` vs gold
+`... 2570 3766 11173 13753 ...` (p11d3b ran == gold, confirmed both
+arms). Root cause: the step path's combine always got the HOST inj via
+`rc_inj_upload`; the mix chain ALSO writes `g_rcInj` with its own
+device-computed inj (gemv_quant.cu:6454) and the upload overwrote it.
+The body graph dropped the upload -> combine used the device inj ->
+values differ -> greedy tie broke at step 9. Lesson: **the mix chain's
+device inj is NOT bit-equal to the host inj; every consumer that used
+the uploaded host copy must keep it.**
+Fix attempt 1 (20:46): h_inj param + host->g_rcInj H2D before the
+launch. Re-run 20:48: ids STILL diverged (same tokens) — the inj
+theory was wrong/unproven. TRUE root cause, found by DIFFING
+gdn_chain_body against the real gdn_chain_enqueue: the hand-copied
+body DROPPED the two native_gdn_l2(dq/dk) normalize nodes — the
+graph ran the recurrence on UN-normalized q/k. Fixed 20:52 (l2 calls
+restored; the h_inj upload kept regardless — it is exactly what the
+step-path combine consumes). Build green, exe 20:52 > src 20:51.
+LESSON: never hand-copy a kernel sequence from memory — diff against
+the original; a graph with a missing node is silent.
+NEXT: re-run p11d3; ids must equal p11d3b/gold, then measure.
+
+p11d3.bat rewritten as a self-verifying A/B gate (20:55): run A graph
+ON, run B FNX_GDN_BODY=0, then prints the capture-marker count (want
+36), both ids lines, and `fc /L` of ids A vs B (want: no differences).
+One bat, one verdict, no manual comparison.
+
+## D3b-2 measurement system (2026-12-21, per owner: "measurements were made
+## for the pre-graph system; make them reliable")
+VERDICT on the old instrumentation: the dense/moe/gdn step windows are host
+stopwatches; with graphs their syncs absorb other phases' queued GPU work,
+so per-phase deltas after the body graph are NOT attributable (the apparent
+"dense +9 ms" in the first A/B run is exactly this artifact). Reliable now:
+1. Host launch API cost - std::chrono around cudaGraphLaunch for both chain
+   and body graphs (g_gd_launch_ns / g_gd_body_launch_ns).
+2. Device time per graph - cudaEventRecord pair around each launch on
+   g_natS, read back with cudaEventQuery (never a sync). Same pair around
+   the native_gemv_group_dev kernel batch. This matches NVIDIA's own
+   cudaGraphPerfScaling sample method (launch API time + event-pair device
+   time); events also expose any in-launch graph upload cost, which is the
+   WDDM failure mode to watch for.
+Sampling: 1-in-8 calls (counter%288<36), printed every 1152 calls:
+  "  gdn chain: N replays, M graphs, launch us=..., gpu us=..."
+  "  gdn body: N replays, launch us=..., gpu us=..."
+  "  gemv dev: N calls, gpu us=..."
+Cross-arm identity to check: body-gpu ~= chain-gpu + ssm-part of gemv-gpu.
+If body's gpu-us exceeds that, the GPU really is slower in-graph (WDDM
+re-upload/preemption), not the host. p11d3.bat now prints both arms' timers.
+BUILD NOTE: first builds today omitted -p:Configuration=Release -> mixed
+Debug/Release objects in fnx_core.lib (LNK2038) and ultrallm include errors
+(its include dirs exist only in the Release item group; ultrallm.exe output
+is x64\Release\ultrallm.exe, that is normal - ultrallm.bat uses it). Fixed
+with a full -t:Rebuild -p:Configuration=Release; rule pinned in build.md.
+
+## D3b-2 CLOSED + D3c measured (p11d3 runs 22:09/22:10, 2026-12-21)
+GATE: 36 body captures, ids A == B == every prior run (1596 1144 4087 ... 17593),
+fc clean. VERDICT: accepted, body graph default ON; FNX_GDN_BODY=0 stays as hatch.
+
+BUILD INCIDENT (recurring, pinned here): two "BUILD_DONE"s were `MSBuild.exe:
+command not found` (exit 127) swallowed by the grep pipe - no PATH in this
+shell. Always use the full VS18 path from build.md and ls/strings-prove the
+exe. The 21:49 A/B run used the 21:28 exe; its log has no chain-replay line
+while the 22:02 exe prints it - binary state ambiguous, behavior settled by
+the diag anyway (see below), no perf consequence.
+
+CHAIN REPLAY MYSTERY CLOSED: "gdn chain diag: ent=576 ok=575 refus[all 0]" -
+the chain arm replays its graph for every GDN layer of every token, zero
+refusals; the earlier silence was the print sitting after `if (defer) return
+true;` (fixed 21:2x) plus possibly the stale-binary issue. Diag stays in
+source (marked temporary) until P10a.0 completes.
+
+WALL TRUTH (16 decode steps, ~8.5K ctx, last 14 steps averaged):
+  A body-graph ON:  wall 80.6 ms avg (76.0-87.8) = 12.4 t/s
+  B chain+step:     wall 80.5 ms avg (75.9-92.7) = 12.4 t/s
+  body: host 19.6 us launch, GPU 11.3 us/layer; gemv dev = qkv/gate only
+        (576 = 36x16) -> ssm_out + combine inside the graph, confirmed.
+  chain: host 27.9 us, GPU 7.0 us/layer + step ssm groups (1152 calls).
+dense(+3.7)/gap(-3.4) window mirror = the KNOWN attribution artifact; do not
+read phase deltas across arms. Only wall and per-graph launch/gpu are real.
+
+WHY NEUTRAL: chain graphs already removed the GDN host cost in both arms.
+One less submit per layer is worth <1 ms/step here. D3b-2's value is as the
+P10a building block: one launch per GDN layer, chain+ssm+combine device-
+resident, no host in between. KEPT for that, not for this number.
+
+D3c (pinned inj staging, 32B/layer): stays - removes a WDDM pageable-copy
+stall class; A's body gpu event no longer shows inflated gaps (11.3 us/layer
+is plausible chain+ssm+combine time). qkv/gate bake-into-body DELAYED: the
+step-path CPU alpha/beta dot runs between the qkv GEMV and the body launch;
+baking would serialize the GEMV behind that CPU work. Needs the dot device-
+side first (same prerequisite as P10a.2/P10a.4).
+
+REMAINING DECODE WALL (~80 ms/token): moe window ~32-50 (avg ~37), dense
+18-22, gap 19-22 (OUTSIDE the layer loop, unattributed), head 1.6, gdn host
+1.1. New concrete finding: hc mix graph = 84 launches/step x 28.7 us =
+2.4 ms/step in cudaGraphLaunch host calls ALONE.
+NEXT per plan SS5b: P10a.0 gap attribution (0.2 d) - instrument the 19-22 ms
+outside the windows (moe worker wake/join, sync points, Act flush) before
+any whole-step capture. Owner approval required before that build.

@@ -206,6 +206,13 @@ namespace fnx {
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o, bool defer = false);
+        // D3b-2: whole attention body (chain + ssm_out GEMV + hc_combine) as
+        // one graph per layer. Only for T==1 decode with the device residual
+        // and the mix chain armed; refuses on any change -> step-by-step path.
+        bool native_gdn_body(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int inner, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, const float* h_inj,
+            int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc);
         bool native_gdn_chain_harvest(int gidx, float* h_o);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).

@@ -1,4 +1,5 @@
 #include "gemv_quant.cuh"
+#include "graph_step.cuh"   // D3b-2: hc_combine_dev inside the attn-body graph
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
@@ -6379,6 +6380,20 @@ namespace fnx {
             if (!rc_chain_ok() || !h || hc <= 0 || hc > 8 || !g_natS) return false;
             return cudaMemcpyAsync(g_rcInj, h, (size_t)hc * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess;
         }
+        // Pinned staging for the per-layer 32 B inj upload (body graph).
+        // A pageable cudaMemcpyAsync costs WDDM staging + often blocks;
+        // 36/token was ~1-2 ms of the dense window. Per-gidx slot, reused
+        // only a token later (the H2D completed long before).
+        static float* g_rcInjPin = nullptr;
+        static float* rc_inj_pin(int gidx) {
+            if (!g_rcInjPin) {
+                if (cudaHostAlloc((void**)&g_rcInjPin, 64 * 8 * 4, cudaHostAllocDefault) != cudaSuccess) {
+                    cudaGetLastError(); return nullptr;
+                }
+            }
+            if (gidx < 0 || gidx >= 64) return nullptr;
+            return g_rcInjPin + (size_t)gidx * 8;
+        }
         bool rc_res_download(float* h, int64_t n) { return rc_xfer(h, g_rcRes, (size_t)n * 4, cudaMemcpyDeviceToHost, true); }
         // The combine kernel itself is graph_step.cu's hc_combine_dev (D1,
         // self-tested there); the chain only supplies device buffers to it.
@@ -6606,6 +6621,37 @@ namespace fnx {
         // No ordering hazard.
         static std::map<int, int> g_gdR;
         static int64_t g_gd_dev_calls = 0;
+        // Post-graph measurement (host launch API cost + device-side stream
+        // event pairs, the method NVIDIA's cudaGraphPerfScaling sample uses;
+        // the dense/moe/gdn phase windows are NOT reliable after graphs -
+        // their syncs absorb other phases' queued GPU work). Sampling is
+        // 1-in-4 tokens (calls%144<36) and each pair is read back with
+        // cudaEventQuery - never a sync; print every 288th call (a 16-token
+        // decode = 576 chain/body replays must report at least once). A (body graph) vs B (chain graph
+        // + step GEMVs) become directly comparable: body-gpu should be
+        // ~= chain-gpu + the ssm part of gemv-gpu. If body launches cost far
+        // more than chain launches, the whole-body merge is launch-bound on
+        // this driver and the design must change; if not, the GPU timeline
+        // did.
+        static uint64_t g_gd_launch_ns = 0, g_gd_body_launch_ns = 0;
+        static uint64_t g_gd_gpu_ns = 0, g_gd_body_gpu_ns = 0, g_gd_gemv_gpu_ns = 0;
+        static cudaEvent_t g_gemv_t0 = nullptr, g_gemv_t1 = nullptr;
+        static bool g_gemv_tp = false;
+        static void gd_timer_flush(cudaEvent_t t0, cudaEvent_t t1, bool& pending, uint64_t& acc) {
+            if (!pending) return;
+            if (cudaEventQuery(t1) != cudaSuccess) { cudaGetLastError(); return; }
+            float ms = 0.f;
+            if (cudaEventElapsedTime(&ms, t0, t1) == cudaSuccess) acc += (uint64_t)(ms * 1e6);
+            else cudaGetLastError();
+            pending = false;
+        }
+        static bool gd_timer_ensure(cudaEvent_t& t0, cudaEvent_t& t1) {
+            if (t0) return true;
+            if (cudaEventCreate(&t0) != cudaSuccess || cudaEventCreate(&t1) != cudaSuccess) {
+                cudaGetLastError(); t0 = t1 = nullptr; return false;
+            }
+            return true;
+        }
 
         bool native_gemv_group_dev(int n, const int* slots, const int* kinds,
             const int64_t* rows, const int64_t* cols,
@@ -6633,11 +6679,19 @@ namespace fnx {
                     g_gdR[slots[i]] = r_pick(kinds[i], rows[i], C, g_nat[slots[i]].dM);
                 }
             }
+            const bool meas = !capturing && gd_timer_ensure(g_gemv_t0, g_gemv_t1) &&
+                ((g_gd_dev_calls % 144) < 36);
+            if (meas) { gd_timer_flush(g_gemv_t0, g_gemv_t1, g_gemv_tp, g_gd_gemv_gpu_ns); cudaEventRecord(g_gemv_t0, g_natS); }
             for (int i = 0; i < n; ++i)
                 launch_kind_r(kinds[i], g_nat[slots[i]].dM, d_x, d_ys[i],
                     (int)rows[i], (int)C, g_gdR[slots[i]], g_natS);
+            if (meas) { cudaEventRecord(g_gemv_t1, g_natS); g_gemv_tp = (cudaGetLastError() == cudaSuccess); }
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             ++g_gd_dev_calls;
+            if ((g_gd_dev_calls % 288) == 0)
+                fprintf(stderr, "  gemv dev: %lld calls, gpu us=%llu\n",
+                     (long long)g_gd_dev_calls,
+                     (unsigned long long)(g_gd_gemv_gpu_ns / 1000));
             return true;
         }
 
@@ -6652,6 +6706,7 @@ namespace fnx {
         struct GdnChainG {
             cudaGraphExec_t ex = nullptr;
             float eps = 0.f, qsc = 0.f; int tiled = -1;
+            cudaEvent_t t0 = nullptr, t1 = nullptr; bool tp = false;
             const void* st = nullptr; const void* hi = nullptr;
             const void* wt = nullptr; const void* sn = nullptr;
         };
@@ -6693,6 +6748,34 @@ namespace fnx {
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
             if (cudaMemcpyAsync(gd_pin_o(gidx), dov, (size_t)inner * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            return true;
+        }
+
+        // D3b-2: the chain kernels WITHOUT the final o -> pinned D2H. A copy
+        // of the enqueue body; the chain graph keeps its own copy, untouched.
+        static bool gdn_chain_body(int gidx, int Hk, int Hv, int Sk,
+            int qkvD, int inner, float eps, float qsc, int tiled) {
+            (void)inner;
+            float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
+            float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
+            float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
+            float* pab = gd_pin_ab(gidx);
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov || !pab) return false;
+            if (cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!native_gdn_conv_silu(gdn_dev_hist(gidx), gdn_dev_qkv(),
+                gdn_dev_wT(gidx), dc, qkvD)) return false;
+            if (cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4,
+                cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) return false;
+            if (cudaMemcpyAsync(dk, dc + (size_t)(Hk * Sk), (size_t)(Hk * Sk) * 4,
+                cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) return false;
+            if (!native_gdn_l2(dq, Hk, eps, qsc)) return false;
+            if (!native_gdn_l2(dk, Hk, eps, 1.0f)) return false;
+            if (!native_gdn_step(gdn_dev_state(gidx), dq, dk,
+                dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov, Hk, Hv, 0, 0, tiled)) return false;
+            if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
             return true;
         }
 
@@ -7010,15 +7093,24 @@ static bool rope_dev_selftest() {
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o, bool defer) {
-            if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return false;
-            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_o) return false;
-            if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
-            if (g_agPend || g_asPend) return false;
+            // p11d3 DIAG (temporary): replay counters never printed in the
+            // chain arm although 36 captures did. Count every call and every
+            // refusal branch; periodic line matches the replay print cadence.
+            static long long c_ent = 0, c_ok = 0, cx[8] = { 0 };
+            auto cfail = [&](int k) { ++cx[k]; return false; };
+            if ((++c_ent % 288) == 0)
+                fprintf(stderr, "  gdn chain diag: ent=%lld ok=%lld refus[gd=%d arg=%d pend=%d ptr=%d cap=%d capd=%d guard=%d lfail=%d]\n",
+                    c_ent, c_ok, (int)cx[0], (int)cx[1], (int)cx[2], (int)cx[3],
+                    (int)cx[4], (int)cx[5], (int)cx[6], (int)cx[7]);
+            if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return cfail(0);
+            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_o) return cfail(1);
+            if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return cfail(1);
+            if (g_agPend || g_asPend) return cfail(2);
 
             GdnChainG& G = g_gdcg[gidx];
             const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);
             const void* wt = gdn_dev_wT(gidx);    const void* sn = gdn_dev_sn(gidx);
-            if (!st || !hi || !wt || !sn) return false;
+            if (!st || !hi || !wt || !sn) return cfail(3);
 
             if (!G.ex) {
                 G.eps = eps; G.qsc = qsc; G.tiled = tiled;
@@ -7055,27 +7147,150 @@ static bool rope_dev_selftest() {
             // A captured node bakes eps/qsc/tiled and every pointer. Refuse on any
             // change rather than replay a graph built for different values.
             if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
-                G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return false;
+                G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return cfail(6);
 
             float* pab = gd_pin_ab(gidx);
             memcpy(pab, h_gg, (size_t)Hv * 4);
             memcpy(pab + Hv, h_be, (size_t)Hv * 4);
-            if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_replays % 144) < 36);
+            if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_gpu_ns); cudaEventRecord(G.t0, g_natS); }
+            const auto _l0 = std::chrono::steady_clock::now();
+            const cudaError_t _lr = cudaGraphLaunch(G.ex, g_natS);
+            g_gd_launch_ns += (uint64_t)std::chrono::duration_cast<
+                std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _l0).count();
+            if (meas) { cudaEventRecord(G.t1, g_natS); G.tp = (cudaGetLastError() == cudaSuccess); }
+            if (_lr != cudaSuccess) { cudaGetLastError(); return cfail(7); }
+            ++c_ok;
             ++g_gd_replays;
-            // Deferred: no host sync. The in-graph D2H node lands in this
-            // layer's pinned slot; downstream consumers read the DEVICE side
-            // (ssm GEMV on g_natS). Only a fallback needs the host copy.
+            if ((g_gd_replays % 288) == 0)
+                fprintf(stderr, "  gdn chain: %lld replays, %lld graphs, launch us=%llu, gpu us=%llu\n",
+                     (long long)g_gd_replays, (long long)g_gd_graphs,
+                     (unsigned long long)(g_gd_launch_ns / 1000),
+                     (unsigned long long)(g_gd_gpu_ns / 1000));
+            // The periodic print MUST precede the deferred return - the
+            // deferred arm is the normal decode path and used to be silent.
+            // The in-graph D2H node lands in this layer's pinned slot;
+            // downstream consumers read the DEVICE side (ssm GEMV on g_natS).
             if (defer) return true;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             memcpy(h_o, gd_pin_o(gidx), (size_t)inner * 4);
-            if ((g_gd_replays % 1152) == 0)
-                fprintf(stderr, "  gdn chain: %lld replays, %lld graphs\n",
-                     (long long)g_gd_replays, (long long)g_gd_graphs);
             return true;
         }
 
         // Deferred-mode companion: sync the native stream and copy this layer's
         // pinned output slot to h_o. Only the rare fallback path calls it.
+        // D3b-2: the chain kernels + ssm_out GEMV + hc_combine as ONE graph
+        // per layer. Removes four host submits and the dead blk D2H + full
+        // stream sync per GDN token. Arming lives in forward.cpp: T==1, the
+        // chain graph and the device-residual/mix-chain paths are all armed.
+        // Any miss -> the step-by-step path, bit-identical to today.
+        struct GdnBodyG {
+            cudaGraphExec_t ex = nullptr;
+            float eps = 0.f, qsc = 0.f; int tiled = -1;
+            cudaEvent_t t0 = nullptr, t1 = nullptr; bool tp = false;
+            const void* st = nullptr, *hi = nullptr, *wt = nullptr, *sn = nullptr;
+            const void* wo = nullptr; int hc = -1;
+        };
+        static std::map<int, GdnBodyG> g_gdbody;
+        static int64_t g_gd_body_replays = 0;
+
+        bool native_gdn_body(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int inner, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, const float* h_inj,
+            int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc) {
+            if (!g_gd.ok || !g_gd.pin_in || !g_natS) return false;
+            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_inj) return false;
+            if (Hk <= 0 || Hv <= 0 || Sk <= 0 || hc <= 0 || hc > 8) return false;
+            if (g_agPend || g_asPend) return false;
+            if (!g_rcRes || !g_rcBlk || !g_rcInj) return false;
+            if (ssmRows <= 0 || ssmCols <= 0 || ssmRows > (int64_t)HD_E) return false;
+            if (!g_gdcg[gidx].ex) return false;   // chain graph must arm first
+            if (!nat_valid(ssmSlot, ssmRows, ssmCols) || !g_nat[ssmSlot].dM) return false;
+            if (!gdn_dev_o()) return false;
+            GdnBodyG& G = g_gdbody[gidx];
+            const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);
+            const void* wt = gdn_dev_wT(gidx);     const void* sn = gdn_dev_sn(gidx);
+            const void* wo = g_nat[ssmSlot].dM;
+            if (!st || !hi || !wt || !sn) return false;
+            if (G.ex) {
+                // The graph bakes every pointer below; any change -> refuse.
+                if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
+                    G.st != st || G.hi != hi || G.wt != wt || G.sn != sn ||
+                    G.wo != wo || G.hc != hc) return false;
+            } else {
+                // qkv/gate GEMV was issued on g_natS just before this call;
+                // the capture must start from a drained stream (same rule as
+                // the chain graph). The group GEMV stays in flight on the
+                // PRE-capture stream and is not re-recorded; the body reads
+                // its device outputs (qkv/z, device qkv buffer) at replay.
+                // R-table entries created by the first uncaptured ssm GEMV:
+                // if one is missing the group GEMV refuses inside the capture
+                // and we fall back; the next token arms. Fail-closed.
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                cudaGraph_t gr = nullptr;
+                if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                bool body = gdn_chain_body(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled);
+                if (body) {
+                    const int sl[1] = { ssmSlot }; const int kd[1] = { ssmKind };
+                    const int64_t rr[1] = { ssmRows }; const int64_t cc[1] = { ssmCols };
+                    float* dy[1] = { g_rcBlk };
+                    body = native_gemv_group_dev(1, sl, kd, rr, cc, gdn_dev_o(), dy);
+                }
+                if (body) body = hc_combine_dev(g_rcRes, g_rcBlk, g_rcInj, ssmRows, hc, g_natS);
+                cudaGraph_t gr0 = nullptr;
+                const cudaError_t ce = cudaStreamEndCapture(g_natS, &gr0);
+                if (!body || ce != cudaSuccess || !gr0) {
+                    if (gr0) cudaGraphDestroy(gr0);
+                    cudaGetLastError(); return false;
+                }
+                size_t nn = 0;
+                cudaGraphGetNodes(gr0, nullptr, &nn);
+                if (nn == 0 || cudaGraphInstantiate(&G.ex, gr0, 0) != cudaSuccess) {
+                    cudaGraphDestroy(gr0); cudaGetLastError(); G.ex = nullptr; return false;
+                }
+                cudaGraphDestroy(gr0);
+                G.eps = eps; G.qsc = qsc; G.tiled = tiled;
+                G.st = st; G.hi = hi; G.wt = wt; G.sn = sn; G.wo = wo; G.hc = hc;
+                if (cudaGraphUpload(G.ex, g_natS) != cudaSuccess) cudaGetLastError();
+                else if (cudaStreamSynchronize(g_natS) != cudaSuccess) cudaGetLastError();
+                ++g_gd_graphs;
+                printf("  graph: GDN layer %d whole-body graph, %zu nodes\n", gidx, nn);
+                fflush(stdout);
+            }
+            float* pab = gd_pin_ab(gidx);
+            memcpy(pab, h_gg, (size_t)Hv * 4);
+            memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+            // The combine MUST see the host inj, exactly as the step path's
+            // rc_inj_upload gives it. The mix chain also writes g_rcInj with
+            // its own device-computed inj (line 6454) - NOT bit-identical
+            // to the host one; skipping this upload broke ids at step 9 of
+            // the 3416-token greedy (found 2026-12-20). 32 B H2D, ordered
+            // after the mix chain on the same stream, before the graph.
+            // The host inj is pageable -> stage through pinned memory.
+            float* pinj = rc_inj_pin(gidx);
+            const float* isrc = h_inj;
+            if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
+            if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_body_replays % 144) < 36);
+            if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_body_gpu_ns); cudaEventRecord(G.t0, g_natS); }
+            const auto _l0 = std::chrono::steady_clock::now();
+            const cudaError_t _lr = cudaGraphLaunch(G.ex, g_natS);
+            g_gd_body_launch_ns += (uint64_t)std::chrono::duration_cast<
+                std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _l0).count();
+            if (meas) { cudaEventRecord(G.t1, g_natS); G.tp = (cudaGetLastError() == cudaSuccess); }
+            if (_lr != cudaSuccess) { cudaGetLastError(); return false; }
+            ++g_gd_body_replays;
+            if ((g_gd_body_replays % 288) == 0)
+                fprintf(stderr, "  gdn body: %lld replays, launch us=%llu, gpu us=%llu\n",
+                     (long long)g_gd_body_replays,
+                     (unsigned long long)(g_gd_body_launch_ns / 1000),
+                     (unsigned long long)(g_gd_body_gpu_ns / 1000));
+            return true;
+        }
+
         bool native_gdn_chain_harvest(int gidx, float* h_o) {
             if (!g_gd.ok || !g_gd.pin_out || !g_natS || !h_o) return false;
             if (gidx < 0 || gidx >= g_gd.n) return false;
