@@ -223,7 +223,8 @@ namespace fnx {
             const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
             long long pos_start,
-            float* h_q, float* h_k, float* h_v, float* h_g);
+            float* h_q, float* h_k, float* h_v, float* h_g,
+            float** dk_out = nullptr, float** dv_out = nullptr);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
@@ -382,6 +383,12 @@ namespace fnx {
         uint8_t* kv_dev_ptr(int qidx, bool is_v, int cell);
         int      kv_dev_cells();
         bool     kv_dev_put(int qidx, bool is_v, int cell, const uint8_t* row);
+        // P11-D D5a: device-side KV row quantization (Q8) straight from the
+        // QSA head chain's device k/v. Writes the device window row and the
+        // host pool row; self-gated once (byte-exact vs host pipeline).
+        bool     qsa_kv_selftest();
+        bool     qsa_kv_row_dev(int qidx, int cell, const float* dka,
+            const float* dva, int Hkv, int Dh, uint8_t* h_poolK, uint8_t* h_poolV);
         void     kv_dev_free();
         void     kv_dev_reset();
         int      kv_stage_cells();

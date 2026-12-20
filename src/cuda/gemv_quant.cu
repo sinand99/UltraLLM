@@ -1383,6 +1383,8 @@ namespace fnx {
             // normed q/k, v, gate rows, norm weights. Bounds Hq<=32, Hkv<=4,
             // Dh<=256 like the rope staging below.
             size_t oqf = 0, oqa = 0, okq = 0, oqv = 0, ogq = 0, onq = 0, onk = 0;
+            // P11-D D5a device KV row: rotated-v scratch + Q8 byte scratch.
+            size_t okvr = 0, okvb = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
@@ -1438,6 +1440,10 @@ namespace fnx {
             g_gd.ogq = o; o += (size_t)32 * 256;
             g_gd.onq = o; o += 256;
             g_gd.onk = o; o += 256;
+            // D5a: v-rotation scratch (Hkv*Dh floats) + K/V Q8 bytes
+            // (2 * Hkv*Dh/32*34 = 2176 B = 544 floats).
+            g_gd.okvr = o; o += (size_t)4 * 256;
+            g_gd.okvb = o; o += 544;
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -7340,8 +7346,8 @@ static bool rope_dev_selftest() {
             const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
             long long pos_start,
-            float* h_q, float* h_k, float* h_v, float* h_g)
-        {
+            float* h_q, float* h_k, float* h_v, float* h_g,
+            float** dk_out, float** dv_out) {
             static bool entered = false;
             if (!entered) {
                 entered = true;
@@ -7392,6 +7398,9 @@ static bool rope_dev_selftest() {
             fnx_rope_apply_kernel<<<Hkv, half, 0, g_natS>>>(dka, cs, half, Hkv, 1, Dh, gj);
             if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
             fprintf(stderr, "  qsa dev: stage rope\n");
+            // D5a: the caller may quantize the KV row on-device from these.
+            if (dk_out) *dk_out = dka;
+            if (dv_out) *dv_out = dva;
             bool ok = cudaMemcpyAsync(h_q, dqa, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
                 && cudaMemcpyAsync(h_k, dka, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
                 && cudaMemcpyAsync(h_v, dva, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
@@ -7402,6 +7411,194 @@ static bool rope_dev_selftest() {
             if (g_qsn_calls == 0)
                 fprintf(stderr, "  qsa dev: head chain engaged (one sync per QSA layer)\n");
             ++g_qsn_calls;
+            return true;
+        }
+
+        // ================= P11-D D5a: device KV row (Q8 bytes) ================
+        // Rotate V exactly like fwht256_host_inplace (forward.cpp:230): scale
+        // first, then the plain doubling butterfly, one thread per 256-slice.
+        // Only Hkv(=2) slices per row; the point is BYTES-equal output, not
+        // throughput (the shfl fwht256 kernel has a different add order).
+        __global__ void fnx_fwht256_scalar_kernel(const float* __restrict__ src,
+            float* __restrict__ dst, int nslice) {
+            const int s = blockIdx.x;
+            if (s >= nslice) return;
+            if (threadIdx.x != 0) return;
+            float a[256];
+            const float* sp = src + (size_t)s * 256;
+#pragma unroll 8
+            for (int j = 0; j < 256; ++j) a[j] = sp[j] * 0.0625f;
+            for (int h = 1; h < 256; h *= 2)
+                for (int j = 0; j < 256; j += 2 * h)
+                    for (int k = 0; k < h; ++k) {
+                        const float x = a[j + k], y = a[j + k + h];
+                        a[j + k] = x + y;
+                        a[j + k + h] = x - y;
+                    }
+            float* dp = dst + (size_t)s * 256;
+#pragma unroll 8
+            for (int j = 0; j < 256; ++j) dp[j] = a[j];
+        }
+
+        // Q8_0 row exactly like fnx::q8_quant_row (infer_context.cpp:198):
+        // ggml sign convention, quantize against the STORED fp16 scale,
+        // round-half-away-from-zero. __float2half_rn is RNE; the selftest
+        // proves bit-equality vs the host bit-trick before anything runs.
+        __global__ void fnx_q8_quant_kernel(const float* __restrict__ src,
+            uint8_t* __restrict__ dst, int nblk32) {
+            const int b = blockIdx.x * blockDim.x + threadIdx.x;
+            if (b >= nblk32) return;
+            const float* x = src + (size_t)b * 32;
+            float amax = 0.0f, max = 0.0f;
+#pragma unroll
+            for (int j = 0; j < 32; ++j) {
+                const float a = fabsf(x[j]);
+                if (a > amax) { amax = a; max = x[j]; }
+            }
+            // -use_fast_math turns '/' and '1.0f/x' into approximate
+            // reciprocal ops; the host quantizer is IEEE. Force rn.
+            const float d = __fdiv_rn(max, -127.0f);
+            const __half dh = __float2half_rn(d);
+            uint8_t* p = dst + (size_t)b * 34;
+            const uint16_t dhb = (uint16_t)__half_as_ushort(dh);
+            p[0] = (uint8_t)(dhb & 0xFFu);
+            p[1] = (uint8_t)(dhb >> 8);
+            const float ds = __half2float(dh);
+            const float id = (ds != 0.0f) ? __frcp_rn(ds) : 0.0f;
+#pragma unroll
+            for (int j = 0; j < 32; ++j) {
+                // roundf = half away from zero. floorf(v+0.5f) is NOT the
+                // same: v=0x1.f p-1 rounds up in the v+0.5f addition.
+                // CUDA's roundf is exact (no fast_math approximation).
+                int q = (int)roundf(x[j] * id);
+                if (q > 127) q = 127;
+                if (q < -128) q = -128;
+                p[2 + j] = (uint8_t)(int8_t)q;
+            }
+        }
+
+        // ---- selftest references: copies of the host code under test ----
+        static uint16_t st_kv_f32_to_f16(float f) {
+            uint32_t x; memcpy(&x, &f, 4);
+            const uint32_t sign = (x >> 16) & 0x8000u;
+            const uint32_t be = (x >> 23) & 0xFFu;
+            uint32_t mant = x & 0x7FFFFFu;
+            if (be == 0xFFu) return (uint16_t)(sign | 0x7C00u | (mant ? 0x200u : 0u));
+            const int32_t ex = (int32_t)be - 127 + 15;
+            if (be != 0 && ex >= 0x1F) return (uint16_t)(sign | 0x7C00u);
+            if (ex <= 0) {
+                if (ex < -10) return (uint16_t)sign;
+                mant |= 0x800000u;
+                const uint32_t shift = (uint32_t)(14 - ex);
+                uint32_t half = mant >> shift;
+                const uint32_t rem = mant & ((1u << shift) - 1u);
+                const uint32_t tie = 1u << (shift - 1);
+                if (rem > tie || (rem == tie && (half & 1u))) ++half;
+                return (uint16_t)(sign | half);
+            }
+            uint32_t half = mant >> 13;
+            const uint32_t rem = mant & 0x1FFFu;
+            int32_t e2 = ex;
+            if (rem > 0x1000u || (rem == 0x1000u && (half & 1u))) {
+                ++half;
+                if (half == 0x400u) { half = 0; ++e2; if (e2 >= 0x1F) return (uint16_t)(sign | 0x7C00u); }
+            }
+            return (uint16_t)((half > 0x3FFu) ? (sign | 0x7C00u) : (sign | ((uint32_t)e2 << 10) | half));
+        }
+        static float st_kv_f16_to_f32(uint16_t h) {
+            uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+            uint32_t e = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+            uint32_t out;
+            // s must start at 0: the host counts from exp = 127-15+1.
+            if (e == 0) { if (m == 0) out = sign; else { int s = 0; uint32_t mm = m; while (!(mm & 0x400u)) { mm <<= 1; s--; } m = mm & 0x3FFu; out = sign | ((uint32_t)(127 - 15 + 1 + s) << 23) | (m << 13); } }
+            else if (e == 0x1F) out = sign | 0x7F800000u | (m << 13);
+            else out = sign | ((e + 112u) << 23) | (m << 13);
+            float f; memcpy(&f, &out, 4); return f;
+        }
+        static void st_q8_quant_row(const float* src, uint8_t* dst, int64_t n) {
+            for (int64_t b = 0; b < n / 32; ++b) {
+                const float* x = src + b * 32;
+                float amax = 0.0f, max = 0.0f;
+                for (int j = 0; j < 32; ++j) {
+                    const float a = fabsf(x[j]);
+                    if (a > amax) { amax = a; max = x[j]; }
+                }
+                const float d = max / -127.0f;
+                const uint16_t dh = st_kv_f32_to_f16(d);
+                uint8_t* p = dst + b * 34;
+                p[0] = (uint8_t)(dh & 0xFFu);
+                p[1] = (uint8_t)(dh >> 8);
+                const float ds = st_kv_f16_to_f32(dh);
+                const float id = (ds != 0.0f) ? 1.0f / ds : 0.0f;
+                for (int j = 0; j < 32; ++j) {
+                    int q = (int)roundf(x[j] * id);
+                    if (q > 127) q = 127;
+                    if (q < -128) q = -128;
+                    p[2 + j] = (uint8_t)(int8_t)q;
+                }
+            }
+        }
+        static void st_fwht256(float* a) {
+            for (int j = 0; j < 256; ++j) a[j] *= 0.0625f;
+            for (int h = 1; h < 256; h *= 2)
+                for (int j = 0; j < 256; j += 2 * h)
+                    for (int k = 0; k < h; ++k) {
+                        const float x = a[j + k], y = a[j + k + h];
+                        a[j + k] = x + y;
+                        a[j + k + h] = x - y;
+                    }
+        }
+
+        static bool st_kv_bytes_eq(const uint8_t* a, const uint8_t* b, size_t n, const char* tag) {
+            for (size_t i = 0; i < n; ++i) if (a[i] != b[i]) {
+                fprintf(stderr, "  kvq selftest: %s byte %zu differs (%02X vs %02X) FAIL\n",
+                    tag, i, a[i], b[i]);
+                return false;
+            }
+            return true;
+        }
+
+        // Gate: device FWHT + Q8 quant == host pipeline, byte for byte, on
+        // random rows AND adversarial ones (all-zero, one spike, ties).
+        static int g_kvq_ok = -1;
+        bool qsa_kv_selftest() {
+            if (!g_gd.ok || !g_natS) return false;
+            float* d_src = g_gd.scr + g_gd.oqa;    // reuse the T=1 areas:
+            float* d_rot = g_gd.scr + g_gd.okvr;   // oqa has 32*256 floats
+            uint8_t* d_byt = (uint8_t*)(g_gd.scr + g_gd.okvb);
+            std::vector<float> hsrc(2 * 256), hrot(2 * 256);
+            std::vector<uint8_t> want(2 * 272), got(2 * 272);
+            auto run_case = [&](const char* tag, int nslice) -> bool {
+                const size_t nf = (size_t)nslice * 256;
+                const size_t nb = (size_t)nslice * 272;   // 256/32*34
+                if (cudaMemcpy(d_src, hsrc.data(), nf * 4, cudaMemcpyHostToDevice) != cudaSuccess) return false;
+                fnx_fwht256_scalar_kernel<<<nslice, 1, 0, g_natS>>>(d_src, d_rot, nslice);
+                fnx_q8_quant_kernel<<<(int)((nf / 32 + 63) / 64), 64, 0, g_natS>>>(d_rot, d_byt, (int)(nf / 32));
+                if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                if (cudaMemcpy(got.data(), d_byt, nb, cudaMemcpyDeviceToHost) != cudaSuccess) { cudaGetLastError(); return false; }
+                hrot = hsrc;
+                for (int s = 0; s < nslice; ++s) st_fwht256(hrot.data() + s * 256);
+                st_q8_quant_row(hrot.data(), want.data(), (int64_t)nf);
+                return st_kv_bytes_eq(got.data(), want.data(), nb, tag);
+            };
+            // NOTE: oqa/oqv are adjacent; write nslice=2 rows only inside
+            // oqa..oqv span - safe: oqa is 32*256 and used by no other test.
+            auto rnd = [](uint32_t& s) { s = s * 1664525u + 1013904223u; return (float)((int64_t)s - (int64_t)2147483647LL) / 2147483647.0f * 60.0f; };
+            uint32_t s = 12345u;
+            for (int t = 0; t < 3; ++t) {
+                for (auto& v : hsrc) v = rnd(s);
+                if (!run_case("rand", 2)) return false;
+            }
+            for (auto& v : hsrc) v = 0.0f;
+            if (!run_case("zero", 2)) return false;
+            for (auto& v : hsrc) v = 0.0f;
+            hsrc[7] = -1000.0f; hsrc[300] = 1e-4f;
+            if (!run_case("spike", 2)) return false;
+            for (auto& v : hsrc) v = 0.5f;   // every value a rounding tie
+            if (!run_case("ties", 2)) return false;
+            fprintf(stderr, "  kvq selftest: fwht+Q8 BYTES EXACT PASS\n");
             return true;
         }
 
@@ -9734,6 +9931,51 @@ static bool rope_dev_selftest() {
             }
             const size_t fi = (size_t)qidx * 2 + (is_v ? 1 : 0);
             if (fi < g_kvFill.size() && g_kvFill[fi] == cell) g_kvFill[fi] = cell + 1;
+            return true;
+        }
+        // P11-D D5a: quantize the head-chain row on-device, write the device
+        // KV window row and mirror the bytes to the host pool. H2D-free KV
+        // append; window bookkeeping matches kv_dev_put exactly. Self-gated
+        // once by qsa_kv_selftest (byte-exact vs the host pipeline).
+        bool qsa_kv_row_dev(int qidx, int cell, const float* dka, const float* dva,
+            int Hkv, int Dh, uint8_t* h_poolK, uint8_t* h_poolV) {
+            if (g_kvq_ok < 0) g_kvq_ok = qsa_kv_selftest() ? 1 : 0;
+            if (!g_kvq_ok) return false;
+            if (!g_gd.ok || !g_natS || !dka || !dva || !h_poolK || !h_poolV) return false;
+            if (Hkv < 1 || Dh != 256) return false;          // Q8 rows assume 256
+            const size_t nf = (size_t)Hkv * Dh;
+            const size_t rb = (nf / 32) * 34;
+            // d_rot = okvr holds 4*256 floats, d_byt = okvb 2176 bytes:
+            // both cap Hkv at 4. Model uses 2.
+            if (Hkv > 4 || rb * 2 > (size_t)544 * 4) return false;
+            uint8_t* dKw = kv_dev_ptr(qidx, false, cell);
+            uint8_t* dVw = kv_dev_ptr(qidx, true, cell);
+            if (!dKw || !dVw) return false;                  // window not resident
+            float* d_rot = g_gd.scr + g_gd.okvr;
+            uint8_t* d_byt = (uint8_t*)(g_gd.scr + g_gd.okvb);
+            fnx_fwht256_scalar_kernel<<<Hkv, 1, 0, g_natS>>>(dva, d_rot, Hkv);
+            fnx_q8_quant_kernel<<<(int)((nf / 32 + 63) / 64), 64, 0, g_natS>>>(dka, d_byt, (int)(nf / 32));
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(dKw, d_byt, rb, cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fnx_q8_quant_kernel<<<(int)((nf / 32 + 63) / 64), 64, 0, g_natS>>>(d_rot, d_byt + rb, (int)(nf / 32));
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(dVw, d_byt + rb, rb, cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(h_poolK, d_byt, rb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(h_poolV, d_byt + rb, rb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            // The caller may read the host pool rows right after (dense-exact
+            // attention). The head-chain tail-sync ended before this call, so
+            // make these bytes visible now. D5c (graph) removes the need.
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            const size_t fk = (size_t)qidx * 2 + 0;
+            if (fk < g_kvFill.size() && g_kvFill[fk] == cell) g_kvFill[fk] = cell + 1;
+            const size_t fv = fk + 1;
+            if (fv < g_kvFill.size() && g_kvFill[fv] == cell) g_kvFill[fv] = cell + 1;
+            static bool first = true;
+            if (first) { first = false; fprintf(stderr, "  kvq dev: device row quant active\n"); }
             return true;
         }
         void kv_dev_free() {

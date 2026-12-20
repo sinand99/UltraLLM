@@ -1517,3 +1517,155 @@ per layer). GATE = ids equality; verdict/KL not run (no --gold-file in
 bat - id parity is the phase gate). Next: D5 = drop the chain tail-sync
 (Qf/Kf/Vf D2H) by feeding attn from device regions; then D6 whole-layer
 graph capture incl. this chain.
+
+## D5 plan (concrete, written before code) - "zero host reads in QSA decode"
+Target: the last host round-trips in a QSA decode layer. Measured prey in
+run A per step: idxmask=3.1, qsa att=3.4 (host upload/read side; the
+fa2 device window itself is only 2.1 ms/step total), kvwrite=0.3, plus
+the chain's tail-sync (kept only because q/k/v land on host). Total
+~6.5-7 ms/step out of wall ~77. Also REQUIRED by D6: a captured whole-
+step graph cannot contain host reads.
+Sub-steps, each gated before the next:
+- D5a DEVICE KV WRITE: device kernels for the decode-row KV update:
+  FWHT-256 on v (existing fwht256 kernel; must be BIT-identical to host
+  fwht256_row - verify), then a q8 quant kernel mirroring fnx::q8_quant_row
+  byte-for-byte, writing the 544B rows straight into the device KV window
+  (kv_dev) AND a D2H mirror into the host pools (2 rows/layer, keeps the
+  CPU fallback + prompt cache consistent). Gate: new selftest compares
+  device-produced Q8 bytes vs host quantizer on the same rows: EXACT;
+  live run: greedy ids == baseline.
+- D5b DEVICE MASK for the window path: qsa pick output stays on device,
+  fill-mask kernel writes the selection mask into a DEVICE buffer handed
+  to fa2 as dev_args. Host mask build remains only for the CPU-fallback
+  path. Gate: mask bytes identical (sampled compare), ids == baseline,
+  idxmask counter collapses to launch cost.
+- D5c DEVICE q + ao: indexer and fa2 take q directly from the chain's
+  device region (no H2D), fa2 writes ao on device, attn_output GEMV runs
+  from device x (existing group/x_dev machinery). THEN drop the chain
+  tail-sync entirely. Gate: ids == baseline; expect -5..6 ms/step.
+Fallbacks stay: any refusal path keeps today's host flow byte-exact.
+
+D5 details found while reading (facts):
+- FNX_KV_F16 default OFF (kv_f16_wanted false) -> no f16 hook in the
+  default path; device quant input = the chain's dka/dva directly.
+- decode order (host today): indexer pool-append (rms_norm+rope of the
+  current k into the pool, host, NOT inside any sub-timer - real prey
+  bigger than idxmask alone) -> fwht256_row(v) -> q8_quant_row(k/v) ->
+  host pools + kv_dev_put mirror. Attention OUT also fwht256's ao
+  (4921) before attn_output - device FWHT needed there too (D5c).
+- qsa pool lives in HOST memory; qsa_score_pick_dev H2Ds pool rows per
+  call. D5b must move pool append AND scoring to device (pool becomes
+  device-resident, host keeps a mirror only for the fallback).
+- q8 quant device mirror: replicate q8_quant_row exactly: amax scan,
+  d=max/-127, fp16 RNE (host bit-trick == __float2half_rn, verify in
+  selftest), id=1/f16_rt(d), q=(int)roundf(x*id) (roundf = half away
+  from zero == __float2int_rn), clamp +-127/-128.
+- device FWHT exists (fwht256_rows, shfl butterfly) but selftest is
+  TOLERANCE-based (1e-5), not bit-exact vs host order. For byte-exact
+  KV I will write a scalar kernel mirroring fwht256_host_inplace's
+  exact loop order (only 2 rows/layer/token; perf irrelevant) and gate
+  it on BYTES, not float tolerance.
+
+## P11-D D5a - device KV row quantization (BUILT 2026-12-21)
+What landed:
+- gemv_quant.cu: fnx_fwht256_scalar_kernel (exact host loop order, one
+  thread per 256-slice), fnx_q8_quant_kernel (byte-mirror of
+  q8_quant_row: ggsl amax, __float2half_rn scale, floorf/ceilf roundf
+  ties, clamp), qsa_kv_selftest (rand x3, zero, spike, all-ties cases;
+  BYTE-EXACT gate, runs once on first use, gates the path), and
+  qsa_kv_row_dev next to kv_dev_put (window rows via D2D + D2H host
+  pool mirror + kv_dev_put-identical fill bookkeeping + streamSync so
+  host pool readers see the bytes).
+- native_qsa_head_dev grew float** dk_out/dv_out (default null): exposes
+  the chain's device dka/dva regions for the caller.
+- forward.cpp: in the kv_q8 write branch, if qsaDev && qsaDevK/V &&
+  FNX_KV_DEV!=0 -> qsa_kv_row_dev writes window+pool; host quant+
+  kv_dev_put kept as the !kvdev arm (byte-identical flow). Host v
+  rotation stays (CPU fallback reads it). Env gates: FNX_KV_DEV=0 tests
+  this path only; FNX_QSA_DEV=0 the whole chain.
+- Marker logs: "kvq selftest: fwht+Q8 BYTES EXACT" (first use),
+  "kvq dev: device row quant active" (first row).
+Test: p11d5.bat A(defaults)/B(FNX_KV_DEV=0)/C(FNX_QSA_DEV=0) - three
+greedy-16 id lines must be identical; I read the logs.
+NOTE forward.cpp has MIXED CRLF line endings: edit-tool finds fail on the
+CRLF region; strip CR with sed for the block first (done at 4293-4320).
+Next after green: D5b (device mask) per plan; D5c drops the tail-sync.
+
+### fast_math gotcha (found by kvq selftest, 2026-12-21)
+The whole CUDA build uses -use_fast_math: any '/' or '1.0f/x' in a NEW
+device kernel compiles to approximate reciprocal unless written as
+__fdiv_rn/__frcp_rn. The kvq selftest caught this on the spike case
+(scale byte agreed, codes differed: 0x97 vs 0x80). RULE: bit-exact
+device mirrors of host float math MUST use __fdiv_rn/__frcp_rn and
+__float2half_rn explicitly.
+
+### P11-D D5a pre-test audit fixes (2026-12-21, before p11d5 re-run)
+Static review found 3 latent bugs, all fixed:
+1. roundf: device used floorf(v+0.5f) which differs from roundf for
+   v just under .5 (float add rounds up). Now (int)roundf(x*id), same
+   as host. (fast_math does NOT approximate roundf.)
+2. guard: okvr scratch caps Hkv at 4 but the old rb-based guard allowed
+   8. Now `Hkv > 4` refuses.
+3. selftest replica st_kv_f32_to_f16 lacked the host mantissa->exponent
+   carry (half==0x400 -> e2++); made an exact copy of the host fn.
+   Device side uses __float2half_rn (hardware) which is what the host
+   bit-trick emulates.
+Also pinned all new kernels to g_natS explicitly (g_natS is the default
+stream today; explicit arg keeps it correct if that ever changes).
+Verified host vs device parity chain: q8_quant_row == replica ==
+device kernel (IEEE div rn via __fdiv_rn/__frcp_rn, roundf, fp16 RNE);
+fwht256_host_inplace == replica == scalar kernel (exact loop order).
+
+## D5a run 01:34 analysis + two cross-cutting fixes (2026-12-21)
+Run A/B/C: ids A==C==baseline, B drifted at token 12; selftest still
+FAILed (same bytes 97 vs 80 as before). Both explained:
+
+1. SELFTEST ORACLE BUG (not the device kernel): the reported bytes are
+   hex: 0x97=-105 (device, CORRECT per hand-computed float model of the
+   spike row) vs 0x80=-128 (replica). My st_kv_f16_to_f32 replica started
+   the denormal normalize loop at s=-1 (host counts from exp=127-15+1,
+   i.e. s=0) -> f16 denormal decodes to half the true value -> id 2x ->
+   clamps -128. Fixed s=0. The device path was right all along; the
+   fast_math __fdiv_rn/__frcp_rn fix stays (needed to match host IEEE
+   '/'), roundf fix stays (floorf(v+0.5) != roundf near .5).
+   D5a device path is therefore expected to PASS and activate next run.
+
+2. id NON-DETERMINISM ROOT CAUSE (explains run B drift, token 12):
+   the PCIe/CPU expert split fraction f was autotuned from measured
+   wall-clock bandwidths, UNQUANTIZED (seed 0.523; probe gave 25.28 vs
+   25.58 GB/s across runs; logs show gpu=261..329 experts/step).
+   Whether an expert runs streamed-on-GPU or on-CPU changes its FP
+   output -> greedy near-ties flip BETWEEN runs of the same build.
+   Strata's answer (pcie_share_rule.hpp, read): share = round(raw*20)/20
+   (0.05 grid), clamped [0.10, ceiling]; their inputs are nominal link
+   rate + pool rate, so jitter quantizes away. Adopted: our autotuned
+   f is now rounded to 0.05 too (forward.cpp ~6493). Determinism within
+   a grid cell; FNX_PCIE_F override still exact.
+   => Gate caveat until now: any phase A/B id-compare was luck-sensitive
+   across sessions. Strata-style rounding restores a usable gate.
+
+## P11-D5 PASS + determinism follow-ups (2026-12-21 02:10)
+p11d5 run 01:53: ALL GATES GREEN.
+- A (defaults): no "kvq selftest" FAIL line; "kvq dev: device row quant
+  active" present -> device KV-row path live.
+- ids A == B (FNX_KV_DEV=0) == C (FNX_QSA_DEV=0) == p11d3 baseline
+  (1596 1144 4087 ... 760 17593).
+- Strata share-rule comment written at forward.cpp g_pcie_f (full rule +
+  why the 0.05 round matters); autotune site points to it.
+
+Two honest caveats found while verifying (NOT regressions, document-only):
+1. Autotune never completes in the 16-token probe runs: completion needs
+   24 decode steps (g_f_warmup_left=24, forward.cpp:2135), logs show
+   "f=0.523 (warmup)" twice then decode ends. In production (long
+   generations) it fires after token 24; in these test runs f is the
+   constant seed -> the 0.05-round fix is a no-op there.
+2. Residual timing race in the stream tier (forward.cpp ~5262-5316):
+   plan-level k = round(mc*f) is deterministic, but per-expert admission
+   can fail at execution (!s.contig or moe_down_upload_async full ->
+   cold.push_back -> CPU). str= counters visibly vary per step
+   (137..172). A fallback-to-CPU expert computes in a different FP
+   domain -> near-tie flips remain possible even with f quantized.
+   That, not the autotune, is the most likely true cause of the one-off
+   run B drift at step 12. Options if it ever bites: (a) retry the
+   upload once before cold fallback, (b) raise ring slots for the hot
+   class, (c) accept: rare near-tie only, gates currently stable.

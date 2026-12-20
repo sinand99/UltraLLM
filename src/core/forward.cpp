@@ -1599,8 +1599,24 @@ namespace fnx {
     //     t_cpu = (1-f)*bytes/cpu_bw ; t_pcie = f*bytes/pcie_bw
     //     =>  f = pcie_bw / (cpu_bw + pcie_bw)
     // pcie_bw is probed once from the pinned hot arena at cache-build; cpu_bw is
-    // measured over the first 2 decode steps; f is then fixed. FNX_PCIE_F=<v>
-    // forces a constant f (A/B) and skips autotuning.
+    // measured over the first 24 decode steps (g_f_warmup_left); f is then
+    // fixed. FNX_PCIE_F=<v> forces a constant f (A/B) and skips autotuning.
+    //
+    // STRATA'S RULE for this share (include/strata/core/pcie_share_rule.hpp,
+    // PcieAuto -- read it before changing anything here):
+    //   raw   = link / (link + k(r) * r)
+    //           r    = CPU pool rate in GB/s of expert bytes
+    //           link = nominal PCIe GB/s
+    //   k(r)  = 1.85 for r >= 30; 0.8 for r <= 12; linear between (k_rule)
+    //   share = min(ceiling, max(0.10, round(raw * 20) / 20))
+    //   ceiling = 0.95 (discrete GPU) / 0.60 (shipped integrated)
+    // The 0.05-grid QUANTIZATION is the load-bearing part for us: streamed
+    // (GPU) and CPU expert dots are NOT bit-identical, so an unquantized
+    // share lets probe/pool jitter move which experts stream, and near-tie
+    // greedy ids flip between runs of the same build. Rounding puts jitter
+    // in the same grid cell -> stable expert->tier assignment. We keep our
+    // measured link (hot-arena H2D probe) and measured r inputs, but apply
+    // the same clamp [0.10,0.90] + 0.05-round below (autotune site).
     static double g_pcie_f = 0.523;  // active split fraction (seed)
     static double g_pcie_bw_gbs = 0.0;    // probed H2D bandwidth
     static double g_cpu_bw_gbs = 0.0;    // measured CPU expert bandwidth
@@ -4050,6 +4066,7 @@ namespace fnx {
                 static const bool qsa_dev_want = [] {
                     const char* e = getenv("FNX_QSA_DEV"); return !(e && e[0] == '0'); }();
                 bool qsaDev = false;
+                float *qsaDevK = nullptr, *qsaDevV = nullptr;
                 if (qsa_dev_want && T == 1 && !g_ref.on &&
                     Hq <= 32 && Hkv <= 4 && Dh <= 256 && (Dh % 16) == 0 &&
                     hp.rope_dims >= 2 && (hp.rope_dims % 2) == 0 && hp.rope_dims <= Dh &&
@@ -4075,7 +4092,8 @@ namespace fnx {
                             qsaDev = cuda::native_qsa_head_dev(sl, kd, rr, cc, dx,
                                 nq.data(), nk.data(), eps, (int)Hq, (int)Hkv, (int)Dh, (int)hp.rope_dims,
                                 hp.rope_base, rope_gptj_wanted() ? 1 : 0, (long long)pos_start,
-                                q.at(0), k.at(0), v.at(0), g.at(0));
+                                q.at(0), k.at(0), v.at(0), g.at(0),
+                            &qsaDevK, &qsaDevV);
                         if (!qsaDev) cudaGetLastError();
                     }
                 }
@@ -4294,6 +4312,21 @@ namespace fnx {
                             const int64_t cp = ctx->n_ctx + t;
                             if (cp < ctx->n_max_ctx) {
                                 if (ctx->kv_q8) {
+                                    // P11-D D5a: when the head chain ran, its
+                                    // device k/v are byte-identical to these host
+                                    // copies (selftest gate), so quantize the row
+                                    // on-device and write both the window row and
+                                    // the host pool row from there. Host v stays
+                                    // rotated above: the CPU fallback needs it.
+                                    static const bool kv_env_on = [] {
+                                        const char* e = getenv("FNX_KV_DEV"); return !e || e[0] != '0'; }();
+                                    bool kvdev = false;
+                                    if (kv_env_on && qsaDev && qsaDevK && qsaDevV)
+                                        kvdev = cuda::qsa_kv_row_dev(qidx, (int)cp,
+                                            qsaDevK, qsaDevV, (int)Hkv, (int)Dh,
+                                            ctx->qsa_k8[qidx].data() + (size_t)cp * krb,
+                                            ctx->qsa_v8[qidx].data() + (size_t)cp * krb);
+                                    if (!kvdev) {
                                     // Quantize ONCE here, before both the cache
                                     // read and the attention read, so prefill and
                                     // decode see identical values (same discipline
@@ -4311,6 +4344,7 @@ namespace fnx {
                                         ctx->qsa_k8[qidx].data() + (size_t)cp * krb);
                                     cuda::kv_dev_put(qidx, true, (int)cp,
                                         ctx->qsa_v8[qidx].data() + (size_t)cp * krb);
+                                    }
                                 }
                                 else {
                                     std::copy(k.at(t), k.at(t) + kv_dim,
@@ -6467,7 +6501,9 @@ namespace fnx {
                 // 75th percentile: wake-contaminated samples sit in the low tail.
                 g_cpu_bw_gbs = v[(v.size() * 3) / 4];
                 const double f = g_pcie_bw_gbs / (g_cpu_bw_gbs + g_pcie_bw_gbs);
-                g_pcie_f = std::max(0.10, std::min(0.90, f));
+                // clamp + 0.05-round exactly as the Strata rule comment at
+                // g_pcie_f explains (p11d5 run B id drift was the symptom).
+                g_pcie_f = std::max(0.10, std::min(0.90, std::round(f * 20.0) / 20.0));
                 g_f_tuned = true;
                 LOGI("pcie tier: autotune cpu=%.1f GB/s (median of %zu) pcie=%.1f GB/s -> f=%.3f",
                     g_cpu_bw_gbs, v.size(), g_pcie_bw_gbs, g_pcie_f);
