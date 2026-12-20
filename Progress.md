@@ -1063,3 +1063,37 @@ doorbell itself is not on any data path yet).
 - All three startup proofs PASS in-engine: graph step / hc combine /
   "doorbell selftest: PASS". qsa_dev + all older selftests PASS.
 - 0 ERROR lines; greedy ids == p10d2 gold exactly. D3a closed.
+
+## P11-D D3b-1: deferred GDN chain replay (built 2026-12-20)
+From the DecodeFlowInv flow map: each GDN layer pays TWO host round-
+trips - chain graph sync + o harvest, then the ssm blk D2H sync. The
+o-harvest is dead weight on the device path: the only real consumer of
+the chain output is the ssm GEMV, which reads gdn_dev_o() on DEVICE,
+same stream g_natS. D3b-1 removes the first round-trip; the blk sync
+stays (the MoE host path needs blk).
+
+Change:
+- gemv_quant.cu: pin_in/pin_out gain one slot per gidx ([maxT ..
+  maxT+n); the T>1 shared area [0..maxT) is untouched and stays
+  synchronous). gdn_chain_enqueue bakes those per-layer slots.
+  native_gdn_chain gains a defer arg: launch the graph and return
+  immediately (the in-graph D2H into the layer's slot stays, so the
+  slot always holds a valid o). native_gdn_chain_harvest(gidx,o) =
+  one sync + pull, used ONLY by fallbacks.
+- forward.cpp: call site passes gdn_chain_deferred() (default ON;
+  FNX_GDN_SYNC=1 restores the old per-layer sync); every host-o
+  fallback harvests before using o.
+Safety: everything (chain graphs, ssm GEMV, blk D2H, release) runs on
+g_natS - stream order serializes chain_N -> ssm_N -> chain_N+1. Slots
+are written by the host right before their own launch and drained by
+the blk D2H sync in the same iteration, so no slot is ever rewritten
+while its graph is in flight. gdn_dev_release already syncs g_natS.
+
+Build evidence: MSBuild exit=0; fnx_fwd/ktest exes newer than sources;
+marker "gdn chain harvest failed" in exe; ktest: PASS (0 failed).
+Test bat: p11d3b.bat (A = defaults, B = FNX_GDN_SYNC=1). Gates:
+  1. A ids == B ids == p10d2 gold (1596 1144 4087 ... 760 17593);
+  2. B timings ~= p11d3_a (OFF arm inert): dense 17-18, gdn 4.4-4.7,
+     decode wall 80-90 per chunk;
+  3. A vs that baseline: removes 36 host round-trips/token - watch
+     decode wall + gap; expect a few ms/token, not more at this step.

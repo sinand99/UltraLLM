@@ -1331,8 +1331,8 @@ namespace fnx {
             float* wT = nullptr;    size_t wt = 0;
             float* cons = nullptr;  size_t co = 0;
             float* scr = nullptr;
-            float* pin_in = nullptr;    // pinned [2*Hv]: gg, be
-            float* pin_out = nullptr;   // pinned [inner]: o
+            float* pin_in = nullptr;    // pinned [2*Hv] x maxT, then one
+            float* pin_out = nullptr;   // [inner] slot per gidx (gd_pin_ab)
             size_t oq = 0, oz = 0, oc = 0, oqn = 0, okn = 0, oo = 0, oa = 0, ob = 0, og = 0;
             size_t ox = 0, osm = 0, ort = 0, orq = 0;
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
@@ -1392,8 +1392,13 @@ namespace fnx {
                 && cudaMalloc(&g_gd.wT, bw) == cudaSuccess
                 && cudaMalloc(&g_gd.cons, bc) == cudaSuccess
                 && cudaMalloc(&g_gd.scr, nscr * 4) == cudaSuccess
-                && cudaHostAlloc(&g_gd.pin_in, TT * (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
-                && cudaHostAlloc(&g_gd.pin_out, TT * (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
+                // [0..TT) is the old shared area for the T>1 path (synchronous,
+                // unchanged). [TT..TT+n) is one [2*Hv]/[inner] slot PER LAYER:
+                // the T=1 graph for layer L reads/writes its own slot, so the
+                // host may stage layer L+1's gg/be while L's graph is in flight
+                // (D3b-1 deferred launch, no per-layer host sync).
+                && cudaHostAlloc(&g_gd.pin_in, (TT + (size_t)n_gdn) * (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
+                && cudaHostAlloc(&g_gd.pin_out, (TT + (size_t)n_gdn) * (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
             if (!alloc) { cudaGetLastError(); gdn_dev_free(); return false; }
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
@@ -6653,15 +6658,27 @@ namespace fnx {
         static std::map<int, GdnChainG> g_gdcg;
         static int64_t g_gd_replays = 0, g_gd_graphs = 0;
 
+        // T=1 per-layer pinned staging (D3b-1). Pure functions of gidx, so a
+        // graph captured for gidx and all its later launches agree on the slot.
+        static float* gd_pin_ab(int gidx) {
+            return g_gd.pin_in +
+                ((size_t)g_gd.maxT + (size_t)gidx) * (size_t)(2 * g_gd.Hv);
+        }
+        static float* gd_pin_o(int gidx) {
+            return g_gd.pin_out +
+                ((size_t)g_gd.maxT + (size_t)gidx) * (size_t)g_gd.inner;
+        }
+
         static bool gdn_chain_enqueue(int gidx, int Hk, int Hv, int Sk,
             int qkvD, int inner, float eps, float qsc, int tiled) {
             float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
             float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
             float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
-            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
-            if (cudaMemcpyAsync(dgg, g_gd.pin_in, (size_t)Hv * 4,
+            float* pab = gd_pin_ab(gidx);
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov || !pab) return false;
+            if (cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
-            if (cudaMemcpyAsync(dbe, g_gd.pin_in + Hv, (size_t)Hv * 4,
+            if (cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
             if (!native_gdn_conv_silu(gdn_dev_hist(gidx), gdn_dev_qkv(),
                 gdn_dev_wT(gidx), dc, qkvD)) return false;
@@ -6674,7 +6691,7 @@ namespace fnx {
             if (!native_gdn_step(gdn_dev_state(gidx), dq, dk,
                 dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov, Hk, Hv, 0, 0, tiled)) return false;
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
-            if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)inner * 4,
+            if (cudaMemcpyAsync(gd_pin_o(gidx), dov, (size_t)inner * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
             return true;
         }
@@ -6992,7 +7009,7 @@ static bool rope_dev_selftest() {
         // the qkv/gate GEMV into gdn_dev_qkv()/gdn_dev_z() on the same stream.
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             float eps, float qsc, int tiled,
-            const float* h_gg, const float* h_be, float* h_o) {
+            const float* h_gg, const float* h_be, float* h_o, bool defer) {
             if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return false;
             if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_o) return false;
             if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
@@ -7040,15 +7057,30 @@ static bool rope_dev_selftest() {
             if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
                 G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return false;
 
-            memcpy(g_gd.pin_in, h_gg, (size_t)Hv * 4);
-            memcpy(g_gd.pin_in + Hv, h_be, (size_t)Hv * 4);
+            float* pab = gd_pin_ab(gidx);
+            memcpy(pab, h_gg, (size_t)Hv * 4);
+            memcpy(pab + Hv, h_be, (size_t)Hv * 4);
             if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             ++g_gd_replays;
+            // Deferred: no host sync. The in-graph D2H node lands in this
+            // layer's pinned slot; downstream consumers read the DEVICE side
+            // (ssm GEMV on g_natS). Only a fallback needs the host copy.
+            if (defer) return true;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
-            memcpy(h_o, g_gd.pin_out, (size_t)inner * 4);
+            memcpy(h_o, gd_pin_o(gidx), (size_t)inner * 4);
             if ((g_gd_replays % 1152) == 0)
                 fprintf(stderr, "  gdn chain: %lld replays, %lld graphs\n",
-                    (long long)g_gd_replays, (long long)g_gd_graphs);
+                     (long long)g_gd_replays, (long long)g_gd_graphs);
+            return true;
+        }
+
+        // Deferred-mode companion: sync the native stream and copy this layer's
+        // pinned output slot to h_o. Only the rare fallback path calls it.
+        bool native_gdn_chain_harvest(int gidx, float* h_o) {
+            if (!g_gd.ok || !g_gd.pin_out || !g_natS || !h_o) return false;
+            if (gidx < 0 || gidx >= g_gd.n) return false;
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            memcpy(h_o, gd_pin_o(gidx), (size_t)g_gd.inner * 4);
             return true;
         }
 

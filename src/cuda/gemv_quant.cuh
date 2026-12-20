@@ -200,9 +200,13 @@ namespace fnx {
         bool native_gemm_t_dev(int n, const int* slots, const int* kinds,
             const int64_t* rows, const int64_t* cols,
             const float* d_xs, int64_t xstride, float* const* d_ys, int T);
+        // defer=true: return right after the graph launch (no host sync). The
+        // in-graph D2H lands in the per-layer pinned slot; nothing on the host
+        // may read h_o until native_gdn_chain_harvest() runs.
         bool native_gdn_chain(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             float eps, float qsc, int tiled,
-            const float* h_gg, const float* h_be, float* h_o);
+            const float* h_gg, const float* h_be, float* h_o, bool defer = false);
+        bool native_gdn_chain_harvest(int gidx, float* h_o);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,

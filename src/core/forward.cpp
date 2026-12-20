@@ -532,6 +532,17 @@ namespace fnx {
         return v != 0;
     }
 
+    // D3b-1: on the T=1 device path the GDN chain graph does NOT need a host
+    // sync after launch. Its endpoints live in per-layer pinned slots and every
+    // real consumer (ssm GEMV) reads the device side on the same stream, so a
+    // deferred launch removes one host round-trip per GDN layer per token.
+    // FNX_GDN_SYNC=1 restores the old synchronous per-layer behavior.
+    static bool gdn_chain_deferred() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_GDN_SYNC"); v = (e && e[0] == '1') ? 0 : 1; }
+        return v != 0;
+    }
+
     // e^x, x clamped to [-87,88]. That range maps to k in [-126,127], so 2^k is
     // always a normal float and the result stays in [1.6e-38, 2.4e38] — no overflow,
     // no subnormal intermediate. Saturation is correct at both ends.
@@ -3694,7 +3705,7 @@ namespace fnx {
                         ? cuda::native_gdn_chain(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
-                            gg.at(0), be.at(0), o.at(0))
+                            gg.at(0), be.at(0), o.at(0), gdn_chain_deferred())
                         : cuda::native_gdn_chain_T(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner, (int)T,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
@@ -3947,19 +3958,27 @@ namespace fnx {
                         }
                     }
                     if (ssm_dev) { /* blk filled from device */ }
-                    else if (on) {
-                        float* oy = blk.at(0);
-                        const int64_t oys = E;
-                        gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
-                    }
-                    else if (mt && T > 1) {
-                        float* oy = blk.at(0);
-                        const int64_t oys = E;
-                        gemv_gpu_multi_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
-                    }
                     else {
-                        for (int64_t t = 0; t < T; ++t)
-                            gemv_gpu(m, oname, o.at(t), blk.at(t), err);
+                        // Every fallback reads o on the host. If the chain ran
+                        // deferred, sync once and pull it back before use.
+                        if (T == 1 && gdn_dev && gdn_chain_deferred() &&
+                            !cuda::native_gdn_chain_harvest(gdn_gidx, o.at(0))) {
+                            err = "gdn chain harvest failed"; return false;
+                        }
+                        if (on) {
+                            float* oy = blk.at(0);
+                            const int64_t oys = E;
+                            gemv_gpu_group_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
+                        }
+                        else if (mt && T > 1) {
+                            float* oy = blk.at(0);
+                            const int64_t oys = E;
+                            gemv_gpu_multi_t(m, &oname, 1, o.at(0), inner, &oy, &oys, (int)T, err);
+                        }
+                        else {
+                            for (int64_t t = 0; t < T; ++t)
+                                gemv_gpu(m, oname, o.at(t), blk.at(t), err);
+                        }
                     }
                 }
             }
