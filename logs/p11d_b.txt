@@ -1,0 +1,555 @@
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: shard 0 data_off=11024384 (align 32)
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: shard 1 data_off=192 (align 32)
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+04:14:45.510 [INFO ] [MODEL-LOAD ] [t13000] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7452.2 MB  total  8589.4 MB
+04:14:45.605 [INFO ] [RESERVE    ] [t13000] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+04:14:45.620 [INFO ] [RESERVE    ] [t13000] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+04:14:45.652 [INFO ] [RESERVE    ] [t13000] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+04:14:45.652 [INFO ] [RESERVE    ] [t13000] native: requant ... (rest suppressed; total in vram census)
+04:14:48.766 [INFO ] [RESERVE    ] [t13000] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3973.1 MB  total  8589.4 MB
+04:14:48.926 [INFO ] [RESERVE    ] [t13000] head: resident 497 MiB in VRAM (slot 736), 3789 MiB free before upload
+vram: after head_preload           free  3450.9 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3526.4 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+vram: rw: after fixed bufs + mt_buf free  3511.7 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3511.7 MB  total  8589.4 MB
+vram: after gt_buf                 free  3392.1 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3310.4 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3310.4 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3207.6 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+vram: rw: after FA2 + decode partials free  3146.8 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3144.7 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.13 MB | total 260.7 MB
+vram: after rung reserve           free  2798.6 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free   114.3 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free   114.3 MB  total  8589.4 MB
+04:14:49.274 [INFO ] [RESERVE    ] [t13000] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3451 MB)
+04:14:49.274 [INFO ] [ARENA      ] [t13000] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=56.82 GB faults=1431994
+04:14:49.401 [INFO ] [ARENA      ] [t13000] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+04:14:49.401 [INFO ] [ARENA      ] [t13000] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+04:14:52.195 [INFO ] [ARENA      ] [t13000] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+04:14:52.195 [INFO ] [ARENA      ] [t13000] ExpertArena: right after register, before any write: meminfo=no error free=86 MB total=8191 MB
+04:15:04.886 [INFO ] [ARENA      ] [t13000] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+04:15:04.886 [INFO ] [ARENA      ] [t13000] spec: pinned 144 expert tensors (50.29 GB) in 12.7 s (3.96 GB/s, 4 readers)
+04:15:05.235 [INFO ] [ARENA      ] [t13000] spec: 2 views released across registration
+04:15:05.235 [INFO ] [ARENA      ] [t13000] ExpertArena: after the 50 GB write, before tail lock: no error free=86 MB total=8191 MB
+04:15:06.748 [INFO ] [ARENA      ] [t13000] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+04:15:06.748 [INFO ] [ARENA      ] [t13000] ExpertArena: after tail VirtualLock: no error free=86 MB total=8191 MB
+04:15:06.748 [INFO ] [ARENA      ] [t13000] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=8.86 GB
+04:15:06.748 [INFO ] [ARENA      ] [t13000] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.12 GiB
+04:15:06.748 [INFO ] [ARENA      ] [t13000] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 8.74 -> 8.87 GB, page faults +352562
+04:15:06.800 [INFO ] [ARENA      ] [t13000] ExpertArena: after cudaFreeHost(soft reserve): no error free=86 MB total=8191 MB
+04:15:06.800 [INFO ] [ARENA      ] [t13000] spec: CUDA error state after registration: no error
+04:15:06.800 [INFO ] [ARENA      ] [t13000] spec: views restored (all)
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+04:15:06.875 [WARN ] [TOKENIZER  ] [t13000] reference: COMPILED TABLE — provenance unknown, prompt may not match
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+04:15:06.875 [INFO ] [TOKENIZER  ] [t13000] === greedy continuation (16 steps, CACHED) ===
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000]   GDN state: 36 x 786432 floats (113.2 MB)
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000]   GDN conv:  36 x 30720 floats (4.4 MB)
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000]   PLE conv:  92160 floats (0.4 MB)
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000] cached: prefill 3416 tokens, chunk=0, max_ctx=4096
+04:15:06.895 [INFO ] [TOKENIZER  ] [t13000] fwd: core chunk 3416 tokens into 512-token passes (planned)
+04:15:06.895 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+04:15:06.895 [INFO ] [PREFILL    ] [t13000] cpu probe: 200 ns (entry)
+04:15:06.955 [INFO ] [PREFILL    ] [t13000] gemm_t: warm-up done (rows=320 cols=10240 T=512)
+gemm_t_dev: warm-up done (rows=10240 cols=2560 T=512)
+  gdn chainT: L0 T=512 captured 8 nodes
+04:15:07.082 [INFO ] [PREFILL    ] [t13000] moe x4: bit-exact self-check OK (type=18)
+gemv R table: loaded 14 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 540.8 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 462.7 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+  gdn chainT: L1 T=512 captured 8 nodes
+04:15:07.303 [INFO ] [PREFILL    ] [t13000] moe x4: bit-exact self-check OK (type=22)
+  gdn chainT: L2 T=512 captured 8 nodes
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+04:15:07.540 [INFO ] [PREFILL    ] [t13000] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+  gdn chainT: L3 T=512 captured 8 nodes
+  gdn chainT: L4 T=512 captured 8 nodes
+  gdn chainT: L5 T=512 captured 8 nodes
+  gdn chainT: L6 T=512 captured 8 nodes
+  gdn chainT: L7 T=512 captured 8 nodes
+  gdn chainT: L8 T=512 captured 8 nodes
+  gdn chainT: L9 T=512 captured 8 nodes
+  gdn chainT: L10 T=512 captured 8 nodes
+  gdn chainT: L11 T=512 captured 8 nodes
+  gdn chainT: L12 T=512 captured 8 nodes
+  gdn chainT: L13 T=512 captured 8 nodes
+04:15:08.887 [INFO ] [PREFILL    ] [t13000] moe x4: bit-exact self-check OK (type=21)
+  gdn chainT: L14 T=512 captured 8 nodes
+  gdn chainT: L15 T=512 captured 8 nodes
+  gdn chainT: L16 T=512 captured 8 nodes
+  gdn chainT: L17 T=512 captured 8 nodes
+  gdn chainT: L18 T=512 captured 8 nodes
+  gdn chainT: L19 T=512 captured 8 nodes
+  gdn chainT: L20 T=512 captured 8 nodes
+  gdn chainT: L21 T=512 captured 8 nodes
+  gdn chainT: L22 T=512 captured 8 nodes
+  gdn chainT: L23 T=512 captured 8 nodes
+  gdn chainT: L24 T=512 captured 8 nodes
+  gdn chainT: L25 T=512 captured 8 nodes
+  gdn chainT: L26 T=512 captured 8 nodes
+  gdn chainT: L27 T=512 captured 8 nodes
+  gdn chainT: L28 T=512 captured 8 nodes
+  gdn chainT: L29 T=512 captured 8 nodes
+  gdn chainT: L30 T=512 captured 8 nodes
+  gdn chainT: L31 T=512 captured 8 nodes
+  gdn chainT: L32 T=512 captured 8 nodes
+  gdn chainT: L33 T=512 captured 8 nodes
+  gdn chainT: L34 T=512 captured 8 nodes
+  gdn chainT: L35 T=512 captured 8 nodes
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: step dense=677.4 moe=2452.4 gdn=114.0 head=0.0 sum=3243.8 wall=4996.7 gap=1752.9 | ok=302152 gpu=245760 str=0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4823.5 ms of gap 1752.9 ms (275%) -- rest is outside the loop
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: GPU native: uploads=0 ok=302152 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] moe census: slots=0 routes=16005 resident=0 (0.0%) stream=0 (0.0%) cpu=16005 (100.0%) stream=0 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.523  <-- coverage-bound
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: graph: builds=0 replays=0 direct=283648 pinned=0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: gemv multi: merged=512 launches_saved=512
+launch sites (step): total 1024
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 396 calls, 1320 launches, launch 81.0 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  rows=10240   cols=2560   kind=1  n=512        50.0%
+  rows=2560    cols=2560   kind=1  n=512        50.0%
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: sub ms: weights=9.73 hc_norm=253.0 hc_comb=260.3 hc_inj=86.0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2452.4
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: sub ms: moe plan=13.40 submit=0.00 wait=0.00 shexp=149.11 | wall=4996.7 gap=1752.9
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: grp ms: gather=14.9 copy=488.3 bcopy=9.8 gemm_gu=14.6 swiglu=6.2 gemm_dn=6.4 | rdPin=17.2 rdA=0.9 rdMap=1.1 rdKern=0.5 rdD2H=0.4 | SUBMIT=560.3 SYNC=1817.0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: sub ms: gdn ab=33.1 conv=0.0 epi=0.0 | qsa att=334.8
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: sub ms: router=73.26 embed=0.68 ple=48.26 | NX=512 NU=10 FS=640
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: gap ms: alloc=117.6 copy=11.9 norm=0.0 rope=27.7 idxmask=0.0 kvwrite=123.7
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: moe staging: 32.80 GB, 16005 experts -> 13.4 GB/s of moe wall
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: gemv ms/step: h2d=187.49 launch=85.51 d2h=213.98 sync=179.86 (over 1 passes, n=283648 groups=836)
+gemv size/step: calls=0 total=0.00 ms
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: hc fused calls=0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] cpu probe: 210 ns (exit)
+04:15:11.893 [INFO ] [PREFILL    ] [t13000] fwd: mem: faults=14638090 (+275148) ws=6436 MB (+610) peak=55570 MB availPhys=9.54 GB vramFree=0.17 GB cpu=5796.9 ms
+04:15:11.893 [WARN ] [PREFILL    ] [t13000] fwd: VRAM residency risk: 0.17 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+04:15:11.904 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+04:15:16.391 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:16.391 [INFO ] [PREFILL    ] [t13000] fwd: step dense=613.6 moe=2158.2 gdn=106.1 head=0.0 sum=2877.9 wall=4502.6 gap=1624.7 | ok=302152 gpu=245760 str=0
+04:15:16.391 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4348.7 ms of gap 1624.7 ms (268%) -- rest is outside the loop
+04:15:16.407 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+pool: slow wake 5.50 ms (nth=11 spin=20000 region=6.08 ms)
+04:15:21.047 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:21.047 [INFO ] [PREFILL    ] [t13000] fwd: step dense=609.9 moe=2251.0 gdn=106.8 head=0.0 sum=2967.7 wall=4651.9 gap=1684.1 | ok=302152 gpu=245760 str=0
+04:15:21.047 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4487.8 ms of gap 1684.1 ms (266%) -- rest is outside the loop
+04:15:21.061 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+04:15:25.762 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:25.762 [INFO ] [PREFILL    ] [t13000] fwd: step dense=612.0 moe=2241.2 gdn=106.6 head=0.0 sum=2959.7 wall=4705.8 gap=1746.1 | ok=302152 gpu=245760 str=0
+04:15:25.762 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4542.3 ms of gap 1746.1 ms (260%) -- rest is outside the loop
+04:15:25.762 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+04:15:26.159 [INFO ] [PREFILL    ] [t13000] qsa topk: FUSED score+tau+pick arg, T=512 nv=640 np=512
+04:15:26.175 [WARN ] [PREFILL    ] [t13000] qsa score: GPU path failed, CPU
+04:15:26.207 [INFO ] [PREFILL    ] [t13000] fa2 prefill: SPARSE 1049344 cells, T=512, n_kv=2560
+04:15:30.668 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:30.668 [INFO ] [PREFILL    ] [t13000] fwd: step dense=609.8 moe=2304.2 gdn=106.1 head=0.0 sum=3020.0 wall=4915.1 gap=1895.1 | ok=302152 gpu=245760 str=0
+04:15:30.668 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4742.1 ms of gap 1895.1 ms (250%) -- rest is outside the loop
+04:15:30.683 [INFO ] [PREFILL    ] [t13000] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+pool: slow wake 6.19 ms (nth=11 spin=20000 region=6.85 ms)
+pool: slow wake 9.54 ms (nth=11 spin=20000 region=10.09 ms)
+pool: slow wake 9.42 ms (nth=11 spin=20000 region=9.95 ms)
+04:15:35.576 [INFO ] [PREFILL    ] [t13000] fwd: head skipped (non-final chunk, 512 tokens)
+04:15:35.576 [INFO ] [PREFILL    ] [t13000] fwd: step dense=610.4 moe=2263.9 gdn=107.0 head=0.0 sum=2981.3 wall=4901.1 gap=1919.8 | ok=302152 gpu=245760 str=0
+04:15:35.576 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=4727.9 ms of gap 1919.8 ms (246%) -- rest is outside the loop
+04:15:35.586 [INFO ] [PREFILL    ] [t13000] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+  gdn chainT: L0 T=344 captured 8 nodes
+  gdn chainT: L1 T=344 captured 8 nodes
+  gdn chainT: L2 T=344 captured 8 nodes
+  gdn chainT: L3 T=344 captured 8 nodes
+  gdn chainT: L4 T=344 captured 8 nodes
+  gdn chainT: L5 T=344 captured 8 nodes
+  gdn chainT: L6 T=344 captured 8 nodes
+  gdn chainT: L7 T=344 captured 8 nodes
+  gdn chainT: L8 T=344 captured 8 nodes
+  gdn chainT: L9 T=344 captured 8 nodes
+  gdn chainT: L10 T=344 captured 8 nodes
+  gdn chainT: L11 T=344 captured 8 nodes
+  gdn chainT: L12 T=344 captured 8 nodes
+  gdn chainT: L13 T=344 captured 8 nodes
+  gdn chainT: L14 T=344 captured 8 nodes
+  gdn chainT: L15 T=344 captured 8 nodes
+  gdn chainT: L16 T=344 captured 8 nodes
+  gdn chainT: L17 T=344 captured 8 nodes
+  gdn chainT: L18 T=344 captured 8 nodes
+  gdn chainT: L19 T=344 captured 8 nodes
+  gdn chainT: L20 T=344 captured 8 nodes
+  gdn chainT: L21 T=344 captured 8 nodes
+  gdn chainT: L22 T=344 captured 8 nodes
+  gdn chainT: L23 T=344 captured 8 nodes
+  gdn chainT: L24 T=344 captured 8 nodes
+  gdn chainT: L25 T=344 captured 8 nodes
+  gdn chainT: L26 T=344 captured 8 nodes
+  gdn chainT: L27 T=344 captured 8 nodes
+  gdn chainT: L28 T=344 captured 8 nodes
+  gdn chainT: L29 T=344 captured 8 nodes
+  gdn chainT: L30 T=344 captured 8 nodes
+  gdn chainT: L31 T=344 captured 8 nodes
+  gdn chainT: L32 T=344 captured 8 nodes
+  gdn chainT: L33 T=344 captured 8 nodes
+  gdn chainT: L34 T=344 captured 8 nodes
+  gdn chainT: L35 T=344 captured 8 nodes
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.16 GB)
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe cache: VRAM free 0.16 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe slab: host availPhys 9.52 -> 9.52 GB (delta 0.00 GB) for 2.68 GB of VRAM
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] kv stage: borrowed, 26.78 MB of slab (12 x 2051 cells x 544 B x 2)
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe cache: expert profile: D:\dev\proj\personal\UltraLLM\bin\..\data\expert-profile.bin
+04:15:39.605 [INFO ] [PREFILL    ] [t13000] moe cache: calibration profile 24576 pairs, 24576 slots
+04:15:39.747 [INFO ] [PREFILL    ] [t13000] moe cache: 1261 experts resident (gate+up+down), 2.60 GB of 2.68 GB (24576 candidates)
+04:15:39.747 [INFO ] [PREFILL    ] [t13000] moe cache fill: skipped 22803 on capacity, 0 on upload error | experts 2597.81 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+04:15:39.747 [INFO ] [PREFILL    ] [t13000] moe cache: adaptive admission armed (interval=1, swaps=160, decay=0.97)
+04:15:39.761 [INFO ] [PREFILL    ] [t13000] moe cache: self-check worst_abs=1.637e-11 OK
+04:15:39.761 [INFO ] [PREFILL    ] [t13000] hot arena: ranked by calibration profile (24576 pairs)
+04:15:39.761 [INFO ] [PREFILL    ] [t13000] hot arena: physical available 9.52 GB, reserve 2.50 GB, cap 7.02 GB
+04:15:40.540 [INFO ] [PREFILL    ] [t13000] hot arena: 1038 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.78 s
+04:15:40.540 [INFO ] [PREFILL    ] [t13000] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+04:15:40.540 [INFO ] [PREFILL    ] [t13000] hot arena: route coverage 8.7% of non-resident routes (23677640/271821143)
+04:15:40.634 [INFO ] [PREFILL    ] [t13000] pcie tier: main arena 2MB x32 base 25.65 | reg-tail 25.64 GB/s (hot 25.39)
+04:15:40.634 [INFO ] [PREFILL    ] [t13000] pcie tier: probed H2D 25.39 GB/s (2 MB x32) from hot arena
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 200.0 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 291.4 GB/s
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 388.8 GB/s
+04:15:40.650 [INFO ] [PREFILL    ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:40.650 [INFO ] [PREFILL    ] [t13000] fwd: step dense=427.7 moe=2264.8 gdn=82.8 head=10.7 sum=2786.0 wall=5064.4 gap=2278.4 | ok=203035 gpu=165120 str=0
+04:15:40.650 [INFO ] [PREFILL    ] [t13000] fwd: layerloop=3885.0 ms of gap 2278.4 ms (171%) -- rest is outside the loop
+launch sites (prefill): total 6835
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 259.6 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  rows=10240   cols=2560   kind=1  n=3416       50.0%
+  rows=2560    cols=2560   kind=1  n=3416       50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+04:15:40.650 [INFO ] [PREFILL    ] [t13000]   greedy step  0: id=  1596 'We'
+04:15:40.650 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+gemv R table: kind=5 rows=4 cols=10240 -> R=1 (cached) | 2.7 GB/s
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 349.8 GB/s
+gemv peak: probed 608.1 GB/s (memclk 9501000 kHz x bus 256 bit, DDR x2); override with FNX_GEMV_PEAK_GBS for a measured number
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 0.049 ms | 179.8 GB/s  [29.6% of peak]
+  gdn chain: L0 captured 10 nodes
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 307.3 GB/s
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 192.3 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.014 ms | 64.9 GB/s  [10.7% of peak]
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.027 ms | 32.0 GB/s  [5.3% of peak]
+  rt graph: captured 4 nodes (FNX_RT_GRAPH=0 to disable)
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 0.079 ms | 228.7 GB/s  [37.6% of peak]
+gemv R table: kind=0 rows=6144 cols=2560 -> R=2 (cached) | 307.3 GB/s
+  gdn chain: L1 captured 10 nodes
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 0.148 ms | 56.4 GB/s  [9.3% of peak]
+  gdn chain: L2 captured 10 nodes
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 127.0 GB/s
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 0.285 ms | 58.6 GB/s  [9.6% of peak]
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 98.4 GB/s
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 91.4 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+04:15:40.655 [INFO ] [DECODE     ] [t13000] fa2 dec: device KV window live (n_kv=3417 ns=24)
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.052 ms | 169.8 GB/s  [27.9% of peak]
+  gdn chain: L3 captured 10 nodes
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.015 ms | 76.1 GB/s  [12.5% of peak]
+  gdn chain: L4 captured 10 nodes
+  gdn chain: L5 captured 10 nodes
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 0.027 ms | 25.6 GB/s  [4.2% of peak]
+  gdn chain: L6 captured 10 nodes
+  gdn chain: L7 captured 10 nodes
+  gdn chain: L8 captured 10 nodes
+gemv rate: kind=2 rows=12288 cols=2560 R=1 | 0.087 ms | 202.9 GB/s  [33.4% of peak]
+gemv rate: kind=4 rows=512 cols=2560 R=1 | 0.015 ms | 61.3 GB/s  [10.1% of peak]
+  gdn chain: L9 captured 10 nodes
+gemv rate: kind=2 rows=10240 cols=2560 R=1 | 0.075 ms | 196.6 GB/s  [32.3% of peak]
+  gdn chain: L10 captured 10 nodes
+gemv rate: kind=4 rows=6144 cols=2560 R=1 | 0.051 ms | 211.6 GB/s  [34.8% of peak]
+  gdn chain: L11 captured 10 nodes
+  gdn chain: L12 captured 10 nodes
+  gdn chain: L13 captured 10 nodes
+  gdn chain: L14 captured 10 nodes
+gemv rate: kind=4 rows=2560 cols=6144 R=1 | 0.055 ms | 196.6 GB/s  [32.3% of peak]
+gemv rate: kind=4 rows=12288 cols=2560 R=1 | 0.091 ms | 238.7 GB/s  [39.3% of peak]
+  gdn chain: L15 captured 10 nodes
+  gdn chain: L16 captured 10 nodes
+  gdn chain: L17 captured 10 nodes
+  gdn chain: L18 captured 10 nodes
+  gdn chain: L19 captured 10 nodes
+  gdn chain: L20 captured 10 nodes
+  gdn chain: L21 captured 10 nodes
+  gdn chain: L22 captured 10 nodes
+  gdn chain: L23 captured 10 nodes
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 368.8 GB/s
+gemv multi: kind=0 n=3 cols=2560 -> MERGED
+  gdn chain: L24 captured 10 nodes
+gemv rate: kind=3 rows=10240 cols=2560 R=1 | 0.237 ms | 58.8 GB/s  [9.7% of peak]
+  gdn chain: L25 captured 10 nodes
+  gdn chain: L26 captured 10 nodes
+  gdn chain: L27 captured 10 nodes
+  gdn chain: L28 captured 10 nodes
+  gdn chain: L29 captured 10 nodes
+  gdn chain: L30 captured 10 nodes
+  gdn chain: L31 captured 10 nodes
+  gdn chain: L32 captured 10 nodes
+  gdn chain: L33 captured 10 nodes
+  gdn chain: L34 captured 10 nodes
+  gdn chain: L35 captured 10 nodes
+04:15:40.765 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.023 kern 0.141 m+d 0.027 tot 0.191 ms (n=12)
+04:15:40.765 [INFO ] [DECODE     ] [t13000] moe adapt: 0 swaps / 0 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:40.765 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:40.765 [INFO ] [DECODE     ] [t13000] fwd: step dense=41.5 moe=50.1 gdn=9.6 head=1.6 sum=102.7 wall=120.1 gap=17.4 | ok=665 gpu=245 str=176
+04:15:40.765 [INFO ] [DECODE     ] [t13000] fwd: layerloop=114.6 ms of gap 17.4 ms (659%) -- rest is outside the loop
+04:15:40.765 [INFO ] [DECODE     ] [t13000]   greedy step  1: id=  1144 'Ġneed'
+04:15:40.765 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+04:15:40.840 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.019 kern 0.128 m+d 0.018 tot 0.165 ms (n=12)
+04:15:40.840 [INFO ] [DECODE     ] [t13000] moe adapt: 29 swaps / 29 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:40.840 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:40.840 [INFO ] [DECODE     ] [t13000] fwd: step dense=19.9 moe=37.2 gdn=4.7 head=1.5 sum=63.3 wall=80.5 gap=17.2 | ok=665 gpu=282 str=168
+04:15:40.840 [INFO ] [DECODE     ] [t13000] fwd: layerloop=74.5 ms of gap 17.2 ms (434%) -- rest is outside the loop
+04:15:40.840 [INFO ] [DECODE     ] [t13000]   greedy step  2: id=  4087 'Ġanswer'
+04:15:40.840 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3418
+04:15:40.922 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.022 kern 0.127 m+d 0.018 tot 0.167 ms (n=12)
+04:15:40.934 [INFO ] [DECODE     ] [t13000] moe adapt: 16 swaps / 16 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:40.934 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:40.934 [INFO ] [DECODE     ] [t13000] fwd: step dense=21.7 moe=38.0 gdn=4.7 head=1.5 sum=66.0 wall=83.1 gap=17.1 | ok=665 gpu=288 str=161
+04:15:40.934 [INFO ] [DECODE     ] [t13000] fwd: layerloop=77.4 ms of gap 17.1 ms (452%) -- rest is outside the loop
+04:15:40.934 [INFO ] [DECODE     ] [t13000]   greedy step  3: id=  1156 'Ġuser'
+04:15:40.934 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3419
+pool: slow wake 3.50 ms (nth=11 spin=20000 region=3.84 ms)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.035 kern 0.128 m+d 0.018 tot 0.180 ms (n=12)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] moe adapt: 11 swaps / 11 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: step dense=21.6 moe=43.1 gdn=5.2 head=1.6 sum=71.5 wall=89.5 gap=18.0 | ok=665 gpu=302 str=165
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: layerloop=81.8 ms of gap 18.0 ms (455%) -- rest is outside the loop
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+04:15:41.016 [INFO ] [DECODE     ] [t13000] moe census: slots=1261 routes=480 resident=137 (28.5%) stream=165 (34.4%) cpu=178 (37.1%) stream=335 MB
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: MoE down: uploads=0 gpu=302 fused=178 cpu=0 streamed=165 (334.6 MB)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: moe split: resident=28.5% streamed=34.4% cpu=37.1% of 480 rows | cpu_now=10.0 GB/s
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: pcie f_eff=0.481 of 343 misses vs f=0.523  <-- coverage-bound
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.4 GB/s
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: graph: builds=0 replays=0 direct=1894695 pinned=0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: gemv multi: merged=3584 launches_saved=3604
+launch sites (step): total 7719
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 259.6 ms
+  hc graph: 384 replays, launch 13.2 ms (34.28 us/replay)
+  rows=10240   cols=2560   kind=1  n=3420       44.3%
+  rows=2560    cols=2560   kind=1  n=3420       44.3%
+  rows=512     cols=2560   kind=1  n=240         3.1%
+  rows=640     cols=2560   kind=2  n=120         1.6%
+  rows=640     cols=2560   kind=3  n=112         1.5%
+  rows=640     cols=2560   kind=0  n=104         1.3%
+  rows=512     cols=2560   kind=0  n=84          1.1%
+  rows=128     cols=2560   kind=1  n=48          0.6%
+  rows=640     cols=2560   kind=4  n=48          0.6%
+  rows=2560    cols=6144   kind=0  n=44          0.6%
+  rows=12288   cols=2560   kind=0  n=20          0.3%
+  rows=12288   cols=2560   kind=4  n=12          0.2%
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: sub ms: weights=0.07 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: sub ms: moe A=27.4 B=9.7 reduce=0.6 rest=5.4
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: sub ms: moe plan=0.22 submit=1.20 wait=0.76 shexp=0.25 | wall=89.5 gap=18.0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: sub ms: gdn ab=1.1 conv=0.0 epi=0.0 | qsa att=3.7
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: sub ms: router=3.29 embed=0.01 ple=0.14 | NX=512 NU=10 FS=640
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.0 rope=1.1 idxmask=3.5 kvwrite=0.3
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: moe cpu traffic=369.9 MB, A+B=37.1 ms -> 10.0 GB/s effective
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: gemv ms/step: h2d=104.51 launch=22.93 d2h=119.41 sync=106.36 (over 10 passes, n=1894695 groups=6360)
+gemv size/step: calls=6 total=1.20 ms
+  <4M    calls=1       elems=3276800      ms=   0.08    6.8% of time
+  >=4M   calls=5       elems=393347072    ms=   1.12   93.2% of time
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: hc fused calls=0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: hc dev calls=384 graphs=96 (expect 96 prefixes) asub=0
+04:15:41.016 [INFO ] [DECODE     ] [t13000] cpu probe: 210 ns (exit)
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: mem: faults=16523090 (+1885000) ws=11216 MB (+4781) peak=55570 MB availPhys=7.40 GB vramFree=0.02 GB cpu=33625.0 ms
+04:15:41.016 [WARN ] [DECODE     ] [t13000] fwd: VRAM residency risk: 0.02 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+04:15:41.016 [INFO ] [DECODE     ] [t13000]   greedy step  4: id=   579 ''s'
+04:15:41.016 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3420
+04:15:41.097 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.128 m+d 0.018 tot 0.167 ms (n=12)
+04:15:41.097 [INFO ] [DECODE     ] [t13000] moe adapt: 11 swaps / 11 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.097 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.097 [INFO ] [DECODE     ] [t13000] fwd: step dense=19.9 moe=38.1 gdn=4.7 head=1.6 sum=64.3 wall=81.2 gap=16.9 | ok=665 gpu=299 str=162
+04:15:41.097 [INFO ] [DECODE     ] [t13000] fwd: layerloop=75.7 ms of gap 16.9 ms (447%) -- rest is outside the loop
+04:15:41.097 [INFO ] [DECODE     ] [t13000]   greedy step  5: id=  3296 'Ġquestion'
+04:15:41.097 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3421
+04:15:41.174 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.128 m+d 0.018 tot 0.167 ms (n=12)
+04:15:41.174 [INFO ] [DECODE     ] [t13000] moe adapt: 18 swaps / 18 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.174 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.174 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.4 moe=32.3 gdn=4.7 head=1.6 sum=58.9 wall=75.8 gap=16.9 | ok=665 gpu=324 str=144
+04:15:41.174 [INFO ] [DECODE     ] [t13000] fwd: layerloop=70.0 ms of gap 16.9 ms (415%) -- rest is outside the loop
+04:15:41.174 [INFO ] [DECODE     ] [t13000]   greedy step  6: id=    13 '.'
+04:15:41.174 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3422
+04:15:41.250 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.127 m+d 0.018 tot 0.166 ms (n=12)
+04:15:41.250 [INFO ] [DECODE     ] [t13000] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.250 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.250 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.7 moe=37.6 gdn=4.7 head=1.5 sum=64.6 wall=81.5 gap=16.9 | ok=665 gpu=284 str=169
+04:15:41.250 [INFO ] [DECODE     ] [t13000] fwd: layerloop=75.9 ms of gap 16.9 ms (449%) -- rest is outside the loop
+04:15:41.250 [INFO ] [DECODE     ] [t13000]   greedy step  7: id=  2570 'ĠUser'
+04:15:41.250 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3423
+04:15:41.328 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.045 kern 0.129 m+d 0.018 tot 0.192 ms (n=12)
+04:15:41.328 [INFO ] [DECODE     ] [t13000] moe adapt: 13 swaps / 13 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.328 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.328 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.8 moe=32.4 gdn=4.7 head=1.6 sum=59.4 wall=76.6 gap=17.2 | ok=665 gpu=319 str=151
+04:15:41.328 [INFO ] [DECODE     ] [t13000] fwd: layerloop=70.9 ms of gap 17.2 ms (412%) -- rest is outside the loop
+04:15:41.328 [INFO ] [DECODE     ] [t13000]   greedy step  8: id=  3766 'Ġprovided'
+04:15:41.328 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3424
+04:15:41.408 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.020 kern 0.127 m+d 0.018 tot 0.165 ms (n=12)
+04:15:41.408 [INFO ] [DECODE     ] [t13000] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.408 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.408 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.7 moe=32.7 gdn=4.7 head=1.5 sum=59.6 wall=76.2 gap=16.6 | ok=665 gpu=329 str=137
+04:15:41.408 [INFO ] [DECODE     ] [t13000] fwd: layerloop=70.5 ms of gap 16.6 ms (424%) -- rest is outside the loop
+04:15:41.408 [INFO ] [DECODE     ] [t13000]   greedy step  9: id= 11173 'Ġrepeated'
+04:15:41.408 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3425
+04:15:41.487 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.020 kern 0.127 m+d 0.018 tot 0.165 ms (n=12)
+04:15:41.497 [INFO ] [DECODE     ] [t13000] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.497 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.497 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.4 moe=38.2 gdn=4.7 head=1.5 sum=64.8 wall=81.5 gap=16.7 | ok=665 gpu=308 str=151
+04:15:41.497 [INFO ] [DECODE     ] [t13000] fwd: layerloop=75.9 ms of gap 16.7 ms (453%) -- rest is outside the loop
+04:15:41.497 [INFO ] [DECODE     ] [t13000]   greedy step 10: id= 13753 'Ġsections'
+04:15:41.497 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3426
+pool: slow wake 2.93 ms (nth=11 spin=20000 region=3.06 ms)
+04:15:41.565 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.128 m+d 0.018 tot 0.166 ms (n=12)
+04:15:41.565 [INFO ] [DECODE     ] [t13000] moe adapt: 15 swaps / 15 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.565 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.565 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.6 moe=36.1 gdn=4.7 head=1.6 sum=62.9 wall=79.5 gap=16.7 | ok=665 gpu=328 str=140
+04:15:41.565 [INFO ] [DECODE     ] [t13000] fwd: layerloop=73.8 ms of gap 16.7 ms (443%) -- rest is outside the loop
+04:15:41.565 [INFO ] [DECODE     ] [t13000]   greedy step 11: id= 18922 'Ġidentical'
+04:15:41.565 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3427
+04:15:41.647 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.127 m+d 0.018 tot 0.166 ms (n=12)
+04:15:41.658 [INFO ] [DECODE     ] [t13000] moe adapt: 8 swaps / 8 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.658 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.658 [INFO ] [DECODE     ] [t13000] fwd: step dense=21.1 moe=36.8 gdn=4.8 head=1.5 sum=64.3 wall=81.1 gap=16.8 | ok=665 gpu=304 str=157
+04:15:41.658 [INFO ] [DECODE     ] [t13000] fwd: layerloop=75.4 ms of gap 16.8 ms (449%) -- rest is outside the loop
+04:15:41.658 [INFO ] [DECODE     ] [t13000]   greedy step 12: id=    25 ':'
+04:15:41.658 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3428
+04:15:41.723 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.127 m+d 0.018 tot 0.167 ms (n=12)
+04:15:41.723 [INFO ] [DECODE     ] [t13000] moe adapt: 15 swaps / 15 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.723 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.723 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.2 moe=33.7 gdn=4.7 head=1.5 sum=60.0 wall=76.8 gap=16.7 | ok=665 gpu=320 str=139
+04:15:41.723 [INFO ] [DECODE     ] [t13000] fwd: layerloop=71.1 ms of gap 16.7 ms (425%) -- rest is outside the loop
+04:15:41.723 [INFO ] [DECODE     ] [t13000]   greedy step 13: id=   328 'Ġ"'
+04:15:41.723 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3429
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.022 kern 0.127 m+d 0.018 tot 0.167 ms (n=12)
+04:15:41.802 [INFO ] [DECODE     ] [t13000] moe adapt: 18 swaps / 18 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.5 moe=36.6 gdn=4.7 head=1.6 sum=63.4 wall=80.3 gap=16.9 | ok=665 gpu=299 str=161
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: layerloop=74.6 ms of gap 16.9 ms (440%) -- rest is outside the loop
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: GPU native: uploads=0 ok=665 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+04:15:41.802 [INFO ] [DECODE     ] [t13000] moe census: slots=1261 routes=480 resident=138 (28.8%) stream=161 (33.5%) cpu=181 (37.7%) stream=325 MB
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: MoE down: uploads=0 gpu=299 fused=181 cpu=0 streamed=161 (324.9 MB)
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: moe split: resident=28.8% streamed=33.5% cpu=37.7% of 480 rows | cpu_now=12.4 GB/s
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: pcie f_eff=0.471 of 342 misses vs f=0.523  <-- coverage-bound
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: pcie tier: f=0.523 (warmup) pcie_bw=25.4 GB/s
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: graph: builds=0 replays=0 direct=1900265 pinned=0
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: gemv multi: merged=3764 launches_saved=3834
+launch sites (step): total 9929
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 259.6 ms
+  hc graph: 1344 replays, launch 47.5 ms (35.34 us/replay)
+  rows=10240   cols=2560   kind=1  n=3430       34.5%
+  rows=2560    cols=2560   kind=1  n=3430       34.5%
+  rows=512     cols=2560   kind=1  n=840         8.5%
+  rows=640     cols=2560   kind=2  n=420         4.2%
+  rows=640     cols=2560   kind=3  n=392         3.9%
+  rows=640     cols=2560   kind=0  n=364         3.7%
+  rows=512     cols=2560   kind=0  n=294         3.0%
+  rows=128     cols=2560   kind=1  n=168         1.7%
+  rows=640     cols=2560   kind=4  n=168         1.7%
+  rows=2560    cols=6144   kind=0  n=154         1.6%
+  rows=12288   cols=2560   kind=0  n=70          0.7%
+  rows=12288   cols=2560   kind=4  n=42          0.4%
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: sub ms: weights=0.08 hc_norm=0.0 hc_comb=0.0 hc_inj=0.1
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: sub ms: moe A=20.8 B=9.5 reduce=0.6 rest=5.7
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: sub ms: moe plan=0.22 submit=1.19 wait=1.10 shexp=0.21 | wall=80.3 gap=16.9
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: sub ms: gdn ab=1.1 conv=0.0 epi=0.0 | qsa att=3.3
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: sub ms: router=3.29 embed=0.01 ple=0.15 | NX=512 NU=10 FS=640
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.0 rope=1.0 idxmask=2.9 kvwrite=0.3
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: moe cpu traffic=377.0 MB, A+B=30.3 ms -> 12.4 GB/s effective
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: gemv ms/step: h2d=1.27 launch=6.87 d2h=6.10 sync=6.41 (over 10 passes, n=1900265 groups=8050)
+gemv size/step: calls=15 total=2.43 ms
+  <4M    calls=2       elems=6553600      ms=   0.09    3.8% of time
+  >=4M   calls=13      elems=824442880    ms=   2.34   96.2% of time
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: hc fused calls=0
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: hc dev calls=1344 graphs=96 (expect 96 prefixes) asub=0
+04:15:41.802 [INFO ] [DECODE     ] [t13000] cpu probe: 212 ns (exit)
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: mem: faults=16861227 (+338137) ws=12601 MB (+1384) peak=55570 MB availPhys=7.40 GB vramFree=0.15 GB cpu=5640.6 ms
+04:15:41.802 [WARN ] [DECODE     ] [t13000] fwd: VRAM residency risk: 0.15 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+04:15:41.802 [INFO ] [DECODE     ] [t13000]   greedy step 14: id=   760 'The'
+04:15:41.802 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3430
+04:15:41.882 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.021 kern 0.127 m+d 0.018 tot 0.166 ms (n=12)
+04:15:41.898 [INFO ] [DECODE     ] [t13000] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.898 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.898 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.4 moe=37.8 gdn=4.7 head=1.6 sum=64.5 wall=81.2 gap=16.7 | ok=665 gpu=302 str=158
+04:15:41.898 [INFO ] [DECODE     ] [t13000] fwd: layerloop=75.5 ms of gap 16.7 ms (451%) -- rest is outside the loop
+04:15:41.898 [INFO ] [DECODE     ] [t13000]   greedy step 15: id= 17593 'Ġarchive'
+04:15:41.898 [INFO ] [DECODE     ] [t13000] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3431
+pool: slow wake 3.44 ms (nth=11 spin=20000 region=3.61 ms)
+04:15:41.976 [INFO ] [DECODE     ] [t13000] fa2 dec: per-layer up 0.022 kern 0.128 m+d 0.018 tot 0.168 ms (n=12)
+04:15:41.992 [INFO ] [DECODE     ] [t13000] moe adapt: 7 swaps / 7 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+04:15:41.992 [INFO ] [DECODE     ] [t13000] fwd: logits computed for last position (248320 vocab)
+04:15:41.992 [INFO ] [DECODE     ] [t13000] fwd: step dense=20.7 moe=49.5 gdn=5.0 head=1.6 sum=76.8 wall=94.0 gap=17.2 | ok=665 gpu=261 str=172
+04:15:41.992 [INFO ] [DECODE     ] [t13000] fwd: layerloop=88.3 ms of gap 17.2 ms (512%) -- rest is outside the loop
+04:15:41.992 [INFO ] [DECODE     ] [t13000] greedy ids: 1596 1144 4087 1156 579 3296 13 2570 3766 11173 13753 18922 25 328 760 17593
+
+=== greedy continuation (16 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+  step  2: id=  4087  'Ġanswer'
+  step  3: id=  1156  'Ġuser'
+  step  4: id=   579  ''s'
+  step  5: id=  3296  'Ġquestion'
+  step  6: id=    13  '.'
+  step  7: id=  2570  'ĠUser'
+  step  8: id=  3766  'Ġprovided'
+  step  9: id= 11173  'Ġrepeated'
+  step 10: id= 13753  'Ġsections'
+  step 11: id= 18922  'Ġidentical'
+  step 12: id=    25  ':'
+  step 13: id=   328  'Ġ"'
+  step 14: id=   760  'The'
+  step 15: id= 17593  'Ġarchive'
+
+ours ids: 1596 1144 4087 1156 579 3296 13 2570 3766 11173 13753 18922 25 328 760 17593

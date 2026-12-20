@@ -11,6 +11,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
+#include <cstring>
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -61,7 +64,143 @@ namespace fnx {
             doorbell_publish_kernel<<<1, 1, 0, stream>>>(seq);
         }
 
-        // ---- the box proof (Strata tests/core/host_graph_launch_test.cu) ----
+        // ---- layer residual merge (plan v8 2d work item 1) ------------------
+        // Mirrors forward.cpp hc_combine exactly:
+        //   w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * (1.0f/(float)hc)))));
+        //   res[h*E + i] += blk[i] * w;
+        // Same expression, same fp32 op order; only expf differs (CUDA vs
+        // MSVC, <=2 ulp) - the same tolerance native_hc_mix already runs on
+        // every decode token today. blk/w broadcast over E, hc planes.
+        __global__ void hc_combine_kernel(float* __restrict__ res,
+            const float* __restrict__ blk, const float* __restrict__ inj,
+            int E, int hc) {
+            const int h = blockIdx.y;
+            const int i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= E) return;
+            const float inv_hc = 1.0f / (float)hc;
+            const float w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * inv_hc))));
+            float* row = res + (int64_t)h * E;
+            row[i] = row[i] + blk[i] * w;
+        }
+
+        bool hc_combine_dev(float* res, const float* blk, const float* inj,
+            int64_t E, int hc, cudaStream_t stream) {
+            if (!res || !blk || !inj || E <= 0 || hc <= 0 || hc > 8) return false;
+            const int e = (int)E;
+            dim3 block(256);
+            dim3 grid((e + 255) / 256, (unsigned)hc);
+            hc_combine_kernel<<<grid, block, 0, stream>>>(res, blk, inj, e, (int)hc);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        // ulp distance between two floats (sign-aware)
+        static int ulp_dist(float a, float b) {
+            int ia, ib;
+            std::memcpy(&ia, &a, 4); std::memcpy(&ib, &b, 4);
+            if ((ia < 0) != (ib < 0))
+                return (int)(std::labs((long)ia) + std::labs((long)ib));
+            return (int)std::labs((long)ia - (long)ib);
+        }
+
+        static bool hc_selftest_run() {
+            const int E = 1024, HC = 4;
+            const size_t ne = (size_t)E * (size_t)HC;
+            std::vector<float> res_in(ne), blk((size_t)E), inj(HC), want(ne), got(ne);
+            for (size_t i = 0; i < ne; ++i)
+                res_in[i] = (float)std::sin(0.021 * (double)i) * 5.0;
+            for (size_t i = 0; i < (size_t)E; ++i) {
+                double x = std::sin(0.013 * (double)i) * 3.0;
+                if ((i % 97) == 0) x = 120.0;   // saturation
+                if ((i % 53) == 0) x = -1e-7;   // near zero
+                blk[i] = (float)x;
+            }
+            const float iv[HC] = { 0.0f, -1e-6f, 2.4f, 90.0f };
+            for (int h = 0; h < HC; ++h) inj[h] = iv[h];
+            // host reference: the exact hc_combine expression (MSVC expf)
+            const float inv_hc = 1.0f / (float)HC;
+            for (int h = 0; h < HC; ++h) {
+                const float w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * inv_hc))));
+                for (int i = 0; i < E; ++i)
+                    want[(size_t)h * E + (size_t)i] = res_in[(size_t)h * E + (size_t)i] + blk[i] * w;
+            }
+            float *dr = nullptr, *db = nullptr, *di = nullptr, *pin = nullptr;
+            cudaStream_t stream = nullptr;
+            if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) {
+                fprintf(stderr, "hc combine selftest: FAIL stream\n"); return false;
+            }
+            bool ok = cudaMalloc((void**)&dr, ne * 4) == cudaSuccess
+                && cudaMalloc((void**)&db, (size_t)E * 4) == cudaSuccess
+                && cudaMalloc((void**)&di, (size_t)HC * 4) == cudaSuccess
+                && cudaHostAlloc((void**)&pin, ne * 4, cudaHostAllocMapped) == cudaSuccess;
+            if (!ok) fprintf(stderr, "hc combine selftest: FAIL alloc\n");
+            int max_ulp = 0;
+            if (ok) {
+                cudaMemcpy(di, inj.data(), (size_t)HC * 4, cudaMemcpyHostToDevice);
+                cudaMemcpy(db, blk.data(), (size_t)E * 4, cudaMemcpyHostToDevice);
+                cudaMemcpy(dr, res_in.data(), ne * 4, cudaMemcpyHostToDevice);
+                // leg 1: all-device buffers
+                ok = hc_combine_dev(dr, db, di, E, HC, stream)
+                    && cudaStreamSynchronize(stream) == cudaSuccess
+                    && cudaMemcpy(got.data(), dr, ne * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
+                if (ok)
+                    for (size_t i = 0; i < ne; ++i) {
+                        const int d = ulp_dist(want[i], got[i]);
+                        if (d > max_ulp) max_ulp = d;
+                    }
+                if (max_ulp > 4) ok = false;
+            }
+            // leg 2: res through mapped pinned host memory (production shape)
+            if (ok) {
+                std::memcpy(pin, res_in.data(), ne * 4);
+                ok = hc_combine_dev(pin, db, di, E, HC, stream)
+                    && cudaStreamSynchronize(stream) == cudaSuccess;
+                if (ok)
+                    for (size_t i = 0; i < ne && ok; ++i)
+                        if (ulp_dist(want[i], pin[i]) > 4) ok = false;
+            }
+            // leg 3: capture -> instantiate -> launch records the node
+            if (ok) {
+                cudaMemcpy(dr, res_in.data(), ne * 4, cudaMemcpyHostToDevice);
+                cudaGraph_t g = nullptr; cudaGraphExec_t gx = nullptr;
+                if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                    hc_combine_dev(dr, db, di, E, HC, stream);
+                    if (cudaStreamEndCapture(stream, &g) == cudaSuccess && g &&
+                        cudaGraphInstantiate(&gx, g, nullptr, nullptr, 0) == cudaSuccess) {
+                        cudaGraphDestroy(g);
+                        ok = cudaGraphLaunch(gx, stream) == cudaSuccess
+                            && cudaStreamSynchronize(stream) == cudaSuccess
+                            && cudaMemcpy(got.data(), dr, ne * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
+                        cudaGraphExecDestroy(gx);
+                    } else { ok = false; if (g) cudaGraphDestroy(g); }
+                } else { ok = false; }
+                // dr held the leg-1 result before replay: expected = want + blk*w again
+                if (ok)
+                    for (int h = 0; h < HC && ok; ++h) {
+                        const float w = 2.0f * (1.0f / (1.0f + expf(-(inj[h] * inv_hc))));
+                        for (int i = 0; i < E; ++i) {
+                            const float w2 = want[(size_t)h * E + (size_t)i] + blk[i] * w;
+                            if (ulp_dist(w2, got[(size_t)h * E + (size_t)i]) > 4) { ok = false; break; }
+                        }
+                    }
+            }
+            cudaFree(dr); cudaFree(db); cudaFree(di);
+            if (pin) cudaFreeHost(pin);
+            if (stream) cudaStreamDestroy(stream);
+            fprintf(stderr, "hc combine selftest: %s (max ulp %d)\n", ok ? "PASS" : "FAIL", max_ulp);
+            return ok;
+        }
+
+        bool hc_combine_selftest() {
+            static int latch = -1;
+            if (latch < 0) {
+                const char* off = getenv("FNX_GRAPH_STEP");
+                if (off && off[0] == '0') {
+                    fprintf(stderr, "hc combine selftest: skipped (FNX_GRAPH_STEP=0)\n");
+                    latch = 1;
+                }
+                else latch = hc_selftest_run() ? 1 : 0;
+            }
+            return latch == 1;
+        }
 
         __global__ void tick_kernel(uint32_t* value) { ++*value; }
 

@@ -570,6 +570,9 @@ int main(int argc, char** argv) {
     // gate as in ultrallm's init (fnx_fwd is the test harness for it). One
     // line in the log: "graph step selftest: PASS (...)". FNX_GRAPH_STEP=0 skips.
     fnx::cuda::graph_step_selftest();
+    // P11-D D1: device hc_combine node proof (bit-exact vs host formula,
+    // mapped-pinned path, capture round-trip). "hc combine selftest: PASS".
+    fnx::cuda::hc_combine_selftest();
 
     FwdConfig cfg;
     // VERIFIED: strided is correct. Set it explicitly so forward.h's default

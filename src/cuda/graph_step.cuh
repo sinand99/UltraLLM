@@ -38,6 +38,26 @@ namespace fnx {
         // The row payload itself travels by copy_i32_from_mapped nodes.
         void doorbell_publish(volatile uint32_t* seq, cudaStream_t stream);
 
+        // Layer residual merge: res[h*E+i] += blk[i] * 2*sig(inj[h]/hc), the
+        // exact float expression of forward.cpp hc_combine (fp32, same op
+        // order). NOT wired into the layer loop yet: that loop is host-cursor
+        // and Act buffers are PAGEABLE by default (act_pinned_wanted default
+        // off, forward.cpp:2622), so a UVA node over res/blk/inj is illegal
+        // until the residual chain is device-resident - that conversion is
+        // the real P11-D enabler; this kernel is its node. The host
+        // elementwise it replaces is forward.cpp:4831 and :5805. expf here is
+        // CUDA's, not MSVC's -> <=2 ulp on w, same <=2 ulp tolerance the
+        // default-on device chains already accept (native_hc_mix). Selftest
+        // checks the formula within 4 ulp, the mapped-pinned path, and that
+        // the node records into a captured graph; ids parity is the gate.
+        bool hc_combine_dev(float* res, const float* blk, const float* inj,
+            int64_t E, int hc, cudaStream_t stream);
+
+        // One-shot start-up check of that kernel against the host formula.
+        // Prints "hc combine selftest: PASS/FAIL (...)"; latched.
+        // FNX_GRAPH_STEP=0 skips (same switch as graph_step_selftest).
+        bool hc_combine_selftest();
+
         // The WDDM proof the plan names as the first step of P11-D (clone of
         // Strata tests/core/host_graph_launch_test.cu): capture a 4096-node
         // graph whose first node waits on a host flag, upload it, launch it

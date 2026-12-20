@@ -834,3 +834,64 @@ not set FNX_EXPERT_PROFILE at all; the default lookup applies.
   in thread-local capture (cudaStreamIsCapturing); eager behaviour untouched.
 - Next slice 4c: verify.{h,cpp} skeleton + capture guards + per-layer pre-graph
   for T=1 decode; gate: graph ids == eager ids bit-exact, then measure wall.
+
+---
+## P11-D concrete plan (2026-12-21, survives compaction)
+Feasibility audit result (details in MAIN_PLAN_v8.md §2d "Feasibility audit"):
+the layer body is host-cursor but everything crosses through PINNED staging, so
+captured graphs CAN span wrapper boundaries. Only two things block a whole-layer
+capture: (a) host elementwise epilogues between device chains (hc_combine at
+forward.cpp:4831 and :5805 - plain host adds), (b) terminal cudaStreamSync
+hides inside gemv_quant.cu wrappers (723, 997, 1527, 1815, 2699, 3105).
+Device chains (rope/gdn/qsa/hc-mix) are default-on; chains already self-graph.
+
+Slice order (strict, one commit + one test round each):
+- D1: `hc_combine_dev` kernel in graph_step.cu (float-identical formula to
+  host hc_combine at forward.cpp ~517: w=2*sig(inj[h]/hc), res[h*E+i]+=blk[i]*w;
+  host sig = 1/(1+expf(-x)), fp32). Startup selftest bit-exact vs host
+  reference on random patterns. Wire at 4831+5805 behind FNX_GRAPH_HC
+  (default 0). BEFORE wiring, check each site's next consumer is the native
+  hc_mix chain (dispatch ~forward.cpp:2973) so async order is stream-safe;
+  if a site's consumer can be host code, leave that site host-side.
+  Test A: FNX_GRAPH_HC=1 -> ids == p11a baseline; B: default -> untouched.
+- D2: capture guard `sync_or_capture(stream)` in graph_step.cu; replace the
+  terminal syncs in the dense-chain wrapper finish paths (list above).
+  Eager-identical when not capturing (calls the same sync); no A/B arm needed,
+  but run B == baseline as usual hygiene.
+- D3: src/core/verify.{h,cpp} (Strata Verifier counterpart): per-layer exec
+  cache; pre-graph = layer body start (3367) .. before MoE block (4841,
+  i.e. after hc_mix publishes cur); MoE+router eager (Strata window shape);
+  capture on token 1 per layer, replay tokens 2+; zero-node capture = skip.
+  FNX_GRAPH_DECODE default 0 until gates green. Gate: long ids bit-exact ==
+  p11a baseline + 53-token verdict top1 1596 + KL 0.070191; then wall A/B.
+- After D3 green: doorbell replaces the one remaining per-layer sync boundary;
+  then verify-width families for P11-F.
+Rules re-asserted: no new engine runs by me; one change -> commit -> owner test;
+copy-not-modify for kernels only when behavior changes; bat = env+exe only.
+
+## P11-D D1 result (2026-12-21) - device hc_combine node + blocker inventory
+DONE this commit:
+- graph_step.cu: `hc_combine_dev` kernel (exact host float expression of the
+  layer-loop merge at forward.cpp:4831/:5805), + 3-leg selftest wired into
+  fnx_fwd startup behind FNX_GRAPH_STEP: (1) formula vs host MSVC reference
+  <=4 ulp on device buffers, (2) same through mapped pinned host memory,
+  (3) BeginCapture->instantiate->launch round-trip proves it records as a
+  graph node. Prints "hc combine selftest: PASS (max ulp N)". NOT called by
+  the layer loop (no behavior change; default run bit-identical to p11a).
+- Finding (changes the P11-D order, v8 2d addendum corrected):
+  * Act/res buffers are PAGEABLE host memory - act_pinned_wanted DEFAULT OFF
+    (forward.cpp:2622, corrupt-generation bisect from 2026-11-26). No UVA
+    node over them; pageable memcpy cannot be a graph node.
+  * Consequence: the whole-layer graph needs the residual chain
+    DEVICE-RESIDENT first (res/cur/blk/inj on permanent device scratch,
+    native_* chains take device in/out, no land/H2D-per-call). That is the
+    next slice (D2), and it removes ~2.6 MB/token PCIe traffic on its own.
+  - hc_dev/native_hc_mix (forward.cpp:2758) and native_hc_mix_T (T>1) exist
+    and are DEFAULT ON; they self-graph internally and nest-safe via
+    cudaStreamIsCapturing (gemv_quant.cu:6526 pattern).
+Build: green (exit=0), bin/fnx_fwd.exe 06:19 > sources; marker "hc combine
+selftest" present in bin/fnx_fwd.exe. ultrallm.exe relinked (no call site -
+selftest lives in fnx_fwd only, same gate as graph_step_selftest).
+Next (P11-D D2): device-resident res/cur scratch for T=1 decode; re-wire
+native_* in/out to device pointers; then the pre-graph boundary at 4841 and
+the hc_combine kernels go in together (ids-bit-exact gate).
