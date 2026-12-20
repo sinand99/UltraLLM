@@ -1,0 +1,978 @@
+src\core\expert_arena.cpp-75-    static size_t arena_reg_budget() {
+src\core\expert_arena.cpp-76-        // Use the dynamic, WDDM-aware limit. The FNX_ARENA_PIN_GIB
+src\core\expert_arena.cpp-77-        // env var can still be used as a manual override for experiments.
+src\core\expert_arena.cpp:78:        if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
+src\core\expert_arena.cpp-79-            const int v = atoi(e);
+src\core\expert_arena.cpp-80-            if (v >= 0 && v <= 64) return (size_t)v * 1024 * 1024 * 1024;
+src\core\expert_arena.cpp-81-            if (v == 0) return 0; // explicit disable
+src\core\expert_arena.cpp-82-        }
+--
+src\core\expert_arena.cpp-154-    namespace cuda {
+src\core\expert_arena.cpp-155-        void probe_vram_segments(const char* tag) {
+src\core\expert_arena.cpp-156-            static const bool on = [] {
+src\core\expert_arena.cpp:157:                const char* e = getenv("FNX_CUDA_PROBE");
+src\core\expert_arena.cpp-158-                return e && *e && *e != '0';
+src\core\expert_arena.cpp-159-                }();
+src\core\expert_arena.cpp-160-            if (!on) return;
+src\core\expert_arena.cpp-161-            uint64_t lb = 0, lu = 0, sb = 0, su = 0;
+--
+src\core\expert_arena.cpp-216-        // page-locking resident memory does not allocate it again, so a
+src\core\expert_arena.cpp-217-        // free-RAM clamp guards a cost that does not exist.
+src\core\expert_arena.cpp-218-        uint64_t reserve = 800ull << 20;
+src\core\expert_arena.cpp:219:        if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
+src\core\expert_arena.cpp-220-            const long v = atol(e);
+src\core\expert_arena.cpp-221-            if (v >= 0 && v <= 16384) reserve = (uint64_t)v << 20;
+src\core\expert_arena.cpp-222-        }
+src\core\expert_arena.cpp-223-        if (span > reserve) {
+--
+src\core\expert_arena.cpp-231-        // Optional hard ceiling for experiments. Default: none. If you want
+src\core\expert_arena.cpp-232-        // the previous "safe" 8 GiB behaviour back, export
+src\core\expert_arena.cpp-233-        //   FNX_PIN_CEILING_MIB=8192
+src\core\expert_arena.cpp:234:        if (const char* c = getenv("FNX_PIN_CEILING_MIB")) {
+src\core\expert_arena.cpp-235-            const long v = atol(c);
+src\core\expert_arena.cpp-236-            if (v >= 0 && limit > ((uint64_t)v << 20)) limit = (uint64_t)v << 20;
+src\core\expert_arena.cpp-237-        }
+src\core\expert_arena.cpp-238-
+--
+src\core\expert_arena.cpp-241-        // start because availPhys is already depleted by the VirtualLock of
+src\core\expert_arena.cpp-242-        // the tail. To enable it explicitly:
+src\core\expert_arena.cpp-243-        //   FNX_PIN_HEADROOM_GIB=2      (clamp to availPhys - 2 GiB)
+src\core\expert_arena.cpp:244:        const char* h = getenv("FNX_PIN_HEADROOM_GIB");
+src\core\expert_arena.cpp-245-        const bool clamp_phys = (h != nullptr);
+src\core\expert_arena.cpp-246-        if (clamp_phys) {
+src\core\expert_arena.cpp-247-            long v = atol(h);
+src\core\expert_arena.cpp-248-            uint64_t head = (v > 0 && v <= 32) ? (uint64_t)v * GiB : 1 * GiB;
+--
+src\core\expert_arena.cpp-364-        if (g_pin_taken) return;
+src\core\expert_arena.cpp-365-        g_pin_taken = true;
+src\core\expert_arena.cpp-366-        size_t soft_mib = 640;
+src\core\expert_arena.cpp:367:        if (const char* e = getenv("FNX_PIN_RESERVE_MIB")) {
+src\core\expert_arena.cpp-368-            const long v = atol(e);
+src\core\expert_arena.cpp-369-            if (v >= 0 && v <= 8192) soft_mib = (size_t)v;
+src\core\expert_arena.cpp-370-        }
+src\core\expert_arena.cpp-371-        if (soft_mib == 0) return;
+--
+src\core\expert_arena.cpp-583-            pin_reserve_take();
+src\core\expert_arena.cpp-584-
+src\core\expert_arena.cpp-585-            size_t target = m_capacity;
+src\core\expert_arena.cpp:586:            if (const char* e = getenv("FNX_ARENA_PIN_GIB")) {
+src\core\expert_arena.cpp-587-                const int v = atoi(e);
+src\core\expert_arena.cpp-588-                if (v >= 0 && v <= 64) {
+src\core\expert_arena.cpp-589-                    const size_t cap = (size_t)v * 1024ull * 1024 * 1024;
+src\core\expert_arena.cpp-590-                    if (cap < target) target = cap;
+--
+src\core\expert_arena.cpp-643-                // state, and the fallback's guard then sees a clean state and
+src\core\expert_arena.cpp-644-                // skips -- MEASURED, registered 0.00 GiB in 0 slices.
+src\core\expert_arena.cpp-645-                static const bool mono = [] {
+src\core\expert_arena.cpp:646:                    const char* v = getenv("FNX_ARENA_MONOLITHIC");
+src\core\expert_arena.cpp-647-                    return !(v && v[0] == '0');
+src\core\expert_arena.cpp-648-                    }();
+src\core\expert_arena.cpp-649-                const size_t slice = arena_slice_bytes();
+src\core\expert_arena.cpp-650-                cudaError_t e = cudaSuccess;
+--
+src\core\expert_arena.cpp-675-                        // 2 MiB is per-copy overhead, not a mapping defect.
+src\core\expert_arena.cpp-676-                        // FNX_ARENA_PREFAULT=1 re-enables for a different box.
+src\core\expert_arena.cpp-677-                        static const bool pre = [] {
+src\core\expert_arena.cpp:678:                            const char* v = getenv("FNX_ARENA_PREFAULT");
+src\core\expert_arena.cpp-679-                            return (v && v[0] == '1');
+src\core\expert_arena.cpp-680-                            }();
+src\core\expert_arena.cpp-681-                        if (pre) {
+src\core\expert_arena.cpp-682-                            const uint64_t STEP = 1ull << 30, PG = 4096;
+--
+src\core\forward.cpp-313-    // residual. Default OFF; ids may move, so this is gated, not shipped.
+src\core\forward.cpp-314-    static bool kv_f16_wanted() {
+src\core\forward.cpp-315-        static int v = -1;
+src\core\forward.cpp:316:        if (v < 0) { const char* e = getenv("FNX_KV_F16"); v = (e && e[0] == '1') ? 1 : 0; }
+src\core\forward.cpp-317-        return v != 0;
+src\core\forward.cpp-318-    }
+src\core\forward.cpp-319-
+src\core\forward.cpp-320-    // F32 -> F16 (round-to-nearest-even) -> F32. Integer only: MSVC 14.52 does
+--
+src\core\forward.cpp-440-    // used elsewhere in this file races when called from pool workers.
+src\core\forward.cpp-441-    static inline bool qsa_fp32_wanted() {
+src\core\forward.cpp-442-        static const bool v = [] {
+src\core\forward.cpp:443:            const char* e = getenv("FNX_QSA_FP32");
+src\core\forward.cpp-444-            return (e && e[0] == '1');
+src\core\forward.cpp-445-            }();
+src\core\forward.cpp-446-        return v;
+src\core\forward.cpp-447-    }
+--
+src\core\forward.cpp-527-    // Individual logprobs move <=1.3e-5. FNX_FAST_SIG=0 restores the scalar path.
+src\core\forward.cpp-528-    static bool fast_sig() {
+src\core\forward.cpp-529-        static int v = -1;
+src\core\forward.cpp:530:        if (v < 0) { const char* e = getenv("FNX_FAST_SIG"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-531-        return v != 0;
+src\core\forward.cpp-532-    }
+src\core\forward.cpp-533-
+src\core\forward.cpp-534-    // e^x, x clamped to [-87,88]. That range maps to k in [-126,127], so 2^k is
+--
+src\core\forward.cpp-873-    static bool hc_q8_wanted() {
+src\core\forward.cpp-874-        static int v = -1;
+src\core\forward.cpp-875-        // CHANGED: Default to 1 (ON) now that the KL gate is passed
+src\core\forward.cpp:876:        if (v < 0) { const char* e = getenv("FNX_HC_Q8"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-877-        return v != 0;
+src\core\forward.cpp-878-    }
+src\core\forward.cpp-879-
+src\core\forward.cpp-880-    static bool is_hc_tensor(const std::string& name) {
+--
+src\core\forward.cpp-889-    static void log_requant(const std::string& name, double mb) {
+src\core\forward.cpp-890-        ++g_requant_n; g_requant_mb += mb;
+src\core\forward.cpp-891-        static int verbose = -1;
+src\core\forward.cpp:892:        if (verbose < 0) { const char* e = getenv("FNX_VERBOSE"); verbose = (e && e[0] == '1') ? 1 : 0; }
+src\core\forward.cpp-893-        if (verbose || g_requant_n <= 3)
+src\core\forward.cpp-894-            LOGI("native: requant %s BF16->Q8_0 (%.2f MB)", name.c_str(), mb);
+src\core\forward.cpp-895-        if (!verbose && g_requant_n == 3)
+src\core\forward.cpp-896-            LOGI("native: requant ... (rest suppressed; total in vram census)");
+--
+src\core\forward.cpp-1179-    static bool g_top1_dead = false;
+src\core\forward.cpp-1180-    static int top1_wanted() {
+src\core\forward.cpp-1181-        static int v = -1;
+src\core\forward.cpp:1182:        if (v < 0) { const char* e = getenv("FNX_TOP1"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-1183-        return v && !g_top1_dead;
+src\core\forward.cpp-1184-    }
+src\core\forward.cpp-1185-    static bool head_gpu(const ModelSpec& m, const float* x, float* y, std::string& err,
+src\core\forward.cpp-1186-                         int32_t* top1 = nullptr) {
+--
+src\core\forward.cpp-1458-    static int g_adapt_step = 0;
+src\core\forward.cpp-1459-    static bool adapt_wanted() {
+src\core\forward.cpp-1460-        static int v = -1;
+src\core\forward.cpp:1461:        if (v < 0) { const char* e = getenv("FNX_ADAPT"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-1462-        return v != 0;
+src\core\forward.cpp-1463-    }
+src\core\forward.cpp-1464-    static int adapt_interval() {
+src\core\forward.cpp-1465-        static int v = -1;
+src\core\forward.cpp:1466:        if (v < 0) { const char* e = getenv("FNX_ADAPT_INTERVAL"); v = (e && *e) ? atoi(e) : 64; if (v < 1) v = 1; }
+src\core\forward.cpp-1467-        return v;
+src\core\forward.cpp-1468-    }
+src\core\forward.cpp-1469-    static std::atomic<int64_t> g_moe_stream_bytes{ 0 };
+src\core\forward.cpp-1470-
+--
+src\core\forward.cpp-1491-    static double pcie_f_override() {
+src\core\forward.cpp-1492-        static double v = -2.0;
+src\core\forward.cpp-1493-        if (v < -1.5) {
+src\core\forward.cpp:1494:            const char* e = getenv("FNX_PCIE_F");
+src\core\forward.cpp-1495-            v = (e && *e) ? atof(e) : -1.0;   // -1.0 = autotune
+src\core\forward.cpp-1496-        }
+src\core\forward.cpp-1497-        return v;
+src\core\forward.cpp-1498-    }
+--
+src\core\forward.cpp-1509-        // ACTION: raise coverage (PadMap hot-set placement) and cut ring `rest`
+src\core\forward.cpp-1510-        // bookkeeping. Do NOT disable the tier; do NOT skip the hot arena.
+src\core\forward.cpp-1511-        // The OFF arm is retained as a diagnostic reference only.
+src\core\forward.cpp:1512:        if (v < 0) { const char* e = getenv("FNX_PCIE_TIER"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-1513-        return v != 0;
+src\core\forward.cpp-1514-    }
+src\core\forward.cpp-1515-    static std::vector<uint32_t> g_moe_route;
+src\core\forward.cpp-1516-    static bool g_moe_built = false;
+--
+src\core\forward.cpp-1532-    // the parity/dumpcmp baseline is independent of this default.
+src\core\forward.cpp-1533-    static bool moe_gpu_wanted() {
+src\core\forward.cpp-1534-        static int v = -1;
+src\core\forward.cpp:1535:        if (v < 0) { const char* e = getenv("FNX_MOE_GPU"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-1536-        return v != 0;
+src\core\forward.cpp-1537-    }
+src\core\forward.cpp-1538-    // Which routed-expert projections use the fused fp32 SIMD dot.
+src\core\forward.cpp-1539-    // Bit 1 = gate, 2 = up, 4 = down. Default 7 = all fused (today).
+--
+src\core\forward.cpp-1547-    // arena. Test ONE bit at a time.
+src\core\forward.cpp-1548-    static int moe_fused_mask() {
+src\core\forward.cpp-1549-        static int v = -1;
+src\core\forward.cpp:1550:        if (v < 0) { const char* e = getenv("FNX_MOE_FUSED"); v = (e && *e) ? atoi(e) : 7; }
+src\core\forward.cpp-1551-        return v;
+src\core\forward.cpp-1552-    }
+src\core\forward.cpp-1553-
+src\core\forward.cpp-1554-    static inline uint64_t moe_key(uint32_t L, int32_t e) {
+--
+src\core\forward.cpp-1575-    // and carries almost no signal about decode. That is the placement bug.
+src\core\forward.cpp-1576-    static bool moe_profile_load(const ModelSpec& m,
+src\core\forward.cpp-1577-        std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots, std::string& err) {
+src\core\forward.cpp:1578:        const char* e = getenv("FNX_EXPERT_PROFILE");
+src\core\forward.cpp-1579-        if (!e || !e[0]) { err = "FNX_EXPERT_PROFILE unset"; return false; }
+src\core\forward.cpp-1580-        const std::string path = e;
+src\core\forward.cpp-1581-        FILE* f = fopen(path.c_str(), "rb");
+src\core\forward.cpp-1582-        if (!f) { err = "cannot open " + path; return false; }
+--
+src\core\forward.cpp-1636-        // memory AMPLIFIES the collapse, and we hold ~9 GB of it.
+src\core\forward.cpp-1637-        // Do not lower this to buy experts: 12 segs would need a 179 MB floor.
+src\core\forward.cpp-1638-        size_t reserve = (size_t)768 * 1024 * 1024;
+src\core\forward.cpp:1639:        if (const char* r = getenv("FNX_VRAM_RESERVE_MIB")) {
+src\core\forward.cpp-1640-            const long v = atol(r);
+src\core\forward.cpp-1641-            if (v >= 256 && v <= 4096) reserve = (size_t)v * 1024 * 1024;
+src\core\forward.cpp-1642-        }
+src\core\forward.cpp-1643-        // The slab may ALREADY be reserved by gpu_reserve_all(), before the arena
+--
+src\core\forward.cpp-1959-                g_f_tuned = true;
+src\core\forward.cpp-1960-                g_f_warmup_left = 0;
+src\core\forward.cpp-1961-                LOGI("pcie tier: f=%.3f (%s), autotune skipped, H2D %.2f GB/s",
+src\core\forward.cpp:1962:                    g_pcie_f, getenv("FNX_PCIE_F") ? "FNX_PCIE_F" : "code default",
+src\core\forward.cpp-1963-                    g_pcie_bw_gbs);
+src\core\forward.cpp-1964-            }
+src\core\forward.cpp-1965-            else {
+src\core\forward.cpp-1966-                // MEASURED: the first 6 decode steps are the slowest of the run
+--
+src\core\forward.cpp-1975-
+src\core\forward.cpp-1976-        // P3b gate: fault-injection self-test (FNX_MOE_GATE_TEST=1). Does not
+src\core\forward.cpp-1977-        // alter the live cache; restores state before returning.
+src\core\forward.cpp:1978:        if (getenv("FNX_MOE_GATE_TEST")) {
+src\core\forward.cpp-1979-            const bool gt = cuda::moe_down_gate_test();
+src\core\forward.cpp-1980-            LOGI("moe cache: gate self-test %s, cache still valid=%d",
+src\core\forward.cpp-1981-                gt ? "PASS" : "FAIL", (int)cuda::moe_down_valid());
+src\core\forward.cpp-1982-        }
+--
+src\core\forward.cpp-2479-        // fnx_infer (ctx ON, T=1, stable sizes) where the hazard does not fire.
+src\core\forward.cpp-2480-        // Rebuild as a dedicated pinned scratch arena, or restrict to T==1, before
+src\core\forward.cpp-2481-        // this is ever defaulted on again.
+src\core\forward.cpp:2482:        if (v < 0) { const char* e = getenv("FNX_ACT_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
+src\core\forward.cpp-2483-        return v != 0;
+src\core\forward.cpp-2484-    }
+src\core\forward.cpp-2485-    static void act_pin(const float* p, size_t n) {
+src\core\forward.cpp-2486-        if (!act_pinned_wanted() || !p || !n) return;
+--
+src\core\forward.cpp-2540-        // IMROPE=interleaved from Strata's FORK source, which the user warned
+src\core\forward.cpp-2541-        // may differ from the release. The 0.8697->0.8197 "gain" vs Strata was
+src\core\forward.cpp-2542-        // movement toward a different engine's numerics, not toward correctness.
+src\core\forward.cpp:2543:        if (v < 0) { const char* e = getenv("FNX_ROPE_GPTJ"); v = (e && e[0] == '1') ? 1 : 0; }
+src\core\forward.cpp-2544-        return v != 0;
+src\core\forward.cpp-2545-    }
+src\core\forward.cpp-2546-
+src\core\forward.cpp-2547-    // FNX_HC_FUSED=1 collapses down+inject+silu+up into one round trip.
+--
+src\core\forward.cpp-2550-        static int v = -1;
+src\core\forward.cpp-2551-        // MEASURED 2026-11-25: 8160/8160 calls fused, dense -1.30, SUM -1.39,
+src\core\forward.cpp-2552-        // 32/32 ids identical. Device expf != MSVC expf, so NOT bit-exact.
+src\core\forward.cpp:2553:        if (v < 0) { const char* e = getenv("FNX_HC_FUSED"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2554-        return v != 0;
+src\core\forward.cpp-2555-    }
+src\core\forward.cpp-2556-    static bool gemv_gpu_hc_fused(const ModelSpec& m, const std::string& pfx,
+src\core\forward.cpp-2557-        const float* xn, float* lo, float* inj, float* gate,
+--
+src\core\forward.cpp-2586-        // but graph is the right shape for P10a's whole-step capture. The win is
+src\core\forward.cpp-2587-        // eliminating 97 host-side interludes/token that let the pool park, not the
+src\core\forward.cpp-2588-        // 1.5 ms of moved arithmetic. FNX_HC_DEV=0 restores the host path.
+src\core\forward.cpp:2589:        if (v < 0) { const char* e = getenv("FNX_HC_DEV"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2590-        return v != 0;
+src\core\forward.cpp-2591-    }
+src\core\forward.cpp-2592-    static bool hc_dev_graph_wanted() {
+src\core\forward.cpp-2593-        static int v = -1;
+src\core\forward.cpp:2594:        if (v < 0) { const char* e = getenv("FNX_HC_DEV_GRAPH"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2595-        return v != 0;
+src\core\forward.cpp-2596-    }
+src\core\forward.cpp-2597-    static void hc_mix(const HcW& W, const std::string& pfx, const ModelSpec& m,
+src\core\forward.cpp-2598-        const float* x, float* out, float* inject_out,
+--
+src\core\forward.cpp-2726-        std::string& err) {
+src\core\forward.cpp-2727-        const float inv_hc = 1.0f / (float)hc;
+src\core\forward.cpp-2728-        static const bool want = [] {
+src\core\forward.cpp:2729:            const char* e = getenv("FNX_HC_T");
+src\core\forward.cpp-2730-            return !(e && e[0] == '0');
+src\core\forward.cpp-2731-            }();
+src\core\forward.cpp-2732-        if (want && T > 1 && hc_dev_wanted() && !g_ref.on && W.have_inject) {
+src\core\forward.cpp-2733-            NativeEntry a, b, c;
+--
+src\core\forward.cpp-2749-                    // scratch and memcmp. FNX_HC_T_CHECK=1 only -- it doubles
+src\core\forward.cpp-2750-                    // this call's cost, so it is a diagnostic, not a default.
+src\core\forward.cpp-2751-                    static bool checked = false;
+src\core\forward.cpp:2752:                    if (!checked && getenv("FNX_HC_T_CHECK")) {
+src\core\forward.cpp-2753-                        checked = true;
+src\core\forward.cpp-2754-                        const int64_t Wr = (int64_t)gate.size();
+src\core\forward.cpp-2755-                        static Act co, io;
+src\core\forward.cpp-2756-                        co.alloc_nz(T, E); io.alloc_nz(T, hc);
+--
+src\core\forward.cpp-2811-        // DEFAULT ON 2026-11-30. tf KL 0.0116 @3416 vs band 0.022-0.058.
+src\core\forward.cpp-2812-        // Sub-ceiling A/B: IDX=0 and IDX=1 give identical 32 ids, so the
+src\core\forward.cpp-2813-        // eager pool path is inert below 2051. FNX_QSA_IDX=0 restores dense.
+src\core\forward.cpp:2814:        if (v < 0) { const char* e = getenv("FNX_QSA_IDX"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2815-        return v != 0;
+src\core\forward.cpp-2816-    }
+src\core\forward.cpp-2817-    static bool idx_f16_wanted() {
+src\core\forward.cpp-2818-        static int v = -1;
+src\core\forward.cpp:2819:        if (v < 0) { const char* e = getenv("FNX_IDX_F16"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2820-        return v != 0;
+src\core\forward.cpp-2821-    }
+src\core\forward.cpp-2822-    static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
+src\core\forward.cpp-2823-        int64_t start, int64_t count, std::vector<int32_t>& rows) {
+--
+src\core\forward.cpp-2861-    // FNX_GDN_OVERLAP=0 restores the strictly sequential order for A/B.
+src\core\forward.cpp-2862-    static bool gdn_overlap_wanted() {
+src\core\forward.cpp-2863-        static int v = -1;
+src\core\forward.cpp:2864:        if (v < 0) { const char* e = getenv("FNX_GDN_OVERLAP"); v = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-2865-        return v != 0;
+src\core\forward.cpp-2866-    }
+src\core\forward.cpp-2867-
+src\core\forward.cpp-2868-    // ================================================================== forward
+--
+src\core\forward.cpp-2902-                //
+src\core\forward.cpp-2903-                static int core_chunk_env = -1;
+src\core\forward.cpp-2904-                if (core_chunk_env < 0) {
+src\core\forward.cpp:2905:                    const char* e = getenv("FNX_CORE_CHUNK");
+src\core\forward.cpp-2906-                    core_chunk_env = (e && *e) ? atoi(e) : 512;
+src\core\forward.cpp-2907-                    if (core_chunk_env < 0) core_chunk_env = 0;
+src\core\forward.cpp-2908-                }
+src\core\forward.cpp-2909-                static int ladder_wanted = -1;
+src\core\forward.cpp-2910-                if (ladder_wanted < 0) {
+src\core\forward.cpp:2911:                    const char* e = getenv("FNX_CORE_LADDER");
+src\core\forward.cpp-2912-                    ladder_wanted = (e && e[0] == '1') ? 1 : 0;
+src\core\forward.cpp-2913-                }
+src\core\forward.cpp-2914-                const int64_t Tn = (int64_t)tokens.size();
+src\core\forward.cpp-2915-                const bool full = (cfg.n_layers < 0) ||
+--
+src\core\forward.cpp-3109-            {
+src\core\forward.cpp-3110-                static int64_t io_ctx = -1;
+src\core\forward.cpp-3111-                if (io_ctx < 0) {
+src\core\forward.cpp:3112:                    const char* e = getenv("FNX_PLE_IO_CTX");
+src\core\forward.cpp-3113-                    io_ctx = (e && *e) ? _atoi64(e) : 32768;
+src\core\forward.cpp-3114-                }
+src\core\forward.cpp-3115-                static double io_gib = -1.0;
+src\core\forward.cpp-3116-                if (io_gib < 0) {
+src\core\forward.cpp:3117:                    const char* e = getenv("FNX_PLE_GIB");
+src\core\forward.cpp-3118-                    io_gib = (e && *e) ? atof(e) : 1.5;
+src\core\forward.cpp-3119-                }
+src\core\forward.cpp-3120-                const int64_t span = use_cache ? ctx->n_max_ctx : T;
+src\core\forward.cpp-3121-                if (io_ctx > 0 && io_gib > 0.0 && span >= io_ctx && !m.ple_io_active()) {
+--
+src\core\forward.cpp-3163-        // The CPU path remains available for unsupported geometry; this only
+src\core\forward.cpp-3164-        // rejects a CUDA context that cannot initialise at all.
+src\core\forward.cpp-3165-        if (!cuda::native_selftest()) {
+src\core\forward.cpp:3166:            const char* slow = getenv("FNX_ALLOW_CPU_FALLBACK");
+src\core\forward.cpp-3167-            if (!(slow && slow[0] == '1')) {
+src\core\forward.cpp-3168-                err = "CUDA init failed (native stream or MoE constant tables: out of memory). "
+src\core\forward.cpp-3169-                    "Lower FNX_ARENA_PIN_GIB or set it to 0. "
+src\core\forward.cpp-3170-                    "FNX_ALLOW_CPU_FALLBACK=1 runs the ~9-minute CPU path instead.";
+--
+src\core\forward.cpp-3333-                    // Park/reset hand-off registered in gpu_reserve_all.
+src\core\forward.cpp-3334-                    // FNX_GDN_DEV=0 restores the CPU chain.
+src\core\forward.cpp-3335-                    static const bool want = [] {
+src\core\forward.cpp:3336:                        const char* e = getenv("FNX_GDN_DEV");
+src\core\forward.cpp-3337-                        return !(e && e[0] == '0');
+src\core\forward.cpp-3338-                        }();
+src\core\forward.cpp-3339-                    if (want && use_cache && ctx && !g_ref.on &&
+src\core\forward.cpp-3340-                        Sk == 128 && hp.ssm_conv == 4 && cuda::gdn_dev_verified() &&
+--
+src\core\forward.cpp-3663-                    // 49.7 -> 52.2 t/s. fp16 in, CUBLAS_COMPUTE_32F accumulate.
+src\core\forward.cpp-3664-                    // FNX_GEMM_T_SSMOUT=0 restores the bit-exact tiled path.
+src\core\forward.cpp-3665-                    static int on = -1;
+src\core\forward.cpp:3666:                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_SSMOUT"); on = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-3667-                    static int mt = -1;
+src\core\forward.cpp-3668-                    // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
+src\core\forward.cpp-3669-                    // KL 0.007455 identical to six digits. groups +2304 = 36x64.
+src\core\forward.cpp-3670-                    // dense 9124.7 -> 8693.3 ms (-4.7%), prefill 144.3 -> 141.1 s.
+src\core\forward.cpp-3671-                    // No VRAM cost (reuses mt_buf). FNX_SSMOUT_MT=0 restores.
+src\core\forward.cpp:3672:                    if (mt < 0) { const char* e = getenv("FNX_SSMOUT_MT"); mt = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-3673-                    // Hoisted: the old else branch rebuilt this string 512x per
+src\core\forward.cpp-3674-                    // layer = 36,864 two-allocation constructions per chunk.
+src\core\forward.cpp-3675-                    const std::string oname = L_name(L, "ssm_out.weight");
+src\core\forward.cpp-3676-                    // P10a.4: when the GDN chain ran, o is ALREADY on device.
+--
+src\core\forward.cpp-3814-                {
+src\core\forward.cpp-3815-                    SubNs _r(P_ROPE);
+src\core\forward.cpp-3816-                    static const bool rdev = [] {
+src\core\forward.cpp:3817:                        const char* e = getenv("FNX_QSA_ROPE_DEV");
+src\core\forward.cpp-3818-                        return !(e && e[0] == '0');
+src\core\forward.cpp-3819-                        }();
+src\core\forward.cpp-3820-                    bool rope_dev = false;
+src\core\forward.cpp-3821-                    if (rdev && !g_ref.on && cuda::gdn_dev_ready()) {
+--
+src\core\forward.cpp-3854-                    // kernel. The pooling / norm / rope below stays per token
+src\core\forward.cpp-3855-                    // and in the same order -- only the projections move.
+src\core\forward.cpp-3856-                    static const bool idx_batch = [] {
+src\core\forward.cpp:3857:                        const char* e = getenv("FNX_IDX_T");
+src\core\forward.cpp-3858-                        return !(e && e[0] == '0');
+src\core\forward.cpp-3859-                        }();
+src\core\forward.cpp-3860-                    const bool idx_b = idx_batch && T > 1;
+src\core\forward.cpp-3861-                    if (idx_b) {
+--
+src\core\forward.cpp-4043-                        // Scores are bit-identical to score_pick (spike: max|diff|
+src\core\forward.cpp-4044-                        // 0, 0/262144 picks differing at T=512, n_vis 683 and 854).
+src\core\forward.cpp-4045-                        static const bool qs_want = [] {
+src\core\forward.cpp:4046:                            const char* e = getenv("FNX_QSA_GPU");
+src\core\forward.cpp-4047-                            return !(e && e[0] == '0');
+src\core\forward.cpp-4048-                            }();
+src\core\forward.cpp-4049-                        static Act qzbuf;
+src\core\forward.cpp-4050-                        static std::vector<float> sbuf;
+--
+src\core\forward.cpp-4068-                                }
+src\core\forward.cpp-4069-                                // P9d fused path: scores never leave the device.
+src\core\forward.cpp-4070-                                static const bool fused_want = [] {
+src\core\forward.cpp:4071:                                    const char* e = getenv("FNX_QSA_FUSED");
+src\core\forward.cpp-4072-                                    return !(e && e[0] == '0');
+src\core\forward.cpp-4073-                                    }();
+src\core\forward.cpp-4074-                                pickbuf.resize((size_t)T* (size_t)np);
+src\core\forward.cpp-4075-                                pick_done = fused_want && cuda::qsa_score_pick(qzbuf.at(0), pooled,
+--
+src\core\forward.cpp-4117-                        // attention is the ONLY reader. fa2_prefill (T>1) and
+src\core\forward.cpp-4118-                        // fa2_decode (window live) both still need mk.
+src\core\forward.cpp-4119-                        static const bool hoist_want0 = [] {
+src\core\forward.cpp:4120:                            const char* e = getenv("FNX_QSA_HOIST");
+src\core\forward.cpp-4121-                            return !(e && e[0] == '0');
+src\core\forward.cpp-4122-                            }();
+src\core\forward.cpp-4123-                        const bool skip_mask = hoist_want0 && T == 1 &&
+src\core\forward.cpp-4124-                            !cuda::kv_dev_ready(qi, (int)n_kv_total);
+--
+src\core\forward.cpp-4243-                // depending on parallel_for(1,...) skipping a dispatch.
+src\core\forward.cpp-4244-                static int par_min = -1;
+src\core\forward.cpp-4245-                if (par_min < 0) {
+src\core\forward.cpp:4246:                    const char* e = getenv("FNX_QSA_PAR_MIN");
+src\core\forward.cpp-4247-                    // DEFAULT 512. Same-binary A/B @53 cacheless: qsa att
+src\core\forward.cpp-4248-                    // 325.0 -> 187.0 ms, wall 9682.9 -> 7619.2 ms, all 20
+src\core\forward.cpp-4249-                    // logprobs identical. 12 dispatches/token of ~10 ms wake
+src\core\forward.cpp-4250-                    // for 24 heads of 53-cell work is pure overhead.
+--
+src\core\forward.cpp-4402-                    };
+src\core\forward.cpp-4403-                static int tile_wanted = -1;
+src\core\forward.cpp-4404-                if (tile_wanted < 0) {
+src\core\forward.cpp:4405:                    const char* e = getenv("FNX_QSA_TILE");
+src\core\forward.cpp-4406-                    // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234, KL 0.007455
+src\core\forward.cpp-4407-                    // identical to six digits vs the per-head path. Gap at chunk5
+src\core\forward.cpp-4408-                    // 6316.5 -> 5165.8 ms; chunk0 qsa att 970.3 -> 789.3. Prefill
+src\core\forward.cpp-4409-                    // 149.3 -> 144.3 s. Decode unaffected (T=1 < ntb_g, guard holds).
+--
+src\core\forward.cpp-4426-                bool fa2_done = false;
+src\core\forward.cpp-4427-                {
+src\core\forward.cpp-4428-                    static const bool fa2_want = [] {
+src\core\forward.cpp:4429:                        const char* e = getenv("FNX_FA2");
+src\core\forward.cpp-4430-                        return !(e && e[0] == '0');
+src\core\forward.cpp-4431-                        }();
+src\core\forward.cpp-4432-                    if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
+src\core\forward.cpp-4433-                        Dh == 256 && Hq == Hkv * 12 &&
+--
+src\core\forward.cpp-4480-                // Same env as the prefill block's fa2_want, which is scoped to
+src\core\forward.cpp-4481-                // that block. FNX_FA2=0 disables both paths.
+src\core\forward.cpp-4482-                static const bool fa2_dec_want = [] {
+src\core\forward.cpp:4483:                    const char* e = getenv("FNX_FA2");
+src\core\forward.cpp-4484-                    return !(e && e[0] == '0');
+src\core\forward.cpp-4485-                    }();
+src\core\forward.cpp-4486-                if (!fa2_done && fa2_dec_want && T == 1 && !g_ref.on && use_cache &&
+src\core\forward.cpp-4487-                    qi >= 0 && Dh == 256 && Hq == Hkv * 12) {
+src\core\forward.cpp-4488-                    static const int dmin = [] {
+src\core\forward.cpp:4489:                        const char* e = getenv("FNX_FA2_DEC_MIN");
+src\core\forward.cpp-4490-                        const int v = e ? atoi(e) : 512;
+src\core\forward.cpp-4491-                        return v > 0 ? v : 512;
+src\core\forward.cpp-4492-                        }();
+src\core\forward.cpp-4493-                    if (n_kv_total >= dmin && cuda::kv_dev_ready(qi, (int)n_kv_total)) {
+--
+src\core\forward.cpp-4577-                    // 0.022). ssm_out alone gave 30/32 and KL 0.013157 --
+src\core\forward.cpp-4578-                    // its input `o` is unbounded, `ao` is a softmax convex
+src\core\forward.cpp-4579-                    // combination times sigmoid. FNX_GEMM_T_ATTNO=0 disables.
+src\core\forward.cpp:4580:                    if (on < 0) { const char* e = getenv("FNX_GEMM_T_ATTNO"); on = (e && e[0] == '0') ? 0 : 1; }
+src\core\forward.cpp-4581-                    if (on) {
+src\core\forward.cpp-4582-                        const std::string oname = L_name(L, "attn_output.weight");
+src\core\forward.cpp-4583-                        float* oy = blk.at(0);
+src\core\forward.cpp-4584-                        const int64_t oys = E;
+--
+src\core\forward.cpp-4619-                // one H2D/D2H/sync per tile instead of per token. The CPU
+src\core\forward.cpp-4620-                // softmax/top-10 below is unchanged and still per token.
+src\core\forward.cpp-4621-                static const bool rt_batch = [] {
+src\core\forward.cpp:4622:                    const char* e = getenv("FNX_ROUTER_T");
+src\core\forward.cpp-4623-                    return !(e && e[0] == '0');
+src\core\forward.cpp-4624-                    }();
+src\core\forward.cpp-4625-                static Act prb;
+src\core\forward.cpp-4626-                if (rt_batch && T > 1) {
+--
+src\core\forward.cpp-4653-                        // explicitly disabled. FNX_DEV_ROUTER=0 restores the CPU
+src\core\forward.cpp-4654-                        // softmax+partial_sort path for A/B only.
+src\core\forward.cpp-4655-                        static const bool dev_rt = []() {
+src\core\forward.cpp:4656:                            const char* e = getenv("FNX_DEV_ROUTER");
+src\core\forward.cpp-4657-                            return !(e && e[0] == '0');
+src\core\forward.cpp-4658-                            }();
+src\core\forward.cpp-4659-                        bool rt_done = false;
+src\core\forward.cpp-4660-                        if (dev_rt && T == 1 && NX == 512 && NU == 10) {
+--
+src\core\forward.cpp-4797-                //
+src\core\forward.cpp-4798-                // FNX_MAIN_STREAM=0 disables the fallback (hot-arena-only).
+src\core\forward.cpp-4799-                static const bool main_stream_wanted = [] {
+src\core\forward.cpp:4800:                    const char* e = getenv("FNX_MAIN_STREAM");
+src\core\forward.cpp-4801-                    return !(e && e[0] == '0');
+src\core\forward.cpp-4802-                    }();
+src\core\forward.cpp-4803-
+src\core\forward.cpp-4804-                if (g_ring_ok && guk >= 0 && dk >= 0 && (m.hot_base() || m.arena_ptr)) {
+--
+src\core\forward.cpp-4995-                // The lent-window precondition was dropped 2026-12-04: the
+src\core\forward.cpp-4996-                // grouped driver owns its pool. FNX_MOE_PF_GPU=0 restores CPU.
+src\core\forward.cpp-4997-                static const bool pf_want = [] {
+src\core\forward.cpp:4998:                    const char* e = getenv("FNX_MOE_PF_GPU");
+src\core\forward.cpp-4999-                    return !(e && e[0] == '0');
+src\core\forward.cpp-5000-                    }();
+src\core\forward.cpp-5001-                bool pf_done = false;
+src\core\forward.cpp-5002-                // g_moe_lent dropped 2026-12-04: the grouped driver owns its
+--
+src\core\forward.cpp-5164-                // Process CPU time -68.7 s confirms real work removed.
+src\core\forward.cpp-5165-                // FNX_MOE_X4=0 restores the single-x path.
+src\core\forward.cpp-5166-                static const bool x4want = [] {
+src\core\forward.cpp:5167:                    const char* e = getenv("FNX_MOE_X4");
+src\core\forward.cpp-5168-                    return !(e && e[0] == '0');
+src\core\forward.cpp-5169-                    }();
+src\core\forward.cpp-5170-                bool x4on = x4want && fused_g && fused_u && ncr >= 4 &&
+src\core\forward.cpp-5171-                    vec_dot_fused_x4_supported(tg->type, E) &&
+--
+src\core\forward.cpp-5286-                // -22.6 s vs 2.096 s x 11 threads = 23.05 s (ratio 0.98).
+src\core\forward.cpp-5287-                // FNX_MOE_DN4=0 restores the single-x down path.
+src\core\forward.cpp-5288-                static const bool b4want = [] {
+src\core\forward.cpp:5289:                    const char* e = getenv("FNX_MOE_DN4");
+src\core\forward.cpp-5290-                    return !(e && e[0] == '0');
+src\core\forward.cpp-5291-                    }();
+src\core\forward.cpp-5292-                bool b4on = b4want && fused_d && ncr >= 4 && !pf_done &&
+src\core\forward.cpp-5293-                    vec_dot_fused_dn4_supported(tdn->type, FE);
+--
+src\core\forward.cpp-5477-                    // T==1 keeps the measured async submit path untouched.
+src\core\forward.cpp-5478-                    static int shexp_mt = -1;
+src\core\forward.cpp-5479-                    if (shexp_mt < 0) {
+src\core\forward.cpp:5480:                        const char* e = getenv("FNX_SHEXP_MT");
+src\core\forward.cpp-5481-                        // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
+src\core\forward.cpp-5482-                        // KL 0.007455 identical. groups +3072 = 48x64.
+src\core\forward.cpp-5483-                        // shexp sub-timer 1557.6 -> 893.9 ms (-42.6%),
+src\core\forward.cpp-5484-                        // dense 9124.7 -> 8409.9 (-7.8%), prefill -> 139.7 s.
+--
+src\core\forward.cpp-5519-                        // selection depends on it. FNX_GEMM_T_SHEXP=0 restores.
+src\core\forward.cpp-5520-                        static int gt_sh = -1;
+src\core\forward.cpp-5521-                        if (gt_sh < 0) {
+src\core\forward.cpp:5522:                            const char* e = getenv("FNX_GEMM_T_SHEXP");
+src\core\forward.cpp-5523-                            gt_sh = (e && e[0] == '0') ? 0 : 1;
+src\core\forward.cpp-5524-                        }
+src\core\forward.cpp-5525-                        if (gt_sh && T > 1)
+src\core\forward.cpp-5526-                            gemv_gpu_group_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+--
+src\core\forward.cpp-5585-        // chunk-0 build ranks the first chunk's routes, not the prompt's. The
+src\core\forward.cpp-5586-        // cache must admit the most-used experts across the WHOLE prompt.
+src\core\forward.cpp-5587-        // FNX_MOE_PROFILE_FULL=0 restores the old chunk-0 behaviour.
+src\core\forward.cpp:5588:        const char* pf_env = getenv("FNX_MOE_PROFILE_FULL");
+src\core\forward.cpp-5589-        const bool profile_full = !(pf_env && pf_env[0] == '0');
+src\core\forward.cpp-5590-        // Fixed head before the shrinkable cache. Failure is fatal and named --
+src\core\forward.cpp-5591-        // the CPU head fallback is 521 MB of host mmap per token.
+src\core\forward.cpp-5592-        if (cfg.need_logits && !head_preload(m, err)) return false;
+--
+src\core\forward.cpp-5623-            static int diag_i = 0, diag_n = -1;
+src\core\forward.cpp-5624-            static int stage_passes = 0;
+src\core\forward.cpp-5625-            if (diag_n < 0) {
+src\core\forward.cpp:5626:                const char* e = getenv("FNX_DIAG");
+src\core\forward.cpp-5627-                diag_n = (e && *e) ? atoi(e) : 10;
+src\core\forward.cpp-5628-                if (diag_n < 1) diag_n = 1;
+src\core\forward.cpp-5629-            }
+src\core\forward.cpp-5630-            const bool deep = (diag_i % diag_n) == 0;
+--
+src\core\graph_capture.cpp-248-    }
+src\core\graph_capture.cpp-249-
+src\core\graph_capture.cpp-250-    bool graph_capture_enabled() {
+src\core\graph_capture.cpp:251:        const char* env = std::getenv("FNX_GRAPH_CAPTURE");
+src\core\graph_capture.cpp-252-        return env && env[0] == '1';
+src\core\graph_capture.cpp-253-    }
+src\core\graph_capture.cpp-254-
+src\core\graph_capture.cpp-255-    bool graph_replay_enabled() {
+src\core\graph_capture.cpp:256:        const char* env = std::getenv("FNX_GRAPH_REPLAY");
+src\core\graph_capture.cpp-257-        return env && env[0] == '1';
+src\core\graph_capture.cpp-258-    }
+src\core\graph_capture.cpp-259-
+src\core\graph_capture.cpp-260-} // namespace fnx
+--
+src\core\infer_context.cpp-312-        // less KV: 427.8 MB @32K, 3.42 GB @262K (fp32 12.88 GB does not fit).
+src\core\infer_context.cpp-313-        // KL 0.009122 with rotation vs fp32 0.009870 at this build; top-1
+src\core\infer_context.cpp-314-        // 31/32 vs 30/32. FNX_KV_Q8=0 restores F32.
+src\core\infer_context.cpp:315:        const char* e = getenv("FNX_KV_Q8");
+src\core\infer_context.cpp-316-        kv_q8 = (!(e && e[0] == '0') && (kv_dim % 32) == 0);
+src\core\infer_context.cpp-317-        {   // DEFAULT ON 2026-12-13. Recovers the Q8 rounding loss and more:
+src\core\infer_context.cpp-318-            // KL 0.011989 -> 0.009122 (-23.9%), RMS 0.061787 -> 0.051949
+src\core\infer_context.cpp-319-            // (-15.9%), top-1 unchanged. FWHT parity T1/T2 2.384e-07,
+src\core\infer_context.cpp-320-            // T4 4.260e-07; nan-sweep 20/20 with fa2 fallbacks 0.
+src\core\infer_context.cpp-321-            // FNX_KV_ROT=0 disables.
+src\core\infer_context.cpp:322:            const char* r = getenv("FNX_KV_ROT");
+src\core\infer_context.cpp-323-            kv_rot = (!(r && r[0] == '0') && hp.head_dim == 256 &&
+src\core\infer_context.cpp-324-                (hp.v_head_dim == 256 || hp.v_head_dim == 0));
+src\core\infer_context.cpp-325-            if (kv_rot) LOGI("kv_rot: V rotated by FWHT-256 (K and q unrotated)");
+src\core\infer_context.cpp-326-        }
+--
+src\core\model_spec.cpp-667-            static int v = -1;
+src\core\model_spec.cpp-668-            if (v < 0) {
+src\core\model_spec.cpp-669-                v = 4;                                  // NVMe wants queue depth
+src\core\model_spec.cpp:670:                if (const char* e = getenv("FNX_ARENA_THREADS")) {
+src\core\model_spec.cpp-671-                    const int n = atoi(e);
+src\core\model_spec.cpp-672-                    if (n >= 1 && n <= 16) v = n;
+src\core\model_spec.cpp-673-                }
+src\core\model_spec.cpp-674-            }
+--
+src\core\model_spec.cpp-790-                for (;;) {
+src\core\model_spec.cpp-791-                    const size_t i = next_job.fetch_add(1);
+src\core\model_spec.cpp-792-                    if (i >= jobs.size() || bad.load()) return;
+src\core\model_spec.cpp:793:                    if (tid == 0 && (i % 8) == 0 && getenv("FNX_WRITE_PROBE") != nullptr) {
+src\core\model_spec.cpp-794-                        char tag[96];
+src\core\model_spec.cpp-795-                        snprintf(tag, sizeof tag, "write job %zu/%zu (%.1f GB)",
+src\core\model_spec.cpp-796-                            i, jobs.size(), (double)pref[i] / 1e9);
+src\core\model_spec.cpp-797-                        cuda::probe_state(tag);
+--
+src\core\model_spec.cpp-901-                const size_t u = arena.used();
+src\core\model_spec.cpp-902-                // Off by default: 4 x 32 copies of an unused path, and the
+src\core\model_spec.cpp-903-                // 3.3 GB/s figure has already been read as a regression once.
+src\core\model_spec.cpp:904:                if (b && u >= 8 * P && getenv("FNX_CUDA_PROBE") != nullptr) {
+src\core\model_spec.cpp-905-                    const double q0 = cuda::h2d_bandwidth(b, P, 32);
+src\core\model_spec.cpp-906-                    const double q1 = cuda::h2d_bandwidth(b + u / 4, P, 32);
+src\core\model_spec.cpp-907-                    const double q2 = cuda::h2d_bandwidth(b + u / 2, P, 32);
+src\core\model_spec.cpp-908-                    const double q3 = cuda::h2d_bandwidth(b + u - P, P, 32);
+--
+src\core\model_spec.cpp-965-    //
+src\core\model_spec.cpp-966-    // Freed before returning: no permanent cost, no behaviour change.
+src\core\model_spec.cpp-967-    static void probe_head_reload(const ModelSpec& m) {
+src\core\model_spec.cpp:968:        if (!getenv("FNX_HEAD_RELOAD_PROBE")) return;
+src\core\model_spec.cpp-969-        const ModelSpec::Tensor* t = m.find("output.weight");
+src\core\model_spec.cpp-970-        if (!t || t->n_dims != 2) { LOGW("head probe: output.weight missing or !2D"); return; }
+src\core\model_spec.cpp-971-        const uint8_t* src = m.row(*t, 0, 0);
+src\core\model_spec.cpp-972-        const size_t bytes = (size_t)t->nbytes;
+--
+src\core\model_spec.cpp-1051-        // neutral size returns 0.53 GB vs 2.5 and 1.61 GB vs 3.5, and makes the
+src\core\model_spec.cpp-1052-        // arena size deterministic down to availPhys 4.15 GB.
+src\core\model_spec.cpp-1053-        double gib = 2.0;
+src\core\model_spec.cpp:1054:        if (const char* e = getenv("FNX_HOT_GIB")) {
+src\core\model_spec.cpp-1055-            const double v = atof(e);
+src\core\model_spec.cpp-1056-            if (v >= 0.0 && v <= 16.0) gib = v;
+src\core\model_spec.cpp-1057-        }
+src\core\model_spec.cpp-1058-        if (gib <= 0.0) { LOGI("hot arena: disabled (FNX_HOT_GIB=0)"); return false; }
+--
+src\core\model_spec.cpp-1063-        // elastic ceiling, reserve 2.0 would land decode at ~1.5 GB -- the trim
+src\core\model_spec.cpp-1064-        // zone where ws fell 4.3 GB and faults rose 30-60x. 2.5 lands at ~2.0 GB.
+src\core\model_spec.cpp-1065-        double reserve_gib = 2.5;
+src\core\model_spec.cpp:1066:        if (const char* e = getenv("FNX_HOT_RESERVE_GIB")) {
+src\core\model_spec.cpp-1067-            const double v = atof(e);
+src\core\model_spec.cpp-1068-            if (v >= 0.5 && v <= 8.0) reserve_gib = v;
+src\core\model_spec.cpp-1069-        }
+src\core\model_spec.cpp-1070-        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof ms;
+--
+src\core\model_spec.cpp-1085-            // from 19.3 to 17.2 GB/s while doing FEWER bytes. ws stayed flat, so
+src\core\model_spec.cpp-1086-            // this is headroom pressure, not the working-set trim storm.
+src\core\model_spec.cpp-1087-            // FNX_HOT_ELASTIC=1 opts in on a machine with more free RAM.
+src\core\model_spec.cpp:1088:            const bool elastic = getenv("FNX_HOT_ELASTIC") != nullptr;
+src\core\model_spec.cpp-1089-            if (elastic) budget = (size_t)cap;
+src\core\model_spec.cpp-1090-            else if ((double)budget > cap) budget = (size_t)cap;
+src\core\model_spec.cpp-1091-        }
+src\core\model_spec.cpp-1092-        budget &= ~(size_t)(64ull * 1024 * 1024 - 1);   // 64 MiB multiple
+--
+src\core\thread_pool.h-98-            static int spin_count() {
+src\core\thread_pool.h-99-                static int v = -1;
+src\core\thread_pool.h-100-                if (v < 0) {
+src\core\thread_pool.h:101:                    const char* e = getenv("FNX_POOL_SPIN");
+src\core\thread_pool.h-102-                    // MEASURED 2026-12-13, 32 decode steps x 4 arms, same model:
+src\core\thread_pool.h-103-                    //   spin      wakes  wall mean  median  dense   t/s
+src\core\thread_pool.h-104-                    //   0           7      76.3     75.8    25.6   13.10
+src\core\thread_pool.h-105-                    //   2000        6      74.0     73.7    26.3   13.52
+--
+src\core\thread_pool.h-163-            // 'sibling' = BOTH logical CPUs of the highest core, so the host can use
+src\core\thread_pool.h-164-            //             the other SMT thread when one is busy.
+src\core\thread_pool.h-165-            static int host_core_mode() {
+src\core\thread_pool.h:166:                const char* e = getenv("FNX_HOST_CORE");
+src\core\thread_pool.h-167-                // MEASURED: 'first' (core 0, 1 logical CPU) cost +22 ms/token on dense.
+src\core\thread_pool.h-168-                // 'last' == 'off' on calm wall, 0 storm steps. Default 'last'.
+src\core\thread_pool.h-169-                if (!e || !*e) return 2;
+src\core\thread_pool.h-170-                if (!strcmp(e, "off"))     return 0;
+--
+src\core\thread_pool.h-201-                return lastfull;
+src\core\thread_pool.h-202-            }
+src\core\thread_pool.h-203-            static bool core_pin_wanted() {
+src\core\thread_pool.h:204:                const char* e = getenv("FNX_CORE_PIN");
+src\core\thread_pool.h-205-                return !(e && e[0] == '0');
+src\core\thread_pool.h-206-            }
+src\core\thread_pool.h-207-#endif
+src\core\thread_pool.h-208-            void start(int n) {
+--
+src\cuda\gemv_quant.cu-830-        // the report reads them. FNX_GPU_BUSY=1 to enable (2 records/call).
+src\cuda\gemv_quant.cu-831-        static bool gb_wanted() {
+src\cuda\gemv_quant.cu-832-            static int v = -1;
+src\cuda\gemv_quant.cu:833:            if (v < 0) { const char* e = getenv("FNX_GPU_BUSY"); v = (e && e[0] == '1') ? 1 : 0; }
+src\cuda\gemv_quant.cu-834-            return v != 0;
+src\cuda\gemv_quant.cu-835-        }
+src\cuda\gemv_quant.cu-836-        static cudaEvent_t g_gb[1024];
+src\cuda\gemv_quant.cu-837-        static bool g_gb_ready = false;
+--
+src\cuda\gemv_quant.cu-857-        // spin would hang. Bounded by a real clock, not a pause count.
+src\cuda\gemv_quant.cu-858-        static bool spin_wanted() {
+src\cuda\gemv_quant.cu-859-            static int v = -1;
+src\cuda\gemv_quant.cu:860:            if (v < 0) { const char* e = getenv("FNX_SPIN_SYNC"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-861-            return v != 0;
+src\cuda\gemv_quant.cu-862-        }
+src\cuda\gemv_quant.cu-863-        static cudaEvent_t g_doneEv = nullptr;
+src\cuda\gemv_quant.cu-864-        static bool nat_sync(cudaStream_t s) {
+--
+src\cuda\gemv_quant.cu-1554-            if (!g_natS || h_k <= 0 || h_v <= 0 || h_v > 65535 || h_v % h_k != 0) return false;
+src\cuda\gemv_quant.cu-1555-            if (!d_state || !d_q || !d_k || !d_v || !d_a || !d_beta || !d_out) return false;
+src\cuda\gemv_quant.cu-1556-            if (g_gd_verified < 0) {
+src\cuda\gemv_quant.cu:1557:                const char* e = getenv("FNX_GDN_SELFTEST");
+src\cuda\gemv_quant.cu-1558-                if (e && e[0] == '0') g_gd_verified = 1;
+src\cuda\gemv_quant.cu-1559-                else return false;   // reserve never gated it -- refuse
+src\cuda\gemv_quant.cu-1560-            }
+src\cuda\gemv_quant.cu-1561-            if (g_gd_verified != 1) return false;
+--
+src\cuda\gemv_quant.cu-1676-        static bool graph_wanted() {
+src\cuda\gemv_quant.cu-1677-            static int v = -1;
+src\cuda\gemv_quant.cu-1678-            if (v < 0) {
+src\cuda\gemv_quant.cu:1679:                const char* e = getenv("FNX_CUDA_GRAPH");
+src\cuda\gemv_quant.cu-1680-                v = (e && e[0] == '1') ? 1 : 0;
+src\cuda\gemv_quant.cu-1681-            }
+src\cuda\gemv_quant.cu-1682-            return v != 0;
+src\cuda\gemv_quant.cu-1683-        }
+--
+src\cuda\gemv_quant.cu-2241-        // measured here: set FNX_GEMV_PEAK_GBS to the measured VRAM read
+src\cuda\gemv_quant.cu-2242-        // number (fnx bench). Unset = no suffix.
+src\cuda\gemv_quant.cu-2243-        static void peak_gbs_tail(double gbs, char* out, size_t n) {
+src\cuda\gemv_quant.cu:2244:            static const double pk = [] { const char* e = getenv("FNX_GEMV_PEAK_GBS");
+src\cuda\gemv_quant.cu-2245-                return (e && *e) ? atof(e) : 0.0; }();
+src\cuda\gemv_quant.cu-2246-            out[0] = 0;
+src\cuda\gemv_quant.cu-2247-            if (pk > 0.0 && gbs > 0.0)
+src\cuda\gemv_quant.cu-2248-                snprintf(out, n, "  [%.1f%% of peak]", 100.0 * gbs / pk);
+--
+src\cuda\gemv_quant.cu-2401-        // FNX_RD_PIN_SRC=0 restores the exact old call.
+src\cuda\gemv_quant.cu-2402-        static bool rd_pin_src() {
+src\cuda\gemv_quant.cu-2403-            static int v = -1;
+src\cuda\gemv_quant.cu:2404:            if (v < 0) { const char* e = getenv("FNX_RD_PIN_SRC"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-2405-            return v != 0;
+src\cuda\gemv_quant.cu-2406-        }
+src\cuda\gemv_quant.cu-2407-        static std::atomic<int64_t> g_grp_ns[G_COUNT] = {};
+src\cuda\gemv_quant.cu-2408-        struct GrpNs {
+--
+src\cuda\gemv_quant.cu-2426-        // sync, so no added serialisation. FNX_GRP_EVENTS=1 to enable.
+src\cuda\gemv_quant.cu-2427-        static bool grp_ev_wanted() {
+src\cuda\gemv_quant.cu-2428-            static int v = -1;
+src\cuda\gemv_quant.cu:2429:            if (v < 0) { const char* e = getenv("FNX_GRP_EVENTS"); v = (e && e[0] == '1') ? 1 : 0; }
+src\cuda\gemv_quant.cu-2430-            return v != 0;
+src\cuda\gemv_quant.cu-2431-        }
+src\cuda\gemv_quant.cu-2432-        static cudaEvent_t g_gev[160];
+src\cuda\gemv_quant.cu-2433-        static bool g_gev_ready = false;
+--
+src\cuda\gemv_quant.cu-2531-            // cudaMemGetInfo is not free. FNX_CUDA_PROBE=1 re-enables every
+src\cuda\gemv_quant.cu-2532-            // call site at once.
+src\cuda\gemv_quant.cu-2533-            static const bool on = [] {
+src\cuda\gemv_quant.cu:2534:                const char* e = getenv("FNX_CUDA_PROBE");
+src\cuda\gemv_quant.cu-2535-                return e && *e && *e != '0';
+src\cuda\gemv_quant.cu-2536-                }();
+src\cuda\gemv_quant.cu-2537-            if (!on) return;
+src\cuda\gemv_quant.cu-2538-            const cudaError_t e = cudaPeekAtLastError();
+--
+src\cuda\gemv_quant.cu-2575-        static bool g_r_table_writable = false;
+src\cuda\gemv_quant.cu-2576-
+src\cuda\gemv_quant.cu-2577-        static std::string r_table_path() {
+src\cuda\gemv_quant.cu:2578:            const char* e = getenv("FNX_GEMV_R_TABLE");
+src\cuda\gemv_quant.cu-2579-            return (e && *e) ? std::string(e) : std::string("fnx_gemv_r_table.txt");
+src\cuda\gemv_quant.cu-2580-        }
+src\cuda\gemv_quant.cu-2581-
+src\cuda\gemv_quant.cu-2582-        // Device identity. Clocks are deliberately EXCLUDED: PBO2 + Curve
+--
+src\cuda\gemv_quant.cu-2604-        static void r_table_load() {
+src\cuda\gemv_quant.cu-2605-            if (g_r_table_loaded) return;
+src\cuda\gemv_quant.cu-2606-            g_r_table_loaded = true;
+src\cuda\gemv_quant.cu:2607:            const char* rt = getenv("FNX_GEMV_R_RETUNE");
+src\cuda\gemv_quant.cu-2608-            const bool retune = (rt && rt[0] == '1');
+src\cuda\gemv_quant.cu-2609-            const std::string path = r_table_path();
+src\cuda\gemv_quant.cu-2610-            const std::string want = std::string(R_TABLE_VERSION) + "|" + r_device_sig();
+src\cuda\gemv_quant.cu-2611-            if (!retune) {
+--
+src\cuda\gemv_quant.cu-2749-            }
+src\cuda\gemv_quant.cu-2750-            static int forced = -2;
+src\cuda\gemv_quant.cu-2751-            if (forced == -2) {
+src\cuda\gemv_quant.cu:2752:                const char* e = getenv("FNX_GEMV_R");
+src\cuda\gemv_quant.cu-2753-                forced = (e && *e) ? atoi(e) : 0;
+src\cuda\gemv_quant.cu-2754-            }
+src\cuda\gemv_quant.cu-2755-            if (forced == 1 || forced == 2 || forced == 4) return forced;
+src\cuda\gemv_quant.cu-2756-
+--
+src\cuda\gemv_quant.cu-3003-        static bool multi_wanted() {
+src\cuda\gemv_quant.cu-3004-            static int v = -1;
+src\cuda\gemv_quant.cu-3005-            if (v < 0) {
+src\cuda\gemv_quant.cu:3006:                const char* e = getenv("FNX_GEMV_MULTI");
+src\cuda\gemv_quant.cu-3007-                // DEFAULT ON 2026-11-28. Eight sessions (Sweep A x4, Sweep B x4):
+src\cuda\gemv_quant.cu-3008-                // 4 MERGED classes, zero bit-exact failures, 32/32 ids every run.
+src\cuda\gemv_quant.cu-3009-                // dense 26.7 -> 24.4 ms, 115 launches saved/step. The per-shape
+src\cuda\gemv_quant.cu-3010-                // runtime verify + permanent fallback stays armed regardless.
+--
+src\cuda\gemv_quant.cu-3162-        // Default OFF. FNX_PINNED_XY=1 re-runs the A/B.
+src\cuda\gemv_quant.cu-3163-        static bool pinned_xy_wanted() {
+src\cuda\gemv_quant.cu-3164-            static int v = -1;
+src\cuda\gemv_quant.cu:3165:            if (v < 0) { const char* e = getenv("FNX_PINNED_XY"); v = (e && e[0] == '1') ? 1 : 0; }
+src\cuda\gemv_quant.cu-3166-            return v != 0;
+src\cuda\gemv_quant.cu-3167-        }
+src\cuda\gemv_quant.cu-3168-
+src\cuda\gemv_quant.cu-3169-        // ================= async single GEMV (shared-expert down) =================
+--
+src\cuda\gemv_quant.cu-3239-            // GPU executing the kernels. Default OFF.
+src\cuda\gemv_quant.cu-3240-            // MEASURED: d2h+sync conserved to 0.01 ms over 2 pairs. Wait moves,
+src\cuda\gemv_quant.cu-3241-            // it does not disappear. Default OFF.
+src\cuda\gemv_quant.cu:3242:            if (v < 0) { const char* e = getenv("FNX_LAND_PINNED"); v = (e && e[0] == '1') ? 1 : 0; }
+src\cuda\gemv_quant.cu-3243-            return v != 0;
+src\cuda\gemv_quant.cu-3244-        }
+src\cuda\gemv_quant.cu-3245-        static void land_pin(std::vector<float>& v, const float*& reg) {
+src\cuda\gemv_quant.cu-3246-            if (!land_pin_wanted() || v.empty() || v.data() == reg) return;
+--
+src\cuda\gemv_quant.cu-4102-
+src\cuda\gemv_quant.cu-4103-        static bool gemv_t_wanted() {
+src\cuda\gemv_quant.cu-4104-            static int v = -1;
+src\cuda\gemv_quant.cu:4105:            if (v < 0) { const char* e = getenv("FNX_GEMV_T"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-4106-            return v != 0;
+src\cuda\gemv_quant.cu-4107-        }
+src\cuda\gemv_quant.cu-4108-        // P10e A/B: 0 = old per-tile H2D/launch/D2H/sync drain (default ON).
+src\cuda\gemv_quant.cu-4109-        static bool gemv_pipe_wanted() {
+src\cuda\gemv_quant.cu-4110-            static int v = -1;
+src\cuda\gemv_quant.cu:4111:            if (v < 0) { const char* e = getenv("FNX_GEMV_PIPE"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-4112-            return v != 0;
+src\cuda\gemv_quant.cu-4113-        }
+src\cuda\gemv_quant.cu-4114-        // P10d gate: MC<T> vs the EXISTING gemv_q8_0_T_kernel(..., T) loop, which
+src\cuda\gemv_quant.cu-4115-        // is already documented bit-exact per column. Stronger than comparing to
+--
+src\cuda\gemv_quant.cu-4364-        static int gemv_t_tile() {
+src\cuda\gemv_quant.cu-4365-            static int v = -1;
+src\cuda\gemv_quant.cu-4366-            if (v < 0) {
+src\cuda\gemv_quant.cu:4367:                const char* e = getenv("FNX_GEMV_TILE");
+src\cuda\gemv_quant.cu-4368-                const int t = (e && *e) ? atoi(e) : 8;
+src\cuda\gemv_quant.cu-4369-                v = (t == 2 || t == 4 || t == 8) ? t : 8;
+src\cuda\gemv_quant.cu-4370-            }
+src\cuda\gemv_quant.cu-4371-            return v;
+--
+src\cuda\gemv_quant.cu-4374-        // variable. FNX_MC_Q8=0 restores the T-loop exactly.
+src\cuda\gemv_quant.cu-4375-        static bool mc_q8_wanted() {
+src\cuda\gemv_quant.cu-4376-            static int v = -1;
+src\cuda\gemv_quant.cu:4377:            if (v < 0) { const char* e = getenv("FNX_MC_Q8"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-4378-            return v != 0;
+src\cuda\gemv_quant.cu-4379-        }
+src\cuda\gemv_quant.cu-4380-        // Separate flag so the Q5_K A/B is ONE variable with Q8_0 held constant.
+src\cuda\gemv_quant.cu-4381-        static bool mc_q5_wanted() {
+src\cuda\gemv_quant.cu-4382-            static int v = -1;
+src\cuda\gemv_quant.cu:4383:            if (v < 0) { const char* e = getenv("FNX_MC_Q5"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-4384-            return v != 0;
+src\cuda\gemv_quant.cu-4385-        }
+src\cuda\gemv_quant.cu-4386-        // P10d.2: rows per warp for the three MC kernels. The per-chunk x load
+src\cuda\gemv_quant.cu-4387-        // traffic is elements x 512 cols x 4 B = ~7.9 TB and is INDEPENDENT of
+--
+src\cuda\gemv_quant.cu-4393-        static int mc_r_val() {
+src\cuda\gemv_quant.cu-4394-static int v = -2;
+src\cuda\gemv_quant.cu-4395-if (v == -2) {
+src\cuda\gemv_quant.cu:4396:const char* e = getenv("FNX_MC_R");
+src\cuda\gemv_quant.cu-4397-// p10d2 A/B: R=2/4 neutral-to-worse (dense 4680/4740/4715 ms per
+src\cuda\gemv_quant.cu-4398-// chunk) -> the kernels are NOT x-traffic-bound. Keep R=1.
+src\cuda\gemv_quant.cu-4399-v = (e && e[0]) ? atoi(e) : 1;
+src\cuda\gemv_quant.cu-4400-                if (v != 1 && v != 2 && v != 4) v = 1;
+--
+src\cuda\gemv_quant.cu-4789-            // (3766 vs 11173) present in every prior run is GONE.
+src\cuda\gemv_quant.cu-4790-            // dense -22.1%/chunk, d2h -50%, prefill 244.0 -> 227.5 s.
+src\cuda\gemv_quant.cu-4791-            // FNX_GEMM_T=0 restores the bit-exact native path.
+src\cuda\gemv_quant.cu:4792:            if (v < 0) { const char* e = getenv("FNX_GEMM_T"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-4793-            return v != 0;
+src\cuda\gemv_quant.cu-4794-        }
+src\cuda\gemv_quant.cu-4795-
+src\cuda\gemv_quant.cu-4796-        bool native_gemm_t(int n, const int* slots, const int* kinds,
+--
+src\cuda\gemv_quant.cu-4893-            static bool ev_ok = false;
+src\cuda\gemv_quant.cu-4894-            static double gt_deq_ms = 0.0, gt_gemm_ms = 0.0;
+src\cuda\gemv_quant.cu-4895-            static int64_t gt_deq_elems = 0;
+src\cuda\gemv_quant.cu:4896:            const bool timing = (getenv("FNX_GT_SPLIT") != nullptr);
+src\cuda\gemv_quant.cu-4897-            if (timing && !ev_ok) {
+src\cuda\gemv_quant.cu-4898-                ev_ok = true;
+src\cuda\gemv_quant.cu-4899-                for (int i = 0; i < 8; ++i) {
+src\cuda\gemv_quant.cu-4900-                    if (cudaEventCreate(&evA[i]) != cudaSuccess) ev_ok = false;
+--
+src\cuda\gemv_quant.cu-5196-            static bool done = false;
+src\cuda\gemv_quant.cu-5197-            if (done) return;
+src\cuda\gemv_quant.cu-5198-            done = true;
+src\cuda\gemv_quant.cu:5199:            if (const char* e = getenv("FNX_MOE_MALLOC_FAIL")) g_fi_malloc_fail_at = atoi(e);
+src\cuda\gemv_quant.cu:5200:            if (const char* e = getenv("FNX_MOE_FREE_FAIL"))   g_fi_free_fail_at = atoi(e);
+src\cuda\gemv_quant.cu-5201-        }
+src\cuda\gemv_quant.cu-5202-        static bool moe_seg_malloc(void** p, size_t bytes) {
+src\cuda\gemv_quant.cu-5203-            fi_read_env();
+src\cuda\gemv_quant.cu-5204-            ++g_fi_malloc_calls;
+--
+src\cuda\gemv_quant.cu-5968-            // stays at 12 KB/block -- above the 6-block thread limit, no occupancy loss.
+src\cuda\gemv_quant.cu-5969-            static int grid_smem = -1;
+src\cuda\gemv_quant.cu-5970-            if (grid_smem < 0) {
+src\cuda\gemv_quant.cu:5971:                const char* e = getenv("FNX_MOE_GRID_SMEM");
+src\cuda\gemv_quant.cu-5972-                grid_smem = (e && e[0] == '0') ? 0 : 1;
+src\cuda\gemv_quant.cu-5973-            }
+src\cuda\gemv_quant.cu-5974-            size_t gsmem = (size_t)E * 4;
+src\cuda\gemv_quant.cu-5975-            if (grid_smem) {
+--
+src\cuda\gemv_quant.cu-5991-            // Default ON: 100 -> 5 shuffles per row. NOT bit-exact (see kernel header).
+src\cuda\gemv_quant.cu-5992-            static int down_once = -1;
+src\cuda\gemv_quant.cu-5993-            if (down_once < 0) {
+src\cuda\gemv_quant.cu:5994:                const char* e = getenv("FNX_MOE_DOWN_ONCE");
+src\cuda\gemv_quant.cu-5995-                // DEFAULT OFF 2026-11-29. Measured NEUTRAL (mean +0.57, median -0.65 --
+src\cuda\gemv_quant.cu-5996-                // opposite signs; walls 2-9 sum 491.2 vs 491.1 ms, identical). It is NOT
+src\cuda\gemv_quant.cu-5997-                // bit-exact, and the gate is incomplete: the 3-spike self-check uses a
+src\cuda\gemv_quant.cu-5998-                // one-hot input, so only one lane in one block contributes and the
+--
+src\cuda\gemv_quant.cu-7266-        // rows >= crow are never read => BIT-IDENTICAL. FNX_MC_ROWGUARD=0 restores.
+src\cuda\gemv_quant.cu-7267-        static bool mc_rowguard() {
+src\cuda\gemv_quant.cu-7268-            static int v = -1;
+src\cuda\gemv_quant.cu:7269:            if (v < 0) { const char* e = getenv("FNX_MC_ROWGUARD"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-7270-            return v != 0;
+src\cuda\gemv_quant.cu-7271-        }
+src\cuda\gemv_quant.cu-7272-
+src\cuda\gemv_quant.cu-7273-        // ty: 18 IQ3_XXS, 22 IQ2_S, 21 IQ3_S, 23 IQ4_XS (WK=256);
+--
+src\cuda\gemv_quant.cu-8920-        }
+src\cuda\gemv_quant.cu-8921-        static bool fd_pin_src() {
+src\cuda\gemv_quant.cu-8922-            static const bool v = [] {
+src\cuda\gemv_quant.cu:8923:                const char* e = getenv("FNX_FA2_PIN_SRC");
+src\cuda\gemv_quant.cu-8924-                return (e && e[0] == '1');
+src\cuda\gemv_quant.cu-8925-                }();
+src\cuda\gemv_quant.cu-8926-            return v;
+src\cuda\gemv_quant.cu-8927-        }
+--
+src\cuda\gemv_quant.cu-9896-            // skips it once proven. ~2 ms: 16 rows x 65536 host MACs.
+src\cuda\gemv_quant.cu-9897-            {
+src\cuda\gemv_quant.cu-9898-                static const bool chk = [] {
+src\cuda\gemv_quant.cu:9899:                    const char* e = getenv("FNX_FWHT_CHECK");
+src\cuda\gemv_quant.cu-9900-                    return !(e && e[0] == '0');
+src\cuda\gemv_quant.cu-9901-                    }();
+src\cuda\gemv_quant.cu-9902-                if (chk && !fwht256_selftest()) return false;
+src\cuda\gemv_quant.cu-9903-            }
+--
+src\cuda\gemv_quant.cu-10181-
+src\cuda\gemv_quant.cu-10182-        static bool rt_graph_wanted() {
+src\cuda\gemv_quant.cu-10183-            static int v = -1;
+src\cuda\gemv_quant.cu:10184:            if (v < 0) { const char* e = getenv("FNX_RT_GRAPH"); v = (e && e[0] == '0') ? 0 : 1; }
+src\cuda\gemv_quant.cu-10185-            return v != 0;
+src\cuda\gemv_quant.cu-10186-        }
+src\cuda\gemv_quant.cu-10187-
+src\cuda\gemv_quant.cu-10188-        static bool router_ensure() {
+--
+src\cuda\gemv_quant.cu-10246-                    // with ONE sync; B syncs after every launch. Same graph, same
+src\cuda\gemv_quant.cu-10247-                    // data, so the probe cannot change any result -- the real call
+src\cuda\gemv_quant.cu-10248-                    // below re-stages and relaunches afterwards.
+src\cuda\gemv_quant.cu:10249:                    if (getenv("FNX_RT_PROBE")) {
+src\cuda\gemv_quant.cu-10250-                        memset(g_rtHx, 0, RT_N * 4);
+src\cuda\gemv_quant.cu-10251-                        const int NP = 16;
+src\cuda\gemv_quant.cu-10252-                        const auto a0 = std::chrono::steady_clock::now();
+src\cuda\gemv_quant.cu-10253-                        for (int i = 0; i < NP; ++i) cudaGraphLaunch(g_rtEx, g_natS);
+--
+apps\fnx_fwd\main.cpp-501-    fnx::FwdConfig cfg;
+apps\fnx_fwd\main.cpp-502-    cfg.gdn_tiled = false; cfg.threads = threads; cfg.verbose = false; cfg.need_logits = true;
+apps\fnx_fwd\main.cpp-503-    int bad = 0;
+apps\fnx_fwd\main.cpp:504:    printf("\n=== NaN sweep (FA2 %s) ===\n", getenv("FNX_FA2") ? getenv("FNX_FA2") : "on");
+apps\fnx_fwd\main.cpp-505-    printf("%-14s %5s %8s %8s  %s\n", "case", "T", "nan", "inf", "first ids");
+apps\fnx_fwd\main.cpp-506-    for (int i = 0; i < N; ++i) {
+apps\fnx_fwd\main.cpp-507-        const std::string open = std::string("<") + "think>";
+apps\fnx_fwd\main.cpp-508-        std::string p = std::string("<|im_start|>system\n") + cases[i].sys + "<|im_end|>\n"
+--
+apps\fnx_fwd\main.cpp-556-    // RAM+VRAM; two at once has crashed the machine. Refuse to start.
+apps\fnx_fwd\main.cpp-557-    {
+apps\fnx_fwd\main.cpp-558-        const char* other = running_engine();
+apps\fnx_fwd\main.cpp:559:        if (other && !(getenv("FNX_ALLOW_ENGINE") && getenv("FNX_ALLOW_ENGINE")[0])) {
+apps\fnx_fwd\main.cpp-560-            fprintf(stderr, "FATAL: %s is already running. Only one engine may run on "
+apps\fnx_fwd\main.cpp-561-                "this machine at a time (each run uses all RAM+VRAM). Stop the other "
+apps\fnx_fwd\main.cpp-562-                "engine first, or set FNX_ALLOW_ENGINE=1 to override.\n", other);
+apps\fnx_fwd\main.cpp-563-            LOGE("startup: refused - %s already running", other);
+--
+apps\fnx_fwd\main.cpp-1215-            // malloc+memset, not VirtualAlloc: this TU has no windows.h, and
+apps\fnx_fwd\main.cpp-1216-            // for a host memcpy destination the memset pre-fault is the part
+apps\fnx_fwd\main.cpp-1217-            // that matters (Strata: 71.4 -> 0.9 ms just by reusing the buffer).
+apps\fnx_fwd\main.cpp:1218:            if (getenv("FNX_PARK_ROUNDTRIP")) {
+apps\fnx_fwd\main.cpp-1219-                const size_t need = tf_ctx.park_bytes();
+apps\fnx_fwd\main.cpp-1220-                static uint8_t* pk = nullptr;
+apps\fnx_fwd\main.cpp-1221-                static size_t pkc = 0;
+apps\fnx_fwd\main.cpp-1222-                if (need > pkc) {
+--
+apps\fnx_fwd\main.cpp-1249-            // FNX_PARK_SAVE=<path> writes; FNX_PARK_LOAD=<path> restores and
+apps\fnx_fwd\main.cpp-1250-            // reports REFUSED/OK. A refusal is the EXPECTED result when the
+apps\fnx_fwd\main.cpp-1251-            // rotation flags differ, so it is logged, not fatal.
+apps\fnx_fwd\main.cpp:1252:            if (const char* ps = getenv("FNX_PARK_SAVE")) {
+apps\fnx_fwd\main.cpp-1253-                std::string e2;
+apps\fnx_fwd\main.cpp-1254-                const bool ok = park_save_file(tf_ctx, ps, e2);
+apps\fnx_fwd\main.cpp-1255-                LOGI("park save: %s -> %s%s", ps, ok ? "OK" : "FAILED",
+apps\fnx_fwd\main.cpp-1256-                    ok ? "" : (" (" + e2 + ")").c_str());
+apps\fnx_fwd\main.cpp-1257-                if (!ok) { Log::inst().close(); return 1; }
+apps\fnx_fwd\main.cpp-1258-            }
+apps\fnx_fwd\main.cpp:1259:            if (const char* pl = getenv("FNX_PARK_LOAD")) {
+apps\fnx_fwd\main.cpp-1260-                std::string e2;
+apps\fnx_fwd\main.cpp-1261-                const bool ok = park_load_file(tf_ctx, pl, e2);
+apps\fnx_fwd\main.cpp-1262-                LOGI("park load: %s -> %s%s (kv_q8=%d kv_rot=%d)", pl,
+apps\fnx_fwd\main.cpp-1263-                    ok ? "OK" : "REFUSED", ok ? "" : (" (" + e2 + ")").c_str(),

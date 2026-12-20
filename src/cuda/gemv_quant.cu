@@ -9908,6 +9908,286 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        // ---- P11-D step 2: device-scalar QSA chain ----------------------------
+        // Copies of score_TM/tau/pick that read the per-token scalars
+        // (n_vis, pos_start) from g_step instead of kernel args. The row
+        // STRIDE stays a kernel arg: graph capture freezes arguments, so it
+        // must be a capacity the caller reserves for the whole captured run
+        // (n_stride >= n_vis always). Bounds come from the device; every
+        // element is still written and scanned exactly once, in the same
+        // order -> bit-exact against the argument path. This is what makes
+        // the QSA chain capturable without node-param updates.
+        __global__ void qsa_score_TM_dev_kernel(const float* __restrict__ q,
+            const float* __restrict__ pooled, float* __restrict__ s,
+            int T, int n_stride, uint32_t n_head, uint32_t dim, float scale,
+            uint32_t kpool) {
+            const int64_t nvb = g_step.n_vis;
+            const int64_t pos_start = g_step.pos_start;
+            const int64_t total = (int64_t)T * nvb;
+            const int64_t stride = (int64_t)gridDim.x * blockDim.x;
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+                i < total; i += stride) {
+                const int64_t t = i / nvb;
+                const int64_t p = i - t * nvb;
+                const int64_t nvt = (pos_start + t + 1) / (int64_t)kpool;
+                const int64_t si = t * (int64_t)n_stride + p;
+                if (p >= nvt) { s[si] = -1e9f; continue; }
+                const float* qt = q + (size_t)t * (size_t)n_head * (size_t)dim;
+                const float* k = pooled + (size_t)p * (size_t)dim;
+                float acc = 0.0f;
+                for (uint32_t h = 0; h < n_head; ++h) {
+                    const float* qh = qt + (size_t)h * (size_t)dim;
+                    float d = 0.0f;
+                    for (uint32_t ii = 0; ii < dim; ++ii)
+                        d = __fadd_rn(d, __fmul_rn(qh[ii], k[ii]));
+                    const float r = d > 0.0f ? d : 0.0f;
+                    acc = __fadd_rn(acc, __fmul_rn(r, scale));
+                }
+                s[si] = acc;
+            }
+        }
+        __global__ void qsa_tau_dev_kernel(const float* __restrict__ s,
+            int n_stride, int np, float* __restrict__ tau) {
+            const int t = blockIdx.x;
+            const float* sr = s + (size_t)t * (size_t)n_stride;
+            const int nvb = g_step.n_vis;
+            const int tid = threadIdx.x, nth = blockDim.x;
+            __shared__ uint32_t sh_lo, sh_hi;
+            __shared__ int sh_cnt[256];
+            if (tid == 0) { sh_lo = 0u; sh_hi = 0x7F800000u; }   // [0, +inf)
+            __syncthreads();
+            for (int it = 0; it < 32; ++it) {
+                const uint32_t lo = sh_lo, hi = sh_hi;
+                if (lo >= hi) break;
+                const uint32_t mid = lo + (hi - lo + 1) / 2;
+                const float mv = __uint_as_float(mid);
+                int c = 0;
+                for (int i = tid; i < nvb; i += nth) if (sr[i] >= mv) ++c;
+                sh_cnt[tid] = c;
+                __syncthreads();
+                for (int h = nth / 2; h > 0; h >>= 1) {
+                    if (tid < h) sh_cnt[tid] += sh_cnt[tid + h];
+                    __syncthreads();
+                }
+                if (tid == 0) {
+                    if (sh_cnt[0] >= np) sh_lo = mid;
+                    else                 sh_hi = mid - 1;
+                }
+                __syncthreads();
+            }
+            if (tid == 0) tau[t] = __uint_as_float(sh_lo);
+        }
+        __global__ void qsa_pick_dev_kernel(const float* __restrict__ s,
+            const float* __restrict__ tau, int n_stride, int np, int npad,
+            uint32_t* __restrict__ out) {
+            const int t = blockIdx.x;
+            const float* sr = s + (size_t)t * (size_t)n_stride;
+            uint32_t* orow = out + (size_t)t * np;
+            const int nvb = g_step.n_vis;
+            const int tid = threadIdx.x, nth = blockDim.x;
+            const float tv = tau[t];
+            __shared__ QsCand c[1024];
+            __shared__ int sh_cnt[256];
+            __shared__ int sh_gt, sh_w;
+            int cnt = 0;
+            for (int i = tid; i < nvb; i += nth) if (sr[i] > tv) ++cnt;
+            sh_cnt[tid] = cnt;
+            __syncthreads();
+            for (int h = nth / 2; h > 0; h >>= 1) {
+                if (tid < h) sh_cnt[tid] += sh_cnt[tid + h];
+                __syncthreads();
+            }
+            if (tid == 0) { sh_gt = sh_cnt[0]; sh_w = 0; }
+            __syncthreads();
+            const int gt = sh_gt;
+            for (int i = tid; i < nvb; i += nth) {
+                if (sr[i] > tv) {
+                    const int k = atomicAdd(&sh_w, 1);
+                    if (k < gt && k < npad) { c[k].s = sr[i]; c[k].i = (uint32_t)i; }
+                }
+            }
+            __syncthreads();
+            if (tid == 0) {
+                int w = gt;
+                for (int i = 0; i < nvb && w < np; ++i)
+                    if (sr[i] == tv) { c[w].s = tv; c[w].i = (uint32_t)i; ++w; }
+                for (int k = w; k < npad; ++k) { c[k].s = -1e30f; c[k].i = 0xFFFFFFFFu; }
+            }
+            __syncthreads();
+            for (int k = 2; k <= npad; k <<= 1) {
+                for (int j = k >> 1; j > 0; j >>= 1) {
+                    for (int i = tid; i < npad; i += nth) {
+                        const int l = i ^ j;
+                        if (l > i) {
+                            const bool up = ((i & k) == 0);
+                            if (qs_better(c[l], c[i]) == up) {
+                                const QsCand tmp = c[i]; c[i] = c[l]; c[l] = tmp;
+                            }
+                        }
+                    }
+                    __syncthreads();
+                }
+            }
+            for (int i = tid; i < np; i += nth) orow[i] = c[i].i;
+        }
+
+        static bool g_qsa_dev_ok = false;
+        // Mirrors qsa_score_pick exactly; only the scalar plumbing differs.
+        bool qsa_score_pick_dev(const float* q, const float* pooled,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out) {
+            if (!g_qsa_dev_ok) return false;
+            if (!q || !pooled || !pick_out || T < 1 || n_vis < 1) return false;
+            if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
+            if (np < 1 || n_stride < n_vis) return false;
+            if ((int64_t)np >= n_vis) return false;
+            const size_t nq = (size_t)T * (size_t)n_head * (size_t)dim;
+            const size_t nk = (size_t)n_vis * (size_t)dim;
+            const size_t ns = (size_t)T * (size_t)n_stride;
+            const size_t ni = (size_t)T * (size_t)np;
+            if (!qs_buf(g_qsQ, g_qsQc, nq) || !qs_buf(g_qsK, g_qsKc, nk) ||
+                !qs_buf(g_qsS, g_qsSc, ns) ||
+                !qs_buf(g_qsT2, g_qsT2c, (size_t)T) ||
+                !qs_buf(g_qsI, g_qsIc, ni) || !qs_host(ni)) return false;
+            StepParams sp;
+            sp.pos_start = pos_start; sp.n_vis = (int)n_vis;
+            sp.n_kv = 0; sp.nsplit = 0; sp.pad = 0;
+            if (!step_upload(sp)) return false;
+            const int64_t tot = (int64_t)T * n_vis;
+            const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+            if (cudaMemcpyAsync(g_qsQ, q, nq * sizeof(float),
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(g_qsK, pooled, nk * sizeof(float),
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            qsa_score_TM_dev_kernel << <nb, 256, 0, g_natS >> >
+                (g_qsQ, g_qsK, g_qsS, T, (int)n_stride, n_head, dim, scale, kpool);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_tau_dev_kernel << <(unsigned)T, 256, 0, g_natS >> >
+                (g_qsS, (int)n_stride, np, g_qsT2);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_pick_dev_kernel << <(unsigned)T, 256, 0, g_natS >> >
+                (g_qsS, g_qsT2, (int)n_stride, np, np, (uint32_t*)g_qsI);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_qsH, g_qsI, ni * sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(pick_out, g_qsH, ni * sizeof(uint32_t));
+            return true;
+        }
+
+        // Gate: dev-scalar chain vs the argument chain, SAME data, bitwise.
+        // Scores compared float-bitwise; tau float-bitwise; ids exact.
+        bool qsa_dev_selftest() {
+            const int T = 4, NP = 512, NSTR = 8544;
+            const uint32_t NH = 4, DIM = 128, KPOOL = 4;
+            const int NVS[3] = { 513, 2562, 8540 };
+            uint32_t sd = 20251217u;
+            auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+            for (int k = 0; k < 3; ++k) {
+                const int nv = NVS[k];
+                const long long pos_start = 1234567ll + 17 * k;
+                std::vector<float> q((size_t)T * NH * DIM), pooled((size_t)nv * DIM);
+                for (auto& v : q) v = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
+                for (auto& v : pooled) v = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
+                float *dQ = nullptr, *dK = nullptr, *dS1 = nullptr, *dS2 = nullptr;
+                float *dT1 = nullptr, *dT2 = nullptr;
+                uint32_t *dI1 = nullptr, *dI2 = nullptr;
+                std::vector<float> s1((size_t)T * nv), s2((size_t)T * NSTR);
+                std::vector<float> t1(T), t2(T);
+                std::vector<uint32_t> i1((size_t)T * NP), i2((size_t)T * NP);
+                bool ok = false;
+                do {
+                    if (cudaMalloc(&dQ, q.size() * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dK, pooled.size() * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dS1, s1.size() * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dS2, s2.size() * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dT1, T * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dT2, T * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dI1, i1.size() * 4) != cudaSuccess) break;
+                    if (cudaMalloc(&dI2, i2.size() * 4) != cudaSuccess) break;
+                    if (cudaMemcpy(dQ, q.data(), q.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                    if (cudaMemcpy(dK, pooled.data(), pooled.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) break;
+                    const float sc = 1.0f / std::sqrt((float)DIM);
+                    const int64_t tot = (int64_t)T * nv;
+                    const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
+                    qsa_score_TM_kernel << <nb, 256, 0, g_natS >> >
+                        (dQ, dK, dS1, T, nv, NH, DIM, sc, pos_start, KPOOL);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    StepParams sp;
+                    sp.pos_start = pos_start; sp.n_vis = nv;
+                    sp.n_kv = 0; sp.nsplit = 0; sp.pad = 0;
+                    if (!step_upload(sp)) break;
+                    qsa_score_TM_dev_kernel << <nb, 256, 0, g_natS >> >
+                        (dQ, dK, dS2, T, NSTR, NH, DIM, sc, KPOOL);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    if (cudaMemcpy(s1.data(), dS1, s1.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    if (cudaMemcpy(s2.data(), dS2, s2.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    // tau + pick on the produced scores, both chains.
+                    qsa_tau_kernel << <T, 256, 0, g_natS >> >
+                        (dS1, nv, NP, dT1);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    if (!step_upload(sp)) break;
+                    qsa_tau_dev_kernel << <T, 256, 0, g_natS >> >
+                        (dS2, NSTR, NP, dT2);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    qsa_pick_kernel << <T, 256, 0, g_natS >> >
+                        (dS1, dT1, nv, NP, NP, dI1);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    if (!step_upload(sp)) break;
+                    qsa_pick_dev_kernel << <T, 256, 0, g_natS >> >
+                        (dS2, dT2, NSTR, NP, NP, dI2);
+                    if (cudaGetLastError() != cudaSuccess) break;
+                    if (cudaMemcpy(t1.data(), dT1, T * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    if (cudaMemcpy(t2.data(), dT2, T * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    if (cudaMemcpy(i1.data(), dI1, i1.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    if (cudaMemcpy(i2.data(), dI2, i2.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) break;
+                    ok = true;
+                } while (false);
+                cudaFree(dQ); cudaFree(dK); cudaFree(dS1); cudaFree(dS2);
+                cudaFree(dT1); cudaFree(dT2); cudaFree(dI1); cudaFree(dI2);
+                if (!ok) {
+                    fprintf(stderr, "qsa_dev selftest: nv=%d run failed: %s\n",
+                        nv, cudaGetErrorString(cudaGetLastError()));
+                    return false;
+                }
+                for (int t = 0; t < T; ++t) {
+                    for (int i = 0; i < nv; ++i) {
+                        uint32_t a, b;
+                        memcpy(&a, &s1[(size_t)t * nv + i], 4);
+                        memcpy(&b, &s2[(size_t)t * NSTR + i], 4);
+                        if (a != b) {
+                            fprintf(stderr, "qsa_dev selftest: nv=%d score bit diff at t=%d i=%d "
+                                "%08x != %08x\n", nv, t, i, a, b);
+                            return false;
+                        }
+                    }
+                    uint32_t a, b;
+                    memcpy(&a, &t1[t], 4); memcpy(&b, &t2[t], 4);
+                    if (a != b) {
+                        fprintf(stderr, "qsa_dev selftest: nv=%d tau bit diff t=%d %08x != %08x\n",
+                            nv, t, a, b);
+                        return false;
+                    }
+                    for (int i = 0; i < NP; ++i)
+                        if (i1[(size_t)t * NP + i] != i2[(size_t)t * NP + i]) {
+                            fprintf(stderr, "qsa_dev selftest: nv=%d id diff t=%d pos=%d %u != %u\n",
+                                nv, t, i, i1[(size_t)t * NP + i], i2[(size_t)t * NP + i]);
+                            return false;
+                        }
+                }
+            }
+            fprintf(stderr, "qsa_dev selftest: score/tau/pick dev-scalar == arg path "
+                "BIT-EXACT PASS (nv 513/2562/8540 x T=4)\n");
+            return true;
+        }
+
         bool qsa_score_T(const float* q, const float* pooled,
             int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
             int64_t pos_start, uint32_t kpool, float* s_out) {
@@ -10315,6 +10595,9 @@ static bool rope_dev_selftest() {
             // P9d two-pass top-k gate. Nothing consumes tau until this passes.
             if (!qsa_tau_selftest()) return false;
             if (!qsa_pick_selftest()) return false;
+            // P11-D: device-scalar QSA arm. Fail-closed: the selftest result
+            // gates the consumer, which falls back to the argument path.
+            g_qsa_dev_ok = qsa_dev_selftest();
             if (!gemv_q6kMC_selftest()) return false;
             if (!gemv_q8MC_selftest()) return false;
             if (!gemv_q5MC_selftest()) return false;

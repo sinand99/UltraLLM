@@ -1,0 +1,362 @@
+diff --git a/src/cuda/gemv_quant.cu b/src/cuda/gemv_quant.cu
+index 6463ae3..44039ae 100644
+--- a/src/cuda/gemv_quant.cu
++++ b/src/cuda/gemv_quant.cu
+@@ -77,6 +77,18 @@ namespace fnx {
+         };
+         static_assert(sizeof(block_q8_0) == 34, "Q8_0 block must be 34 bytes");
+ 
++        // P11-Q.1: int8 -> float without I2F. I2F is quarter-rate on sm_86
++        // (16/SM/clk vs 128 for INT/FP). The 2^23-binade trick is EXACT for
++        // every int8 value: bitcast(0x4B000000 + v) = 8388608.0f + v because
++        // ulp == 1 across [2^23, 2^24), so subtracting 8388608.0f returns v
++        // bit-for-bit. Same precedent as the P4b q6k/q4k/q5k tricks, whose
++        // bit-exactness r_verify_exact already measured. NOT a reassociation:
++        // the surrounding expression order is untouched, so every output bit
++        // is unchanged.
++        static __device__ __forceinline__ float i8_to_f(int v) {
++            return __int_as_float(0x4B000000 + v) - 8388608.0f;
++        }
++
+         __constant__ int8_t c_iq4nl_values[16] = {
+             -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
+         };
+@@ -112,7 +124,7 @@ namespace fnx {
+                 const block_q8_0* bk = rp + b;
+                 const float d = __half2float(__ushort_as_half(bk->d));
+                 const int eidx = b * QK8_0 + lane;
+-                acc += (d * (float)bk->qs[lane]) * s_x[eidx];
++                acc += (d * i8_to_f((int)(int8_t)bk->qs[lane])) * s_x[eidx];
+             }
+ #pragma unroll
+             for (int off = 16; off > 0; off >>= 1)
+@@ -268,7 +280,7 @@ namespace fnx {
+                     if (row >= rows) continue;
+                     const block_q8_0* bk = M + (size_t)row * nb + b;
+                     const float d = __half2float(__ushort_as_half(bk->d));
+-                    acc[r] += (d * (float)bk->qs[lane]) * xv;
++                    acc[r] += (d * i8_to_f((int)(int8_t)bk->qs[lane])) * xv;
+                 }
+             }
+ #pragma unroll
+@@ -410,7 +422,7 @@ namespace fnx {
+                 for (int ib = 0; ib < 8; ++ib) {
+                     const int lo = (bx->scales_l[ib >> 1] >> (4 * (ib & 1))) & 0x0F;
+                     const int ls = lo | (((sh >> (2 * ib)) & 3) << 4);
+-                    const float dl = d * (float)(ls - 32);
++                    const float dl = d * i8_to_f(ls - 32);
+                     const uint8_t q = bx->qs[16 * ib + j];
+                     const int nib = hi ? (q >> 4) : (q & 0x0F);
+                     const float w = dl * (float)c_iq4nl_values[nib];
+@@ -1926,7 +1938,7 @@ namespace fnx {
+                         for (int ib = 0; ib < 8; ++ib) {
+                             const int lo = (bx->scales_l[ib >> 1] >> (4 * (ib & 1))) & 0x0F;
+                             const int ls = lo | (((sh >> (2 * ib)) & 3) << 4);
+-                            const float dl = d * (float)(ls - 32);
++                            const float dl = d * i8_to_f(ls - 32);
+                             const uint8_t q = bx->qs[16 * ib + j];
+                             const int nib = hi ? (q >> 4) : (q & 0x0F);
+                             const float w = dl * (float)c_iq4nl_values[nib];
+@@ -2117,7 +2129,7 @@ namespace fnx {
+                         const block_q8_0* bk = rp + b;
+                         const float d = __half2float(__ushort_as_half(bk->d));
+                         const int eidx = b * QK8_0 + lane;
+-                        acc += (d * (float)bk->qs[lane]) * s_x[eidx];
++                        acc += (d * i8_to_f((int)(int8_t)bk->qs[lane])) * s_x[eidx];
+                     }
+ #pragma unroll
+                     for (int off = 16; off > 0; off >>= 1)
+@@ -2160,7 +2172,7 @@ namespace fnx {
+ #pragma unroll
+                 for (int r = 0; r < R; ++r) {
+                     bk[r] = rp[r] + b;
+-                    w[r] = __half2float(__ushort_as_half(bk[r]->d)) * (float)bk[r]->qs[lane];
++                    w[r] = __half2float(__ushort_as_half(bk[r]->d)) * i8_to_f((int)(int8_t)bk[r]->qs[lane]);
+                 }
+                 const int eidx = b * QK8_0 + lane;
+                 float xv[T];
+@@ -2237,12 +2249,41 @@ namespace fnx {
+             default: return 0;
+             }
+         }
+-        // "[x% of peak]" suffix on every bandwidth line. The peak is NOT
+-        // measured here: set FNX_GEMV_PEAK_GBS to the measured VRAM read
+-        // number (fnx bench). Unset = no suffix.
++        // "[x% of peak]" suffix on every bandwidth line.
++        // P11-Q.4: when FNX_GEMV_PEAK_GBS is NOT set, probe the theoretical
++        // peak at runtime (TinyInfer gpu_info recipe): 2 x memclk x buswidth
++        // (DDR). cudaDeviceProp reports memoryClockRate in kHz and busWidth in
++        // bits, so GB/s = kHz * 2 * bits / 8 / 1e6 = kHz * bits / 40000.
++        // On the 3070 Ti that is 9.5 GHz * 2 * 32 B = 608 GB/s, matching the
++        // hand-measured number the previous comment demanded be typed into the
++        // environment. If the driver reports 0 (some WDDM stacks), fall back
++        // to no suffix instead of a wrong denominator. An explicit
++        // FNX_GEMV_PEAK_GBS always wins (measured numbers > theoretical).
++        static double peak_gbs_probe() {
++            static double pk = -1.0;
++            if (pk >= 0.0) return pk;
++            const char* e = getenv("FNX_GEMV_PEAK_GBS");
++            if (e && *e) { pk = atof(e); return pk; }
++            // CUDA 13 removed memoryClockRate/busWidth from cudaDeviceProp;
++            // cudaDeviceGetAttribute is the supported probe.
++            int dev = 0, memclk_khz = 0, bus_bits = 0;
++            if (cudaGetDevice(&dev) == cudaSuccess &&
++                cudaDeviceGetAttribute(&memclk_khz, cudaDevAttrMemoryClockRate, dev) == cudaSuccess &&
++                cudaDeviceGetAttribute(&bus_bits, cudaDevAttrGlobalMemoryBusWidth, dev) == cudaSuccess &&
++                memclk_khz > 0 && bus_bits > 0) {
++                // GB/s = kHz * 2 (DDR) * bits / 8 / 1e6 = kHz * bits / 40000
++                pk = (double)memclk_khz * (double)bus_bits / 40000.0;
++                fprintf(stderr, "gemv peak: probed %.1f GB/s (memclk %d kHz x bus %d bit, DDR x2); "
++                    "override with FNX_GEMV_PEAK_GBS for a measured number\n",
++                    pk, memclk_khz, bus_bits);
++            } else {
++                pk = 0.0;
++                cudaGetLastError();
++            }
++            return pk;
++        }
+         static void peak_gbs_tail(double gbs, char* out, size_t n) {
+-            static const double pk = [] { const char* e = getenv("FNX_GEMV_PEAK_GBS");
+-                return (e && *e) ? atof(e) : 0.0; }();
++            const double pk = peak_gbs_probe();
+             out[0] = 0;
+             if (pk > 0.0 && gbs > 0.0)
+                 snprintf(out, n, "  [%.1f%% of peak]", 100.0 * gbs / pk);
+@@ -2933,7 +2974,7 @@ namespace fnx {
+                     const block_q8_0* bk = rp + bb;
+                     const float d = __half2float(__ushort_as_half(bk->d));
+                     const int eidx = bb * QK8_0 + lane;
+-                    acc += (d * (float)bk->qs[lane]) * s_x[eidx];
++                    acc += (d * i8_to_f((int)(int8_t)bk->qs[lane])) * s_x[eidx];
+                 }
+ #pragma unroll
+                 for (int off = 16; off > 0; off >>= 1)
+@@ -4389,19 +4430,168 @@ namespace fnx {
+         // to divide it without changing x's bit width. p10e measured sync=3.8 s
+         // per 512-token chunk of pure GPU GEMV time -- this is the target.
+         // NOT the r_pick value: that tuner measured the single-column kernels,
+-        // not these. FNX_MC_R=1 disables, =4 tests the deeper block.
+-        static int mc_r_val() {
+-static int v = -2;
+-if (v == -2) {
+-const char* e = getenv("FNX_MC_R");
+-// p10d2 A/B: R=2/4 neutral-to-worse (dense 4680/4740/4715 ms per
+-// chunk) -> the kernels are NOT x-traffic-bound. Keep R=1.
+-v = (e && e[0]) ? atoi(e) : 1;
+-                if (v != 1 && v != 2 && v != 4) v = 1;
++        // not these. FNX_MC_R=1 disables, =2/4 force the deeper block.
++        // P11-Q.2: with FNX_MC_R UNSET the value is now MEASURED once per
++        // (kind, rows, cols) at first use (mc_r_pick below), the TinyInfer
++        // tune_gemv recipe: warm 3 + 3 timed, adopt R>1 only on a >=3% win,
++        // persisted per device. The p10d2 full-prefill A/B (R=2/4 neutral to
++        // worse, 4680/4740/4715 ms per chunk) stays the expected outcome;
++        // this replaces a global guess with a per-shape measurement.
++        static int mc_r_forced() {
++            static int v = -2;
++            if (v == -2) {
++                const char* e = getenv("FNX_MC_R");
++                v = (e && *e) ? atoi(e) : 0;
++                if (v != 0 && v != 1 && v != 2 && v != 4) v = 0;
+             }
+             return v;
+         }
+ 
++        // One dispatch place for the true multi-column kernels: used by the
++        // real path AND by the tuner. T/R already validated by the caller.
++        static void launch_mc_kernel(int kind, const void* dM, const float* dX, float* dY,
++            int rows, int cols, int T, int R, cudaStream_t st) {
++            dim3 blk(32, 8), grd((unsigned)((rows + 8 * R - 1) / (8 * R)));
++#define MC_K(KERNEL, TYPE, T_, R_) KERNEL<T_, R_> << <grd, blk, 0, st >> > ( \
++                (const TYPE*)dM, dX, dY, rows, cols)
++            if (kind == 0) {
++                if (T == 2) { if (R == 1) MC_K(gemv_q6k_T_kernel, block_q6_K, 2, 1); else if (R == 2) MC_K(gemv_q6k_T_kernel, block_q6_K, 2, 2); else MC_K(gemv_q6k_T_kernel, block_q6_K, 2, 4); }
++                else if (T == 4) { if (R == 1) MC_K(gemv_q6k_T_kernel, block_q6_K, 4, 1); else if (R == 2) MC_K(gemv_q6k_T_kernel, block_q6_K, 4, 2); else MC_K(gemv_q6k_T_kernel, block_q6_K, 4, 4); }
++                else { if (R == 1) MC_K(gemv_q6k_T_kernel, block_q6_K, 8, 1); else if (R == 2) MC_K(gemv_q6k_T_kernel, block_q6_K, 8, 2); else MC_K(gemv_q6k_T_kernel, block_q6_K, 8, 4); }
++            } else if (kind == 5) {
++                if (T == 2) { if (R == 1) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 2, 1); else if (R == 2) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 2, 2); else MC_K(gemv_q8_0_MC_kernel, block_q8_0, 2, 4); }
++                else if (T == 4) { if (R == 1) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 4, 1); else if (R == 2) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 4, 2); else MC_K(gemv_q8_0_MC_kernel, block_q8_0, 4, 4); }
++                else { if (R == 1) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 8, 1); else if (R == 2) MC_K(gemv_q8_0_MC_kernel, block_q8_0, 8, 2); else MC_K(gemv_q8_0_MC_kernel, block_q8_0, 8, 4); }
++            } else {
++                if (T == 2) { if (R == 1) MC_K(gemv_q5k_MC_kernel, block_q5_k, 2, 1); else if (R == 2) MC_K(gemv_q5k_MC_kernel, block_q5_k, 2, 2); else MC_K(gemv_q5k_MC_kernel, block_q5_k, 2, 4); }
++                else if (T == 4) { if (R == 1) MC_K(gemv_q5k_MC_kernel, block_q5_k, 4, 1); else if (R == 2) MC_K(gemv_q5k_MC_kernel, block_q5_k, 4, 2); else MC_K(gemv_q5k_MC_kernel, block_q5_k, 4, 4); }
++                else { if (R == 1) MC_K(gemv_q5k_MC_kernel, block_q5_k, 8, 1); else if (R == 2) MC_K(gemv_q5k_MC_kernel, block_q5_k, 8, 2); else MC_K(gemv_q5k_MC_kernel, block_q5_k, 8, 4); }
++            }
++#undef MC_K
++        }
++
++        // MC R table: separate file so the p4b single-row table (header
++        // "p4b-v1") is never invalidated by this addition.
++        static std::map<RKey, int> g_mc_r_table;
++        static bool g_mc_r_table_loaded = false;
++        static bool g_mc_r_table_writable = false;
++
++        static std::string mc_r_table_path() {
++            const char* e = getenv("FNX_GEMV_MC_R_TABLE");
++            return (e && *e) ? std::string(e) : std::string("fnx_gemv_mc_r_table.txt");
++        }
++
++        static void mc_r_table_load() {
++            if (g_mc_r_table_loaded) return;
++            g_mc_r_table_loaded = true;
++            const std::string want = std::string("p11q-mc-v1|") + r_device_sig();
++            FILE* f = fopen(mc_r_table_path().c_str(), "r");
++            if (f) {
++                char line[512];
++                bool match = false;
++                if (fgets(line, sizeof line, f)) {
++                    std::string hdr(line);
++                    while (!hdr.empty() && (hdr.back() == '\n' || hdr.back() == '\r'))
++                        hdr.pop_back();
++                    match = (hdr == want);
++                }
++                if (match) {
++                    int k = 0, R = 0; long long r = 0, c = 0;
++                    while (fscanf(f, "%d %lld %lld %d", &k, &r, &c, &R) == 4)
++                        if (R == 1 || R == 2 || R == 4)
++                            g_mc_r_table[RKey(k, (int64_t)r, (int64_t)c)] = R;
++                    g_mc_r_table_writable = true;
++                    fprintf(stderr, "gemv MC R table: loaded %zu entries\n", g_mc_r_table.size());
++                }
++                fclose(f);
++            }
++            if (!g_mc_r_table_writable) {
++                f = fopen(mc_r_table_path().c_str(), "w");
++                if (f) {
++                    fprintf(f, "%s\n", want.c_str());
++                    fclose(f);
++                    g_mc_r_table_writable = true;
++                }
++            }
++        }
++
++        static void mc_r_store(int kind, int64_t rows, int64_t cols, int R) {
++            g_mc_r_table[RKey(kind, rows, cols)] = R;
++            if (!g_mc_r_table_writable) return;
++            FILE* f = fopen(mc_r_table_path().c_str(), "a");
++            if (!f) return;
++            fprintf(f, "%d %lld %lld %d\n", kind, (long long)rows, (long long)cols, R);
++            fclose(f);
++        }
++
++        // Measure R in {1,2,4} once per (kind, rows, cols) at the current tile
++        // width. x = seeded g_natX (deterministic, like r_seed_x), y = g_tuneY
++        // (never the real output), events on g_natS. Warm 3 + 3 timed, second
++        // round only (the first carries the ~0.12 ms driver floor).
++        static int mc_r_measure(int kind, int64_t rows, int64_t cols, int T, const void* dM) {
++            // ev_pool_init: the pool is pre-created in reserve_workspaces, but a
++            // MC autotune can fire before any r_pick probe ever asked for one.
++            if (!tune_buf() || !ev_pool_init(2)) return 1;
++            if (rows > (int64_t)NAT_PREALLOC / T) return 1;            // y window
++            if ((int64_t)T * cols > (int64_t)g_natXcap) return 1;      // x window
++            std::vector<float> hx((size_t)T * cols);
++            for (size_t i = 0; i < hx.size(); ++i)
++                hx[i] = (float)(((int)i % 97) - 48) * 0.01f;
++            cudaMemcpyAsync(g_natX, hx.data(), (size_t)T * cols * 4,
++                cudaMemcpyHostToDevice, g_natS);
++            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return 1; }
++
++            double ms[5] = { 0, 1e30, 0, 0, 0 };   // indexed by R (1,2,4)
++            int R_best = 1;
++            double t_best = 1e30;
++            for (int R = 1; R <= 4; R *= 2) {
++                for (int rep = 0; rep < 2; ++rep) {
++                    cudaEvent_t a = g_ev[0], b = g_ev[1];
++                    for (int w = 0; w < 3; ++w)
++                        launch_mc_kernel(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, T, R, g_natS);
++                    cudaEventRecord(a, g_natS);
++                    for (int w = 0; w < 3; ++w)
++                        launch_mc_kernel(kind, dM, g_natX, g_tuneY, (int)rows, (int)cols, T, R, g_natS);
++                    cudaEventRecord(b, g_natS);
++                    if (cudaEventSynchronize(b) != cudaSuccess) { cudaGetLastError(); break; }
++                    float fms = 1e30f;
++                    cudaEventElapsedTime(&fms, a, b);
++                    ms[R] = rep ? fms / 3.0 : 0.0;      // discard the cold round
++                }
++                if (ms[R] > 0.0 && ms[R] < t_best * 0.97) { t_best = ms[R]; R_best = R; }
++            }
++            const double by = (double)rows * (double)row_bytes_kind(kind, cols);
++            char tail[64]; tail[0] = 0;
++            if (t_best < 1e29 && by > 0.0) {
++                char t2[64]; peak_gbs_tail(by / t_best / 1e6, t2, sizeof t2);
++                snprintf(tail, sizeof tail, "%s", t2);
++            }
++            fprintf(stderr, "gemv mcR: kind=%d rows=%lld cols=%lld T=%d | R1=%.3f R2=%.3f R4=%.3f ms -> R=%d%s\n",
++                kind, (long long)rows, (long long)cols, T,
++                ms[1], ms[2], ms[4], R_best, tail);
++            return (t_best < 1e29) ? R_best : 1;
++        }
++
++        static int mc_r_pick(int kind, int64_t rows, int64_t cols, int T, const void* dM) {
++            const int forced = mc_r_forced();
++            if (forced) return forced;
++            static std::map<RKey, int> pick;
++            const RKey k(kind, rows, cols);
++            auto it = pick.find(k);
++            if (it != pick.end()) return it->second;
++            mc_r_table_load();
++            auto tit = g_mc_r_table.find(k);
++            int R;
++            if (tit != g_mc_r_table.end()) {
++                R = tit->second;
++            } else {
++                R = mc_r_measure(kind, rows, cols, T, dM);
++                mc_r_store(kind, rows, cols, R);
++            }
++            pick[k] = R;
++            return R;
++        }
++
+         // P5b census: multi_t's per-tile entry. T-kernel paths issue ONE launch
+         // for T columns; the fallback issues T. Counters declared at the top.
+         static void launch_kind_t(int kind, const void* dM, const float* dX, float* dY,
+@@ -4411,14 +4601,8 @@ v = (e && e[0]) ? atoi(e) : 1;
+             // keeps gemv_q6k_kernel's exact order. Partial tiles and other
+             // kinds take the per-column path (still bit-exact).
+             if (kind == 0 && gemv_t_wanted() && (T == 2 || T == 4 || T == 8)) {
+-                const int wpb = 8, rr = mc_r_val();
+-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+-#define MC6K(T_, R_) gemv_q6k_T_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+-                    (const block_q6_K*)dM, dX, dY, rows, cols)
+-                if (T == 2) { if (rr == 1) MC6K(2, 1); else if (rr == 2) MC6K(2, 2); else MC6K(2, 4); }
+-                else if (T == 4) { if (rr == 1) MC6K(4, 1); else if (rr == 2) MC6K(4, 2); else MC6K(4, 4); }
+-                else { if (rr == 1) MC6K(8, 1); else if (rr == 2) MC6K(8, 2); else MC6K(8, 4); }
+-#undef MC6K
++                launch_mc_kernel(kind, dM, dX, dY, rows, cols, T,
++                    mc_r_pick(kind, rows, cols, T, dM), st);
+                 return;
+             }
+             // P10d: Q8_0 TRUE multi-column. The kind-5 case below is a T-LOOP:
+@@ -4428,14 +4612,8 @@ v = (e && e[0]) ? atoi(e) : 1;
+             // GATE: gemv_q8MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
+             // smem 0 -- x is read from global, so no staging and no barriers.
+             if (kind == 5 && mc_q8_wanted() && (T == 2 || T == 4 || T == 8)) {
+-                const int wpb = 8, rr = mc_r_val();
+-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+-#define MC8Q(T_, R_) gemv_q8_0_MC_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+-                    (const block_q8_0*)dM, dX, dY, rows, cols)
+-                if (T == 2) { if (rr == 1) MC8Q(2, 1); else if (rr == 2) MC8Q(2, 2); else MC8Q(2, 4); }
+-                else if (T == 4) { if (rr == 1) MC8Q(4, 1); else if (rr == 2) MC8Q(4, 2); else MC8Q(4, 4); }
+-                else { if (rr == 1) MC8Q(8, 1); else if (rr == 2) MC8Q(8, 2); else MC8Q(8, 4); }
+-#undef MC8Q
++                launch_mc_kernel(kind, dM, dX, dY, rows, cols, T,
++                    mc_r_pick(kind, rows, cols, T, dM), st);
+                 return;
+             }
+             // P10d: Q5_K TRUE multi-column. Four of its six shapes are
+@@ -4446,14 +4624,8 @@ v = (e && e[0]) ? atoi(e) : 1;
+             // MB/tensor and a trivial unpack -- and gave only 0.65% of dense.
+             // GATE: gemv_q5MC_selftest, T=2/4/8 x 5 shapes, BIT-EXACT vs the loop.
+             if (kind == 4 && mc_q5_wanted() && (T == 2 || T == 4 || T == 8)) {
+-                const int wpb = 8, rr = mc_r_val();
+-                dim3 blk(32, wpb), grd((unsigned)((rows + wpb * rr - 1) / (wpb * rr)));
+-#define MC5Q(T_, R_) gemv_q5k_MC_kernel<T_, R_> << <grd, blk, 0, st >> > ( \
+-                    (const block_q5_k*)dM, dX, dY, rows, cols)
+-                if (T == 2) { if (rr == 1) MC5Q(2, 1); else if (rr == 2) MC5Q(2, 2); else MC5Q(2, 4); }
+-                else if (T == 4) { if (rr == 1) MC5Q(4, 1); else if (rr == 2) MC5Q(4, 2); else MC5Q(4, 4); }
+-                else { if (rr == 1) MC5Q(8, 1); else if (rr == 2) MC5Q(8, 2); else MC5Q(8, 4); }
+-#undef MC5Q
++                launch_mc_kernel(kind, dM, dX, dY, rows, cols, T,
++                    mc_r_pick(kind, rows, cols, T, dM), st);
+                 return;
+             }
+             // BF16: T columns in one launch, bit-exact. cols*4 of shared

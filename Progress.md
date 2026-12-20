@@ -687,3 +687,34 @@ OI-5. Thread-pool wake latency: moe time floors at ~35-40 ms in BOTH A/B
       still dominant after the graph, fix the pool itself.
 OI-6. Batched gap-bridged DMA upload coalescing for swaps (address-run
       merge across planes; per-swap async is sufficient for now).
+
+## P11-D step 1 CLOSED: device-arg rope (owner 2026-12-20, p11d A/B)
+- rope_kernel/rope_kv_kernel take `long long pos_start` (first arg, first
+  use of the pinned g_step device block via cudaGetSymbolAddress at startup;
+  FNX_POS_DEV=0 = argument path, default = device path).
+- rope_dev selftest: BIT-EXACT both layouts, all T in {1,4,16}, all pos
+  branches. Gates: run A ids == run B ids == p10d2 baseline; 53-token
+  verdict KL 0.071095 unchanged, top1 MATCH. Dense stays 19-20 ms/token
+  (no perf claim - this is graph-readiness, not speed).
+- NOTE: the "device-arg" plumbing pattern is reusable - a kernel arg baked
+  at capture is free if the VALUE lives in device memory and the kernel
+  reads it (g_step). This is what P10b graphs need for per-token positions.
+
+## P11-D step 2: device-scalar QSA chain (coded, BUILT, NOT YET RUN)
+- p11d.bat run A/B now gates the QSA dev-scalar arm too (no new gate in
+  the bat - the qsa_dev_selftest line + "dev-scalar" tag in the qsa topk
+  log line are the gates; ids A==B==baseline is the end-to-end gate).
+- What: verbatim copies qsa_score_TM_dev (grid-stride over the FIXED
+  buffer extent T*n_stride, row bounds from g_step.n_vis), qsa_tau_dev,
+  qsa_pick_dev (same order, same reductions; only nv -> g_step.n_vis and
+  the row stride stays a kernel arg >= n_vis). Entry qsa_score_pick_dev
+  mirrors qsa_score_pick; forward.cpp prefers it when FNX_QSA_DEV != 0.
+- Why graph-safe: capture bakes kernel ARGS and the GRID. Bounds that vary
+  per token (c, n_vis) become device reads; the grid is sized for the
+  fixed buffer extent; rows outside the live range write their padding
+  (still exactly once, no re-ordering) so scores/indices stay bit-exact.
+- Fail-closed: if g_step.n_vis != the entry's n_vis the entry refuses and
+  the argument path runs unchanged. qsa_dev_selftest compares BOTH chains
+  end-to-end (score bits, tau bits, pick indices) - BIT-EXACT required.
+- Risk noted: no perf gain expected now (extra D2H already gone); the win
+  is that the chain becomes capturable for P10b whole-step graphs.

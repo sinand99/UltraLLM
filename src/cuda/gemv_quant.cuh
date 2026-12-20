@@ -346,6 +346,13 @@ namespace fnx {
         bool     qsa_score_pick(const float* q, const float* pooled,
             int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
             int64_t pos_start, uint32_t kpool, int np, uint32_t* pick_out);
+        // P11-D graph-safe arm: n_vis/pos_start read from the device step
+        // block; n_stride is the frozen row stride (>= n_vis, caller-owned).
+        bool     qsa_score_pick_dev(const float* q, const float* pooled,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out);
+        bool     qsa_dev_selftest();
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,

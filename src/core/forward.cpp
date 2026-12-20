@@ -4278,15 +4278,37 @@ namespace fnx {
                                     return !(e && e[0] == '0');
                                     }();
                                 pickbuf.resize((size_t)T* (size_t)np);
-                                pick_done = fused_want && cuda::qsa_score_pick(qzbuf.at(0), pooled,
-                                    (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
-                                    1.0f / std::sqrt((float)ID), pos_start,
-                                    (uint32_t)KP, (int)np, pickbuf.data());
+                                // P11-D: device-scalar arm (graph-safe plumbing);
+                                // fall back to the argument arm on any refusal.
+                                static const bool qsa_dev_want = [] {
+                                    const char* e = getenv("FNX_QSA_DEV");
+                                    return !e || *e != '0';
+                                    }();
+                                bool qsa_dev_used = false;
+                                if (fused_want && qsa_dev_want) {
+                                    qsa_dev_used = cuda::qsa_score_pick_dev(qzbuf.at(0), pooled,
+                                        (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                        (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, (int)np, pickbuf.data());
+                                    pick_done = qsa_dev_used;
+                                }
+                                if (!pick_done) {
+                                    pick_done = fused_want && cuda::qsa_score_pick(qzbuf.at(0), pooled,
+                                        (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, (int)np, pickbuf.data());
+                                }
                                 if (pick_done) {
                                     static int pk_ok = 0;
+                                    static bool dev_logged = false;
+                                    if (qsa_dev_used && !dev_logged) {
+                                        dev_logged = true;
+                                        LOGI("qsa topk: DEV-SCALAR arm active (FNX_QSA_DEV=0 to compare)");
+                                    }
                                     if (++pk_ok == 1)
-                                        LOGI("qsa topk: FUSED score+tau+pick, T=%d nv=%u np=%u",
-                                            (int)T, nvmax, np);
+                                        LOGI("qsa topk: FUSED score+tau+pick %s, T=%d nv=%u np=%u",
+                                            qsa_dev_used ? "dev-scalar" : "arg", (int)T, nvmax, np);
                                 }
                                 else {
                                     sbuf.resize((size_t)T * (size_t)nvmax);
