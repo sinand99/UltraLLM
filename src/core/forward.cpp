@@ -3140,6 +3140,12 @@ namespace fnx {
         if (v < 0) { const char* e = getenv("FNX_IDX_F16"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
+    // P11-D D10a-1: device pool mirror. ON by default; refuse = H2D arm.
+    static bool qsa_pool_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_QSA_POOL"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v != 0;
+    }
     static void ple_rows(const ModelSpec& m, const std::vector<int32_t>& tok,
         int64_t start, int64_t count, std::vector<int32_t>& rows) {
         const auto& hp = m.hp;
@@ -4353,6 +4359,14 @@ namespace fnx {
                         float* slot = ring + (size_t)(j * ID);
                         for (int64_t i = 0; i < ID; ++i)
                             slot[i] = f16 ? f16_round(IKr.at(t)[i]) : IKr.at(t)[i];
+                        // P11-D D10a-1: mirror the indexer pool to the device
+                        // so decode scoring skips the per-token pooled H2D.
+                        // Any refusal is fail-closed: the H2D arm stays.
+                        if (qsa_pool_wanted())
+                            cuda::qsa_idx_append_dev(qi, c, slot, ink->data(),
+                                eps, inv_kp, f16 ? 1 : 0,
+                                (double)hp.rope_base,
+                                rope_gptj_wanted() ? 1 : 0);
 
                         if (j == KP - 1) {                 // block complete
                             for (int64_t i = 0; i < ID; ++i) {
@@ -4570,7 +4584,18 @@ namespace fnx {
                                     return !e || *e != '0';
                                     }();
                                 bool qsa_dev_used = false;
-                                if (fused_want && qsa_dev_want) {
+                                if (fused_want && qsa_dev_want && qsa_pool_wanted()) {
+                                    // Device pool rows: no pooled H2D. Bit-identical
+                                    // to the argument arm (same kernels, device ptr).
+                                    qsa_dev_used = cuda::qsa_score_pick_dev_pool(
+                                        qzbuf.at(0), qi,
+                                        (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                        (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, (int)np, pickbuf.data());
+                                    if (qsa_dev_used) pick_done = true;
+                                }
+                                if (!pick_done && fused_want && qsa_dev_want) {
                                     qsa_dev_used = cuda::qsa_score_pick_dev(qzbuf.at(0), pooled,
                                         (int)T, (int64_t)nvmax, (int64_t)nvmax,
                                         (uint32_t)IH, (uint32_t)ID,

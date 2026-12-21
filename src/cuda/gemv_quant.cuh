@@ -428,6 +428,18 @@ namespace fnx {
             uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
             int np, uint32_t* pick_out);
         bool     qsa_dev_selftest();
+        // P11-D D10a-1: device pool mirror (see Progress.md P11-D4 design).
+        bool     qsa_pool_reserve(int nQsaLayers, int poolRows);
+        bool     qsa_idx_append_dev(int qi, long long pos,
+            const float* ring_slot, const float* gamma, float eps,
+            float inv_kp, int f16, double rope_base, int gj);
+        bool     qsa_pool_ready(int qi, int64_t n);
+        const float* qsa_pool_ptr(int qi);
+        void     qsa_pool_reset();
+        bool     qsa_score_pick_dev_pool(const float* q, int qi,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out);
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,

@@ -1887,3 +1887,166 @@ GEMV group + ONE graph per layer; no D2H, no event, no host math, no
 per-step gate launches. Remaining dense/gap floor is per-layer launch
 pacing across 36 layers - only the whole-step graph (next P11-D item)
 collapses it. D9 CLOSED: FNX_GDN_GATE_DEV stays default ON.
+
+## P11-D D10 - whole-step graph (DESIGN DRAFT 2026-12-21, owner constraint:
+## every slice must be at parity with or better than Strata's system)
+
+### 0. What Strata's system actually is (source-verified, ARCH §G3/D6)
+- ONE cudaGraphLaunch per token across ALL 48 layers (`verify.cpp:3390`),
+  per-width graph families captured at setup; two families: doorbell `exec_`
+  and zero-doorbell `exec_nr_` (switch `refresh_ar()` `:2746`).
+- Inside the graph, per layer: attn -> mixer -> norm -> moe_route ->
+  **doorbell** -> shared expert -> device copy of the CPU's rows -> combine
+  -> HC write. Deliberate split at every layer boundary (`layer.hpp:149-176`,
+  the L100 bug: a late CPU answer must not mix layer l+1 weights with layer
+  l's experts).
+- Doorbell = graph kernel writes rows+ids+weights into MAPPED PINNED, seq++;
+  host spins, runs the CPU expert tier for that layer, writes result rows,
+  sets the flag back. Host CUDA calls per token: 1 launch + 1 sync.
+- CPU expert rows reach the device via a graph node ("device copy of the
+  CPU's rows") - no host H2D call per layer.
+- Graph upload + evict-retry discipline in `graph.cpp`; wait_ms event poll.
+
+### 1. Our baseline at D10 entry (measured, p11dgate run A, matched-str)
+dense 28.2 + gap 21.0 + gdn 0.6 + head 1.6, moe 32-50, wall 76-93 ms
+(~11-13 tk/s). Host commands per token today: 48 router graphs (g_rtEx),
+48 hc graphs (~28.6 us launch each), 48 GEMV-group launches, 36 GDN pair +
+36 GDN body graphs, QSA chain + fa2 + attn GEMV per QSA layer, expert GEMV
+groups (~250, MoE side), head. Per-layer head cost is pure WDDM submission
+pacing (proven D9: dense+gap invariant, attribution split).
+
+### 2. Design decisions (each with the Strata answer it matches/exceeds)
+- D10.1 STREAM SPLIT: whole-step graph captures and replays on the native
+  decode stream; host-served MoE work (CPU tiers, GPU expert GEMVs, streamed
+  uploads) runs on the existing native/expert submission stream while the
+  graph blocks on an in-graph wait_flag node. Rejoin = host sets the go flag
+  ONLY after the expert work is complete (bounded streamQuery poll, Strata's
+  wait_ms pattern). Parity: exactly Strata's window service loop.
+- D10.2 BOUNDARY = publish + wait nodes in-graph (doorbell_publish_ids +
+  wait_flag_ge, both built and proven in D3a/graph_step.cu). L100 invariant
+  adopted verbatim: capture emits layer l's combine->HC write before l+1's
+  first node; no host code reads device state between layers.
+- D10.3 STEP INPUTS: token/pos/n_kv written by host into a mapped-pinned
+  block; in-graph copy_i32_from_mapped refreshes g_step at token start
+  (built, selftested). EXCEEDS Strata's per-token 8 B memcpyAsync: zero copy
+  calls. Token out: head argmax node -> 4 B mapped readback (extends the
+  proven FNX_TOP1 path). Matches their device sampler.
+- D10.4 CPU-TIER ROWS: per layer the graph gains a copy-from-mapped node
+  that ingests the host-computed expert rows (their "device copy of the
+  CPU's rows"). Until then those H2Ds stay host-side between flag waits
+  (correct, not slower than today). Parity item in D10c.
+- D10.5 SHARED EXPERT: fixed weights -> becomes a node inside the graph
+  between the wait and combine (theirs is in-graph, side-stream overlapped).
+  Parity item in D10c; overlap fork/join after (D10d).
+- D10.6 RECORD PROTOCOL: lazy capture per (phase,T=1) on the first decode
+  token of that shape, registered in graph_capture (already keyed
+  (phase,n_tokens)); capture walk is fail-closed (any pageable memcpy, sync,
+  or R-table miss outside capture-aware wrappers -> abandon, eager fallback
+  arm for the run; one retry at most). Theirs are eager per-width captures
+  at setup - steady state identical, startup cheaper. Upload + evict-retry
+  discipline ported per their graph.cpp (already flagged; do it on this path).
+- D10.7 CHILD GRAPHS: the existing gdcg/gdbody/g_hcM/g_rtEx instantiated
+  graphs re-launch INSIDE the capture as child-graph nodes (legal, CUDA
+  >= 11.1); no need to re-record their bodies. GEMV groups without an
+  internal graph record as ordinary kernel nodes. This is why D10 can go
+  whole-step without rewriting any chain.
+
+### 3. Parity ledger (owner constraint)
+| slice | Strata | ours after slice | verdict |
+|---|---|---|---|
+| D10a QSA body graph | (no per-layer graphs; whole-step covers it) | QSA layer capturable like GDN since D3b-2 | enabler, not the endpoint |
+| D10b whole-step T=1, doorbell, host-served MoE | 1 graph launch + window loop, CPU rows via host H2D outside | SAME structure; dense+router+head+inputs in ONE graph | PARITY |
+| D10c CPU-row ingest node + shared expert in-graph | both in-graph | both in-graph | PARITY |
+| D10d side-stream overlap (shared/streamed expert) fork/join inside graph | default ON | same | PARITY |
+| D10e GPU-resident experts as fixed-grid device-table-driven nodes (persistent grid reads device plan/residency table, exits idle slots) | llamAmpere ONEGRAPH is the proof, Strata partial | EXCEEDS: removes ~250 host expert launches/token too | BETTER (optional, gate-gated) |
+| zero-doorbell family (exec_nr_) | present, autotuned | deferred (plan §2d excluded it from P11-D) | BELOW for now - flag for owner at D10 close |
+| per-width families T=2..12 | present | P11-F | deferred by plan |
+| CPU expert tier quality | 40% hits, adaptive swaps | P11-C territory, not D10 | separate |
+
+### 3.1 Slices, order, gates
+- D10a: QSA body graph = one graph per QSA layer from qsa chain through
+  fa2_decode + attn_out GEMV (device out) + hc_combine_dev, mirroring the
+  GDN body graph (D3b-2) exactly. All pieces already device-resident
+  (D4a/D5 qsa split_norm, fa2 dev args, KV dev row). Fallback flag
+  FNX_QSA_BODY=0 keeps chain path. Gate: ids 16/16 == p11dgate baseline,
+  QSA-layer host command count down, decode wall non-regression at matched str.
+- D10b: Verifier per plan §file-shape: src/core/verify.{h,cpp}; record via
+  capture-aware walk of the existing decode loop (forward.cpp delegates when
+  FNX_GRAPH_DECODE=1, default OFF until engine gate green); boundaries from
+  D10.2/3; expert service loop reuses the D3a doorbell host code. Gates:
+  ids 16/16 bit-exact vs eager arm; one "graph-step: captured" line; wall
+  A/B at matched str - expect dense+gap 49 ms -> single-digit ms, wall
+  76-93 -> 55-70 (ceiling is MoE 32-50 ms, untouched by D10).
+- D10c: CPU-tier row ingest node + shared-expert node in-graph (D10.4/.5);
+  remove the per-layer host H2D + shared GEMV launch. Gate: ids bit-exact,
+  expert-side host calls per token ~0 except flag service.
+- D10d: overlap fork/join (shared expert vs streamed upload on side
+  streams) inside the graph. Gate: ids bit-exact + wall improvement or
+  revert.
+- D10e (optional): device-plan-driven expert nodes (D10.7 ledger BETTER).
+- CLOSE: flip FNX_GRAPH_DECODE default ON; env table entry; then P11-D
+  checklist audit (T=1 self-commit: already satisfied; capture discipline:
+  upload/evict done in D10b; overlap: D10d).
+
+### 4. Risks / invariants
+- Node budget: ~15-25 nodes/layer x 48 + child graphs < the 4097-node WDDM
+  proof (D1-era). Fail-closed on capture error.
+- NO cudaMalloc anywhere in the walk (arena rule); census already proves
+  decode-time allocation is zero.
+- In-graph wait spins one block per boundary - 48 blocks max, negligible
+  vs 48 SMs, but measure gdn/moe subtimers for drift.
+- WDDM whole-graph launch cost: measure once with the existing FNX_RT_PROBE
+  pattern (host-side probe); if a >200 us single launch appears, split into
+  per-layer window graphs (still >= D10a state, report to owner).
+- Device state consistency: recording happens between tokens; T=1 heads are
+  device-authoritative/self-commit (audit note), so no rollback machinery is
+  needed at T=1.
+
+## P11-D D10a CORRECTED + D10a-1 BUILT (2026-12-21, owner test p11d10a)
+D10a design check found the earlier claim "all pieces already device-resident"
+WRONG. Inventory (forward.cpp:4169-4660, verified this session):
+- indexer q/k GEMV: host (group_t/multi_t -> IQr/IKr host Acts)
+- pool ring/sum/rms/rope/pool write: HOST (forward.cpp:4348-4370)
+- scoring: dev chain (qsa_score_pick_dev) but H2Ds the whole host pool per
+  call: n_vis rows x 512 B. Window cap 1024 rows = 0.52 MB/layer/token
+  (0.44 MB at 3416 ctx) x 12 layers ~= 5-6 MB pageable H2D per decode token.
+- pick -> D2H + streamSync; fill_mask + sel host; fa2 q H2D, ao D2H.
+D10a slices (each: ids 16/16 bit-exact vs p11dgate baseline + arm-off gate):
+- D10a-1 device pool mirror + scoring arm (THIS one)
+- D10a-2 indexer GEMV dev from d_cur; norm/rope dev; pick/mask/q/ao stay
+  device; host keeps only sel list + one sync per layer (like today's).
+- D10a-3 QSA body graph per layer, mirror of the D3b-2 GDN body graph.
+D10a-1 design (Strata match: native_qsa_score reads L.pooled device-side,
+layer.hpp L.pooled device array + append inside window graph; ours matches):
+- State g_qplDev per QSA layer: ring(KP x ID) | gamma(ID) | cs(2*half) |
+  pool(rows x ID), rows = window/KP+1 = 1025. 525 KB/layer, 6.3 MB total.
+  Reserved in reserve_workspaces next to kv_dev_reserve (arena rule: no
+  cudaMalloc after pin).
+- Per token: H2D the host ring slot (host already f16-corrected, zero extra
+  logic) -> device ring slot. On block-close: fnx_qsa_pool_close_kernel =
+  sequential KP sum, *inv_kp, AVX2-order rms (fmaf lanes, __fdiv_rn/
+  __fsqrt_rn, gamma) -> pool row; rope = the EXISTING bit-exact table+apply
+  kernels at pos=b*KP; f16 row kernel when idx_f16 on.
+- Gate qsa_pool_selftest: BIT-EXACT vs a host replica of the forward.cpp
+  builder across block boundaries, f16 off/on, gptj both arms.
+- Scoring arm qsa_score_pick_dev_pool(qi,...): identical chain, pool H2D
+  removed; requires fill counter >= n_vis (rows past window -> old arm).
+- Env: FNX_QSA_POOL default ON, only attempted when FNX_QSA_DEV arm active.
+  qsa_pool_reset() beside kv_dev_reset (context reset).
+- Host pool builder stays: fallback + byte-authority for the mirror inputs.
+Gates p11d10a.bat: run A defaults (expect "qsa pool dev:" line, ids ==
+p11dgate), run B FNX_QSA_POOL=0 (must be byte-identical to run A ids).
+Next: D10a-2 (indexer chain to device), then D10a-3 graph, then D10b.
+
+## P11-D4 device pool mirror - IMPLEMENTED (build clean), awaiting p11d10.bat
+Files: gemv_quant.cu (append kernel+arm, selftest, reserve in
+reserve_workspaces right after the qsa_dev gate), gemv_quant.cuh decls,
+forward.cpp qsa_pool_wanted() + append call in the indexer token loop +
+pool-first scoring arm. Test bat renamed p11d10.bat (not p11d10a).
+Deviations from the design above:
+- No reset hook: append self-heals - when pos restarts below the mirror's
+  fill (new context) it rewinds fill to 0 and skips the first token;
+  a forward gap poisons the layer (fill=-1) until next context rewind.
+- Reserve is unconditional after the qsa_dev selftest passes (12x1025 rows
+  = 6.5 MB, pre-pin, before any arena cudaMalloc).
+- Selftest arms call qsa_pool_reset() between arms (fill counters).
