@@ -4799,10 +4799,20 @@ namespace fnx {
                                         }();
                                     if (maskdbg && maskdev) {
                                         static std::vector<uint8_t> hrow, drow;
+                                        // keep-variant leaves the host pickbuf
+                                        // empty: pull the pick that produced
+                                        // this row down first (D2H; debug arm
+                                        // only) or fill_mask compares zeros.
+                                        const bool fetch_ok = !pick_dev ||
+                                            cuda::qsa_pick_dev_fetch((int)T, np,
+                                                pickbuf.data());
+                                        if (!fetch_ok)
+                                            LOGW("qsa maskdbg: pick fetch FAILED (rank=%lld)",
+                                                (long long)rank0);
                                         hrow.assign((size_t)n_kv_total, 0);
                                         qsa::fill_mask(igrp, rank0,
                                             pickbuf.data(), np, hrow.data());
-                                        if (rank0 + 1 < n_kv_total)
+                                        if (fetch_ok && rank0 + 1 < n_kv_total)
                                             std::memset(hrow.data() + rank0 + 1, 0,
                                                 (size_t)(n_kv_total - rank0 - 1));
                                         drow.resize((size_t)n_kv_total);
@@ -4811,7 +4821,7 @@ namespace fnx {
                                             LOGW("qsa maskdbg: fetch FAILED (rank=%lld)",
                                                 (long long)rank0);
                                         }
-                                        else if (std::memcmp(drow.data(), hrow.data(),
+                                        else if (fetch_ok && std::memcmp(drow.data(), hrow.data(),
                                                     (size_t)n_kv_total) != 0) {
                                             size_t b = 0;
                                             while (b < hrow.size() && drow[b] == hrow[b]) ++b;
