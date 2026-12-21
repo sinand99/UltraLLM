@@ -2509,3 +2509,46 @@ Plan §D10b C3 unchanged. Decisions made during C2:
    layers (hp.has_ple); MoE boundaries stay wait nodes (no split).
 Files to touch next: apps/fnx_fwd? NO - forward.cpp (core), verify.cpp
 (graph loop host service), graph_step.cuh if new node helper needed.
+
+## D10b C3 — WHOLE-STEP GRAPH OVER THE TOKEN (design, final — from reading forward.cpp:3476-6476)
+C2 GATE RESULT (p11d14, autopilot): both arms = exact p11d14 baseline verdict
+(top1 1596, 18/20, KL 0.071095 both). C2 inert in engine = PASS. (exit code 6 of
+the bat = the deliberate PARITY: FAIL line, ignored per owner rule.)
+
+### Site map (verified by reading the loop, not by guess)
+- Layer loop: forward.cpp:3478 (`for L in 0..NL`), single fused prefill/decode path, T=1 for decode.
+- hc_mix (MoE input) + D3c publish: already capture-aware (C2). Its graph body ends
+  with doorbell publish -> that publish IS the boundary "progress" signal for boundary k.
+- MoE service block to functionize: forward.cpp ~5443-6010:
+  router GEMV (5443), resident-GPU experts moe_gu_batch_submit (5550-5795),
+  CPU-tier rows (5916+), down rows, moe_gu_batch_finish. Reads host cur.at(0) mirror.
+- Layer combine: forward.cpp ~6378-6390: rc_inj_upload + hc_combine_dev(res,blk,inj)
+  (resdev path; identical kernel as the GDN body's combine). UNDER GRAPH: combine node
+  stays IN the graph; the inj bytes reach device via the existing upload (host-side
+  between flags in C3b; becomes a copy-from-mapped node in D10c per plan D10.4/.5).
+- Pageable-memory refusals to expect under capture (fail-closed, D10.6): any
+  memcpyAsync from pageable host inside the walk (rc_inj_upload, host k8/v8 mirrors,
+  gdn/mask/pick harvests feeding host code). Under capture the walk SKIPS host-side
+  harvest/service work; device chain keeps state. Any leftover R-table miss -> abandon
+  capture once, eager arm for the run (plan D10.6).
+
+### Protocol (per token, all state reset per replay)
+- Capture once per (phase=decode,T=1) on token 2 (token 1 eager arms buffers).
+- Graph node order per layer: [mix body + publish(k)] -> [wait_flag_ge(go_dev, k)] ->
+  attention/QSA chain nodes -> [combine node]. L100 invariant holds: no host reads
+  device state between layers.
+- Replay service loop (host, concurrent): k=0..47: bounded-poll h_progress>=k+1
+  (Strata wait_ms pattern) -> moe_service_layer(L) -> rc_inj_upload stays host-submitted
+  -> set go_dev=k (mapped write). Reset h_progress/go_dev before each replay.
+- Inputs: FNX_POS_DEV mapped block already writes tok/pos/n_kv (D1). Output: head
+  argmax -> 4 B mapped readback (FNX_TOP1 path, D3a).
+
+### Splits (each committed separately)
+- C3a: mechanical extraction of 5443-6010 into `static bool moe_service_layer(...)`
+  inside forward.cpp; eager loop calls it unchanged. GATE: ids 16/16 == p11dgate
+  baseline, verdict byte-identical.
+- C3b: walk = the layer loop under gstep::capture with capture-aware skips;
+  service loop as above; FNX_GRAPH_DECODE=1 opt-in (default OFF). GATE: ids
+  bit-exact vs eager arm; one "graph-step: captured" line.
+- C3c: wall A/B at matched str (expect dense 21ms + gap 19ms -> single-digit ms;
+  MoE 33-44ms untouched = ceiling). Then flip default ON.
