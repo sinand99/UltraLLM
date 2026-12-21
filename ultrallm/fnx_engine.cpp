@@ -93,6 +93,9 @@ namespace ultra {
         // graph path depends on it. Not fatal while the eager path is the only
         // consumer; the line in the log is the gate. FNX_GRAPH_STEP=0 skips.
         fnx::cuda::graph_step_selftest();
+        // P11-D D10.7: inline-recorded step-graph probe. Same gate as
+        // fnx_fwd (everything fnx_fwd validates, the server must too).
+        fnx::cuda::inline_step_graph_selftest();
         ctx->set_model_fp({ s1, s2 }, "IQ3_S");
         {   // Per-layer expert types: decides which layers can take the fused
             // staged kernels (sw_on: IQ3_XXS/IQ3_S/IQ4_XS) and which keep MMQ.

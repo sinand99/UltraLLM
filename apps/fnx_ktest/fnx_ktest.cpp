@@ -20,6 +20,10 @@ int main() {
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;
+    // Capability probe (not counted): nesting a captured child graph into a
+    // larger capture was refused on this CUDA 13 runtime (2026-12-31); the
+    // line it prints records the outcome either way.
+    fnx::cuda::inline_step_graph_selftest();
     if (!fnx::cuda::qsa_head_selftest()) ++fails;
     if (!fnx::cuda::qsa_pool_gate(12, 1025)) ++fails;
     if (!fnx::cuda::gdn_ab_selftest()) ++fails;

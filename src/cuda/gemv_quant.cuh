@@ -472,6 +472,12 @@ namespace fnx {
             int np);
         bool     qsa_pick_dev_fetch(int T, int np, uint32_t* out);
         bool     qsa_pick_dev_upload(int T, int np, const uint32_t* pick);
+        // P11-D D10b: graph-safe g_step refresh (see gemv_quant.cu). The
+        // mapped host block is 4 int32 slots: [0..1]=pos_start, [2]=n_vis,
+        // [3]=n_kv, then nsplit/pad - layout mirrors StepParams.
+        bool     step_mapped_init();
+        int32_t* step_mapped_host();
+        bool     step_copy_node(cudaStream_t s);
         bool     qsa_mask_dev_ok();
         bool     qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
             uint32_t np, uint32_t nv, uint32_t nt);

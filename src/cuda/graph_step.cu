@@ -512,5 +512,122 @@ namespace fnx {
             return latch == 1;
         }
 
+        // ---- D10.7 (revised): ONE step graph, module bodies recorded inline --
+        // Measured on this box (CUDA 13.x, 2026-12-31): cudaGraphLaunch during
+        // stream capture is REFUSED - an instantiated graph cannot be nested
+        // as a child node of a host-built capture. Strata proves the way: no
+        // child graphs anywhere; the whole-step verify graph records every
+        // module's kernel sequence INLINE inside one capture. So the step
+        // graph re-records the gdn/hc/rt body sequences (their capture-body
+        // functions, un-wrapped) instead of launching their graphs.
+        // This probe is exactly that shape: two "module bodies" (wait node +
+        // work) re-recorded inline, waits waiting on ONE monotonic mapped
+        // flag with values baked at capture (1 then 2 - the Strata ring), the
+        // host raising the flag from outside while the graph runs, window A
+        // observable (via a separate peek stream - a copy on the graph's own
+        // stream would serialize behind it) while window B is still held,
+        // 2 replays.
+        __global__ void cg_body_write_kernel(uint32_t* slot, uint32_t v) { *slot = v; }
+
+        static bool cg_run_selftest() {
+            bool pass = false;
+            cudaStream_t stream = nullptr, peek = nullptr;
+            uint32_t* host_flag = nullptr;      // mapped pinned [flag]
+            uint32_t* dev_flag = nullptr;       // device alias
+            uint32_t* slots = nullptr;          // device [2]
+            cudaGraph_t graph = nullptr;
+            cudaGraphExec_t exec = nullptr;
+            size_t nodes = 0;
+            if (cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess ||
+                cudaStreamCreateWithFlags(&peek, cudaStreamNonBlocking) != cudaSuccess) {
+                gs_fail("cg stream create"); goto done;
+            }
+            if (cudaHostAlloc((void**)&host_flag, 64, cudaHostAllocMapped) != cudaSuccess) {
+                gs_fail("cg mapped flag"); goto done;
+            }
+            memset(host_flag, 0, 64);
+            if (cudaHostGetDevicePointer((void**)&dev_flag, host_flag, 0) != cudaSuccess) {
+                gs_fail("cg flag alias"); goto done;
+            }
+            if (cudaMalloc((void**)&slots, 8) != cudaSuccess) { gs_fail("cg slots"); goto done; }
+            if (cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+                gs_fail("cg begin"); goto done;
+            }
+            wait_flag_ge(dev_flag, 1, stream);                            // "layer A gate"
+            cg_body_write_kernel<<<1, 1, 0, stream>>>(slots, 0xA1u);     // "A body inline"
+            wait_flag_ge(dev_flag, 2, stream);                            // "layer B gate"
+            cg_body_write_kernel<<<1, 1, 0, stream>>>(slots + 1, 0xB2u); // "B body inline"
+            if (cudaStreamEndCapture(stream, &graph) != cudaSuccess) { gs_fail("cg end"); goto done; }
+            if (cudaGraphGetNodes(graph, nullptr, &nodes) != cudaSuccess || nodes != 4) {
+                gs_fail("cg node count"); goto done;
+            }
+            if (cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0) != cudaSuccess) {
+                gs_fail("cg instantiate"); goto done;
+            }
+            if (cudaGraphUpload(exec, stream) != cudaSuccess) { gs_fail("cg upload"); goto done; }
+            for (int rep = 0; rep < 2; ++rep) {
+                const uint32_t z[2] = { 0u, 0u };
+                if (cudaMemcpyAsync(slots, z, 8, cudaMemcpyHostToDevice, stream) != cudaSuccess ||
+                    cudaStreamSynchronize(stream) != cudaSuccess) { gs_fail("cg clear"); goto done; }
+                *host_flag = 0;
+                if (graph_launch(exec, stream) != cudaSuccess) { gs_fail("cg launch"); goto done; }
+                // Serve window A only; window B must still be held after it.
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                *host_flag = 1;
+                bool mid = false;
+                uint32_t seen[2] = { 0u, 0u };
+                const auto t0 = std::chrono::steady_clock::now();
+                while (!mid) {
+                    if (cudaMemcpyAsync(seen, slots, 8, cudaMemcpyDeviceToHost, peek) == cudaSuccess &&
+                        cudaStreamSynchronize(peek) == cudaSuccess &&
+                        seen[0] == 0xA1u && seen[1] == 0u) {
+                        mid = true; break;
+                    }
+                    if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(500)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                if (!mid) { gs_fail("cg window A not served-while-B-held"); goto done; }
+                *host_flag = 2;                       // serve window B
+                bool served = false;
+                const auto t1 = std::chrono::steady_clock::now();
+                while (!served) {
+                    if (cudaStreamQuery(stream) == cudaSuccess) { served = true; break; }
+                    if (std::chrono::steady_clock::now() - t1 > std::chrono::seconds(5)) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (!served) { gs_fail("cg not served"); goto done; }
+                uint32_t hb[2] = { 0u, 0u };
+                if (cudaMemcpy(hb, slots, 8, cudaMemcpyDeviceToHost) != cudaSuccess) { gs_fail("cg readback"); goto done; }
+                if (hb[0] != 0xA1u || hb[1] != 0xB2u) { gs_fail("cg window outputs wrong"); goto done; }
+            }
+            pass = true;
+            fprintf(stderr, "inline step graph selftest: PASS (%zu nodes, 2 inline bodies, "
+                "monotonic mapped flag served post-launch, A observed while B held, 2 replays)\n",
+                nodes);
+        done:
+            if (exec) cudaGraphExecDestroy(exec);
+            if (graph) cudaGraphDestroy(graph);
+            if (slots) cudaFree(slots);
+            if (host_flag) cudaFreeHost(host_flag);
+            if (peek) cudaStreamDestroy(peek);
+            if (stream) cudaStreamDestroy(stream);
+            return pass;
+        }
+
+        bool inline_step_graph_selftest() {
+            static int latch = -1;
+            if (latch < 0) {
+                const char* off = getenv("FNX_GRAPH_STEP");
+                if (off && off[0] == '0') {
+                    fprintf(stderr, "inline step graph selftest: skipped (FNX_GRAPH_STEP=0)\n");
+                    latch = 1;
+                }
+                else {
+                    latch = cg_run_selftest() ? 1 : 0;
+                }
+            }
+            return latch == 1;
+        }
+
     } // namespace cuda
 } // namespace fnx

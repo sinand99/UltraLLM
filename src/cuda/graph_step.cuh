@@ -126,5 +126,17 @@ namespace fnx {
         // Returns true on PASS. FNX_GRAPH_STEP=0 skips the run (returns true).
         bool graph_step_selftest();
 
+        // P11-D D10.7 (revised): an in-CUDA-capture child graph (graph_launch
+        // inside a capture) is REFUSED on this runtime - measured 2026-12-31.
+        // Strata composes no child graphs either: the whole-step verify graph
+        // records module bodies INLINE. This probe proves that shape: two
+        // wait-flag nodes + work kernels recorded in ONE capture, waiting on
+        // ONE monotonic mapped flag (values 1 then 2 baked at capture - the
+        // Strata ring); the host raises the flag AFTER launching the graph;
+        // window A is observed (separate peek stream) while window B is still
+        // held. Replayed twice. Prints one line; latched; FNX_GRAPH_STEP=0
+        // skips.
+        bool inline_step_graph_selftest();
+
     } // namespace cuda
 } // namespace fnx

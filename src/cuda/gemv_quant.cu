@@ -7190,6 +7190,33 @@ namespace fnx {
             return true;
         }
 
+        // P11-D D10b: graph-safe g_step refresh. The mapped block's address
+        // is fixed, g_step's symbol address is fixed - the in-graph
+        // copy_i32_from_mapped node re-reads it every replay; the host writes
+        // token/pos/n_kv into the mapped ints with NO CUDA call per token
+        // (Strata's per-token 8 B memcpyAsync, without the copy call).
+        static int32_t* g_stepMapH = nullptr;
+        static void* g_stepDev = nullptr;
+        bool step_mapped_init() {
+            if (g_stepMapH) return true;
+            if (!g_stepDev && cudaGetSymbolAddress(&g_stepDev, g_step) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaHostAlloc((void**)&g_stepMapH, sizeof(StepParams),
+                cudaHostAllocMapped) != cudaSuccess) {
+                cudaGetLastError(); g_stepMapH = nullptr; return false;
+            }
+            memset(g_stepMapH, 0, sizeof(StepParams));
+            return true;
+        }
+        int32_t* step_mapped_host() { return g_stepMapH; }
+        bool step_copy_node(cudaStream_t s) {
+            if (!g_stepMapH || !g_stepDev || !s) return false;
+            copy_i32_from_mapped((int32_t*)g_stepDev, g_stepMapH,
+                (int64_t)(sizeof(StepParams) / 4), s);
+            return cudaGetLastError() == cudaSuccess;
+        }
+
         // Same computation as fnx_rope_table_kernel, position read from g_step
         // (bit-identical: identical inputs, identical fp64 chain).
         __global__ void fnx_rope_table_dev_kernel(float* __restrict__ cs, int half, int nr,

@@ -577,6 +577,10 @@ int main(int argc, char** argv) {
     // spin sees every payload, bounded timeout). "doorbell selftest: PASS".
     fnx::cuda::doorbell_selftest();
 
+    // P11-D D10.7: whole-step graph shape probe - module bodies recorded
+    // INLINE in one capture with a post-launch serviced flag ring (child
+    // graphs are refused by this runtime). "inline step graph selftest: PASS".
+    fnx::cuda::inline_step_graph_selftest();
     FwdConfig cfg;
     // VERIFIED: strided is correct. Set it explicitly so forward.h's default
     // can never silently change the result again.

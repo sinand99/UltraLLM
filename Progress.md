@@ -1963,6 +1963,18 @@ pacing (proven D9: dense+gap invariant, attribution split).
 | per-width families T=2..12 | present | P11-F | deferred by plan |
 | CPU expert tier quality | 40% hits, adaptive swaps | P11-C territory, not D10 | separate |
 
+**D10.7 MEASURED (2026-12-31, fnx_ktest):** `cudaGraphLaunch` during stream capture is
+REFUSED on this CUDA 13 box - child graphs cannot be nested in a host-built capture.
+Strata's tree confirms the design anyway (no AddChildGraph anywhere): the whole-step
+verify graph records every module body INLINE. `inline_step_graph_selftest` (graph_step.cu)
+proves that exact shape and PASSES: two wait-flag nodes + work bodies in ONE capture,
+ONE monotonic mapped flag (values 1/2 baked at capture - the Strata ring), host raises
+it AFTER launch, window A observed on a separate peek stream while B is still held,
+2 replays. `graph_step_selftest` (4097 nodes, helper-thread launch per Strata's WDDM
+comment, early-release drain) PASSES too. D10b therefore records layer bodies INLINE;
+for the exec-wrapped bodies (gdbody/g_hcM/gdcg) the record walk re-opens their capture
+builders un-wrapped instead of launching their execs.
+
 ### 3.1 Slices, order, gates
 - D10a: QSA body graph = one graph per QSA layer from qsa chain through
   fa2_decode + attn_out GEMV (device out) + hc_combine_dev, mirroring the
