@@ -4200,7 +4200,7 @@ namespace fnx {
                 static const bool qsa_dev_want = [] {
                     const char* e = getenv("FNX_QSA_DEV"); return !(e && e[0] == '0'); }();
                 bool qsaDev = false;
-                float *qsaDevK = nullptr, *qsaDevV = nullptr;
+                float *qsaDevQ = nullptr, *qsaDevK = nullptr, *qsaDevV = nullptr;
                 if (qsa_dev_want && T == 1 && !g_ref.on &&
                     Hq <= 32 && Hkv <= 4 && Dh <= 256 && (Dh % 16) == 0 &&
                     hp.rope_dims >= 2 && (hp.rope_dims % 2) == 0 && hp.rope_dims <= Dh &&
@@ -4227,7 +4227,7 @@ namespace fnx {
                                 nq.data(), nk.data(), eps, (int)Hq, (int)Hkv, (int)Dh, (int)hp.rope_dims,
                                 hp.rope_base, rope_gptj_wanted() ? 1 : 0, (long long)pos_start,
                                 q.at(0), k.at(0), v.at(0), g.at(0),
-                            &qsaDevK, &qsaDevV);
+                            &qsaDevQ, &qsaDevK, &qsaDevV);
                         if (!qsaDev) cudaGetLastError();
                     }
                 }
@@ -4634,6 +4634,7 @@ namespace fnx {
                         static std::vector<uint32_t> pickbuf;
                         bool qs_done = false;
                         bool pick_done = false;
+                        bool pick_dev = false;   // pick intentionally in g_qsI
                         uint32_t nvmax = 0;
                         // P9d: T==1 too. Decode scoring was CPU-only, and it is
                         // O(n_visible pools x ID x IH) -- 8.7 ms at 10249,
@@ -4666,20 +4667,50 @@ namespace fnx {
                                     return !e || *e != '0';
                                     }();
                                 bool qsa_dev_used = false;
+                                // P11-D D10a-4a: the mask gate below decides
+                                // up-front. When the device window is armed
+                                // the host pickbuf is NEVER read - use the
+                                // keep variant, the pick stays in g_qsI and
+                                // the D2H+streamSync of the fetch disappear.
+                                // (Strata's QSA chain keeps the selection on
+                                // device for the same reason.)
+                                static const bool maskdev_want = [] {
+                                    const char* e = getenv("FNX_QSA_MASKDEV");
+                                    return !(e && e[0] == '0');
+                                    }();
+                                // fa2 only accepts mask_dev in dev_args mode;
+                                // mirror that gate here (same env, same flag)
+                                // so a declined window never pays for a mask.
+                                static const bool attn_dev_want = [] {
+                                    const char* e = getenv("FNX_ATTN_DEV");
+                                    return !e || e[0] != '0';
+                                    }();
+                                const bool window_ok = maskdev_want &&
+                                    cuda::qsa_mask_dev_ok() && attn_dev_want &&
+                                    cuda::fa2_dev_ready() && T == 1 &&
+                                    cuda::kv_dev_ready(qi, (int)n_kv_total);
                                 if (idxDev && fused_want && qsa_dev_want && qsa_pool_wanted()) {
                                     // Device q + device pool rows: zero transfers.
-                                    qsa_dev_used = cuda::qsa_score_pick_dev_qdev(
-                                        cuda::qsa_idx_dev_q(qi), qi,
-                                        (int)T, (int64_t)nvmax, (int64_t)nvmax,
-                                        (uint32_t)IH, (uint32_t)ID,
-                                        1.0f / std::sqrt((float)ID), pos_start,
-                                        (uint32_t)KP, (int)np, pickbuf.data());
-                                    if (qsa_dev_used) pick_done = true;
+                                    qsa_dev_used = window_ok
+                                        ? cuda::qsa_score_pick_dev_qdev_keep(
+                                            cuda::qsa_idx_dev_q(qi), qi,
+                                            (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                            (uint32_t)IH, (uint32_t)ID,
+                                            1.0f / std::sqrt((float)ID), pos_start,
+                                            (uint32_t)KP, (int)np)
+                                        : cuda::qsa_score_pick_dev_qdev(
+                                            cuda::qsa_idx_dev_q(qi), qi,
+                                            (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                            (uint32_t)IH, (uint32_t)ID,
+                                            1.0f / std::sqrt((float)ID), pos_start,
+                                            (uint32_t)KP, (int)np, pickbuf.data());
+                                    if (qsa_dev_used) { if (window_ok) pick_dev = true;
+                                                       else pick_done = true; }
                                 }
                                 // After the chain the host iqz/pool rows were
                                 // never rebuilt: a fallback would score STALE
                                 // rows. Refuse loudly instead of drifting.
-                                if (idxDev && !pick_done) {
+                                if (idxDev && !pick_done && !pick_dev) {
                                     LOGE("qsa pick: device arm refused after the "
                                         "indexer chain (pos %lld, nv %u, np %u)",
                                         (long long)pos_start, nvmax, np);
@@ -4704,7 +4735,7 @@ namespace fnx {
                                         (uint32_t)KP, (int)np, pickbuf.data());
                                     pick_done = qsa_dev_used;
                                 }
-                                if (!pick_done) {
+                                if (!pick_done && !pick_dev) {
                                     pick_done = fused_want && cuda::qsa_score_pick(qzbuf.at(0), pooled,
                                         (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
                                         1.0f / std::sqrt((float)ID), pos_start,
@@ -4721,7 +4752,7 @@ namespace fnx {
                                         LOGI("qsa topk: FUSED score+tau+pick %s, T=%d nv=%u np=%u",
                                             qsa_dev_used ? "dev-scalar" : "arg", (int)T, nvmax, np);
                                 }
-                                else {
+                                else if (!pick_dev) {
                                     sbuf.resize((size_t)T * (size_t)nvmax);
                                     qs_done = cuda::qsa_score_T(qzbuf.at(0), pooled,
                                         (int)T, (int64_t)nvmax, (uint32_t)IH, (uint32_t)ID,
@@ -4739,21 +4770,9 @@ namespace fnx {
                                 // qsa_mask_from_pick_dev writes the identical
                                 // (selftest-gated) row into g_faM itself. On
                                 // any decline the host path below is unchanged.
-                                static const bool maskdev_want = [] {
-                                    const char* e = getenv("FNX_QSA_MASKDEV");
-                                    return !(e && e[0] == '0');
-                                    }();
-                                // fa2 only accepts mask_dev in dev_args mode;
-                                // mirror that gate here (same env, same flag)
-                                // so a declined window never pays for a mask.
-                                static const bool attn_dev_want = [] {
-                                    const char* e = getenv("FNX_ATTN_DEV");
-                                    return !e || e[0] != '0';
-                                    }();
-                                if (maskdev_want && cuda::qsa_mask_dev_ok() &&
-                                    attn_dev_want && cuda::fa2_dev_ready() &&
-                                    T == 1 && pick_done && qsa_dev_used &&
-                                    cuda::kv_dev_ready(qi, (int)n_kv_total)) {
+                                // any device-pick arm left the pick in g_qsI
+                                if (window_ok && qsa_dev_used &&
+                                    (pick_done || pick_dev)) {
                                     const int64_t rank0 = pos_start;
                                     maskdev = cuda::qsa_mask_from_pick_dev(
                                         (int)n_kv_total, rank0, (uint32_t)KP, np,
@@ -4801,6 +4820,24 @@ namespace fnx {
                                                 b, drow[b], hrow[b]);
                                         }
                                     }
+                                }
+                                if (pick_dev && !maskdev) {
+                                    // mask row build failed: the host fallbacks
+                                    // below read pickbuf. Re-run score+pick in
+                                    // the fetch variant (rare path) so they
+                                    // see bytes, and clear the keep flag.
+                                    qsa_dev_used = cuda::qsa_score_pick_dev_qdev(
+                                        cuda::qsa_idx_dev_q(qi), qi,
+                                        (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                        (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, (int)np, pickbuf.data());
+                                    if (!qsa_dev_used) {
+                                        LOGE("qsa pick: recovery fetch failed (pos %lld)",
+                                            (long long)pos_start);
+                                        return false;
+                                    }
+                                    pick_done = true; pick_dev = false;
                                 }
                             }
                         }
@@ -5225,7 +5262,8 @@ namespace fnx {
                                 nullptr, nullptr, (int)ctx->kv_row_bytes(), mk,
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
                                 pos_start, kqsc, ns > 0 ? ns : 1, ao.at(0),
-                                rp, dK, dV, dva, maskdev);
+                                    rp, dK, dV, dva, maskdev,
+                                maskdev ? qsaDevQ : nullptr);
                             const bool rp_ok = true;
                             static double acc[4] = { 0,0,0,0 };
                             static int nacc = 0;

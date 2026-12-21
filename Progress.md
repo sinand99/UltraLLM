@@ -2267,3 +2267,77 @@ env: FNX_QSA_MASKDEV default ON (1); =0 forces the old host mask path.
   character-identical (maskdbg kept the maskdev path ACTIVE, it only verifies).
 - D10b is COMPLETE. The only P11-D remainder is D9 (overlap inside the graph)
   — deferred by decision (needs a parallel non-capture gdn stream restructure).
+
+## P11-D D10a-4a - QSA layer with ZERO host round-trips (design, 2026-12-17)
+Correction of an earlier note: "D10b complete, remainder D9" was a numbering
+slip. Real P11-D remainder: D10a-4 QSA body graph -> whole-step Verifier
+(D10 ledger "D10b") -> D10c ingest/shared-expert -> D10d overlap -> default
+flip. Device mask (p11d10b GATE PASS) was ledger slice D10a-3.
+
+D10a-4a (this one) removes the last two host round-trips inside a decode
+QSA layer so the layer is capturable:
+1. q_dev: native_qsa_head_dev keeps roped q in g_gd oqa (dqa); expose via
+   dq_out param (same pattern as dk_out/dv_out). fa2_decode gains
+   q_dev param (default null): when set + dev_args, g_faQ is filled by a
+   D2D copy instead of the 24 KB pageable H2D. dqa is live across the
+   layer (nothing between head chain and fa2 writes g_gd.oqa - checked).
+2. pick stays on device: when the window+maskdev gate is up BEFORE scoring,
+   use qsa_score_pick_dev_qdev_keep (already built) instead of the
+   keep+fetch variant; pick_dev flag replaces pick_done for the maskdev
+   gate; the CPU fallback chain (score_T, fill_mask, partial_sort) must
+   not see pick_dev (guarded). fa2-refusal recovery already uses
+   qsa_mask_dev_fetch -> no pick needed.
+Host cost removed per QSA layer/token: 1 D2H pick + 1 streamSync + 1 H2D
+24 KB + host partial_sort path. 12 layers -> ~12 fewer syncs/token and the
+QSA layer becomes graph-safe (D10a-4b prerequisite).
+Gate p11d12.bat: A defaults ids == p11d10b baseline 16/16; B FNX_QSA_MASKDEV=0
+(host pick+mask, q H2D) == same baseline; zero "chain reject"/REFUSED lines.
+
+## P11-D D10b - whole-step Verifier T=1 (next task after p11d12 gate)
+Files (Strata-mimic, new): src/core/verify.cpp + src/core/graph.cpp (own files,
+not forward.cpp inline). Keep engine delegate: forward.cpp calls
+verify::step_graph(ctx,...) when FNX_GRAPH_DECODE=1 (default OFF until green).
+Design (v8 §P11-D ledger, all pieces PROVEN separately):
+1. RECORD: walk the existing per-layer decode body once with stream capture
+   (thread-local capture mode flag in forward.cpp - every host branch must
+   take its device path or the walk refuses). Child graphs gdcg/gdbody/
+   g_hcM/g_rtEx re-instantiate inside (D10.7 - FIRST ktest probe: capture a
+   graph that replays gdbody, then replay parent, compare).
+2. MoE stays host-served: per MoE layer the captured sequence is
+   [combine prep] -> in-graph wait_flag_ge(seq) ; host publishes after CPU/
+   expert work (D3c doorbell code path, already default). NO graph node may
+   depend on host-launched GEMVs: expert GEMVs go on the expert stream,
+   ordered before the go-flag publish (same as today's str= path).
+3. STEP INPUTS: one copy_i32_from_mapped node at step start refreshes g_step
+   (token,pos,n_kv) from the mapped block; token OUT: head argmax node ->
+   4 B mapped readback (extend FNX_TOP1: write id into mapped, host reads).
+4. CPU-tier rows: keep host H2D between flag waits for now (correct; D10c
+   turns them into ingest nodes).
+5. Capture: lazy at first decode token per (phase,T=1); registered in
+   graph_capture; fail-closed walk; ONE eager fallback arm for the run.
+Gates: ids 16/16 bit-exact vs eager arm; one "graph-step: captured" line;
+wall A/B at matched str (expect dense ~22 -> ~2 ms; ceiling = MoE 32-50 ms).
+D10a-4a p11d12 gate: A defaults / B FNX_QSA_MASKDEV=0, ids==baseline, zero
+"recovery fetch failed"/"DECLINED"/"chain reject"; ktest 0 failed. Build ok.
+
+## D10a-4a gate result + ROOT CAUSE of the long-ids drift (p11d12/p11d13/p11d14)
+- p11d12: arm B (FNX_QSA_MASKDEV=0) ids == baseline bit-exact -> new code inert
+  when gate off. Arm A drifted at step 5 (id 1622 vs 3296).
+- p11d13 determinism probe: 3x identical default runs -> ids bit-IDENTICAL
+  across runs (1596...1622...). Drift is DETERMINISTIC, not a race.
+- ROOT CAUSE: not a numeric bug in D10a-4a. Removing 12 syncs/token shifts
+  decode timing -> MoE expert placement changes (step gpu=212/236/243/250 A vs
+  214/236/243/247 B, str= counts differ). GPU expert kernels are NOT bit-exact
+  vs CPU reference BY DESIGN (comment gemv_quant.cu:5406: "Not bit-exact ...
+  by construction ... Gate: ids + KL. NOT memcmp", self-check tol 2e-5).
+  Near-tie at step 5 flips. => long-prompt bit-exact ids is NOT a valid gate
+  across arms that change decode timing. Valid gates: (1) determinism repeat,
+  (2) 53-token VERDICT KL band ~0.070 (p11d14), (3) arm-off == baseline when
+  timing is unchanged.
+- p11d14 (verdict A vs B, no --greedy): pending result. 53-token greedy ids
+  A==B bit-identical already (same placement at short ctx).
+- Fix gate policy going forward: D10b+ gates use verdict KL band + determinism
+  probe, not cross-timing bit-exact ids.
+- p11d14 RESULT: PASS. A (defaults) top1=1596 MATCH, 18/20, KL=0.071029;
+  B (MASKDEV=0) same, KL=0.071095 (= p11a baseline exactly). dKL=6.6e-5 ->
+  inside GPU-MoE band. D10a-4a CLOSED. Next: D10b whole-step Verifier T=1.

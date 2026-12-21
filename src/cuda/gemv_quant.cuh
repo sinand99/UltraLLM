@@ -243,7 +243,8 @@ namespace fnx {
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
             long long pos_start,
             float* h_q, float* h_k, float* h_v, float* h_g,
-            float** dk_out = nullptr, float** dv_out = nullptr);
+            float** dq_out = nullptr, float** dk_out = nullptr,
+            float** dv_out = nullptr);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
@@ -391,10 +392,10 @@ namespace fnx {
         bool    fa2_decode(const float* q, const float* K, const float* V,
             const uint8_t* K8, const uint8_t* V8, int row_bytes,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
-            int64_t pos_start, float kqsc, int nsplit, float* ao_out,
-            double* rep = nullptr,
-            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr, bool dev_args = false,
-            bool mask_dev = false);
+             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
+             double* rep = nullptr,
+             const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr, bool dev_args = false,
+             bool mask_dev = false, const float* q_dev = nullptr);
         // P11-D: true once the DEVP (graph-safe) args path passed its
         // bit-exact selftest. Callers gate their dev_args choice on this.
         bool    fa2_dev_ready();

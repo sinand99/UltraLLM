@@ -7482,7 +7482,7 @@ static bool rope_dev_selftest() {
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
             long long pos_start,
             float* h_q, float* h_k, float* h_v, float* h_g,
-            float** dk_out, float** dv_out) {
+            float** dq_out, float** dk_out, float** dv_out) {
             static bool entered = false;
             if (!entered) {
                 entered = true;
@@ -7534,6 +7534,7 @@ static bool rope_dev_selftest() {
             if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
             fprintf(stderr, "  qsa dev: stage rope\n");
             // D5a: the caller may quantize the KV row on-device from these.
+            if (dq_out) *dq_out = dqa;   // rope-applied q stays in g_gd.oqa
             if (dk_out) *dk_out = dka;
             if (dv_out) *dv_out = dva;
             bool ok = cudaMemcpyAsync(h_q, dqa, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
@@ -10689,7 +10690,7 @@ static bool rope_dev_selftest() {
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
             double* rep, const uint8_t* dK8, const uint8_t* dV8, bool dev_args,
-            bool mask_dev) {
+            bool mask_dev, const float* q_dev) {
             const auto tt0 = std::chrono::steady_clock::now();
             // P9c: device-resident KV. No bulk upload, no g_faK8/g_faV8.
             const bool dev_kv = (dK8 && dV8);
@@ -10736,6 +10737,10 @@ static bool rope_dev_selftest() {
             // dev_kv: the KV is already on the device. Nothing to allocate.
             if (dev_args && !dev_kv) return false;
             // mask_dev: the mask was built into g_faM by qsa_mask_from_pick_dev.
+            // D10a-4a: q_dev (optional) is the rope-applied q still resident
+            // in device scratch (g_gd.oqa via dq_out). Same bytes the host
+            // copy would upload; the head chain D2H's q only for the CPU
+            // fallbacks. Replaces the 24 KB pageable H2D with a device copy.
             // Only legal in dev_args mode - the graph-safe window kernel.
             if (mask_dev && (!dev_args || mk)) return false;
             if (!fa2_decode_reserve(Hq, dev_args ? (nsplit > 24 ? nsplit : 24) : nsplit)) {
@@ -10751,7 +10756,8 @@ static bool rope_dev_selftest() {
             // without writing; merge only reads the real split count.
             const dim3 grid((unsigned)Hkv, (unsigned)T, (unsigned)(dev_args ? 24 : nsplit));
             const dim3 blk(GRP * 32);
-            if (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+            if (q_dev ? (cudaMemcpyAsync(g_faQ, q_dev, nq * 4, cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess)
+                      : (cudaMemcpyAsync(g_faQ, q, nq * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)) {
                 cudaGetLastError(); return false;
             }
             if (q8 && !dev_kv) {
