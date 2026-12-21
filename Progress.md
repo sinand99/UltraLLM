@@ -2407,3 +2407,68 @@ after launch; the held-window proof is gate 2, checked via seq==1 + peek
 D2H showing dC still zero). build.md MSBuild path note confirmed: it is
 "C:\Program Files\Microsoft Visual Studio\18\..." (no slash between
 Microsoft and Visual Studio) - my first invocation used the wrong path.
+
+## D10b C2/C3 CONCRETE IMPLEMENTATION PLAN (2026-12-22, after C1 PASS)
+Authoritative flow map: agent://DecodeFlowInv (per-op table, line refs).
+Current state facts (verified this session):
+- QSA body is GRAPH-READY (D10a-4a: zero host copies q-chain -> rope ->
+  indexer -> score/pick -> fa2 -> attn_out GEMV; all device-fed, g_step
+  scalars). NO per-layer QSA body graph exists yet - the step graph will
+  subsume it (D10a's "QSA body graph" item is absorbed into D10b; do NOT
+  build a second mechanism).
+- GDN: g_gdcg chain graph + g_gdbody whole-body graph (chain_body +
+  ssm group GEMV + hc_combine) - built from gdn_chain_body(...) inline
+  sequence in gemv_quant.cu:~7890. hc_mix: g_hcg graphs from hd_enqueue.
+  Router: g_rtEx from rt body capture ~10975. These body sequences ARE
+  the inline-recording material for C2.
+- Child graph launches are REFUSED inside a capture on this runtime
+  (b8d9994 probe). So under a step-capture walk every wrapper must
+  record its BODY instead of launching its graph.
+
+### C2 - capture-aware arms (this next commit)
+1. gemv_quant.cu: `static bool g_step_cap` + exported `step_capture_begin/end()`
+   (declared in .cuh). verify/gstep::capture sets it around the walk.
+2. At each graph-replay site add `if (g_step_cap) { <enqueue body inline>; }`:
+   - native_hc_mix_dev (replay ~7846/7977 sites): hd_enqueue directly;
+     SKIP the post-launch host mirror memcpy (pinned g_hdHy stays the
+     host-visible source; forward.cpp host readers switch to the pinned
+     slot getters under the flag).
+   - native_gdn_chain / native_gdn_body: call gdn_chain_body + group GEMV
+     + hc_combine sequence directly (the exact code the graph-capture
+     branch runs); no pre-capture stream drain needed (we never sync
+     mid-step-capture).
+   - native_router_top10: rt body enqueue inline; skip host mirror copy.
+   - per-tensor GEMV graph replay (3664, FNX_CUDA_GRAPH path): enqueue_pinned
+     inline. (Head q6k top1 graph default OFF - no branch needed yet.)
+3. Host-contact audit inside the walk = forward.cpp layer loop under
+   FNX_GRAPH_DECODE: every streamSync / pageable memcpy / host-side read
+   of a just-computed row while INSIDE the capture must go through the
+   capture branch (skip; service loop reads pinned mirrors instead).
+   Fail-closed: gstep::capture checks lastError after walk; any refusal
+   -> eager arm for the run (one retry max).
+4. PLE layers stay HOST ISLANDS: for PLE layers the walk SPLITS the
+   capture: [part A graph] -> host PLE island -> [part B graph]. (Strata
+   does the same - host islands end the window.) Not per-layer graphs:
+   split only at the few PLE layers (hp.has_ple), everything else one
+   graph per segment between islands + MoE service points stay wait nodes.
+
+### C3 - the token loop (after C2 compiles)
+verify::decode_step(ctx, tok): seeds (emb dequant H2D from pinned,
+rc_res_upload, mapped step block {pos,n_kv}) -> gstep::capture on first
+token of the run -> per token: write mapped block, reset ring/seq,
+graph_launch (helper thread not needed: cg selftest shows launch returns
+early), service loop: for each MoE boundary k: doorbell_wait(seq>=k) ->
+read ids from mapped -> CPU-tier experts on host -> moe_gu_batch rows
+H2D on EXPERTS stream -> bounded streamQuery(experts) poll until H2D
+done -> ring=k (the wait nodes bake 1,2,3...). Graph tail = head top1 ->
+id into mapped + publish. Host reads next token id from mapped after
+final publish. Zero streamSync/token.
+Gate: FNX_GRAPH_DECODE=1 ids vs eager arm (same run determinism first,
+then vs p11d14 baseline - MoE timing drift allowed, KL band decisive,
+per D10a-4a root-cause note in this file); wall decode step drop.
+
+### Order of work (survives compaction)
+C2.1 flag plumbing + GDN body inline arm -> build ktest-only? NO ktest
+does not run the loop; compile-check only.
+C2.2 hc_mix + router inline arms. C2.3 forward.cpp walk under flag.
+C3.1 token loop + service loop. C3.2 gates via p11d10f.bat.
