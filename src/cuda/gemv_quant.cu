@@ -3644,8 +3644,23 @@ namespace fnx {
             }
             return true;
         }
+        // C2 (D10b): step-capture flag. While a whole-step capture is
+        // active every wrapper records its BODY inline instead of launching
+        // its child graph (child graphs REFUSED inside a capture on this
+        // runtime - b8d9994 probe). gstep::capture owns this; nothing else
+        // may touch it. Declared at the top of the CUDA bridge because
+        // every wrapper (GEMV up to MoE) branches on it.
+        static bool g_step_cap = false;
+        void step_capture_begin() { g_step_cap = true; }
+        void step_capture_end() { g_step_cap = false; }
+        bool step_capture_active() { return g_step_cap; }
+
         static bool nat_run(int slot, const float* x, float* y, int64_t rows, int64_t cols, int kind,
             int32_t* top1 = nullptr) {
+            // Step graph (D10b): this path stages host x and mirrors y through a
+            // stream sync - forbidden mid-capture. The walk must use the
+            // device-fed GEMV paths; any host-fed GEMV refuses (fail-closed).
+            if (g_step_cap) return false;
             if (g_agPend && !native_gemv_group_finish()) return false;  // P4d: drain async group
             if (g_asPend && !native_gemv_finish()) return false;   // drain: g_natX/g_natY about to be reused
             if (!nat_valid(slot, rows, cols) || !x || !y) return false;
@@ -6748,6 +6763,15 @@ namespace fnx {
             const auto t0 = std::chrono::steady_clock::now();
             if (!chain) memcpy(g_hdHx, x, (size_t)Wr * 4);
             const auto t1 = std::chrono::steady_clock::now();
+            if (g_step_cap) {   // step graph (D10b): record the mix body inline.
+                // The out/inj host mirrors ARE in the body (D2H to g_hdHy);
+                // the doorbell wait + mirror copy move to the replay service
+                // loop. Chain arm only: !chain would stage a stale host x.
+                if (!chain) return false;
+                hd_enqueue(G);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                return true;
+            }
             if (G.ex) {
                 const auto _gl0 = std::chrono::steady_clock::now();
                 const bool _glok = (graph_launch(G.ex, g_natS) == cudaSuccess);
@@ -7782,6 +7806,20 @@ static bool rope_dev_selftest() {
             if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return cfail(0);
             // ab_dev graphs take gg/be from the device, not from the caller.
             const bool gdev = gdn_gate_dev_wanted();
+            if (g_step_cap) {   // step graph: record the chain inline, deferred
+                if (gdev) {
+                    if (h_gg) return cfail(3);
+                } else {
+                    float* pab = gd_pin_ab(gidx);
+                    if (!pab || !h_gg || !h_be) return cfail(1);
+                    memcpy(pab, h_gg, (size_t)Hv * 4);
+                    memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+                }
+                if (!gdn_chain_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc,
+                        tiled, gdev ? 1 : 0))
+                    return cfail(7);
+                return true;
+            }
             if (gidx < 0 || gidx >= g_gd.n || !h_o) return cfail(1);
             if (!gdev && (!h_gg || !h_be)) return cfail(1);
             if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return cfail(1);
@@ -7882,6 +7920,23 @@ static bool rope_dev_selftest() {
         static std::map<int, GdnBodyG> g_gdbody;
         static int64_t g_gd_body_replays = 0;
 
+        // One enqueue used by BOTH the body-graph builder and the step
+        // capture: chain body + ssm group GEMV + hc_combine, in order.
+        static bool gdn_body_enqueue(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int inner, float eps, float qsc, int tiled, bool gdev,
+            int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc) {
+            bool body = gdn_chain_body(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled,
+                gdev ? 1 : 0);
+            if (body) {
+                const int sl[1] = { ssmSlot }; const int kd[1] = { ssmKind };
+                const int64_t rr[1] = { ssmRows }; const int64_t cc[1] = { ssmCols };
+                float* dy[1] = { g_rcBlk };
+                body = native_gemv_group_dev(1, sl, kd, rr, cc, gdn_dev_o(), dy);
+            }
+            if (body) body = hc_combine_dev(g_rcRes, g_rcBlk, g_rcInj, ssmRows, hc, g_natS);
+            return body;
+        }
+
         bool native_gdn_body(int gidx, int Hk, int Hv, int Sk, int qkvD,
             int inner, float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, const float* h_inj,
@@ -7895,7 +7950,7 @@ static bool rope_dev_selftest() {
             if (g_agPend || g_asPend) return false;
             if (!g_rcRes || !g_rcBlk || !g_rcInj) return false;
             if (ssmRows <= 0 || ssmCols <= 0 || ssmRows > (int64_t)HD_E) return false;
-            if (!g_gdcg[gidx].ex) return false;   // chain graph must arm first
+            if (!g_step_cap && !g_gdcg[gidx].ex) return false;   // chain graph must arm first
             if (!nat_valid(ssmSlot, ssmRows, ssmCols) || !g_nat[ssmSlot].dM) return false;
             if (!gdn_dev_o()) return false;
             GdnBodyG& G = g_gdbody[gidx];
@@ -7922,15 +7977,8 @@ static bool rope_dev_selftest() {
                 if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
                     cudaGetLastError(); return false;
                 }
-                bool body = gdn_chain_body(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled,
-                    gdev ? 1 : 0);
-                if (body) {
-                    const int sl[1] = { ssmSlot }; const int kd[1] = { ssmKind };
-                    const int64_t rr[1] = { ssmRows }; const int64_t cc[1] = { ssmCols };
-                    float* dy[1] = { g_rcBlk };
-                    body = native_gemv_group_dev(1, sl, kd, rr, cc, gdn_dev_o(), dy);
-                }
-                if (body) body = hc_combine_dev(g_rcRes, g_rcBlk, g_rcInj, ssmRows, hc, g_natS);
+                bool body = gdn_body_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc,
+                    tiled, gdev, ssmSlot, ssmKind, ssmRows, ssmCols, hc);
                 cudaGraph_t gr0 = nullptr;
                 const cudaError_t ce = cudaStreamEndCapture(g_natS, &gr0);
                 if (!body || ce != cudaSuccess || !gr0) {
@@ -7971,6 +8019,12 @@ static bool rope_dev_selftest() {
             if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
             if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (g_step_cap) {   // step graph: record the body inline, no child graph
+                if (!gdn_body_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc,
+                        tiled, gdev, ssmSlot, ssmKind, ssmRows, ssmCols, hc))
+                    return false;
+                return true;
+            }
             const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_body_replays % 144) < 36);
             if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_body_gpu_ns); cudaEventRecord(G.t0, g_natS); }
             const auto _l0 = std::chrono::steady_clock::now();
@@ -12925,9 +12979,18 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        static void rt_tail(size_t smem);
         // The captured body. NO sync, NO allocation, fixed addresses only.
-        static void rt_enqueue(size_t smem) {
-            cudaMemcpyAsync(g_rt_d_logits, g_rtHx, RT_N * 4, cudaMemcpyHostToDevice, g_natS);
+        // Device-fed head node (C2): logits come from a device buffer, for the
+        // step graph where no host row exists at record time. The D2H mirror
+        // to g_rtHy + publish are identical to rt_enqueue.
+        static bool rt_enqueue_dev(const float* d_logits, size_t smem) {
+            if (cudaMemcpyAsync(g_rt_d_logits, d_logits, RT_N * 4,
+                cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) return false;
+            rt_tail(smem);
+            return true;
+        }
+        static void rt_tail(size_t smem) {
             fnx_router_top10_kernel << <1, RT_NT, smem, g_natS >> > (
                 g_rt_d_logits, g_rt_d_ids, g_rt_d_weights);
             cudaMemcpyAsync(g_rtHy, g_rt_d_ids, RT_K * 4, cudaMemcpyDeviceToHost, g_natS);
@@ -12936,8 +12999,20 @@ static bool rope_dev_selftest() {
             // edges; the caller's wait proves the ids/weights mirror is set.
             if (db_wanted() && g_rt_db.mapped) doorbell_publish(g_rt_db.d_seq, g_natS);
         }
+        static void rt_enqueue(size_t smem) {
+            cudaMemcpyAsync(g_rt_d_logits, g_rtHx, RT_N * 4, cudaMemcpyHostToDevice, g_natS);
+            rt_tail(smem);
+        }
+
+        // C2 walk entry: record the router body fed from device logits.
+        bool native_router_top10_dev(const float* d_logits) {
+            if (!router_ensure()) return false;
+            const size_t smem = 512 + RT_N * 8 + RT_N * 4;  // same as host path
+            return rt_enqueue_dev(d_logits, smem);
+        }
 
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights) {
+            if (g_step_cap) return false;   // host-fed path; walk uses _dev
             if (!router_ensure()) return false;
             if (!g_natS) return false;
             const size_t smem = 512 + RT_N * 8 + RT_N * 4;  // taken + s_ex + s_p

@@ -94,6 +94,14 @@ namespace fnx {
         // to the CPU softmax+partial_sort path. Hardcoded 512 experts / top-10.
         // Returns false on any CUDA error; caller should fall back to CPU.
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights);
+        // D10b C2: device-fed router for the step-graph walk (records the same
+        // body, logits from a DEVICE buffer; publish node included).
+        bool native_router_top10_dev(const float* d_logits);
+        // D10b C2: whole-step capture state. gstep::capture owns the flag;
+        // every CUDA wrapper records its body inline while it is set.
+        void step_capture_begin();
+        void step_capture_end();
+        bool step_capture_active();
 
         // P10a.4: GDN recurrence on device. Port of Strata native_gdn.cu `step`.
         // ALL pointers are DEVICE. state is updated in place; out is [h_v][128].

@@ -5,6 +5,7 @@
 // eager arm instead.
 #include "graph.h"
 #include "../cuda/graph_step.cuh"
+#include "../cuda/gemv_quant.cuh"
 #include "log.h"
 #include <atomic>
 
@@ -25,7 +26,9 @@ namespace fnx {
                 sg.refused = true;
                 return false;
             }
+            fnx::cuda::step_capture_begin();
             walk();
+            fnx::cuda::step_capture_end();
             // Any error the walk swallowed must abort the capture: check it.
             if (cudaError_t pending = cudaGetLastError(); pending != cudaSuccess) {
                 cudaStreamEndCapture(stream, &sg.graph); // close the scope
