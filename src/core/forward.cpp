@@ -5403,7 +5403,10 @@ namespace fnx {
                 E, HC, eps, xn, lo, gate, err, resdev, &mixF_chain);
 
             // ---------- MoE ----------
-            {
+            // P11-D C3a: the whole service block is a lambda so the whole-step
+            // graph (C3b) can run it per MoE boundary from its replay service
+            // loop. The eager path calls it inline, byte-identical behavior.
+            auto moe_service = [&](uint32_t L) -> bool {
                 const int64_t NX = hp.n_expert, NU = hp.n_expert_used, FE = hp.n_ff_exp;
                 const int64_t FS = hp.n_ff_shexp;
                 const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
@@ -6371,7 +6374,9 @@ namespace fnx {
                 if (cfg.verbose)
                     LOGI("fwd: L%u %s  moe experts=%zu/%lld gpu=%d cpu=%lld", L, full ? "QSA" : "GDN",
                         active.size(), (long long)NX, ngpu, (long long)ncr);
-            }
+                return true;
+            };
+            if (!moe_service(L)) return false;
 
             // D2 combine (MoE): same pattern as the attn combine.
             if (resdev) {
