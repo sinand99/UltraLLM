@@ -10,6 +10,7 @@
 #include "probe.cuh"
 #include "graph_step.cuh"
 #include "gemv_quant.cuh"
+#include "gdn_ab.cuh"
 
 #include <cstdio>
 
@@ -20,6 +21,7 @@ int main() {
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;
     if (!fnx::cuda::qsa_head_selftest()) ++fails;
+    if (!fnx::cuda::gdn_ab_selftest()) ++fails;
     printf("ktest: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails;
 }

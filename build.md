@@ -7,9 +7,10 @@ and grep the new log-marker strings out of the exe (strings | grep). A green
 build line in an old message is not evidence. (2026-12-20: owner ran p11d.bat
 against a stale exe; the test proved nothing.)**
 
-**There is NO VS 2022 on this machine and no vcvars probing: do not look for
-"2022" install dirs or vcvars64.bat, do not run cmd //c batch tricks. The only
-compiler path is the command below.**
+**The installed compiler is VS 2026 (v18) Enterprise. There is NO VS 2022,
+NO Community edition, no vcvars probing: do not look for "2022" install dirs,
+do not try Community paths, do not run cmd //c batch tricks. The command
+below is the ONLY working build path — use it as-is, every time.**
 
 VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental relink of the whole solution in ~40 s when only one .cu changes):
 

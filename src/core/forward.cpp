@@ -8,6 +8,7 @@
 #include "../cuda/gpu_mat.cuh"
 #include "../cuda/gemv_quant.cuh"
 #include "../cuda/graph_step.cuh"   // D2 combine kernel (hc_combine_dev, D1)
+#include "../cuda/gdn_ab.cuh"       // P11-D D9 device alpha/beta dots
 #include "qsa_pool.h"
 
 // P10a: CUDA Graph capture/replay infrastructure
@@ -552,6 +553,14 @@ namespace fnx {
     static bool gdn_chain_deferred() {
         static int v = -1;
         if (v < 0) { const char* e = getenv("FNX_GDN_SYNC"); v = (e && e[0] == '1') ? 0 : 1; }
+        return v != 0;
+    }
+
+    // P11-D D9: device alpha/beta dots. DEFAULT ON; FNX_GDN_AB_DEV=0 restores
+    // the host dots (bit-exact fallback arm for A/B).
+    static bool gdn_ab_dev_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_GDN_AB_DEV"); v = (e && e[0] == '0') ? 0 : 1; }
         return v != 0;
     }
 
@@ -1442,7 +1451,7 @@ namespace fnx {
                 const int n_gdn = (int)m.hp.n_layers - (int)m.hp.n_full_attn();
                 if (Sk && Hk && inner && qkvD && kern >= 2 && Hv > 0 && n_gdn > 0) {
                     if (!cuda::gdn_dev_reserve(n_gdn, Hv, Hk, Sk, qkvD, inner, kern,
-                        T > 0 ? T : 1)) return false;
+                        T > 0 ? T : 1, (int)m.hp.n_embd)) return false;
                 }
             }
             // Reduce buffers: na = T*E floats, ns = T*NU (gemv_quant.cu 5224-5227).
@@ -3616,6 +3625,7 @@ namespace fnx {
                 // Device state is authoritative once this runs; park_gather mirrors
                 // it back and scatter/reset invalidate it via the registered hooks.
                 bool gdn_dev = false;
+                bool abdev = false;   // D9: dots ran on device, al/be awaiting D2H
                 int gdn_gidx = -1;
                 {
                     // DEFAULT ON 2026-12-18. Whole GDN chain on device + graphed,
@@ -3656,6 +3666,34 @@ namespace fnx {
                             if (dx && dy[0] && dy[1] &&
                                 (mixA_chain || cudaMemcpyAsync(dx, cur.at(0), (size_t)(T * E) * 4,
                                     cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess)) {
+                                // P11-D D9 phase A: alpha/beta dots on device,
+                                // queued BEFORE the qkv/gate GEMV group (dots only
+                                // read cur; the GEMV output is not their input).
+                                // gdn_ab.cu replicates dot() BIT-EXACTLY (ktest
+                                // gate "dot bit-exact over 10 lengths"), so ids/KL
+                                // cannot move. expf/log1pf are NOT bit-identical
+                                // on device (ktest math probe 475k/2.1M sig
+                                // mismatches), so sig/splus stay on the host and
+                                // only the raw 2*Hv dots come back - the host
+                                // still overlaps them with the GEMV execution via
+                                // the event in gdn_dev_ab_fetch/wait.
+                                // FNX_GDN_AB_DEV=0 restores the host dots.
+                                if (T == 1 && gdn_ab_dev_wanted() &&
+                                    cuda::gdn_dev_ab_ready() && gi >= 0 &&
+                                    (int)Wa->cols == cuda::gdn_dev_ab_cols() &&
+                                    (int)Wa->rows == Hv && (int)Wb->rows == Hv) {
+                                    float* abo = cuda::gdn_dev_ab_out();
+                                    if (abo &&
+                                        (cuda::gdn_dev_ab_bound(gi) ||
+                                            cuda::gdn_dev_ab_bind(gi, Wa->row(0), Wb->row(0))) &&
+                                        cuda::gdn_ab_pair_submit(cuda::native_stream(),
+                                            cuda::gdn_dev_ab_wa(gi), cuda::gdn_dev_ab_wb(gi),
+                                            dx, abo, abo + Hv, (int)Hv, (int)Wa->cols) &&
+                                        cuda::gdn_dev_ab_fetch(cuda::native_stream(),
+                                            al.at(0), be.at(0), (int)Hv))
+                                        abdev = true;
+                                    else { abdev = false; cudaGetLastError(); }
+                                }
                                 ScopedNs _t(g_ns_dense);
                                 gdn_dev = (T == 1)
                                     ? cuda::native_gemv_group_dev(2, sl, kd, rr, cc, dx, dy)
@@ -3694,7 +3732,13 @@ namespace fnx {
                 // 2 x [2560 x 48] fp64 dots per token were SERIAL: 8.85M MACs per
                 // token on one thread (~2.2 ms). Rows are independent, so a block
                 // partition over the 96 rows gives identical values.
-                {
+                // D9: wait for the dot D2H by EVENT only (recorded in
+                // gdn_dev_ab_fetch after the copies). The qkv/gate GEMV that was
+                // queued after the dots stays in flight while the host runs the
+                // sig/splus transform. On wait failure fall back to the host
+                // dots (recompute is idempotent and row-independent).
+                if (abdev && !cuda::gdn_dev_ab_wait()) abdev = false;
+                if (!abdev) {
                     SubNs _t(P_GDN_AB);
                     const int64_t tot = 2 * Hv;
                     // P11-Q.5: this is GLUE, not compute. 2*Hv row-vectors cost

@@ -1713,6 +1713,27 @@ hc mix alone 84 graph launches/step ~2.4 ms/step host.
 FACTS FROM p11d7_a (current default, decode): layerloop 68-81 ms, gap
 (wall-sum) 22.0-22.4 ms CONSTANT. So ~22 ms/token is inside the layer loop
 but outside the 4 phase buckets = the prime Verifier target.
+
+## P11-D D8 RESULT + D9 plan (2026-12-21)
+D8 RESULT (p11d8_a, committed): gap fully attributed, ids == baseline.
+in_loop=74.5, covered=60.5 (dense 19 + moe 38.5 + gdn 1.1), unacc=13.5
+(of which db_wait 9.9 / 144 calls = plan-wait, glue ~3.6),
+out_of_loop=8.1 (embed, head 1.6, sampler). 180 graph replays + 1.9 M
+direct launches/step. dense 19 ms includes ~5 ms of graph-launch host cost
+(180 x 28.7 us). "gdn ab" sub-timer: 1.1 ms/step of host fp32/fp64 dots.
+D9 = device GDN alpha/beta (unblocks qkv/gate bake-into-body AND removes
+1.1 ms/step host glue). Files: NEW src/cuda/gdn_ab.cu/.cuh (task-based,
+Strata-style naming; ktest selftest first, engine wiring only after green).
+- gdn_ab_dot_kernel: ONE thread per output row, verbatim replica of
+  forward.cpp dot() FNX_DOT_FP32=1 branch (two float[8] accumulator sets,
+  fmaf, fixed combine order (t0+t1)+(t2+t3), tail in double). Bit-exact by
+  construction (IEEE fp32 fma = AVX2 vfmadd; per-lane order identical).
+  n=2560=160x16 blocks exactly; kernel handles partial-8 + scalar tail too.
+- Phase B probe: sig()/splus() (forward.cpp:319-321) device vs MSVC
+  expf/log1pf bit-diff over 2M samples + sweep near the x=20 branch.
+  If zero mismatches -> full device gg/be (no D2H, bake unblocked).
+  Else phase A: kernel emits al/be, 96-float D2H, host sig/splus as today.
+- ktest gate first (safe to run here); engine unit next.
 STEP 1 (now, diag-only): gap attribution.
 - ScopedNs gains depth tracking (shared host-thread depth counter; pool
   lambdas contain only SubNs, verified: parallel_for joins inside the
@@ -1727,3 +1748,64 @@ Gate: ids unchanged (no behavior change), new diag line prints.
 STEP 2: verify.{h,cpp} Verifier T=1 window over existing body/mix/router/
 head graphs + doorbell service loop; ids character-identical vs current
 path. STEP 3: widths 2/4/8 + census line.
+
+## P11-D D9: device alpha/beta dots BUILT (2026-12-21, owner test p11d9)
+Files: NEW src/cuda/gdn_ab.cu/.cuh (task-based naming per plan rule).
+- Contract PROVEN by ktest before wiring: "gdn ab: dot bit-exact over 10
+  lengths x 256 rows: PASS" (2560-wide rows, 16-block exact path + tail
+  cases). One device thread per output row, verbatim replica of the
+  FNX_DOT_FP32=1 host branch (two float[8] accumulator sets, fma chain,
+  fixed combine order, scalar tail). expf/log1pf are NOT bit-identical
+  device-vs-MSVC (probe: sig 475772/2.1M mism) -> Phase A only: kernel
+  emits raw al/be; host keeps sig/splus (they are 96 floats, free).
+- Plumbing: weight mirror in cudaMalloc'd g_gd scratch (~35 MB =
+  36 layers x 2 x 48 x 2560 x 4B; allocated inside gdn_dev_reserve, the
+  pre-pinning window - "no cudaMalloc after arena pinning" respected).
+  gdn_ab_pair_submit (device dots, same stream as the preceding cur H2D
+  -> ordering guaranteed), gdn_dev_ab_fetch (D2H 96 floats + record
+  event), gdn_dev_ab_wait (eventSync ONLY - the qkv/gate GEMV group
+  stays in flight while the host runs sig/splus, same overlap shape the
+  host-dot path had).
+- forward.cpp order: dots queued BEFORE native_gemv_group_dev (dots read
+  only cur/dx, never the GEMV output); the sig-loop wait is the event,
+  not a streamSync (a streamSync there would serialize GEMV into the
+  critical path - the exact thing D3b-1 removed). Fallback: any plumbing
+  failure -> host dots recompute (idempotent), abdev stays false.
+  FNX_GDN_AB_DEV=0 = old host path (run B arm).
+- Payoff today ~= 0 wall (1.1 ms host dots were hidden under GEMV).
+  Payoff later: removes the last host-reads-GEMV-output glue in the GDN
+  head, so the qkv/gate GEMVs can move INTO the body graph (D3c-bake /
+  whole-step graph prerequisite).
+- ktest + build green (exit 0, gdn ab gate PASS). Owner test: p11d9.bat
+  (run A default, run B FNX_GDN_AB_DEV=0). Gates: ids A == B ==
+  standing baseline char-identical; one "gdn ab: weight mirror" line in
+  run A; "sub ms: gdn ab" ~0 in run A; RESERVE/expert-cache lines
+  unchanged (35 MB extra is inside the pre-pinning reserve).
+
+## D9 p11d9 RESULT (2026-12-21, logs/p11d9_a,b.txt)
+ALL CORRECTNESS GATES PASS:
+- ids A == B == baseline char-identical (device dot bit-exact CONFIRMED
+  end-to-end, not just ktest).
+- "gdn ab: weight mirror 35.4 MB" once per run; moe slab identical
+  (2684 MB, profile-calibrated) - 35 MB did NOT squeeze the expert cache.
+- decode "sub ms: gdn ab": A=0.0 vs B=1.3 (host dots gone). Prefill
+  unaffected (5110 vs 5053 ms = noise).
+PERF: A = +4.3 ms/step vs B (wall 100.0 vs 95.7, gap 32.5 vs 27.5,
+steady-state means over 13 steps). Machine drift is large today: run B
+(== p11d8 code path) itself measures gap 27.5 vs p11d8's 22.1 six hours
+earlier - only A-vs-B consecutive comparison is valid.
+ROOT CAUSE (structural, not a bug): the pre-sig eventSynchronize is a
+real host-GPU lockstep at the gdn head of EVERY layer: it waits for all
+work queued on the native stream up to dot-L (incl. earlier layers'
+graphs/kernels). Old path never synced there - the 1.3 ms of host dot
+work covered the same window while the host kept enqueuing ahead, which
+kept the launch queue deep. Phase A cannot be wall-neutral BY
+CONSTRUCTION: it deletes the host's only useful work at that point
+without moving the transform itself to the device.
+=> Value only arrives with Phase B (sig/splus on device, no D2H, no
+wait), which is also the hard prerequisite for baking qkv/gate GEMVs
+into the body graph. Phase B blocker: device expf/log1pf are NOT
+MSVC-bit-identical (probe: 475772/2.1M sig mism at random inputs).
+Owner decision pending: accept device-math re-gate (ids may shift on
+ULP flips; gold verdict + KL are the arbiter) vs park FNX_GDN_AB_DEV
+default-off and do phase B later.

@@ -54,6 +54,12 @@
   <ItemGroup>
     <CudaCompile Include="..\cuda\gemv_quant.cu" />
     <CudaCompile Include="..\cuda\graph_step.cu" />
+    <CudaCompile Include="..\cuda\gdn_ab.cu">
+      <!-- Probe under IEEE math (cancel -use_fast_math except fmad): decides
+           whether device sig/splus is bit-identical to MSVC expf/log1pf. -->
+      <AdditionalOptions>-prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <None Include="..\cuda\gdn_ab.cuh" />
     <CudaCompile Include="..\cuda\graph_step.cuh" />
     <CudaCompile Include="..\cuda\gpu_mat.cuh" />
     <CudaCompile Include="..\cuda\gemv_quant.cuh" />

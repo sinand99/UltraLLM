@@ -154,8 +154,11 @@ namespace fnx {
         // ~124 MB for this geometry, taken from REST, never from the expert cache.
         // Once reserved, the DEVICE state is authoritative -- ctx->gdn_state is
         // a staging copy and park_gather must D2H before reading it.
+        // wcols (>0, = n_embd) also allocates the D9 weight mirror for the
+        // device alpha/beta dots; 0 disables that feature. Optional: a failed
+        // wab allocation does not fail the reserve.
         bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
-            int qkvD, int inner, int kern, int maxT);
+            int qkvD, int inner, int kern, int maxT, int wcols);
         bool   gdn_dev_ready();
         int    gdn_dev_maxT();
         float* gdn_dev_state(int gidx);   // [Hv][Sk][Sk], zeroed at reserve
@@ -173,6 +176,18 @@ namespace fnx {
         float* gdn_dev_al();              // [Hv]
         float* gdn_dev_be();              // [Hv]
         float* gdn_dev_gg();              // [Hv]
+        // P11-D D9 device alpha/beta dots (implementation: gdn_ab.cu).
+        bool   gdn_dev_ab_ready();
+        int    gdn_dev_ab_cols();
+        bool   gdn_dev_ab_bound(int i);
+        float* gdn_dev_ab_wa(int i);
+        float* gdn_dev_ab_wb(int i);
+        float* gdn_dev_ab_out();          // raw [2*Hv] (al then be)
+        bool   gdn_dev_ab_bind(int i, const float* hwa, const float* hwb);
+        // D2H dots to host + record event; wait only that event (keeps the
+        // qkv/gate GEMV overlapping the host sig/splus transform).
+        bool   gdn_dev_ab_fetch(cudaStream_t s, float* dst_a, float* dst_b, int Hv);
+        bool   gdn_dev_ab_wait();
         void   gdn_dev_free();
         float* gdn_dev_x();               // [qkvD] device GEMV input
         float* gdn_dev_ssm();             // [qkvD] device ssm_out result

@@ -1384,6 +1384,12 @@ namespace fnx {
             size_t oqf = 0, oqa = 0, okq = 0, oqv = 0, ogq = 0, onq = 0, onk = 0;
             // P11-D D5a device KV row: rotated-v scratch + Q8 byte scratch.
             size_t okvr = 0, okvb = 0;
+            // P11-D D9: device mirror of ssm_alpha/ssm_beta rows (bit-exact
+            // T=1 dots; see src/cuda/gdn_ab.cu). Optional: wab stays null if
+            // the allocation is refused and the host dot path keeps running.
+            float* wab = nullptr; size_t wstride = 0; int wcols = 0;
+            char abBound[64] = {};
+            size_t oab = 0;   // raw al/be scratch, [2*Hv], T=1 only
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
@@ -1395,6 +1401,8 @@ namespace fnx {
             if (g_gd.wT) { cudaFree(g_gd.wT);    g_gd.wT = nullptr; }
             if (g_gd.cons) { cudaFree(g_gd.cons);  g_gd.cons = nullptr; }
             if (g_gd.scr) { cudaFree(g_gd.scr);   g_gd.scr = nullptr; }
+            if (g_gd.wab) { cudaFree(g_gd.wab);   g_gd.wab = nullptr; }
+            g_gd.wcols = 0; memset(g_gd.abBound, 0, sizeof(g_gd.abBound));
             if (g_gd.pin_in) { cudaFreeHost(g_gd.pin_in);  g_gd.pin_in = nullptr; }
             if (g_gd.pin_out) { cudaFreeHost(g_gd.pin_out); g_gd.pin_out = nullptr; }
             g_gd.ok = false; g_gd.n = 0;
@@ -1402,7 +1410,7 @@ namespace fnx {
         }
 
         bool gdn_dev_reserve(int n_gdn, int Hv, int Hk, int Sk,
-            int qkvD, int inner, int kern, int maxT) {
+            int qkvD, int inner, int kern, int maxT, int wcols) {
             if (g_gd.ok) return true;
             if (n_gdn <= 0 || Hv <= 0 || Hk <= 0 || Sk <= 0 ||
                 qkvD <= 0 || inner <= 0 || kern < 2 || maxT <= 0) return false;
@@ -1443,6 +1451,7 @@ namespace fnx {
             // (2 * Hkv*Dh/32*34 = 2176 B = 544 floats).
             g_gd.okvr = o; o += (size_t)4 * 256;
             g_gd.okvb = o; o += 544;
+            g_gd.oab = o; o += (size_t)2 * Hv;   // D9 raw al/be (T=1)
             const size_t nscr = o;
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
@@ -1464,6 +1473,16 @@ namespace fnx {
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
             g_gd.n = n_gdn; g_gd.ok = true;
+            // D9: optional weight mirror. Failure only disables the device-dot
+            // path (gdn_dev_ab_ready() stays false); reserve must not fail.
+            if (wcols > 0 && n_gdn <= (int)sizeof(g_gd.abBound)) {
+                const size_t abw = (size_t)n_gdn * 2 * (size_t)Hv * (size_t)wcols * 4;
+                if (cudaMalloc(&g_gd.wab, abw) == cudaSuccess) {
+                    g_gd.wcols = wcols; g_gd.wstride = (size_t)Hv * (size_t)wcols;
+                    fprintf(stderr, "gdn ab: weight mirror %.1f MB (%d layers x 2 x %dx%d)\n",
+                        (double)abw / 1e6, n_gdn, Hv, wcols);
+                } else cudaGetLastError();
+            }
             for (int i = 0; i < 256; ++i) g_gdOwn[i] = 0;
             g_gd_verified = gdn_selftest() ? 1 : 0;
             g_gdT_verified = gdn_selftest_T() ? 1 : 0;
@@ -1504,6 +1523,62 @@ namespace fnx {
         float* gdn_dev_al() { return g_gd.ok ? g_gd.scr + g_gd.oa : nullptr; }
         float* gdn_dev_be() { return g_gd.ok ? g_gd.scr + g_gd.ob : nullptr; }
         float* gdn_dev_gg() { return g_gd.ok ? g_gd.scr + g_gd.og : nullptr; }
+        // --- P11-D D9: device alpha/beta dots (see src/cuda/gdn_ab.cu).
+        // wa/wb mirror the dequantized ssm_alpha/ssm_beta rows (Hv x wcols
+        // fp32 each, row-major, wcols == n_embd); oab is the raw 2*Hv output.
+        bool   gdn_dev_ab_ready() { return g_gd.wab != nullptr; }
+        int    gdn_dev_ab_cols() { return g_gd.wcols; }
+        bool   gdn_dev_ab_bound(int i) {
+            return g_gd.wab && i >= 0 && i < g_gd.n && g_gd.abBound[i] != 0;
+        }
+        float* gdn_dev_ab_wa(int i) {
+            return (g_gd.wab && i >= 0 && i < g_gd.n)
+                ? g_gd.wab + (size_t)i * 2 * g_gd.wstride : nullptr;
+        }
+        float* gdn_dev_ab_wb(int i) {
+            float* wa = gdn_dev_ab_wa(i);
+            return wa ? wa + g_gd.wstride : nullptr;
+        }
+        float* gdn_dev_ab_out() { return g_gd.ok ? g_gd.scr + g_gd.oab : nullptr; }
+        // One-time per layer: upload the rows. Caller must guarantee rows ==
+        // Hv and cols == wcols (checked by the caller against gdn_dev_ab_cols).
+        // D2H the raw dots into host al/be and record an event AFTER them.
+        // The caller waits ONLY on this event, not the stream: the qkv/gate
+        // GEMV group stays in flight while the host runs the sig/splus loop
+        // (same overlap the host-dot path had; the dots run on-GPU instead).
+        static cudaEvent_t g_ab_ev = nullptr;
+        bool gdn_dev_ab_fetch(cudaStream_t s, float* dst_a, float* dst_b, int Hv) {
+            float* o = gdn_dev_ab_out();
+            if (!g_gd.ok || !g_gd.wab || !s || !dst_a || !dst_b ||
+                Hv <= 0 || Hv > g_gd.Hv) return false;
+            if (!g_ab_ev) {
+                if (cudaEventCreateWithFlags(&g_ab_ev, cudaEventDisableTiming)
+                    != cudaSuccess) { cudaGetLastError(); g_ab_ev = nullptr; return false; }
+            }
+            if (cudaMemcpyAsync(dst_a, o, (size_t)Hv * 4, cudaMemcpyDeviceToHost, s)
+                != cudaSuccess ||
+                cudaMemcpyAsync(dst_b, o + Hv, (size_t)Hv * 4, cudaMemcpyDeviceToHost, s)
+                != cudaSuccess) { cudaGetLastError(); return false; }
+            return cudaEventRecord(g_ab_ev, s) == cudaSuccess;
+        }
+        bool gdn_dev_ab_wait() {
+            return g_ab_ev != nullptr && cudaEventSynchronize(g_ab_ev) == cudaSuccess;
+        }
+        // One-time per layer: upload the rows. Caller must guarantee rows ==
+        // Hv and cols == wcols (checked by the caller against gdn_dev_ab_cols).
+        bool gdn_dev_ab_bind(int i, const float* hwa, const float* hwb) {
+            if (g_gd.abBound[i]) return true;
+            float* wa = gdn_dev_ab_wa(i);
+            if (!wa || !hwa || !hwb) return false;
+            if (cudaMemcpy(g_gd.wab + (size_t)i * 2 * g_gd.wstride, hwa,
+                    g_gd.wstride * 4, cudaMemcpyHostToDevice) != cudaSuccess ||
+                cudaMemcpy(g_gd.wab + (size_t)i * 2 * g_gd.wstride + g_gd.wstride,
+                    hwb, g_gd.wstride * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            g_gd.abBound[i] = 1;
+            return true;
+        }
         float* gdn_dev_x() { return g_gd.ok ? g_gd.scr + g_gd.ox : nullptr; }
         float* gdn_dev_ssm() { return g_gd.ok ? g_gd.scr + g_gd.osm : nullptr; }
 
@@ -7330,7 +7405,7 @@ static bool rope_dev_selftest() {
         // (the QSA chain reuses g_gd.scr regions) and runs the real gate.
         bool qsa_head_selftest() {
             if (!nat_init()) return false;
-            if (!g_gd.ok && !gdn_dev_reserve(1, 4, 1, 64, 128, 128, 4, 512)) return false;
+            if (!g_gd.ok && !gdn_dev_reserve(1, 4, 1, 64, 128, 128, 4, 512, 0)) return false;
             return qsa_split_norm_selftest();
         }
 
