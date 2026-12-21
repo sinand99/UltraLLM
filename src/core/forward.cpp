@@ -127,14 +127,26 @@ namespace fnx {
     static std::atomic<int64_t> g_ns_moe{ 0 };
     static std::atomic<int64_t> g_ns_gdn{ 0 };
     static std::atomic<int64_t> g_ns_head{ 0 };
+    // P11-D gap attribution. A ScopedNs window marks the host as inside a
+    // phase. g_ns_covered accumulates ONLY the outermost window's time, so
+    //   in-loop unaccounted host time = g_ns_layerloop - g_ns_covered
+    // exactly (nested windows add to their phase bucket but not to covered).
+    // The counter is not thread_local on purpose: every pool lambda that
+    // opens a window runs INSIDE an enclosing main-thread window and joins
+    // before it closes (checked: parallel_for bodies contain only SubNs),
+    // so a single counter models the nesting correctly.
+    static int g_span_depth = 0;                 // main-thread nesting
+    static std::atomic<int64_t> g_ns_covered{ 0 };
     struct ScopedNs {
         std::atomic<int64_t>& acc;
         std::chrono::steady_clock::time_point t0;
         explicit ScopedNs(std::atomic<int64_t>& a)
-            : acc(a), t0(std::chrono::steady_clock::now()) {}
+            : acc(a), t0(std::chrono::steady_clock::now()) { ++g_span_depth; }
         ~ScopedNs() {
-            acc.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - t0).count());
+            const int64_t el = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0).count();
+            acc.fetch_add(el);
+            if (--g_span_depth == 0) g_ns_covered.fetch_add(el);
         }
     };
 
@@ -3304,6 +3316,9 @@ namespace fnx {
         g_moe_gpu_count.store(0);
         cuda::moe_grp_reset();
         g_ns_layerloop.store(0);
+        g_ns_covered.store(0);
+        g_span_depth = 0;
+        cuda::db_reset_counters();
         cuda::moe_grp_reset();
         g_moe_fused_count.store(0);
         g_moe_cpu_count.store(0);
@@ -5162,6 +5177,7 @@ namespace fnx {
                 }
 
                 const auto _moe_t0 = std::chrono::steady_clock::now();
+                ++g_span_depth;   // covered accounting for this manual window
                 Act acc; acc.alloc(T, E);                 // accumulator: MUST be zeroed
                 static Act part; part.alloc_nz(T* NU, E); // fully overwritten (phase B / GPU)
                 std::atomic<bool> bad{ false };
@@ -5906,8 +5922,12 @@ namespace fnx {
                         else reduce_rows(0, 1);
                     }
                 }
-                g_ns_moe.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - _moe_t0).count());
+                {
+                    const int64_t _mel = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - _moe_t0).count();
+                    g_ns_moe.fetch_add(_mel);
+                    if (--g_span_depth == 0) g_ns_covered.fetch_add(_mel);
+                }
 
                 // shared expert (main thread only: gemv_gpu shared scratch)
                 {
@@ -6101,6 +6121,21 @@ namespace fnx {
                 (double)g_ns_layerloop.load() / 1e6, wall - psum,
                 (wall - psum) > 0.0 ? 100.0 * ((double)g_ns_layerloop.load() / 1e6) / (wall - psum) : 0.0);
             if (!deep) return;
+            // P11-D gap split (the Verifier target budget). covered = outer-
+            // most phase windows only; the in-loop remainder is host code
+            // the graph must swallow. db_wait must be <= that remainder.
+            {
+                const double ll = (double)g_ns_layerloop.load() / 1e6;
+                const double cov = (double)g_ns_covered.load() / 1e6;
+                const double dbns = (double)cuda::g_db_wait_ns.load() / 1e6;
+                // (launch counts live in the existing "fwd: graph:" census,
+                // now fed by the same global counter.)
+                LOGI("fwd: gap split: in_loop=%.1f (covered=%.1f unacc=%.1f) out_of_loop=%.1f | db_wait=%.2f (%lld calls, %lld pokes)",
+                    ll, cov, ll - cov, wall - ll,
+                    dbns, (long long)cuda::g_db_calls.load(),
+                    (long long)cuda::g_db_pokes.load());
+            }
+            if (!deep) return;
 
             LOGI("fwd: GPU native: uploads=%lld ok=%lld | fp32: uploads=%lld ok=%lld fallback=%lld | resident=%.2f GB",
                 (long long)g_native_upload_count.load(), (long long)g_native_ok_count.load(),
@@ -6225,7 +6260,7 @@ namespace fnx {
 
             LOGI("fwd: graph: builds=%lld replays=%lld direct=%lld pinned=%lld",
                 (long long)cuda::native_graph_builds(),
-                (long long)cuda::native_graph_launches(),
+                (long long)cuda::g_gl_count.load(),
                 (long long)cuda::native_direct_calls(),
                 (long long)cuda::native_pinned_calls());
             // P4c: one line, OUTSIDE the verbose throttle. Anchoring it on the

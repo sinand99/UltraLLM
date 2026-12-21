@@ -1701,3 +1701,29 @@ OWNER DECISIONS:
 Gate: p11d7.bat (A: default logs "f=0.350 (code default)", ids ==
 baseline; B: FNX_PCIE_F=-1 shows autotune line at step 24).
 Build 02:36:29 exit=0.
+
+## P11-D AUDIT + gap-attribution plan (2026-12-21 02:5x, owner: continue P11-D)
+AUDIT vs v8 §2d: primitives ALL done (dev state, sampler, pos/n_kv, GDN body
+graph 36/36, QSA head chain D4, KV row D5, doorbell D3c, graph_step.cu
+boundary kernels, HostGraphLaunch port, capture discipline in
+graph_capture.cpp). MISSING (the core deliverable): src/core/verify.{h,cpp}
+whole-window Verifier, per-width family T=1/2/4/8, graph_replay census,
+forward.cpp delegation. Wall proof it is needed: decode still 12.4 t/s,
+hc mix alone 84 graph launches/step ~2.4 ms/step host.
+FACTS FROM p11d7_a (current default, decode): layerloop 68-81 ms, gap
+(wall-sum) 22.0-22.4 ms CONSTANT. So ~22 ms/token is inside the layer loop
+but outside the 4 phase buckets = the prime Verifier target.
+STEP 1 (now, diag-only): gap attribution.
+- ScopedNs gains depth tracking (shared host-thread depth counter; pool
+  lambdas contain only SubNs, verified: parallel_for joins inside the
+  enclosing window), g_ns_covered = outermost-window time only.
+- The manual MoE window (:5164/:5910) shares the depth counter at its
+  exact boundaries so the moe number stays comparable.
+- doorbell_wait self-accounts (wait ns / calls / pokes) in graph_step.cu.
+- graph_launch() wrapper counts every cudaGraphLaunch (target: O(width)).
+- deep diag adds: "gap split: in_loop_unacc = layerloop - covered;
+  out_of_loop = wall - layerloop" + db/graph-launch counters.
+Gate: ids unchanged (no behavior change), new diag line prints.
+STEP 2: verify.{h,cpp} Verifier T=1 window over existing body/mix/router/
+head graphs + doorbell service loop; ids character-identical vs current
+path. STEP 3: widths 2/4/8 + census line.

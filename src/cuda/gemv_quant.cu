@@ -769,7 +769,6 @@ namespace fnx {
         static float* g_pinX = nullptr; static size_t g_pinXcap = 0;
         static float* g_pinY = nullptr; static size_t g_pinYcap = 0;
 
-        static int64_t g_graph_launches = 0;
         static int64_t g_graph_builds = 0;
         static int64_t g_direct_calls = 0;
 
@@ -1784,7 +1783,7 @@ namespace fnx {
         static int64_t g_pinned_calls = 0;
         static int64_t g_group_calls = 0;
         int64_t native_group_calls() { return g_group_calls; }
-        int64_t native_graph_launches() { return g_graph_launches; }
+        // P11-D: superseded by the global cuda::g_gl_count (all launch sites).
         int64_t native_graph_builds() { return g_graph_builds; }
         int64_t native_direct_calls() { return g_direct_calls; }
         int64_t native_pinned_calls() { return g_pinned_calls; }
@@ -3551,7 +3550,7 @@ namespace fnx {
             // ---- graph replay path (opt-in, FNX_CUDA_GRAPH=1) ----
             if (graph_wanted() && pin_xy(rows, cols) && graph_get(slot, rows, cols, kind)) {
                 memcpy(g_pinX, x, xb);
-                if (cudaGraphLaunch(s.gexec, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                if (graph_launch(s.gexec, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                 // P10-T4: argmax rides the same stream right after the graph.
                 const bool want_top1 = top1 && rows <= 0x7FFFFFFF && top1_ready();
                 if (want_top1)
@@ -3560,7 +3559,6 @@ namespace fnx {
                 if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                 memcpy(y, g_pinY, yb);
                 if (want_top1) *top1 = *g_pinTopH;
-                ++g_graph_launches;
                 return true;
             }
 
@@ -6641,7 +6639,7 @@ namespace fnx {
             const auto t1 = std::chrono::steady_clock::now();
             if (G.ex) {
                 const auto _gl0 = std::chrono::steady_clock::now();
-                const bool _glok = (cudaGraphLaunch(G.ex, g_natS) == cudaSuccess);
+                const bool _glok = (graph_launch(G.ex, g_natS) == cudaSuccess);
                 g_hc_launch_ns += (uint64_t)std::chrono::duration_cast<
                     std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _gl0).count();
                 ++g_hc_replays;
@@ -7020,7 +7018,7 @@ namespace fnx {
             const size_t nh = (size_t)T * Hv;
             memcpy(g_gd.pin_in, h_gg, nh * 4);
             memcpy(g_gd.pin_in + nh, h_be, nh * 4);
-            if (cudaGraphLaunch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (graph_launch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             ++g_gdT_replays;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             memcpy(h_o, g_gd.pin_out, (size_t)T * inner * 4);
@@ -7669,7 +7667,7 @@ static bool rope_dev_selftest() {
             const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_replays % 144) < 36);
             if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_gpu_ns); cudaEventRecord(G.t0, g_natS); }
             const auto _l0 = std::chrono::steady_clock::now();
-            const cudaError_t _lr = cudaGraphLaunch(G.ex, g_natS);
+            const cudaError_t _lr = graph_launch(G.ex, g_natS);
             g_gd_launch_ns += (uint64_t)std::chrono::duration_cast<
                 std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _l0).count();
             if (meas) { cudaEventRecord(G.t1, g_natS); G.tp = (cudaGetLastError() == cudaSuccess); }
@@ -7791,7 +7789,7 @@ static bool rope_dev_selftest() {
             const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_body_replays % 144) < 36);
             if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_body_gpu_ns); cudaEventRecord(G.t0, g_natS); }
             const auto _l0 = std::chrono::steady_clock::now();
-            const cudaError_t _lr = cudaGraphLaunch(G.ex, g_natS);
+            const cudaError_t _lr = graph_launch(G.ex, g_natS);
             g_gd_body_launch_ns += (uint64_t)std::chrono::duration_cast<
                 std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _l0).count();
             if (meas) { cudaEventRecord(G.t1, g_natS); G.tp = (cudaGetLastError() == cudaSuccess); }
@@ -11817,13 +11815,13 @@ static bool rope_dev_selftest() {
                         memset(g_rtHx, 0, RT_N * 4);
                         const int NP = 16;
                         const auto a0 = std::chrono::steady_clock::now();
-                        for (int i = 0; i < NP; ++i) cudaGraphLaunch(g_rtEx, g_natS);
+                        for (int i = 0; i < NP; ++i) graph_launch(g_rtEx, g_natS);
                         const auto a1 = std::chrono::steady_clock::now();
                         cudaStreamSynchronize(g_natS);
                         const auto a2 = std::chrono::steady_clock::now();
                         const auto b0 = std::chrono::steady_clock::now();
                         for (int i = 0; i < NP; ++i) {
-                            cudaGraphLaunch(g_rtEx, g_natS);
+                            graph_launch(g_rtEx, g_natS);
                             cudaStreamSynchronize(g_natS);
                         }
                         const auto b1 = std::chrono::steady_clock::now();
@@ -11846,7 +11844,7 @@ static bool rope_dev_selftest() {
                 // immediately before this launch.
                 const bool use_db = db_wanted() && g_rt_db.mapped;
                 const uint32_t want = use_db ? (uint32_t)*g_rt_db.h_seq + 1u : 0u;
-                const bool ok = (cudaGraphLaunch(g_rtEx, g_natS) == cudaSuccess);
+                const bool ok = (graph_launch(g_rtEx, g_natS) == cudaSuccess);
                 g_rt_launch_ns += (uint64_t)std::chrono::duration_cast<
                     std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
                 ++g_rt_replays;

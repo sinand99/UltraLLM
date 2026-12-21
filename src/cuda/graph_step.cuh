@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include <atomic>
 #include <cstdint>
 
 namespace fnx {
@@ -92,6 +93,23 @@ namespace fnx {
         // One-shot proof: capture+replay of publish, host spin sees every
         // payload exactly. Runs at engine start (fnx_fwd) and in ktest.
         bool doorbell_selftest();
+        // ---- P11-D gap attribution counters (self-accounting; forward.cpp
+        // reads these for its deep-diag line). After the window graph lands
+        // the targets are: g_gl_count == O(width) per token, and the host
+        // wait on GPU plans fully inside g_db_wait_ns.
+        extern std::atomic<int64_t> g_db_wait_ns; // host spin time in doorbell_wait
+        extern std::atomic<int64_t> g_db_calls;   // doorbell_wait invocations
+        extern std::atomic<int64_t> g_db_pokes;   // driver pokes issued while spinning
+        extern std::atomic<int64_t> g_gl_count;   // cudaGraphLaunch calls
+        void db_reset_counters();
+
+        // Counted cudaGraphLaunch wrapper - every graph submit goes through
+        // this from P11-D on (HostGraphLaunch's internal launch stays
+        // uncounted; it is only used by the selftest).
+        inline cudaError_t graph_launch(cudaGraphExec_t ex, cudaStream_t s) {
+            g_gl_count.fetch_add(1, std::memory_order_relaxed);
+            return cudaGraphLaunch(ex, s);
+        }
 
         // One-shot start-up check of that kernel against the host formula.
         // Prints "hc combine selftest: PASS/FAIL (...)"; latched.

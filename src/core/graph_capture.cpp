@@ -1,5 +1,6 @@
 #include "graph_capture.h"
 #include "log.h"
+#include "../cuda/graph_step.cuh"   // P11-D counted graph_launch wrapper
 #include <chrono>
 #include <cstdlib>
 
@@ -212,7 +213,7 @@ namespace fnx {
 
         GraphState& state = it->second;
 
-        cudaError_t cuda_err = cudaGraphLaunch(state.exec, stream);
+        cudaError_t cuda_err = cuda::graph_launch(state.exec, stream);
         if (cuda_err != cudaSuccess) {
             err = std::string("cudaGraphLaunch failed: ") +
                 cudaGetErrorString(cuda_err);

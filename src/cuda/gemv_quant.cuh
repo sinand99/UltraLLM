@@ -66,7 +66,6 @@ namespace fnx {
         bool iq4nl_gemv(int slot, const float* x, float* y, int64_t rows, int64_t cols);
 
         // ---------------- diagnostics / A/B counters -------------------------------
-        int64_t native_graph_launches();
         int64_t native_graph_builds();
         int64_t native_direct_calls();   // GEMVs executed (group of N counts N)
         int64_t native_pinned_calls();   // of those, how many used pinned staging

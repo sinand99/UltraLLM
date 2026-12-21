@@ -119,27 +119,47 @@ namespace fnx {
             db = Doorbell{};
         }
 
+        // P11-D gap attribution (self-accounting; forward.cpp reports these
+        // in its deep-diag line). doorbell_wait is the ONLY host-side GPU
+        // wait inside a graphed phase, so its time must reconcile against
+        // the in-loop unattributed remainder (layerloop - covered).
+        std::atomic<int64_t> g_db_wait_ns{ 0 };
+        std::atomic<int64_t> g_db_calls{ 0 };
+        std::atomic<int64_t> g_db_pokes{ 0 };
+        std::atomic<int64_t> g_gl_count{ 0 };
+        void db_reset_counters() {
+            g_db_wait_ns = 0; g_db_calls = 0; g_db_pokes = 0; g_gl_count = 0;
+        }
+
         bool doorbell_wait(Doorbell& db, uint32_t want, cudaStream_t poke_stream,
             int timeout_ms) {
             if (!db.mapped) return false;
+            g_db_calls.fetch_add(1, std::memory_order_relaxed);
             const auto t0 = std::chrono::steady_clock::now();
             auto last_poke = t0;
+            bool ok = false;
             for (;;) {
-                if (*(volatile uint32_t*)db.h_seq >= want) return true;
+                if (*(volatile uint32_t*)db.h_seq >= want) { ok = true; break; }
                 const auto now = std::chrono::steady_clock::now();
                 const auto el = std::chrono::duration_cast<
                     std::chrono::milliseconds>(now - t0).count();
-                if (el >= timeout_ms) return false;
+                if (el >= timeout_ms) break;
                 // A pure memory spin never runs the GPU under WDDM: poke the
                 // driver every ~2 ms (Strata graph.cpp NOTE 1).
                 if (std::chrono::duration_cast<std::chrono::milliseconds>(
                         now - last_poke).count() >= 2) {
                     cudaStreamQuery(poke_stream ? poke_stream : (cudaStream_t)0);
                     ++db.pokes;
+                    g_db_pokes.fetch_add(1, std::memory_order_relaxed);
                     last_poke = now;
                 }
                 std::this_thread::yield();
             }
+            g_db_wait_ns.fetch_add(std::chrono::duration_cast<
+                std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - t0).count(),
+                std::memory_order_relaxed);
+            return ok;
         }
 
         bool doorbell_selftest() {
@@ -193,7 +213,7 @@ namespace fnx {
                 const uint32_t want = rep + 1;
                 // (seq starts at 0; each replay increments it exactly once)
                 if (rep > 0) *(volatile uint32_t*)db.mapped = rep;  // keep monotonic
-                if (cudaGraphLaunch(ex, s) != cudaSuccess) { pass = false; break; }
+                if (graph_launch(ex, s) != cudaSuccess) { pass = false; break; }
                 if (!doorbell_wait(db, want, s, 3000)) { pass = false; break; }
                 if (cudaStreamSynchronize(s) != cudaSuccess) { pass = false; break; }
                 bool bad = false;
@@ -324,7 +344,7 @@ namespace fnx {
                     if (cudaStreamEndCapture(stream, &g) == cudaSuccess && g &&
                         cudaGraphInstantiate(&gx, g, nullptr, nullptr, 0) == cudaSuccess) {
                         cudaGraphDestroy(g);
-                        ok = cudaGraphLaunch(gx, stream) == cudaSuccess
+                        ok = graph_launch(gx, stream) == cudaSuccess
                             && cudaStreamSynchronize(stream) == cudaSuccess
                             && cudaMemcpy(got.data(), dr, ne * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
                         cudaGraphExecDestroy(gx);
