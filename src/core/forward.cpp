@@ -3626,6 +3626,7 @@ namespace fnx {
                 // it back and scatter/reset invalidate it via the registered hooks.
                 bool gdn_dev = false;
                 bool abdev = false;   // D9: dots ran on device, al/be awaiting D2H
+                bool gatedev = false; // D9-B: dots AND sig/splus ran on device
                 int gdn_gidx = -1;
                 {
                     // DEFAULT ON 2026-12-18. Whole GDN chain on device + graphed,
@@ -3682,17 +3683,36 @@ namespace fnx {
                                     cuda::gdn_dev_ab_ready() && gi >= 0 &&
                                     (int)Wa->cols == cuda::gdn_dev_ab_cols() &&
                                     (int)Wa->rows == Hv && (int)Wb->rows == Hv) {
+                                    // STRATA RULE: keep the whole per-token head
+                                    // (dots, sigmoid, softplus) on device; the
+                                    // host only launches. pair_submit leaves raw
+                                    // alpha in ab_out and raw beta in dbe; the
+                                    // gate kernels are captured as the first
+                                    // nodes of the chain/body graph, so this
+                                    // block adds no extra per-layer launches.
+                                    // FNX_GDN_GATE_DEV=0 restores the A-phase
+                                    // dot round-trip.
+                                    const bool gdev = cuda::gdn_gate_dev_wanted();
                                     float* abo = cuda::gdn_dev_ab_out();
-                                    if (abo &&
+                                    float* dgg = cuda::gdn_dev_gg();
+                                    float* dbe = cuda::gdn_dev_be();
+                                    if (abo && dgg && dbe &&
+                                        (!gdev || cuda::gdn_dev_load_gate(gi, &dt[0], &sa[0])) &&
                                         (cuda::gdn_dev_ab_bound(gi) ||
                                             cuda::gdn_dev_ab_bind(gi, Wa->row(0), Wb->row(0))) &&
                                         cuda::gdn_ab_pair_submit(cuda::native_stream(),
                                             cuda::gdn_dev_ab_wa(gi), cuda::gdn_dev_ab_wb(gi),
-                                            dx, abo, abo + Hv, (int)Hv, (int)Wa->cols) &&
-                                        cuda::gdn_dev_ab_fetch(cuda::native_stream(),
-                                            al.at(0), be.at(0), (int)Hv))
+                                            dx, abo, gdev ? dbe : abo + Hv,
+                                            (int)Hv, (int)Wa->cols)) {
                                         abdev = true;
-                                    else { abdev = false; cudaGetLastError(); }
+                                        gatedev = gdev;
+                                        if (!gdev &&
+                                            !cuda::gdn_dev_ab_fetch(cuda::native_stream(),
+                                                al.at(0), be.at(0), (int)Hv)) {
+                                            abdev = false; gatedev = false;
+                                        }
+                                    }
+                                    else { abdev = false; gatedev = false; cudaGetLastError(); }
                                 }
                                 ScopedNs _t(g_ns_dense);
                                 gdn_dev = (T == 1)
@@ -3700,7 +3720,13 @@ namespace fnx {
                                     : cuda::native_gemm_t_dev(2, sl, kd, rr, cc, dx, E, dy, (int)T);
                             }
                             if (gdn_dev) { gdn_gidx = gi; g_native_ok_count.fetch_add(2); }
-                            else cudaGetLastError();
+                            else {
+                                // Device GEMV refused: the graph head would have
+                                // no qkv to read and the host arrays were never
+                                // filled. Re-open the host path fully.
+                                cudaGetLastError();
+                                if (gatedev) { gatedev = false; abdev = false; }
+                            }
                         }
                     }
                 }
@@ -3737,8 +3763,8 @@ namespace fnx {
                 // queued after the dots stays in flight while the host runs the
                 // sig/splus transform. On wait failure fall back to the host
                 // dots (recompute is idempotent and row-independent).
-                if (abdev && !cuda::gdn_dev_ab_wait()) abdev = false;
-                if (!abdev) {
+                if (abdev && !gatedev && !cuda::gdn_dev_ab_wait()) abdev = false;
+                if (!abdev && !gatedev) {
                     SubNs _t(P_GDN_AB);
                     const int64_t tot = 2 * Hv;
                     // P11-Q.5: this is GLUE, not compute. 2*Hv row-vectors cost
@@ -3773,11 +3799,14 @@ namespace fnx {
                         }
                     }
                 }
-                for (int64_t t = 0; t < T; ++t)
-                    for (int64_t h = 0; h < Hv; ++h) {
-                        be.at(t)[h] = sig(be.at(t)[h]);
-                        gg.at(t)[h] = splus(al.at(t)[h] + dt[h]) * sa[h];
-                    }
+                // D9-B: with the gate chain on device, gg/be live in dgg/dbe;
+                // the host arrays stay stale and must not be read or rewritten.
+                if (!gatedev)
+                    for (int64_t t = 0; t < T; ++t)
+                        for (int64_t h = 0; h < Hv; ++h) {
+                            be.at(t)[h] = sig(be.at(t)[h]);
+                            gg.at(t)[h] = splus(al.at(t)[h] + dt[h]) * sa[h];
+                        }
 
                 const int64_t kern = hp.ssm_conv;
                 const int64_t conv_hist = kern - 1;
@@ -3816,7 +3845,8 @@ namespace fnx {
                             if (cuda::native_gdn_body(gdn_gidx,
                                 (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                                 eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
-                                gg.at(0), be.at(0), inj.at(0),
+                                gatedev ? nullptr : gg.at(0), gatedev ? nullptr : be.at(0),
+                                inj.at(0),
                                 esB.slot, esB.kind, esB.rows, esB.cols, (int)HC)) {
                                 attnBody = true;
                             } else cudaGetLastError();
@@ -3826,7 +3856,8 @@ namespace fnx {
                         ? cuda::native_gdn_chain(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
-                            gg.at(0), be.at(0), o.at(0), gdn_chain_deferred())
+                            gatedev ? nullptr : gg.at(0), gatedev ? nullptr : be.at(0),
+                            o.at(0), gdn_chain_deferred())
                         : cuda::native_gdn_chain_T(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner, (int)T,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
@@ -3837,6 +3868,23 @@ namespace fnx {
                         // guarded block below run the CPU path unchanged.
                         cudaGetLastError();
                         gdn_dev = false;
+                        if (gatedev) {
+                            // The host never saw al/be/gg/be. Fill them now
+                            // (row-independent dots + the plain transform) so
+                            // the CPU path below has valid inputs.
+                            for (int64_t t = 0; t < T; ++t) {
+                                const float* x = cur.at(t);
+                                for (int64_t j = 0; j < 2 * Hv; ++j)
+                                    if (j < Hv) al.at(t)[j] = (float)dot(Wa->row(j), x, Wa->cols);
+                                    else        be.at(t)[j - Hv] = (float)dot(Wb->row(j - Hv), x, Wb->cols);
+                            }
+                            for (int64_t t = 0; t < T; ++t)
+                                for (int64_t h = 0; h < Hv; ++h) {
+                                    be.at(t)[h] = sig(be.at(t)[h]);
+                                    gg.at(t)[h] = splus(al.at(t)[h] + dt[h]) * sa[h];
+                                }
+                            gatedev = false;
+                        }
                         const std::string gn2[2] = { L_name(L, "attn_qkv.weight"), L_name(L, "attn_gate.weight") };
                         float* gy2[2] = { qkv.at(0), z.at(0) };
                         const int64_t ys2b[2] = { qkvD, inner };

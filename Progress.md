@@ -1809,3 +1809,81 @@ MSVC-bit-identical (probe: 475772/2.1M sig mism at random inputs).
 Owner decision pending: accept device-math re-gate (ids may shift on
 ULP flips; gold verdict + KL are the arbiter) vs park FNX_GDN_AB_DEV
 default-off and do phase B later.
+## P11-D D9 phase B: GDN gate chain on device BUILT (2026-12-21, owner test p11dgate)
+Decision taken: Phase B (device math) - the A-phase host lockstep is
+unacceptable by construction, and Strata runs on the same device math.
+Design (Strata RULE: whole per-token head on device, host only launches):
+- gemv_quant.cu: fnx_gdn_beta_gate_kernel / fnx_gdn_gate_kernel (the
+  P10-ported Strata kernels, threshold 20 = host splus rule) now WIRED.
+  beta sigmoid in-place on dbe; gate=softplus(alpha+dt)*sa -> dgg.
+- gdn_dev_load_gate(gidx,dt,sa): dt/sa mirrors only (const region),
+  one-time, syncs; must run before capture. gdn_dev_load still copies
+  the same values later (idempotent, harmless).
+- gdn_chain_enqueue/gdn_chain_body take ab_dev: graph captured WITHOUT
+  the pinned-AB H2D nodes (chain graph: 10 -> 8 nodes expected).
+  native_gdn_chain/body: gdev = process-global FNX_GDN_GATE_DEV
+  (default ON); with gdev caller may pass null gg/be (graph reads
+  dgg/dbe); a host caller (the !ok fallback) streams its values via
+  async H2D into dgg/dbe ahead of the replay, same stream.
+- forward.cpp: ab block queues pair_submit (alpha->abo dev scratch,
+  beta->dbe) + beta_gate + gate BEFORE the qkv/gate GEMV group; host
+  sig/splus loop, host dots and the event wait all gated off by
+  gatedev. Fallbacks: qkv GEMV refusal -> gatedev/abdev cleared before
+  the host-dot blocks; chain/body !ok -> inline host dots+transform,
+  gatedev=0, CPU path proceeds. T==1 only (chain_T/prefill unchanged).
+- Gates for p11dgate: run B (FNX_GDN_GATE_DEV=0) byte-identical with
+  the p11db/p11d9 baselines. Run A: captured-node count drops by 2;
+  the A-phase +4.3 ms lockstep must disappear (gap back to p11db or
+  better). ids may shift on ULP flips - gold verdict + KL decide
+  (p11d9 baseline: top1 id 1596, top20 18/20, KL 0.070191).
+- Build green (exit 0, fresh bin/fnx_fwd.exe has FNX_GDN_GATE_DEV
+  string), ktest PASS 0 failed (dot bit-exact, graph step selftest,
+  qsa split_norm, graph step, doorbell all green).
+
+## P11-D D9-B p11dgate RESULT + in-graph gate fix (2026-12-21)
+p11dgate RESULT (logs/p11dgate_a,b.txt, run A = phase B host-side gate):
+- Graphs 10 -> 8 nodes/layer (H2D AB nodes gone) as designed; ids A == B ==
+  p11db baseline BIT-IDENTICAL; "gdn ab" subtimer 0.0 in decode (was ~0.5-1.3
+  in A-phase runs). gap improved 28.3 -> 24.0 (A-phase lockstep gone).
+- BUT dense regressed 21.0 -> 28.0 ms/step, net wall 90.4 -> 93 (wash).
+  Timer audit (forward.cpp:3706-3721 + 3835): the dense ScopedNs covers
+  ONLY native_gemv_group_dev in BOTH arms - placement identical and correct;
+  the ab block sits in no scope (counts as gap). So the +7 ms is NOT a
+  measurement artifact: it is launch-queue blocking landing inside the next
+  scoped call. Run A queued 3 kernels/layer (pair+beta_gate+gate) ahead of
+  the GEMV; run B's event-wait per layer drains the WDDM command queue
+  every layer, so its launches never block. Extra 72 launches/step saturate
+  the queue -> GEMV launch blocks -> dense grows. GPU work is equal; only
+  the attribution shifted (gap -4.3, dense +7, wall wash).
+FIX (built, ktest green): gate pair moved INTO the graph. gdn_chain_enqueue/
+gdn_chain_body take ab_dev -> capture prepends beta_gate(dbe in-place) +
+gate(ab_out, dt, sa -> dgg) as the first nodes. Stream order: pair_submit
+(forward, per step) -> GEMV group -> graph replay (gate, conv, l2, step,
+epi, ssm GEMV, combine). Host per step: pair + graph = back to A-phase
+launch count, lockstep stays gone.
+- Refusal rule now: gdev graph + caller passes h_gg -> refuse (cfail(3)/
+  false). The graph recomputes dgg/dbe itself; host values would be clobbered
+  by the gate nodes -> caller's host path takes over (bit-identical CPU path).
+- Expected node counts: chain graph 10 again (8+2 gate), body graph +2.
+- Verification for owner (p11dgate again): run A dense must return to ~21,
+  gdn ~0.6-1.0, gap ~24, wall < 90; ids must stay == p11db baseline; run B
+  (FNX_GDN_GATE_DEV=0) unchanged behavior, ids == baseline.
+
+## D9-B FINAL: in-graph gate verified (2026-12-21, logs/p11dgate_a,b.txt)
+run A (gate nodes in graph) vs run B (A-phase, FNX_GDN_GATE_DEV=0):
+- ids A == B == p11db baseline, 16/16 BIT-IDENTICAL. Prefill unchanged both
+  arms (~5.0-5.3 s/chunk, T>1 path untouched).
+- 36 chain graphs @ 10 nodes (8 + 2 gate) + 36 body graphs captured.
+- decode gap: A 21.0 vs B 27.3 (-6.3: the per-layer event-wait is gone).
+  vs the host-launch gate run earlier: gap 24.0 -> 21.0, wall 93 -> ~87.
+- dense stays 28.2 (A) vs 21.1 (B) -> NOT launch count (A now has FEWER
+  host commands than B: pair+GEMV+graph vs pair+2 memcpy+record+GEMV+graph).
+  It is queue PACING: B's per-layer wait drains the queue (time lands in
+  gap); A runs ahead and blocks inside the GEMV launch (time lands in
+  dense). dense+gap: A 49.3 vs B 48.4 - identical. Wall at matched MoE str:
+  equal or slightly better (str=133: 97.4 vs 101.1; str=98: 85.8 vs 84.6).
+CONCLUSION: Strata rule satisfied for the decode head: host launches pair +
+GEMV group + ONE graph per layer; no D2H, no event, no host math, no
+per-step gate launches. Remaining dense/gap floor is per-layer launch
+pacing across 36 layers - only the whole-step graph (next P11-D item)
+collapses it. D9 CLOSED: FNX_GDN_GATE_DEV stays default ON.

@@ -299,6 +299,7 @@ Format follows docs/Strata_SETTINGS.md: switches are off-once-flipped unless mar
 | FNX_GDN_DEV | ON | device GDN conv/norm/recurrence chain |
 | FNX_GDN_OVERLAP | ON | overlap chain stages across tokens |
 | FNX_GDN_SELFTEST | ON (gate) | =0 skips the one-time chain verification (not recommended) |
+| FNX_GDN_GATE_DEV | ON | GDN head (dots+sigmoid+softplus) on device; no AB D2H; graphs skip the H2D node; =0 = raw-dot A-phase (p11dgate) |
 | FNX_HC_DEV / FNX_HC_FUSED / FNX_HC_T | ON | device HC mix / fused down+inject+silu+up / T-batched HC |
 | FNX_HC_Q8 | ON | HC weights in Q8 |
 | FNX_HC_T_CHECK | OFF | diag: device-vs-host HC compare (doubles the call) |

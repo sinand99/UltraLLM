@@ -1582,6 +1582,42 @@ namespace fnx {
         float* gdn_dev_x() { return g_gd.ok ? g_gd.scr + g_gd.ox : nullptr; }
         float* gdn_dev_ssm() { return g_gd.ok ? g_gd.scr + g_gd.osm : nullptr; }
 
+        // P11-D phase B: the gate chain (beta_gate, softplus) needs dt/ssm_a on
+        // device BEFORE the GEMV/chain block runs, and independently of it.
+        // Same target region as gdn_dev_load's dt/sa copies; both write the
+        // same values, so either may run first. One sync per layer, ever.
+        bool gdn_dev_load_gate(int gidx, const float* dt, const float* sa) {
+            if (!g_gd.ok || gidx < 0 || gidx >= g_gd.n) return false;
+            static std::map<int, bool> done;
+            if (done[gidx]) return true;
+            float* ds = gdn_dev_sn(gidx);
+            if (!ds || !dt || !sa) return false;
+            const size_t nh = (size_t)g_gd.Hv * 4;
+            if (cudaMemcpyAsync(ds + g_gd.Sk, dt, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(ds + g_gd.Sk + g_gd.Hv, sa, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            done[gidx] = true;
+            return true;
+        }
+
+        // P11-D phase B: dots AND sigmoid/softplus stay on device; the chain
+        // graphs are captured WITHOUT the pinned-AB H2D nodes and read dgg/dbe
+        // directly. Same working method as Strata's native_gdn_beta_gate /
+        // native_gdn_gate (device expf/log1pf, threshold 20). The process
+        // picks one variant: capture and replay must agree.
+        static bool g_gd_gate_checked = false;
+        static bool g_gd_gate_on = true;
+        bool gdn_gate_dev_wanted() {
+            if (!g_gd_gate_checked) {
+                g_gd_gate_checked = true;
+                const char* e = getenv("FNX_GDN_GATE_DEV");
+                g_gd_gate_on = !(e && e[0] == '0');
+            }
+            return g_gd_gate_on;
+        }
+
         // Per-layer constants, uploaded ONCE. Syncs, so it must run before any
         // capture -- the first call for a layer is always uncaptured.
         bool gdn_dev_load(int gidx, const float* wT, size_t nwT,
@@ -6889,16 +6925,30 @@ namespace fnx {
         }
 
         static bool gdn_chain_enqueue(int gidx, int Hk, int Hv, int Sk,
-            int qkvD, int inner, float eps, float qsc, int tiled) {
+            int qkvD, int inner, float eps, float qsc, int tiled, int ab_dev) {
             float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
             float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
             float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
             float* pab = gd_pin_ab(gidx);
-            if (!dgg || !dbe || !dq || !dk || !dc || !dov || !pab) return false;
-            if (cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
-            if (cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            if (!ab_dev && !pab) return false;
+            // P11-D phase B (ab_dev): the gate kernels are captured as IN-GRAPH
+            // nodes (Strata rule: the host launches only the graph). pair_submit
+            // precedes the replay on the same stream and leaves raw alpha in
+            // gdn_dev_ab_out(), raw beta in dbe. No pinned-AB H2D node.
+            if (ab_dev) {
+                float* abo = gdn_dev_ab_out();
+                float* ddt = gdn_dev_dt(gidx); float* dsa = gdn_dev_sa(gidx);
+                if (!abo || !ddt || !dsa) return false;
+                if (!native_gdn_beta_gate(dbe, Hv)) return false;
+                if (!native_gdn_gate(abo, ddt, dsa, dgg, Hv)) return false;
+            }
+            if (!ab_dev &&
+                cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!ab_dev &&
+                cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
             if (!native_gdn_conv_silu(gdn_dev_hist(gidx), gdn_dev_qkv(),
                 gdn_dev_wT(gidx), dc, qkvD)) return false;
             if (cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4,
@@ -6918,17 +6968,29 @@ namespace fnx {
         // D3b-2: the chain kernels WITHOUT the final o -> pinned D2H. A copy
         // of the enqueue body; the chain graph keeps its own copy, untouched.
         static bool gdn_chain_body(int gidx, int Hk, int Hv, int Sk,
-            int qkvD, int inner, float eps, float qsc, int tiled) {
+            int qkvD, int inner, float eps, float qsc, int tiled, int ab_dev) {
             (void)inner;
             float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
             float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
             float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
             float* pab = gd_pin_ab(gidx);
-            if (!dgg || !dbe || !dq || !dk || !dc || !dov || !pab) return false;
-            if (cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
-            if (cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            if (!ab_dev && !pab) return false;
+            // D9 phase B: gate nodes in-graph (see gdn_chain_enqueue); the raw
+            // AB was written by pair_submit before the replay.
+            if (ab_dev) {
+                float* abo = gdn_dev_ab_out();
+                float* ddt = gdn_dev_dt(gidx); float* dsa = gdn_dev_sa(gidx);
+                if (!abo || !ddt || !dsa) return false;
+                if (!native_gdn_beta_gate(dbe, Hv)) return false;
+                if (!native_gdn_gate(abo, ddt, dsa, dgg, Hv)) return false;
+            }
+            if (!ab_dev &&
+                cudaMemcpyAsync(dgg, pab, (size_t)Hv * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            if (!ab_dev &&
+                cudaMemcpyAsync(dbe, pab + Hv, (size_t)Hv * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
             if (!native_gdn_conv_silu(gdn_dev_hist(gidx), gdn_dev_qkv(),
                 gdn_dev_wT(gidx), dc, qkvD)) return false;
             if (cudaMemcpyAsync(dq, dc, (size_t)(Hk * Sk) * 4,
@@ -7690,7 +7752,10 @@ static bool rope_dev_selftest() {
                     c_ent, c_ok, (int)cx[0], (int)cx[1], (int)cx[2], (int)cx[3],
                     (int)cx[4], (int)cx[5], (int)cx[6], (int)cx[7]);
             if (!g_gd.ok || !g_gd.pin_in || !g_gd.pin_out || !g_natS) return cfail(0);
-            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_o) return cfail(1);
+            // ab_dev graphs take gg/be from the device, not from the caller.
+            const bool gdev = gdn_gate_dev_wanted();
+            if (gidx < 0 || gidx >= g_gd.n || !h_o) return cfail(1);
+            if (!gdev && (!h_gg || !h_be)) return cfail(1);
             if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return cfail(1);
             if (g_agPend || g_asPend) return cfail(2);
 
@@ -7708,7 +7773,8 @@ static bool rope_dev_selftest() {
                 if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
                     cudaGetLastError(); return false;
                 }
-                const bool body = gdn_chain_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled);
+                const bool body = gdn_chain_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled,
+                    gdev ? 1 : 0);
                 cudaError_t be = cudaGetLastError();
                 if (!body || be != cudaSuccess) {
                     cudaGraph_t junk = nullptr;
@@ -7736,9 +7802,16 @@ static bool rope_dev_selftest() {
             if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
                 G.st != st || G.hi != hi || G.wt != wt || G.sn != sn) return cfail(6);
 
-            float* pab = gd_pin_ab(gidx);
-            memcpy(pab, h_gg, (size_t)Hv * 4);
-            memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+            // The ab_dev graph recomputes dgg/dbe from the device AB scratch
+            // (gate nodes in-graph). A host caller handing values here means
+            // pair_submit did not run: refuse, the host path takes over.
+            if (gdev) {
+                if (h_gg) return cfail(3);
+            } else {
+                float* pab = gd_pin_ab(gidx);
+                memcpy(pab, h_gg, (size_t)Hv * 4);
+                memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+            }
             const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_replays % 144) < 36);
             if (meas) { gd_timer_flush(G.t0, G.t1, G.tp, g_gd_gpu_ns); cudaEventRecord(G.t0, g_natS); }
             const auto _l0 = std::chrono::steady_clock::now();
@@ -7786,7 +7859,10 @@ static bool rope_dev_selftest() {
             const float* h_gg, const float* h_be, const float* h_inj,
             int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc) {
             if (!g_gd.ok || !g_gd.pin_in || !g_natS) return false;
-            if (gidx < 0 || gidx >= g_gd.n || !h_gg || !h_be || !h_inj) return false;
+            // ab_dev graph: gg/be come from dgg/dbe, caller may pass null for them.
+            const bool gdev = gdn_gate_dev_wanted();
+            if (gidx < 0 || gidx >= g_gd.n || !h_inj) return false;
+            if (!gdev && (!h_gg || !h_be)) return false;
             if (Hk <= 0 || Hv <= 0 || Sk <= 0 || hc <= 0 || hc > 8) return false;
             if (g_agPend || g_asPend) return false;
             if (!g_rcRes || !g_rcBlk || !g_rcInj) return false;
@@ -7818,7 +7894,8 @@ static bool rope_dev_selftest() {
                 if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
                     cudaGetLastError(); return false;
                 }
-                bool body = gdn_chain_body(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled);
+                bool body = gdn_chain_body(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc, tiled,
+                    gdev ? 1 : 0);
                 if (body) {
                     const int sl[1] = { ssmSlot }; const int kd[1] = { ssmKind };
                     const int64_t rr[1] = { ssmRows }; const int64_t cc[1] = { ssmCols };
@@ -7846,9 +7923,14 @@ static bool rope_dev_selftest() {
                 printf("  graph: GDN layer %d whole-body graph, %zu nodes\n", gidx, nn);
                 fflush(stdout);
             }
-            float* pab = gd_pin_ab(gidx);
-            memcpy(pab, h_gg, (size_t)Hv * 4);
-            memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+            // gate nodes are in the graph (ab_dev): stale host values refuse.
+            if (gdev) {
+                if (h_gg) return false;
+            } else {
+                float* pab = gd_pin_ab(gidx);
+                memcpy(pab, h_gg, (size_t)Hv * 4);
+                memcpy(pab + Hv, h_be, (size_t)Hv * 4);
+            }
             // The combine MUST see the host inj, exactly as the step path's
             // rc_inj_upload gives it. The mix chain also writes g_rcInj with
             // its own device-computed inj (line 6454) - NOT bit-identical

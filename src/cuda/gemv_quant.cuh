@@ -194,6 +194,11 @@ namespace fnx {
         // Uploads wT/sn/dt/sa once per layer. SYNCS -- call before any capture.
         bool gdn_dev_load(int gidx, const float* wT, size_t nwT,
             const float* sn, const float* dt, const float* sa);
+        // Gate constants (dt, sa) only - needed before the GEMV group runs.
+        bool gdn_dev_load_gate(int gidx, const float* dt, const float* sa);
+        // FNX_GDN_GATE_DEV (default on): dots+sigmoid+softplus stay on device,
+        // the chain/body graphs read dgg/dbe without an H2D node.
+        bool gdn_gate_dev_wanted();
         // N GEMVs with x and every y on DEVICE. No copies, no sync, capture-safe.
         // Refuses if an async group is pending, or if R is unresolved while capturing.
         bool native_gemv_group_dev(int n, const int* slots, const int* kinds,
