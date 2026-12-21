@@ -2353,3 +2353,57 @@ D10a-4a p11d12 gate: A defaults / B FNX_QSA_MASKDEV=0, ids==baseline, zero
 - p11d14 RESULT: PASS. A (defaults) top1=1596 MATCH, 18/20, KL=0.071029;
   B (MASKDEV=0) same, KL=0.071095 (= p11a baseline exactly). dKL=6.6e-5 ->
   inside GPU-MoE band. D10a-4a CLOSED. Next: D10b whole-step Verifier T=1.
+
+## p11d10d/e follow-up (2026-12-22): drift fully closed, gate policy re-verified
+- p11d10d: default arm and FNX_QSA_MASKDEV=0 BOTH drift from the old p11dgate
+  long-prompt ids (step 5 vs step 10). MASKDEV is NOT the cause.
+- p11d10e: two identical runs -> ids byte-identical (1596...1622...16561).
+  Decode remains deterministic per build. This matches p11d13 and confirms the
+  ROOT CAUSE already recorded (D10a-4a): removing host syncs shifts MoE
+  expert placement (str= counts differ) -> GPU-expert tier changes -> the
+  GPU/CPU expert paths are NOT bit-exact BY DESIGN (gemv_quant.cu:5406).
+  Long-prompt bit-exact ids across timing-changing arms stays INVALID.
+- Valid gates (standing policy, Progress p11d14): determinism repeat PASS,
+  53-token verdict KL in band (p11d14: 0.071029 vs 0.071095), arm-off
+  equality ONLY where timing is unchanged.
+- Note: --dump-logits/--compare-logits code at fnx_fwd/main.cpp:1722 never
+  runs on --greedy runs (it is in the no-greedy verdict path); do not put
+  those flags on greedy bats.
+- NEXT: D10b whole-step Verifier T=1 (verify.cpp + graph.cpp) per the
+  D10 ledger + D10b design entry above.
+
+## P11-D D10b C1 - step-graph plumbing (2026-12-22, this commit)
+Files (per v8 §verify/graph split, Strata-mimic): src/core/graph.{h,cpp},
+src/core/verify.{h,cpp}. Registered in fnx_core.vcxproj; ktest calls the
+selftest after inline_step_graph_selftest.
+- graph.h: fnx::gstep::StepGraph + capture()/replay()/drop(). One capture
+  walk on the caller stream (native decode stream, D10.1), instantiate once,
+  replay per token. Any capture error -> abandon, refused=true = eager
+  fallback for the run (D10.6, one retry max). No child graphs (REFUSED on
+  this box; inline bodies per inline_step_graph_selftest proof).
+- verify.cpp C1: STEP-SHAPE harness only (no engine walk yet):
+  mapped {ring,seq} block; record: copy_i32_from_mapped -> wait(ring,1) ->
+  work k -> doorbell_publish -> wait(ring,2) -> work k -> publish.
+  Host: launch from helper thread (graph_step.cu pattern), raise ring,
+  bounded seq spin with driver poke on a probe stream, 2 replays, payload
+  bytes verified after D2H. Prints "verify step graph: ... PASS/FAIL".
+- enabled() = FNX_GRAPH_DECODE=1 (default OFF until the engine gate is green).
+C2 (next): capture-aware branches in the chain replay code (gdbody/g_hcM/
+g_rtEx/gdcg record INLINE while a capture walk is active instead of
+cudaGraphLaunch) + host-contact refusals in the T=1 layer walk.
+C3: full token walk (embed/PLE stay host islands before launch; MoE
+boundaries = wait nodes + host service loop with experts-stream H2D rows
+and bounded streamQuery poll before raising the go flag; head top1 writes
+the token id into the mapped block + publish). fnx_fwd greedy loop calls
+verify::step under the flag. Gate: determinism repeat + 53-token KL band
+(0.071), NOT cross-timing ids.
+
+### C1 RESULT (2026-12-22): PASS
+fnx_ktest: "verify step graph: PASS (7 nodes, mapped copy + ring gates 1/3
++ publish, A served while B held, 2 replays)", ktest exit 0, all other
+selftests green. First run deadlocked: host waited for seq>=1 before ever
+raising ring=1 (gate-serve order bug - fixed: raise ring 1 immediately
+after launch; the held-window proof is gate 2, checked via seq==1 + peek
+D2H showing dC still zero). build.md MSBuild path note confirmed: it is
+"C:\Program Files\Microsoft Visual Studio\18\..." (no slash between
+Microsoft and Visual Studio) - my first invocation used the wrong path.

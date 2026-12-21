@@ -1,0 +1,1 @@
+Correct way to invoke autopilot.bat: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)

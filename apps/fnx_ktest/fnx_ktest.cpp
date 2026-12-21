@@ -11,6 +11,7 @@
 #include "graph_step.cuh"
 #include "gemv_quant.cuh"
 #include "gdn_ab.cuh"
+#include "../../src/core/verify.h"
 
 #include <cstdio>
 
@@ -24,6 +25,7 @@ int main() {
     // larger capture was refused on this CUDA 13 runtime (2026-12-31); the
     // line it prints records the outcome either way.
     fnx::cuda::inline_step_graph_selftest();
+    if (!fnx::verify::step_graph_selftest()) ++fails;  // D10b C1 step plumbing
     if (!fnx::cuda::qsa_head_selftest()) ++fails;
     if (!fnx::cuda::qsa_pool_gate(12, 1025)) ++fails;
     if (!fnx::cuda::gdn_ab_selftest()) ++fails;

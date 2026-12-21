@@ -175,6 +175,7 @@ to do self-tests, unit-tests, trials, code comparisons, data dumping etc.
 ## How to test the engine:
 
 - NEVER run the engine directly! Use autopilot.bat by feeding it the bat file you want to test.
+- Correct way to invoke autopilot.bat: autopilot invocation from this shell: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
 
 
 
