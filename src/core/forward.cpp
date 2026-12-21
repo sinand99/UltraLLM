@@ -4365,7 +4365,7 @@ namespace fnx {
                         if (qsa_pool_wanted())
                             cuda::qsa_idx_append_dev(qi, c, slot, ink->data(),
                                 eps, inv_kp, f16 ? 1 : 0,
-                                (double)hp.rope_base,
+                                (double)hp.rope_base, (int)hp.rope_dims,
                                 rope_gptj_wanted() ? 1 : 0);
 
                         if (j == KP - 1) {                 // block complete
@@ -4380,6 +4380,31 @@ namespace fnx {
                             float* dst = pooled + (size_t)(b * ID);
                             for (int64_t i = 0; i < ID; ++i)
                                 dst[i] = f16 ? f16_round(pnorm[(size_t)i]) : pnorm[(size_t)i];
+                            // FNX_QSA_POOLDBG: byte-compare the device mirror
+                            // row against THIS real builder output (the
+                            // selftest only checks a host replica).
+                            static const bool pool_dbg = [] {
+                                const char* e = getenv("FNX_QSA_POOLDBG");
+                                return e && e[0] == '1';
+                                }();
+                            if (pool_dbg) {
+                                int r = cuda::qsa_pool_cmp_row(qi, (int)b, dst);
+                                static std::atomic<int> nlog{ 0 };
+                                static std::atomic<long long> ncmp{ 0 };
+                                long long nc = ncmp.fetch_add(1) + 1;
+                                // "gate inside a conditional may never
+                                // execute": prove the compare RAN.
+                                if ((nc & 2047) == 0)
+                                    fprintf(stderr,
+                                        "qsa pool cmp: %lld rows compared, %d diffs\n",
+                                        nc, nlog.load());
+                                if (r != 0 && nlog.load() < 24) {
+                                    nlog.fetch_add(1);
+                                    fprintf(stderr,
+                                        "qsa pool cmp: L%d row %lld diff idx %d\n",
+                                        qi, (long long)b, r);
+                                    }
+                                }
                         }
 
                         for (int64_t h = 0; h < IH; ++h)

@@ -167,10 +167,14 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 - Gold parity files for comparing with Strata and llama.cpp tokens are also in the root folder.
 - The default test the fnx_fwd tools uses 53 fixed tokens only. Long prompt test files are in probe_long folder.
 
-## Critical warning:
+## How to do isolated tests:
 
-- NEVER run the engine yourself! Do NOT use any commands, batch files, probes etc. which launches: fnx_fwd.exe, fnx_infer.exe or ultrallm.exe
-- Otherwise this will bring the computer to a halt and cause Windows to crash.
+- To test CUDA functions or other kernels, there is a small CUDA-enabled project called ktest. You can edit and build this interdependently
+to do self-tests, unit-tests, trials, code comparisons, data dumping etc.
+
+## How to test the engine:
+
+- NEVER run the engine directly! Use autopilot.bat by feeding it the bat file you want to test.
 
 
 

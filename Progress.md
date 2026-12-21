@@ -2050,3 +2050,73 @@ Deviations from the design above:
 - Reserve is unconditional after the qsa_dev selftest passes (12x1025 rows
   = 6.5 MB, pre-pin, before any arena cudaMalloc).
 - Selftest arms call qsa_pool_reset() between arms (fill counters).
+
+---
+## AUTOPILOT MODE (procedure, owner-mandated) - added 2026-12-17
+Root file `autopilot.bat` runs unattended test cycles. Procedure:
+1. Finish all code edits for the current plan item; build clean.
+2. Prepare the standard test bat (example: p11dgraph.bat: env vars + exe only,
+   NO git, NO build, NO powershell/findstr - plain set/call lines).
+3. Run: autopilot.bat <testbat>  (this KILLS my session: step 1 of the bat
+   force-kills strata.exe = the local model server that serves me).
+   autopilot.bat: kill strata+tools -> 5s -> run testbat -> 5s -> start
+   G:\AI\Text\Apps\Strata\run-iq3_s.bat -> poll http://127.0.0.1:8080 until
+   up (max ~180 s) -> paste "Latest test complete. Read the logs and
+   continue." + Enter into the OMP terminal window -> session resumes.
+4. On resume: DO NOT rely on receiving that exact prompt text (paste is
+   best-effort). Treat ANY resume input as: read the newest logs/p11*.txt
+   (+ Strata's log tail), compare vs gates, update Progress.md, continue.
+5. Loop until every P11 item in docs/MAIN_PLAN_v8.md is done. NO questions
+   during autopilot - follow MAIN_PLAN_v8.md exactly.
+Window matching detail (verified 2026-12-17): the OMP terminal window title's
+pi glyph is mangled by Windows to ASCII: it starts with "p ? " (U+0070 U+0020
+U+003F). Detection must match prefix: [0]==U+03C0 OR ([0]=='p'/'P' AND [2]=='?').
+Do NOT match on "UltraLLM"/"ULLM" session text - titles change per session.
+
+## p11d10 first run result + fix (2026-12-21)
+- Autopilot full cycle: WORKED end-to-end (kill -> p11d10 -> Strata restart
+  -> 8080 poll -> paste resume).
+- Gates: ids A == B == baseline PASS. Selftest FAIL: pool rope rows differed
+  1 ulp at 3/256 sampled values. Root cause: fnx_rope_table_kernel computes
+  double pow/cos on device; CUDA's double pow/cos differ ~1 ulp from MSVC
+  host ones (host pool builder is the byte authority here). The earlier
+  rope_dev selftest never caught it (device-vs-device only).
+- Fix: pool path now builds the 2x64 cs table HOST-side (exact forward.cpp
+  lambda formula) + 512 B H2D per closed block, and uses a pool-only rope
+  apply with __fmul_rn/__fsub_rn (no FMA contraction; head chain keeps the
+  shared kernel, its baseline is device-native).
+- Rebuild clean; marker fnx_qsa_pool_rope_apply_kernel present in exe.
+
+## D10a-1 BUG FIX: pool rope must be PARTIAL rotary (2026-12-21 19:45)
+
+First p11d10 run: mirror active + replica selftest PASS, but ids A drift
+at step 8. Static compare vs forward.cpp found: rope lambda is partial
+rotary - rotates ONLY first nr=hp.rope_dims elements (exponent 2i/nr,
+loop nr/2). Model has rope.dimension_count=64 (meta_tpl.txt:35), not 128.
+Mirror roped all 128 with wrong freqs -> every pool row differs from the
+real builder; the selftest replica shared the same wrong formula, so it
+could not catch it.
+
+Fix: qsa_idx_append_dev takes nr param (forward passes hp.rope_dims);
+cs table + rope kernel use half=nr/2, elements >= nr untouched; selftest
+replica replicated with NR=64. fail-closed on bad nr.
+
+New verification (the missing layer): qsa_pool_cmp_row + FNX_QSA_POOLDBG=1
+in forward.cpp byte-compares EVERY device mirror row against the REAL
+builder output at block close (this was the gap between replica-PASS and
+ids-FAIL). p11d10b.bat runs it.
+
+ktest now runs qsa_pool_gate (reserve+selftest). IMPORTANT: the solution's
+ktest target outputs bin\fnx_ktest.exe (bin\ktest.exe was a stale binary
+that made a no-op run look green). Pool selftest PASSES locally (36 rows
+x 4 arms) with the partial-rotary replica. build.md updated.
+
+## Autopilot rule fix: NEVER kill terminal host windows (2026-12-21)
+
+autopilot.bat killed the owner pid of the "Strata IQ3_S" window - that pid
+is the shared terminal host (WindowsTerminal/conhost) which also owns the
+OMP session window: ALL terminal windows died, the agent session with it.
+Fixed: step 1 now PostMessage(WM_CLOSE) the Strata window ONLY, then
+Stop-Process the engine/tool processes by name. The strata.exe kill makes
+its run-iq3_s.bat window exit on its own; WM_CLOSE cleans up any leftover.
+RULE: the only window autopilot may close is the one titled 'Strata IQ3_S'.

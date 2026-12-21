@@ -10207,6 +10207,22 @@ static bool rope_dev_selftest() {
             const float sc = val[QPL_ID];
             out[i] = (val[i] * sc) * gamma[i];
         }
+        // Pool-only rope apply: __fmul_rn/__fsub_rn forbid FMA contraction so
+        // the two products round exactly like the host's unfused float
+        // expressions (forward.cpp lambda: a*c - z*s, a*s + z*c). The shared
+        // fnx_rope_apply_kernel may contract; fine for the head chain (its
+        // baseline is device-native), not for a host-authority mirror.
+        __global__ void fnx_qsa_pool_rope_apply_kernel(float* __restrict__ x,
+            const float* __restrict__ cs, int half, int gj) {
+            const int i = threadIdx.x;
+            if (i >= half) return;
+            const float c = cs[i], s = cs[half + i];
+            const int ia = gj ? 2 * i : i;
+            const int ib = gj ? 2 * i + 1 : i + half;
+            const float a = x[ia], b = x[ib];
+            x[ia] = __fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s));
+            x[ib] = __fadd_rn(__fmul_rn(a, s), __fmul_rn(b, c));
+        }
         // Pool rows are f16-rounded AFTER rope when idx_f16 is on (host:
         // dst[i] = f16 ? f16_round(pnorm[i]) : pnorm[i]). __float2half_rn is
         // RNE; bit-equality vs the host bit-trick is proven in the q8 path.
@@ -10219,11 +10235,18 @@ static bool rope_dev_selftest() {
         // f16-corrected by the host writer, so the device sees identical bytes.
         // pos must arrive in order per layer; a gap invalidates the mirror
         // (fill = -1) and the pool scoring arm stops until the next reset.
+        // `nr` is hp.rope_dims: the host rope lambda is PARTIAL-rotary - it
+        // rotates only the first nr elements (freq exponent 2i/nr, loop to
+        // nr/2) and leaves the rest. This model has nr=64 < ID=128, so a
+        // full-row rope with exponent 2i/128 differs in EVERY row (measured:
+        // ids drifted at decode step 8 with the mirror active).
         bool qsa_idx_append_dev(int qi, long long pos, const float* ring_slot,
             const float* gamma, float eps, float inv_kp, int f16,
-            double rope_base, int gj) {
+            double rope_base, int nr, int gj) {
             if (!g_qplDev || !g_natS || qi < 0 || qi >= g_qplNL) return false;
             if (!ring_slot || !gamma) return false;
+            if (nr < 2 || (nr & 1) || nr > QPL_ID) return false;
+            const int half = nr / 2;
             if (pos < 0 || pos / QPL_KP >= g_qplRows) return false;
             if (g_qplFill[qi] != (int)(pos / QPL_KP)) {
                 // New context: positions restarted below the mirror's fill.
@@ -10254,13 +10277,26 @@ static bool rope_dev_selftest() {
             fnx_qsa_pool_close_kernel << <1, QPL_ID, 0, g_natS >> > (
                 rb, dGamma, dRow, inv_kp, eps);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
-            // rope at pos = b*KP: the SAME table+apply kernels that are
-            // bit-exact-gated for the head chain (half=64, nr=128).
-            fnx_rope_table_kernel << <1, QPL_HALF, 0, g_natS >> > (
-                dCs, QPL_HALF, 2 * QPL_HALF, 1, b * QPL_KP, rope_base);
-            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
-            fnx_rope_apply_kernel << <1, QPL_HALF, 0, g_natS >> > (
-                dRow, dCs, QPL_HALF, 1, 1, QPL_ID, gj);
+            // cs table from the HOST, byte-for-byte the forward.cpp:4265-4271
+            // lambda values. Rule (Strata's too: profiles/pooled data are host
+            // authorities): CUDA double pow/cos differ ~1 ulp from MSVC's, so
+            // computing cs on the device would make pool rows differ from the
+            // host-built pool the gate compares against. Head-chain rope may
+            // keep the device table (its baseline was re-cut with it); pool
+            // rows may not. 2*half floats = 512 B per closed block.
+            float hcs[2 * QPL_HALF];
+            for (int i = 0; i < half; ++i) {
+                const double f = 1.0 / pow(rope_base, (double)(2 * i) / (double)nr);
+                const double th = (double)(b * QPL_KP) * f;
+                hcs[i] = (float)cos(th);
+                hcs[half + i] = (float)sin(th);
+            }
+            if (cudaMemcpyAsync(dCs, hcs, (size_t)(2 * half) * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fnx_qsa_pool_rope_apply_kernel << <1, half, 0, g_natS >> > (
+                dRow, dCs, half, gj);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             if (f16) {
                 fnx_qsa_f16_row_kernel << <1, QPL_ID, 0, g_natS >> > (dRow, QPL_ID);
@@ -10278,6 +10314,27 @@ static bool rope_dev_selftest() {
             if (!g_qplDev || qi < 0 || qi >= g_qplNL) return nullptr;
             return g_qplDev + (size_t)qi * qplStride()
                 + (size_t)(QPL_KP + 1) * QPL_ID + 2 * QPL_HALF;
+        }
+        // P11-D D10a-1 debug: the selftest compares the device row against a
+        // host REPLICA; this compares against the real builder's output in
+        // forward.cpp. Reads back on the appender's stream; numerics
+        // untouched, only timing (debug env only).
+        int qsa_pool_cmp_row(int qi, int b, const float* hostRow) {
+            if (!g_qplSelfOk || !g_qplDev || qi < 0 || qi >= g_qplNL || !g_natS)
+                return -1;
+            if (!hostRow || b < 0 || b >= g_qplRows || g_qplFill[qi] <= b)
+                return -1;
+            const float* dRow = qsa_pool_ptr(qi) + (size_t)b * QPL_ID;
+            static float devRow[QPL_ID];
+            if (cudaMemcpyAsync(devRow, dRow, sizeof(devRow),
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess
+                || cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return -1;
+            }
+            if (memcmp(devRow, hostRow, sizeof(devRow)) == 0) return 0;
+            for (int i = 0; i < QPL_ID; ++i)
+                if (memcmp(&devRow[i], &hostRow[i], 4) != 0) return i;
+            return 0;   // unreachable
         }
         bool qsa_pool_reserve(int nQsaLayers, int poolRows) {
             if (!g_natS || nQsaLayers < 1 || poolRows < 2) return false;
@@ -11450,10 +11507,14 @@ static bool rope_dev_selftest() {
             auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
             for (auto& x : gamma)
                 x = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
-            // host freq for the rope replica (same double chain as forward.cpp)
-            double freq[QPL_HALF];
-            for (int i = 0; i < QPL_HALF; ++i)
-                freq[i] = 1.0 / pow(base, (double)(2 * i) / (double)(2 * QPL_HALF));
+            // host freq for the rope replica (same double chain as
+            // forward.cpp): PARTIAL rotary - only the first NR elements are
+            // rotated, freq exponent 2i/NR. The model has rope_dims=64.
+            const int NR = 64;
+            const int nhalf = NR / 2;
+            double freq[nhalf];
+            for (int i = 0; i < nhalf; ++i)
+                freq[i] = 1.0 / pow(base, (double)(2 * i) / (double)NR);
             size_t bad = 0, tested = 0;
             for (int arm = 0; arm < 4 && !bad; ++arm) {
                 const int f16 = arm & 1, gj = (arm >> 1) & 1;
@@ -11468,7 +11529,7 @@ static bool rope_dev_selftest() {
                         hRing[(size_t)j * QPL_ID + i] = slot[i];
                     }
                     if (!qsa_idx_append_dev(0, pos, slot.data(), gamma.data(),
-                        eps, inv_kp, f16, base, gj)) { bad = 1; break; }
+                        eps, inv_kp, f16, base, NR, gj)) { bad = 1; break; }
                     if (j != QPL_KP - 1) continue;
                     // host pipeline for this block (same order, same ops)
                     std::vector<float> pnorm(QPL_ID);
@@ -11496,12 +11557,13 @@ static bool rope_dev_selftest() {
                         for (int i = 0; i < QPL_ID; ++i)
                             pnorm[i] = (psum[i] * sc) * gamma[i];
                         // rope replica: the forward.cpp lambda form exactly
-                        // (double th, float casts of double cos/sin).
-                        for (int i = 0; i < QPL_HALF; ++i) {
+                        // (double th, float casts of double cos/sin), and
+                        // PARTIAL rotary: first NR elements only.
+                        for (int i = 0; i < nhalf; ++i) {
                             const double thd = (double)(b * QPL_KP) * freq[i];
                             const float c = (float)cos(thd), s = (float)sin(thd);
                             const int ia = gj ? 2 * i : i;
-                            const int ib = gj ? 2 * i + 1 : i + QPL_HALF;
+                            const int ib = gj ? 2 * i + 1 : i + nhalf;
                             const float a = pnorm[ia], z = pnorm[ib];
                             pnorm[ia] = a * c - z * s;
                             pnorm[ib] = a * s + z * c;
@@ -11533,6 +11595,15 @@ static bool rope_dev_selftest() {
                 bad ? "FAIL" : "PASS", (unsigned long long)tested);
             cudaGetLastError();
             return bad == 0;
+        }
+        // ktest smoke: reserve + selftest combined. The engine keeps its
+        // inline gated sequence (needs the g_qsa_dev_ok ordering).
+        bool qsa_pool_gate(int nQsaLayers, int poolRows) {
+            if (!g_natS && cudaStreamCreate(&g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+                }
+            if (!qsa_pool_reserve(nQsaLayers, poolRows)) return false;
+            return qsa_pool_selftest();
         }
         // Gate: dev-scalar chain vs the argument chain, SAME data, bitwise.
         // Scores compared float-bitwise; tau float-bitwise; ids exact.

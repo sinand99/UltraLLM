@@ -21,6 +21,7 @@ int main() {
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;
     if (!fnx::cuda::qsa_head_selftest()) ++fails;
+    if (!fnx::cuda::qsa_pool_gate(12, 1025)) ++fails;
     if (!fnx::cuda::gdn_ab_selftest()) ++fails;
     printf("ktest: %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails;

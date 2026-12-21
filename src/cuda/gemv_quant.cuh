@@ -430,10 +430,15 @@ namespace fnx {
         bool     qsa_dev_selftest();
         // P11-D D10a-1: device pool mirror (see Progress.md P11-D4 design).
         bool     qsa_pool_reserve(int nQsaLayers, int poolRows);
+        // Selftest + reserve combined (ktest smoke; engine gates inline).
+        bool     qsa_pool_gate(int nQsaLayers, int poolRows);
         bool     qsa_idx_append_dev(int qi, long long pos,
             const float* ring_slot, const float* gamma, float eps,
-            float inv_kp, int f16, double rope_base, int gj);
+            float inv_kp, int f16, double rope_base, int nr, int gj);
         bool     qsa_pool_ready(int qi, int64_t n);
+        // Debug gate: byte-compare host-built pool row vs the device mirror.
+        // -1 = helper failed; 0 = identical; else first differing index.
+        int      qsa_pool_cmp_row(int qi, int b, const float* hostRow);
         const float* qsa_pool_ptr(int qi);
         void     qsa_pool_reset();
         bool     qsa_score_pick_dev_pool(const float* q, int qi,

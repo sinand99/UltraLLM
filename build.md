@@ -28,6 +28,8 @@ CUDA toolkit used by the project: v13.4 (picked up automatically by the vcxproj)
 
 ## ktest (kernel tests, no model - safe to run)
 Build: same MSBuild command as above (fnx_ktest is in fnx.sln).
-Run: `bin\ktest.exe` - runs engine kernel selftests + fast-math probe,
-exit code = number of failures. Never loads the model; does NOT replace
-the p11* engine test bats.
+Run: `bin\fnx_ktest.exe` - runs engine kernel selftests (incl.
+qsa_pool) + fast-math probe, exit code = number of failures.
+NOTE: the target's real output is fnx_ktest.exe; `bin\ktest.exe` is a
+stale leftover that is never rebuilt - running it shows a fake-green.
+Never loads the model; does NOT replace the p11* engine test bats.
