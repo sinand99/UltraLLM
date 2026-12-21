@@ -2472,3 +2472,40 @@ C2.1 flag plumbing + GDN body inline arm -> build ktest-only? NO ktest
 does not run the loop; compile-check only.
 C2.2 hc_mix + router inline arms. C2.3 forward.cpp walk under flag.
 C3.1 token loop + service loop. C3.2 gates via p11d10f.bat.
+
+## D10b C2 DONE (commit cdb28e5 plan -> c... actual: see git log; C2 commit = "P11-D D10b C2")
+Built green (logs/build_p11d_c2.txt), fnx_ktest PASS (0 failed), committed.
+Gate in flight: autopilot p11d14.bat (must equal previous verdict:
+top1 1596, 18/20, KL ~0.070 band, both arms) -> logs p11d14_a/b.
+What C2 added (all inert unless step_capture flag set):
+- gemv_quant.cu: g_step_cap + step_capture_begin/end/active (namespace fnx::cuda)
+- native_hc_mix_impl: hd_enqueue inline (chain arm only)
+- native_gdn_chain: gdn_chain_enqueue inline; native_gdn_body: shared
+  gdn_body_enqueue(gidx,...,tiled,gdev,ssm...) used by builder + capture
+- rt_tail split + native_router_top10_dev(d_logits) (device-fed router)
+- nat_run + host native_router_top10 REFUSE under capture (fail-closed)
+- graph.cpp gstep::capture sets the flag around walk()
+
+## C3 STARTING STATE (next session, after p11d14 verdict read)
+Plan §D10b C3 unchanged. Decisions made during C2:
+1. Walk = the EXISTING forward.cpp decode layer loop run under
+   FNX_GRAPH_DECODE=1 + gstep::capture; NOT a copy. Host glue points in
+   the loop branch on step_capture_active():
+   - MoE service call -> record progress-publish + wait(go>=k) nodes
+     (primitives in graph_step.cuh: doorbell_publish_ids/wait_flag_ge, D3a).
+   - router host call -> native_router_top10_dev(device router logits).
+2. Per-token reset protocol (graph mode only): all site seq counters and
+   the single go flag reset to 0 by host BEFORE each replay; graph nodes
+   bake fixed values (publish k = progress+k at that site; wait go>=k).
+   Non-graph mode keeps the D3c monotonic protocol untouched.
+3. First decode token of a shape = EAGER (arms chain/body/R tables).
+   Capture attempted at token 2; on refusal: eager for the run (one retry).
+4. Head: keep OUTSIDE graph for first gate: after replay, host waits last
+   publish, needs final hidden mirror -> CHECK where forward.cpp reads the
+   host hidden for the head GEMV (grep head_gemm / native_gemv_head in
+   forward.cpp) and mirror it via an extra in-graph D2H-to-pinned node if
+   needed. In-graph head+token feedback = later item (D10.3).
+5. PLE layers = host islands: split capture into segments between PLE
+   layers (hp.has_ple); MoE boundaries stay wait nodes (no split).
+Files to touch next: apps/fnx_fwd? NO - forward.cpp (core), verify.cpp
+(graph loop host service), graph_step.cuh if new node helper needed.
