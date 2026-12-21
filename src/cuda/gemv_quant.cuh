@@ -393,8 +393,8 @@ namespace fnx {
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
             double* rep = nullptr,
-            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr,
-            bool dev_args = false);
+            const uint8_t* dK8 = nullptr, const uint8_t* dV8 = nullptr, bool dev_args = false,
+            bool mask_dev = false);
         // P11-D: true once the DEVP (graph-safe) args path passed its
         // bit-exact selftest. Callers gate their dev_args choice on this.
         bool    fa2_dev_ready();
@@ -462,6 +462,19 @@ namespace fnx {
             int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
             uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
             int np, uint32_t* pick_out);
+        // P11-D D10a: keep the pick in g_qsI (no D2H); qsa_mask_from_pick_dev
+        // then writes the fill_mask-equivalent row straight into the fa2
+        // window mask buffer. fetch/upload move the kept pick both ways.
+        bool     qsa_score_pick_dev_qdev_keep(const float* dQ, int qi,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np);
+        bool     qsa_pick_dev_fetch(int T, int np, uint32_t* out);
+        bool     qsa_pick_dev_upload(int T, int np, const uint32_t* pick);
+        bool     qsa_mask_dev_ok();
+        bool     qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
+            uint32_t np, uint32_t nv, uint32_t nt);
+        bool     qsa_mask_dev_fetch(uint8_t* out, int n_kv);
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,

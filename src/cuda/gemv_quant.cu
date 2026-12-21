@@ -10155,6 +10155,7 @@ static bool rope_dev_selftest() {
         static int g_qplNL = 0, g_qplRows = 0;
         static std::vector<int> g_qplFill;   // completed pool rows per layer; -1 = poisoned
         static bool g_qplSelfOk = false;
+        static bool g_qsMaskOk = false;   // P11-D D10b device-mask gate
         // Per-layer device layout (order is FROZEN; offset math appears in
         // qsa_pool_ptr, qsa_idx_append_dev, qsa_idx_dev_chain):
         //   ring(KP*ID) | gamma_k(ID) | cs_pool(2*QPL_HALF) | pool(rows*ID)
@@ -10687,7 +10688,8 @@ static bool rope_dev_selftest() {
             const uint8_t* K8, const uint8_t* V8, int row_bytes,
             const uint8_t* mk, int T, int n_kv, int Hq, int Hkv, int DH,
             int64_t pos_start, float kqsc, int nsplit, float* ao_out,
-            double* rep, const uint8_t* dK8, const uint8_t* dV8, bool dev_args) {
+            double* rep, const uint8_t* dK8, const uint8_t* dV8, bool dev_args,
+            bool mask_dev) {
             const auto tt0 = std::chrono::steady_clock::now();
             // P9c: device-resident KV. No bulk upload, no g_faK8/g_faV8.
             const bool dev_kv = (dK8 && dV8);
@@ -10711,7 +10713,7 @@ static bool rope_dev_selftest() {
                 : (size_t)n_kv * (size_t)(Hkv * DH);
             const size_t nm = (size_t)T * n_kv;
             if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faO, g_faOc, nq) ||
-                (mk && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) {
+                ((mk || mask_dev) && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) {
                 size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
                 fprintf(stderr, "fa2_decode: fa_buf FAILED nq=%zu nm=%zu free=%.1f MB err=%s\n",
                     nq, nm, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
@@ -10733,6 +10735,9 @@ static bool rope_dev_selftest() {
             }
             // dev_kv: the KV is already on the device. Nothing to allocate.
             if (dev_args && !dev_kv) return false;
+            // mask_dev: the mask was built into g_faM by qsa_mask_from_pick_dev.
+            // Only legal in dev_args mode - the graph-safe window kernel.
+            if (mask_dev && (!dev_args || mk)) return false;
             if (!fa2_decode_reserve(Hq, dev_args ? (nsplit > 24 ? nsplit : 24) : nsplit)) {
                 size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
                 fprintf(stderr, "fa2_decode: partials FAILED Hq=%d ns=%d free=%.1f MB err=%s\n",
@@ -10779,7 +10784,7 @@ static bool rope_dev_selftest() {
             mark(0);
             if (dev_args)
                 fa2_decode_kernel<256, GRP, ST, true, 24, true> <<<grid, blk, smem, g_natS>>>
-                (g_faQ, nullptr, nullptr, mk ? g_faM : nullptr, n_kv, Hkv, Hq,
+                (g_faQ, nullptr, nullptr, (mk || mask_dev) ? g_faM : nullptr, n_kv, Hkv, Hq,
                     pos_start, kqsc, 24, g_fdPO, g_fdPM, g_fdPL,
                     dK8, dV8, row_bytes);
             else if (q8)
@@ -11715,14 +11720,17 @@ static bool rope_dev_selftest() {
         // P11-D D10a-2: q is ALSO device-resident (qsa_idx_dev_chain wrote
         // dQ = the rope'd iqz rows). No upload at all. Bit-identical to the
         // pool arm - the score kernel reads the same float bytes.
-        bool qsa_score_pick_dev_qdev(const float* dQ, int qi,
+        // P11-D D10a: the _keep arm drops the D2H tail - the pick stays in
+        // g_qsI for the device mask builder below. qdev = keep + fetch, so
+        // the old arm stays bit-identical by construction.
+        bool qsa_score_pick_dev_qdev_keep(const float* dQ, int qi,
             int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
             uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
-            int np, uint32_t* pick_out) {
+            int np) {
             if (!g_qsa_dev_ok) return false;
             const float* dPooled = qsa_pool_ptr(qi);
             if (!dPooled || !qsa_pool_ready(qi, n_vis)) return false;
-            if (!dQ || !pick_out || T != 1 || n_vis < 1) return false;
+            if (!dQ || T != 1 || n_vis < 1) return false;
             if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
             if (np < 1 || n_stride < n_vis) return false;
             if ((int64_t)np >= n_vis) return false;
@@ -11747,6 +11755,24 @@ static bool rope_dev_selftest() {
             qsa_pick_dev_kernel << <(unsigned)T, 256, 0, g_natS >> > (
                 g_qsS, g_qsT2, (int)n_stride, np, np, (uint32_t*)g_qsI);
             if (cudaGetLastError() != cudaSuccess) return false;
+            return true;
+        }
+
+        bool qsa_score_pick_dev_qdev(const float* dQ, int qi,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out) {
+            if (!pick_out) return false;
+            if (!qsa_score_pick_dev_qdev_keep(dQ, qi, T, n_vis, n_stride,
+                n_head, dim, scale, pos_start, kpool, np)) return false;
+            return qsa_pick_dev_fetch(1, (int)np, pick_out);
+        }
+
+        // Pull a kept pick back to the host (fallback path only).
+        bool qsa_pick_dev_fetch(int T, int np, uint32_t* out) {
+            if (!g_qsa_dev_ok || !g_natS || !out || T < 1 || np < 1) return false;
+            const size_t ni = (size_t)T * (size_t)np;
+            if (g_qsIc < ni) return false;
             if (cudaMemcpyAsync(g_qsH, g_qsI, ni * sizeof(uint32_t),
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
@@ -11754,7 +11780,131 @@ static bool rope_dev_selftest() {
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
-            memcpy(pick_out, g_qsH, ni * sizeof(uint32_t));
+            memcpy(out, g_qsH, ni * sizeof(uint32_t));
+            return true;
+        }
+
+        // Feed g_qsI from the host (device-mask selftest only).
+        bool qsa_pick_dev_upload(int T, int np, const uint32_t* pick) {
+            if (!g_qsa_dev_ok || !g_natS || !pick || T < 1 || np < 1) return false;
+            const size_t ni = (size_t)T * (size_t)np;
+            if (!qs_buf(g_qsI, g_qsIc, ni) || !qs_host(ni)) return false;
+            memcpy(g_qsH, pick, ni * sizeof(uint32_t));
+            if (cudaMemcpyAsync(g_qsI, g_qsH, ni * sizeof(uint32_t),
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+
+        // ---- P11-D D10a: the selection mask built on device --------------
+        bool qsa_mask_dev_ok() { return g_qsMaskOk; }
+
+        // EXACT replica of qsa::fill_mask (src/core/qsa_pool.cpp) for one
+        // row (T==1): picked pools cover the prefix [0, nv*kpool); the
+        // query's own open block [rank-nt+1, rank] is always kept; c > rank
+        // is 0. The identity nv*kpool + nt == rank+1 is CHECKED, not
+        // assumed. The mask lands in g_faM - the very buffer fa2 reads.
+        static uint8_t* g_qsBM = nullptr; static size_t g_qsBMc = 0;
+
+        __global__ void qs_bm_build_kernel(const uint32_t* __restrict__ pick,
+            uint8_t* __restrict__ bm, int np, int nv) {
+            for (int i = threadIdx.x; i < nv; i += blockDim.x) bm[i] = 0;
+            __syncthreads();
+            for (int i = threadIdx.x; i < np; i += blockDim.x) bm[pick[i]] = 1;
+        }
+        __global__ void qs_mask_kernel(uint8_t* __restrict__ m, int n_kv,
+            long long rank, uint32_t kpool, uint32_t pre, uint32_t nt,
+            int dense, const uint8_t* __restrict__ bm) {
+            const int c = blockIdx.x * blockDim.x + threadIdx.x;
+            if (c >= n_kv) return;
+            if ((long long)c > rank) { m[c] = 0; return; }
+            if ((long long)c >= rank + 1ll - (long long)nt) { m[c] = 1; return; }
+            if ((uint32_t)c >= pre) { m[c] = 0; return; }
+            m[c] = dense ? (uint8_t)1 : bm[c / kpool];
+        }
+        bool qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
+            uint32_t np, uint32_t nv, uint32_t nt) {
+            if (!g_qsa_dev_ok || !g_natS) return false;
+            if (n_kv < 1 || kpool < 1 || np < 1 || pos_start < 0) return false;
+            if ((uint64_t)pos_start + 1 > (uint64_t)n_kv) return false;
+            if ((uint64_t)nv * kpool + nt != (uint64_t)pos_start + 1) return false;
+            if (nv > 65536u || np > 65536u) return false;   // single-block bitmap
+            if (g_qsIc < (size_t)np) return false;           // pick must be kept
+            if (!fa_buf(g_qsBM, g_qsBMc, (size_t)nv + 64)) return false;
+            if (!fa_buf(g_faM, g_faMc, (size_t)n_kv)) return false;
+            qs_bm_build_kernel <<<1, 512, 0, g_natS >>> (
+                (const uint32_t*)g_qsI, g_qsBM, (int)np, (int)nv);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            const int dense = (nv <= np) ? 1 : 0;
+            const int nb = (n_kv + 255) / 256;
+            qs_mask_kernel <<<nb, 256, 0, g_natS >>> (g_faM, n_kv,
+                (long long)pos_start, kpool, (uint32_t)((uint64_t)nv * kpool),
+                nt, dense, g_qsBM);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+        bool qsa_mask_dev_fetch(uint8_t* out, int n_kv) {
+            if (!g_natS || !out || n_kv < 1 || g_faMc < (size_t)n_kv) return false;
+            if (!qs_host((size_t)n_kv / 4 + 8)) return false;
+            if (cudaMemcpyAsync(g_qsH, g_faM, (size_t)n_kv,
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(out, g_qsH, (size_t)n_kv);
+            return true;
+        }
+
+        // P11-D D10b gate: the device mask must byte-equal a host replica
+        // of qsa::fill_mask for every tail phase (nt = (rank+1)%kpool:
+        // 0,1,2,3), across the dense ceiling, and above it. The Strata
+        // rule the kernel implements: picked pools cover [0, nv*kpool)
+        // (identity nv*kpool + nt == rank+1, CHECKED here), the query's
+        // own open block [rank-nt+1, rank] is always kept, cells beyond
+        // rank stay 0.
+        static bool qsa_mask_dev_selftest() {
+            if (!g_qsa_dev_ok || !g_natS) return false;
+            const uint32_t KP = 4, TP = 512;
+            const int64_t RK[8] = { 2047, 2048, 2049, 2050, 2051, 2052, 3416, 4094 };
+            for (int c = 0; c < 8; ++c) {
+                const int64_t rank = RK[c];
+                const uint32_t nv = (uint32_t)((rank + 1) / KP);
+                const uint32_t nt = (uint32_t)((rank + 1) % KP);
+                if ((uint64_t)nv * KP + nt != (uint64_t)rank + 1) return false;
+                // host replica of qsa::fill_mask (unordered pick included)
+                std::vector<uint8_t> hm((size_t)rank + 1, 0);
+                std::vector<uint32_t> pick(nv);
+                for (uint32_t i = 0; i < nv; ++i) pick[i] = i;
+                if (nv > 512u) {
+                    uint32_t sd = (uint32_t)(rank * 2654435617u + 17u);
+                    auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+                    for (uint32_t i = nv - 1; i > 0; --i) {
+                        const uint32_t j = rnd() % (i + 1);
+                        std::swap(pick[i], pick[j]);
+                    }
+                }
+                for (uint32_t i = 0; i < 512u && i < nv; ++i) {
+                    const uint32_t base = pick[i] * KP;
+                    for (uint32_t k = 0; k < KP; ++k) hm[base + k] = 1;
+                }
+                for (uint32_t j = 0; j < nt; ++j) hm[(size_t)(rank - j)] = 1;
+                if (!qsa_pick_dev_upload(1, (int)pick.size(), pick.data())) return false;
+                if (!qsa_mask_from_pick_dev((int)rank + 1, rank, KP, 512u, nv, nt))
+                    return false;
+                std::vector<uint8_t> dm((size_t)rank + 1, 0);
+                if (!qsa_mask_dev_fetch(dm.data(), (int)rank + 1)) return false;
+                if (std::memcmp(dm.data(), hm.data(), (size_t)rank + 1) != 0) {
+                    fprintf(stderr, "qsa mask dev: MISMATCH rank=%lld nv=%u nt=%u\n",
+                        (long long)rank, nv, nt);
+                    return false;
+                }
+            }
             return true;
         }
 
@@ -12561,8 +12711,14 @@ static bool rope_dev_selftest() {
             // P11-D D10a-1: device pool mirror. Sized for the 4096-token
             // window test (rows = 4096/KP + 1); above that the consumer
             // falls back to the H2D arm. Selftest gates it (g_qplOk).
-            if (g_qsa_dev_ok && qsa_pool_reserve(12, 1025))
+            if (g_qsa_dev_ok && qsa_pool_reserve(12, 1025)) {
                 g_qplSelfOk = qsa_pool_selftest() && qsa_idx_dev_selftest();
+                // P11-D D10b: device mask. Separate flag: a failure here
+                // must not disable the chain, it only keeps the host mask.
+                g_qsMaskOk = g_qplSelfOk && qsa_mask_dev_selftest();
+                printf("  qsa mask dev selftest: %s (8 ranks)\n",
+                    g_qsMaskOk ? "PASS" : "FAIL");
+            }
             if (!gemv_q6kMC_selftest()) return false;
             if (!gemv_q8MC_selftest()) return false;
             if (!gemv_q5MC_selftest()) return false;

@@ -4588,6 +4588,10 @@ namespace fnx {
                 static std::vector<uint32_t> sel;
                 static std::vector<uint32_t> seloff;
                 bool sel_on = false;
+                // P11-D D10b: the mask row for a T==1 device-window step
+                // lives in g_faM (built from the device pick). The host
+                // fill_mask + H2D are skipped; attention consumes g_faM.
+                bool maskdev = false;
                 if (idx_on) {
                     // P9d.2 gate: fill_cells must equal a scan of fill_mask at
                     // EVERY rank through the ceiling and all four tail
@@ -4728,6 +4732,76 @@ namespace fnx {
                                     static bool said = false;
                                     if (!said) { said = true; LOGW("qsa score: GPU path failed, CPU"); }
                                 }
+                                // P11-D D10b: device mask. With the device KV
+                                // window live the host fill_mask and the H2D
+                                // re-upload at fa2_decode are pure waste: the
+                                // dev pick arms leave the pick in g_qsI and
+                                // qsa_mask_from_pick_dev writes the identical
+                                // (selftest-gated) row into g_faM itself. On
+                                // any decline the host path below is unchanged.
+                                static const bool maskdev_want = [] {
+                                    const char* e = getenv("FNX_QSA_MASKDEV");
+                                    return !(e && e[0] == '0');
+                                    }();
+                                // fa2 only accepts mask_dev in dev_args mode;
+                                // mirror that gate here (same env, same flag)
+                                // so a declined window never pays for a mask.
+                                static const bool attn_dev_want = [] {
+                                    const char* e = getenv("FNX_ATTN_DEV");
+                                    return !e || e[0] != '0';
+                                    }();
+                                if (maskdev_want && cuda::qsa_mask_dev_ok() &&
+                                    attn_dev_want && cuda::fa2_dev_ready() &&
+                                    T == 1 && pick_done && qsa_dev_used &&
+                                    cuda::kv_dev_ready(qi, (int)n_kv_total)) {
+                                    const int64_t rank0 = pos_start;
+                                    maskdev = cuda::qsa_mask_from_pick_dev(
+                                        (int)n_kv_total, rank0, (uint32_t)KP, np,
+                                        igrp.n_visible(rank0),
+                                        (uint32_t)((rank0 + 1) % KP));
+                                    static bool md_logged = false, mr_logged = false;
+                                    if (maskdev && !md_logged) {
+                                        md_logged = true;
+                                        LOGI("qsa mask: DEVICE row (n_kv=%lld), host mask skipped (FNX_QSA_MASKDEV=0 to compare)",
+                                            (long long)n_kv_total);
+                                    }
+                                    else if (!maskdev && !mr_logged) {
+                                        mr_logged = true;
+                                        LOGW("qsa mask: device row DECLINED (n_kv=%lld), host mask stays",
+                                            (long long)n_kv_total);
+                                    }
+                                    // FNX_QSA_MASKDBG=1: rebuild the row with
+                                    // the host fill_mask and byte-compare.
+                                    // Proof of equivalence on the LIVE data,
+                                    // every layer, every step.
+                                    static const bool maskdbg = [] {
+                                        const char* e = getenv("FNX_QSA_MASKDBG");
+                                        return e && e[0] == '1';
+                                        }();
+                                    if (maskdbg && maskdev) {
+                                        static std::vector<uint8_t> hrow, drow;
+                                        hrow.assign((size_t)n_kv_total, 0);
+                                        qsa::fill_mask(igrp, rank0,
+                                            pickbuf.data(), np, hrow.data());
+                                        if (rank0 + 1 < n_kv_total)
+                                            std::memset(hrow.data() + rank0 + 1, 0,
+                                                (size_t)(n_kv_total - rank0 - 1));
+                                        drow.resize((size_t)n_kv_total);
+                                        if (!cuda::qsa_mask_dev_fetch(drow.data(),
+                                                (int)n_kv_total)) {
+                                            LOGW("qsa maskdbg: fetch FAILED (rank=%lld)",
+                                                (long long)rank0);
+                                        }
+                                        else if (std::memcmp(drow.data(), hrow.data(),
+                                                    (size_t)n_kv_total) != 0) {
+                                            size_t b = 0;
+                                            while (b < hrow.size() && drow[b] == hrow[b]) ++b;
+                                            LOGW("qsa maskdbg: MISMATCH layer=%d rank=%lld n_kv=%lld first_byte=%zu dev=%u host=%u",
+                                                qi, (long long)rank0, (long long)n_kv_total,
+                                                b, drow[b], hrow[b]);
+                                        }
+                                    }
+                                }
                             }
                         }
                         // P9d two-pass exact top-k, pass 1: tau[t] is the np-th
@@ -4758,6 +4832,9 @@ namespace fnx {
                         const bool skip_mask = hoist_want0 && T == 1 &&
                             !cuda::kv_dev_ready(qi, (int)n_kv_total);
                         if (skip_mask) { seloff.resize((size_t)T + 1); sel.clear(); }
+                        // maskdev implies every row's mask is already in
+                        // g_faM; nothing left to build per token.
+                        if (!maskdev)
                         for (int64_t t = 0; t < T; ++t) {
                             const int64_t rank = pos_start + t;
                             if (skip_mask) seloff[(size_t)t] = (uint32_t)sel.size();
@@ -4847,7 +4924,7 @@ namespace fnx {
                                     sel.size(), (long long)n_kv_total);
                             }
                         }
-                        else {
+                        else if (!maskdev) {
                             mk = imask.data();
                             // One scan of the mask replaces 24 heads x 3 scans.
                             SubNs _s(P_IDXMASK);
@@ -5142,11 +5219,13 @@ namespace fnx {
                                 return !e || e[0] != '0';
                             }();
                             const bool dva = attn_dev && cuda::fa2_dev_ready();
+                            // maskdev: mk is null and g_faM already holds the
+                            // row; fa2 must NOT re-upload a mask (D10b).
                             fa2_done = cuda::fa2_decode(q.at(0), nullptr, nullptr,
                                 nullptr, nullptr, (int)ctx->kv_row_bytes(), mk,
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
                                 pos_start, kqsc, ns > 0 ? ns : 1, ao.at(0),
-                                rp, dK, dV, dva);
+                                rp, dK, dV, dva, maskdev);
                             const bool rp_ok = true;
                             static double acc[4] = { 0,0,0,0 };
                             static int nacc = 0;
@@ -5162,6 +5241,21 @@ namespace fnx {
                             static int n_ok = 0, n_bad = 0;
                             if (fa2_done) { if (++n_ok == 1) LOGI("fa2 dec: device KV window live (n_kv=%lld ns=%d devargs=%d)", (long long)n_kv_total, ns, (int)dva); }
                             else if (++n_bad == 1) LOGW("fa2 dec: device path REFUSED (n_kv=%lld ns=%d)", (long long)n_kv_total, ns);
+                            // P11-D D10b recovery: the window declined after
+                            // the device mask was built. Pull the same row
+                            // back so the CPU/staged fallbacks see a mask.
+                            if (!fa2_done && maskdev) {
+                                imask.resize((size_t)n_kv_total);
+                                if (cuda::qsa_mask_dev_fetch(imask.data(), (int)n_kv_total))
+                                    mk = imask.data();
+                                else {
+                                    static bool fr_logged = false;
+                                    if (!fr_logged) {
+                                        fr_logged = true;
+                                        LOGE("qsa mask: device row fetch FAILED; CPU attention runs without the mask");
+                                    }
+                                }
+                            }
                         }
                     }
                 }

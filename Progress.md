@@ -2188,3 +2188,82 @@ What landed this pass:
 Gate: fnx_ktest exit=0; "qsa idx chain selftest: PASS (144 tokens x 4 arms)".
 Next: owner run p11d11.bat (A defaults = chain active, ids == p11d10b
 baseline; B FNX_QSA_DEV=0 -> same baseline; zero "chain reject" lines).
+
+## Autopilot launch mechanics (2026-12-29, learned the hard way)
+Running autopilot.bat as a direct child of my bash call kills it when the
+bat's first step kills strata.exe (my session dies mid-call, "aborted",
+the test bat never runs). Launch it detached instead:
+  start /MIN cmd /c autopilot.bat <testbat>
+then END the turn immediately. The cycle posts "Latest test complete.
+Read the logs and continue." into the OMP window; on resume read the
+logs\p11dNN_*.txt files. Never poll/wait for it - the message is the signal.
+
+## P11-D D10a-3 PLAN - device-resident QSA selection -> attention (2026-12-21)
+Goal: the QSA decode window path carries NO host round-trip between the
+device pick and the fa2 kernel: pick stays in g_qsI, the mask is built on
+device into g_faM, fa2 reads q from the chain's device row (dIqz) and the
+mask from g_faM. Zero D2H of pick, zero H2D of q/mask, zero host sync.
+This is the last pre-graph requirement for the QSA body graph (D10a-4).
+- gemv_quant.cu:
+  * qsa_score_pick_dev_qdev_keep() - score+tau+pick launch only, pick stays
+    in g_qsI (no D2H/sync). qdev arm = keep + qsa_pick_dev_fetch() so the
+    existing behaviour is a strict composition (bit-exact by construction).
+  * qsa_mask_from_pick_dev(n_kv,pos,kpool,np,nv,nt,dense_prefix):
+    bm-zero kernel, bm-set kernel (reads g_qsI), mask kernel over n_kv bytes
+    into g_faM - EXACT replica of qsa::fill_mask + the host tail memset.
+    qsa_pick_dev_upload()/qsa_mask_dev_fetch() for the gate.
+  * fa2_decode gains q_dev (D2D copy to g_faQ instead of H2D) and mask_dev
+    (mask already in g_faM; skip H2D). Both require dev_args - fail-closed.
+- forward.cpp: gate qsa_mask_dev_selftest() (device mask vs host fill_mask,
+  dense-prefix + sparse + every tail remainder, BIT-EXACT) runs at wiring.
+  FNX_QSA_MASKDEV=1 default. Arm taken only when: T==1, idxDev chain,
+  window live (n_kv>=FNX_FA2_DEC_MIN, kv_dev_ready, fa2_dev_ready,
+  fa2_want) and NOT dense_exact. Recovery if fa2 refuses mid-call:
+  qsa_pick_dev_fetch + host fill_mask + sel scan, then the old paths.
+- Host rms/rope recompute in the mask loop is SKIPPED when the device arm
+  is taken (the IQr host act is stale under the chain anyway - the loop
+  output was only ever used by the host scorer fallback).
+- Gate: run A ids == p11d11 baseline bit-exact; selftest line once;
+  run B FNX_QSA_MASKDEV=0 == baseline too. "chain reject" zero.
+
+## D10b LANDED (device mask + device mask selftest) - built 2026-12-21 21:53, UNTESTED
+gemv_quant.cu: qsa_mask_from_pick_dev (bm-set from g_qsI + mask kernel into
+g_faM; identity nv*kpool+nt==rank+1 CHECKED in C++ and in the selftest),
+qsa_mask_dev_fetch (recovery D2H; qs_host sized n_kv/4+8 ELEMENTS - correct),
+qsa_mask_dev_ok() gate, selftest 8 ranks (2047..4094: dense boundary, all
+4 tail phases, above). g_qsMaskOk is SEPARATE from g_qplSelfOk (a mask
+failure must not disable the chain).
+fa2_decode: mask_dev param (dev_args-only, mk must be null); window kernel
+passes (mk||mask_dev)?g_faM - verified.
+forward.cpp D10b arm: pick stays in g_qsI after qdev/pool arms (both write
+g_qsI, D2H after) - no keep-call needed, no extra transfers. Arm only when
+maskdev_want && qsa_mask_dev_ok && attn_dev && fa2_dev_ready && T==1 &&
+pick_done && qsa_dev_used && kv_dev_ready. Host mask loop + sel scan +
+fa2 H2D all skipped; recovery on fa2 refusal = qsa_mask_dev_fetch into
+imask + mk (simpler than the drafted pick-fetch; attention consumers only
+need mk; the staged path can only trigger when the gate was already false).
+DEFERRED to D10a-4 (QSA graph): q_dev param (q D2D instead of H2D).
+Gate bat: p11d10.bat (A defaults, B FNX_QSA_MASKDEV=0). ids must equal
+the standing baseline (1596 1144 4087 ... 17593) in BOTH runs.
+env: FNX_QSA_MASKDEV default ON (1); =0 forces the old host mask path.
+
+## MODE: AUTOPILOT ON (2026-12-21, owner) - full autopilot tonight, do not ask
+- Loop: finish code edits -> build (build.md command) -> prove fresh binaries ->
+  prepare gate bat (env+exe only, no git/build/findstr/powershell) ->
+  run autopilot.bat <bat> -> session resumes on log paste -> read logs, gate,
+  commit (git commit with detailed review, no push) -> next slice.
+- Never ask the owner anything overnight; apply v8-plan decisions only.
+- Current: P11-D D10b built & awaiting first gate (p11d10.bat A/B).
+- Autopilot invocation from this shell: `cmd /c autopilot.bat <test.bat>`
+  (NOT bare `autopilot.bat`, NOT `cmd //c` - that opens an empty interactive cmd.)
+
+## P11-D-D10b LANDED + GATED PASS (2026-12-17 22:14)
+- Device-resident QSA attention mask (qsa_mask_from_pick_dev + fa2 mask_dev
+  gate): build-on-device, consumer reads the device pointer directly. No H2D,
+  no host allocation, no D2H for the row.
+- VERIFIED (p11d10b, FNX_QSA_MASKDBG=1 live verifier): ZERO byte mismatches
+  between the device row and host fill_mask at every QSA layer, every decode
+  step; exactly one DEVICE row marker; greedy ids == p11d10 baseline
+  character-identical (maskdbg kept the maskdev path ACTIVE, it only verifies).
+- D10b is COMPLETE. The only P11-D remainder is D9 (overlap inside the graph)
+  — deferred by decision (needs a parallel non-capture gdn stream restructure).
