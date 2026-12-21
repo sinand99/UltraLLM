@@ -26,8 +26,9 @@ in `bin\fnx_core.lib` -> LNK2038/LNK1319 failures on every app link and
 
 CUDA toolkit used by the project: v13.4 (picked up automatically by the vcxproj).
 
-## ktest (kernel tests, no model - safe to run)
-Build: same MSBuild command as above (fnx_ktest is in fnx.sln).
+## fnx_ktest (kernel tests, no model - safe to run)
+Source: `apps\fnx_ktest\fnx_ktest.vcxproj` (renamed from apps\ktest on
+2026-12-29). Build: same MSBuild command as above (fnx_ktest is in fnx.sln).
 Run: `bin\fnx_ktest.exe` - runs engine kernel selftests (incl.
 qsa_pool) + fast-math probe, exit code = number of failures.
 NOTE: the target's real output is fnx_ktest.exe; `bin\ktest.exe` is a

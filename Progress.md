@@ -2120,3 +2120,71 @@ Fixed: step 1 now PostMessage(WM_CLOSE) the Strata window ONLY, then
 Stop-Process the engine/tool processes by name. The strata.exe kill makes
 its run-iq3_s.bat window exit on its own; WM_CLOSE cleans up any leftover.
 RULE: the only window autopilot may close is the one titled 'Strata IQ3_S'.
+
+## P11-D D10a-2 PLAN: indexer chain on device (2026-12-21)
+State today per QSA layer per decode token (verified forward.cpp:4235-4660):
+- head chain dev (native_qsa_head_dev) - OK, one D2H tail
+- indexer q/k GEMV: native_gemv_group (H2D cur 40KB + internal D2H+SYNC)
+- ring/pool/iqz: host loops; mirror append H2D per token (D10a-1)
+- scoring: qsa_score_pick_dev_pool H2Ds qzbuf (2KB), D2H pick + sync
+= 3+ syncs and ~43KB pageable H2D per layer/token -> target: ONE sync.
+
+Design (all in gemv_quant.cu next to the qpl state; state locality beats
+file split for this slice - native_qsa.cu split deferred to after D10a-3):
+- Extend qplStride: + 2*(QPL_IH*QPL_ID) + QPL_ID + 2*QPL_HALF new float
+  = d_iqr(512) | d_ikr(128) | d_iqz(512) | dCs2(128 for token-position
+  rope cs). QPL_IH=4 fixed (hp.idx_heads). ~2.6 KB/layer more.
+- qsa_idx_dev_chain(qi, slots[2], kinds, rows, cols, d_x, gamma_q, gamma_k,
+  eps, f16, rope_base, nr, gptj, pos):
+  1. native_gemv_group_dev(2, ..., d_x, {d_iqr,d_ikr})  [bit-exact kernel,
+     same one the head chain uses; x=d_x bit-equal to cur.at(0) - the head
+     arm already guarantees that]
+  2. ring copy kernel d_ikr -> ring[j] (+f16 round flag)   [device-side,
+     replaces the 512B H2D]
+  3. H2D gamma_q/gamma_k (512B each) + dCs (pool, pos/KP*KP as today)
+     + dCs2 (token rope at pos) - pow built host-side, same values
+  4. if j==KP-1: EXISTING fnx_qsa_pool_close_kernel (unchanged)
+  5. qsa_iqz_dev_kernel: per head bit-exact rms(d_iqr+h*ID, gamma_q) +
+     rope via dCs2 (gptj flag) -> d_iqz (NO f16 round - matches host)
+- qsa_score_pick_dev_qdev(qi, ...): identical chain, q reads d_iqz
+  directly (no g_qsQ copy at all). Host D2Hs pick only + ONE sync.
+- forward.cpp gate FNX_QSA_IDX_DEV (default ON) requires: idx_on, T==1,
+  !g_ref, qsaDev (head chain ran -> d_x valid), qsa_pool_wanted(),
+  qsa_idx_dev_fits(pos_start+T-1) (pos/KP < g_qplRows), selftest ok.
+  On chain success: SKIP host gemv group, ring/pool loops, iqz loops,
+  qzbuf; scoring uses _qdev. Host pool stale -> fallback per TOKEN only
+  (pos-window feasibility checked up front keeps pool authority clean).
+  Mid-run CUDA error: one LOGW, sticky-disable for the context.
+- FNX_QSA_POOLDBG: pool row compare stays, but on the dev-idx path the
+  host builder does not run, so POOLDBG must not fire (host row is absent).
+- ktest: qsa_idx_dev_gate - fills d_iqr/d_ikr from a host pattern, runs
+  steps 2-5 across block boundaries, f16 off/on, gptj both, compares vs
+  host replica BIT-EXACT. GEMV stage is gated by the head-chain selftest
+  (identical kernel).
+Gates p11d11.bat: run A defaults (ids == p11d10b baseline 16/16, "qsa idx
+dev: chain active" once, zero "qsa idx dev:" refusal lines);
+run B FNX_QSA_IDX_DEV=0 (ids == same baseline). Decode step lines:
+expect dense sync count and host time down (measure gap=18-23 today).
+Perf projection: removes 1 H2D 40KB + 1 H2D 2KB + 1 H2D 512B + 2 D2H +
+2 syncs + host rms/rope loops per layer -> est. 1-3 ms/token decode
+(12 layers); big win comes when D10a-3 graphs the chain.
+
+## D10a-2 chain device-q - BUILT + gate bug fixed (2026-12-29, owner session)
+What landed this pass:
+- forward.cpp: chain wired at T=1 (gate qsaDev+idx_on+idxdev_fused+pool+fits,
+  FNX_QSA_DEV/ FNX_QSA_FUSED arms); host idx_batch/idx_tc paths guarded
+  `&& !idxDev`; per-t loop guarded `&& !idxDev` (compilation broke on an
+  undeclared `idx_b` - fixed to the declared `idx_batch`).
+- gemv_quant.cu chain: reject-reason prints at every silent `return false`
+  (state / nr / pos / fill / gemv group / ikr_ring / ...).
+- FOUND+FIXED (numerical-critical): the chain's first guard required
+  g_qplSelfOk, but that flag is set only AFTER the gate's selftest pair
+  returns (12561) - the chain could never run inside its own gate test.
+  selfOk dropped from the chain guard (comment over code explains why);
+  runtime guard stays g_qplDev/g_natS/layer/pos/fill - fail-closed.
+- fnx_ktest renamed by owner: apps/ktest -> apps/fnx_ktest (git mv),
+  fnx_ktest.vcxproj/sln paths updated, autopilot kill-list -> fnx_ktest,
+  build.md section updated. bin/ktest.exe + .pdb deleted (stale, owner ok).
+Gate: fnx_ktest exit=0; "qsa idx chain selftest: PASS (144 tokens x 4 arms)".
+Next: owner run p11d11.bat (A defaults = chain active, ids == p11d10b
+baseline; B FNX_QSA_DEV=0 -> same baseline; zero "chain reject" lines).

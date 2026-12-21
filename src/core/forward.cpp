@@ -4304,6 +4304,11 @@ namespace fnx {
                     }
                 }
 
+                // P11-D D10a-2: set true when the device indexer chain ran for
+                // this call. Assigned in the builder block below; read by the
+                // scorer block in a sibling scope - declared at layer scope.
+                bool idxDev = false;
+
                 // ---- P6a: indexer projections, eager pooling, query ----
                 // Transcribed from build_qsa_sel. Both projections are BF16 with
                 // cols=E, so the existing P4c merge path applies to this pair.
@@ -4337,8 +4342,50 @@ namespace fnx {
                         const char* e = getenv("FNX_GEMM_T_IDX");
                         return !(e && e[0] == '0');
                         }();
-                    const bool idx_b = idx_batch && T > 1;
-                    if (idx_b) {
+                    // P11-D D10a-2: the whole indexer chain on device at T=1
+                    // (q/k gemv from the head chain's device cur, ring write,
+                    // pool close, q norm+rope). Then the device pool rows and
+                    // device iqz are the ONLY copies of this token's indexer
+                    // state - the scorer arm below must take them, and if it
+                    // refuses the forward fails loudly (a silent fallback to
+                    // the host arrays would score stale rows).
+                    // Gated exactly like the scorer arm: FNX_QSA_DEV/
+                    // FNX_QSA_FUSED/QSA_POOL off -> pure host path.
+                    static const bool idxdev_fused = [] {
+                        const char* e = getenv("FNX_QSA_FUSED");
+                        return !(e && e[0] == '0');
+                        }();
+                    if (qsaDev && T == 1 && !g_ref.on &&
+                        idx_on && qsa_dev_want && idxdev_fused && qsa_pool_wanted() &&
+                        cuda::qsa_idx_dev_fits(pos_start)) {
+                        NativeEntry eq, ek;
+                        if (native_resolve(m, L_name(L, "indexer.q_proj.weight"), eq) &&
+                            native_resolve(m, L_name(L, "indexer.k_proj.weight"), ek) &&
+                            eq.cols == E && ek.cols == E &&
+                            eq.rows == IH * ID && ek.rows == ID) {
+                            const int isl[2] = { eq.slot, ek.slot };
+                            const int ikd[2] = { eq.kind, ek.kind };
+                            const int64_t irr[2] = { eq.rows, ek.rows };
+                            const int64_t icc[2] = { eq.cols, ek.cols };
+                            float* dx = mixA_chain ? cuda::rc_cur_dev() : cuda::gdn_dev_x();
+                            if (dx)
+                                idxDev = cuda::qsa_idx_dev_chain(qi, isl, ikd, irr, icc, dx,
+                                    inq->data(), ink->data(), eps, f16 ? 1 : 0,
+                                    (double)hp.rope_base, (int)hp.rope_dims,
+                                    rope_gptj_wanted() ? 1 : 0, pos_start,
+                                    ring, pooled);
+                            if (!idxDev) cudaGetLastError();
+                        }
+                        if (idxDev) {
+                            static bool idxdev_once = false;
+                            if (!idxdev_once) {
+                                idxdev_once = true;
+                        fprintf(stderr, "  qsa idx dev: indexer chain active "
+                                    "(no H2D, no host pool work)\n");
+                            }
+                        }
+                    }
+                    if (idx_batch && !idxDev) {
                         const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
                                                     L_name(L, "indexer.k_proj.weight") };
                         float* iy[2] = { IQr.at(0), IKr.at(0) };
@@ -4346,8 +4393,10 @@ namespace fnx {
                         if (idx_tc) gemv_gpu_group_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
                         else        gemv_gpu_multi_t(m, in, 2, cur.at(0), E, iy, iys, (int)T, err);
                     }
-                    for (int64_t t = 0; t < T; ++t) {
-                        if (!idx_b) {
+                    // host IQr/IKr/ring/pool/iqz are NOT rebuilt when the
+                    // chain ran - the loop below is skipped entirely.
+                    for (int64_t t = 0; t < T && !idxDev; ++t) {
+                        if (!idx_batch) {
                             const std::string in[2] = { L_name(L, "indexer.q_proj.weight"),
                                                         L_name(L, "indexer.k_proj.weight") };
                             float* iy[2] = { IQr.at(t), IKr.at(t) };
@@ -4589,12 +4638,16 @@ namespace fnx {
                             nvmax = igrp.n_visible(pos_start + T - 1);
                             if (nvmax > np) {
                                 qzbuf.alloc_nz(T, IH * ID);
-                                for (int64_t t = 0; t < T; ++t) {
-                                    for (int64_t h = 0; h < IH; ++h)
-                                        rms_norm_w(IQr.at(t) + h * ID,
-                                            qzbuf.at(t) + h * ID, ID, eps, inq->data());
-                                    for (int64_t h = 0; h < IH; ++h)
-                                        rope(qzbuf.at(t) + h * ID, pos_start + t);
+                                if (!idxDev) {
+                                    // the chain already built rope(rms(iq)) on
+                                    // device; the host IQr is stale then.
+                                    for (int64_t t = 0; t < T; ++t) {
+                                        for (int64_t h = 0; h < IH; ++h)
+                                            rms_norm_w(IQr.at(t) + h * ID,
+                                                qzbuf.at(t) + h * ID, ID, eps, inq->data());
+                                        for (int64_t h = 0; h < IH; ++h)
+                                            rope(qzbuf.at(t) + h * ID, pos_start + t);
+                                    }
                                 }
                                 // P9d fused path: scores never leave the device.
                                 static const bool fused_want = [] {
@@ -4609,7 +4662,26 @@ namespace fnx {
                                     return !e || *e != '0';
                                     }();
                                 bool qsa_dev_used = false;
-                                if (fused_want && qsa_dev_want && qsa_pool_wanted()) {
+                                if (idxDev && fused_want && qsa_dev_want && qsa_pool_wanted()) {
+                                    // Device q + device pool rows: zero transfers.
+                                    qsa_dev_used = cuda::qsa_score_pick_dev_qdev(
+                                        cuda::qsa_idx_dev_q(qi), qi,
+                                        (int)T, (int64_t)nvmax, (int64_t)nvmax,
+                                        (uint32_t)IH, (uint32_t)ID,
+                                        1.0f / std::sqrt((float)ID), pos_start,
+                                        (uint32_t)KP, (int)np, pickbuf.data());
+                                    if (qsa_dev_used) pick_done = true;
+                                }
+                                // After the chain the host iqz/pool rows were
+                                // never rebuilt: a fallback would score STALE
+                                // rows. Refuse loudly instead of drifting.
+                                if (idxDev && !pick_done) {
+                                    LOGE("qsa pick: device arm refused after the "
+                                        "indexer chain (pos %lld, nv %u, np %u)",
+                                        (long long)pos_start, nvmax, np);
+                                    return false;
+                                }
+                                if (!idxDev && fused_want && qsa_dev_want && qsa_pool_wanted()) {
                                     // Device pool rows: no pooled H2D. Bit-identical
                                     // to the argument arm (same kernels, device ptr).
                                     qsa_dev_used = cuda::qsa_score_pick_dev_pool(

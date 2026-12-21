@@ -445,6 +445,23 @@ namespace fnx {
             int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
             uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
             int np, uint32_t* pick_out);
+        // P11-D D10a-2: whole indexer chain (projections gemv + ring +
+        // pool close + iqz) on device. d_x = device activation row;
+        // slots/kinds/rows/cols = q_proj,k_proj pairs (order matters).
+        // d_x==nullptr skips the gemv (selftest pre-loads the outputs).
+    bool qsa_idx_dev_chain(int qi, const int* slots, const int* kinds,
+        const int64_t* rows, const int64_t* cols, const float* d_x,
+        const float* gamma_q, const float* gamma_k, float eps, int f16,
+        double rope_base, int nr, int gj, long long pos,
+        float* hostRing, float* hostPool);
+        // Rope'd iqz block (4 x 128 floats) for the scorer; nullptr if off.
+        float*   qsa_idx_dev_q(int qi);
+        // False once the pos window exceeds the reserved pool rows.
+        bool     qsa_idx_dev_fits(long long pos);
+        bool     qsa_score_pick_dev_qdev(const float* dQ, int qi,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out);
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint32_t* cells, const uint32_t* coff,

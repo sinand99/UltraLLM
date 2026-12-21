@@ -4,7 +4,7 @@ rem run A = defaults (device dots + D2H + host sig/splus).
 rem run B = FNX_GDN_AB_DEV=0 (host dots; must be byte-identical to the old build).
 rem Gates (I read the logs after you run this):
 rem  - run A ids == run B ids == standing baseline (1596 1144 4087 ... 17593):
-rem    the kernel was gated bit-exact in ktest ("dot bit-exact over 10 lengths")
+rem    the kernel was gated bit-exact in fnx_ktest ("dot bit-exact over 10 lengths")
 rem  - run A: exactly ONE "gdn ab: weight mirror" line (~35 MB) and the
 rem    RESERVE/expert-cache lines stay at the p11d8 level
 rem  - run A: the "sub ms: gdn ab" diag drops to ~0 / disappears (host dots

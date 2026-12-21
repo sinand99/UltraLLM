@@ -10149,14 +10149,27 @@ static bool rope_dev_selftest() {
         #define QPL_ID 128
         #define QPL_KP 4
         #define QPL_HALF 64
+        #define QPL_IH 4        // hp.idx_heads
         static float* g_qplDev = nullptr;
 
         static int g_qplNL = 0, g_qplRows = 0;
         static std::vector<int> g_qplFill;   // completed pool rows per layer; -1 = poisoned
         static bool g_qplSelfOk = false;
+        // Per-layer device layout (order is FROZEN; offset math appears in
+        // qsa_pool_ptr, qsa_idx_append_dev, qsa_idx_dev_chain):
+        //   ring(KP*ID) | gamma_k(ID) | cs_pool(2*QPL_HALF) | pool(rows*ID)
+        // D10a-2 indexer chain block (appended):
+        //   iqr(IH*ID) | ikr(ID) | iqz(IH*ID) | gamma_q(ID) | cs_tok(2*QPL_HALF)
         static size_t qplStride() {
             return (size_t)QPL_KP * QPL_ID + QPL_ID + 2 * QPL_HALF
-                + (size_t)g_qplRows * QPL_ID;
+                + (size_t)g_qplRows * QPL_ID
+                + (size_t)QPL_IH * QPL_ID + QPL_ID
+                + (size_t)QPL_IH * QPL_ID + QPL_ID + 2 * QPL_HALF;
+        }
+        static float* qplIqr(int qi) {
+            return g_qplDev + (size_t)qi * qplStride()
+                + (size_t)g_qplRows * QPL_ID
+                + ((size_t)QPL_KP + 1) * QPL_ID + 2 * QPL_HALF;
         }
         static float* qplBase(int qi) { return g_qplDev + (size_t)qi * qplStride(); }
         // True when rows [0, n) of layer qi are device-resident.
@@ -10231,6 +10244,224 @@ static bool rope_dev_selftest() {
             if (i >= n) return;
             row[i] = __half2float(__float2half_rn(row[i]));
         }
+        // Fill-position contract shared by the D10a-1 appender and the
+        // D10a-2 chain: positions must arrive in order per layer.
+        // Returns false (and rewinds or poisons) on any discontinuity.
+        static bool qpl_fill_check(int qi, long long pos) {
+            if (g_qplFill[qi] == (int)(pos / QPL_KP)) return true;
+            // New context: positions restarted below the mirror's fill.
+            // Rewind the counter; rows are overwritten from row 0 up.
+            if (g_qplFill[qi] >= 0 && pos / QPL_KP < g_qplFill[qi]) {
+                g_qplFill[qi] = 0;
+            } else {
+                g_qplFill[qi] = -1;
+                fprintf(stderr, "  qsa pool dev: layer %d fill gap at pos %lld, mirror off\n",
+                    qi, pos);
+                }
+            return false;
+        }
+        // ---- P11-D D10a-2: the whole indexer chain on-device --------------
+        // Copies the HOST builder (forward.cpp indexer block) bit-for-bit:
+        //   ring[j] = f16round(ikr)                    (host: same round)
+        //   block close: ((k0+k1)+k2)+k3, *inv_kp, rms(gamma_k), rope(b*KP),
+        //                optional f16                  (existing close kernel)
+        //   iqz[h] = rope_at(pos)(rms(gamma_q, iqr[h]))  NO f16 round
+        // The projections themselves run through native_gemv_group_dev - the
+        // identical kernel the QSA head chain already uses (bit-exactness
+        // gated there), so `d_x` must be the device image of cur that the
+        // head chain validated. d_x == NULL skips the GEMV (selftest).
+        __global__ void fnx_qsa_ikr_ring_kernel(const float* __restrict__ ikr,
+            float* __restrict__ slot, int f16) {
+            const int i = threadIdx.x;
+            const float v = ikr[i];
+            slot[i] = f16 ? __half2float(__float2half_rn(v)) : v;
+        }
+        // rms_norm_w replica over RAW rows (no inv_kp scale): the reduce is
+        // the same fmaf-lane order the pool close kernel proved bit-exact.
+        __global__ void fnx_qsa_iqz_norm_kernel(const float* __restrict__ in,
+            const float* __restrict__ gamma, float* __restrict__ out, float eps) {
+            __shared__ float val[QPL_ID + 1];
+            const float* src = in + (size_t)blockIdx.x * QPL_ID;
+            float* dst = out + (size_t)blockIdx.x * QPL_ID;
+            const int i = threadIdx.x;
+            val[i] = src[i];
+            __syncthreads();
+            if (threadIdx.x == 0) {
+                float a0[8], a1[8];
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) { a0[j] = 0.f; a1[j] = 0.f; }
+                #pragma unroll
+                for (int ii = 0; ii < QPL_ID; ii += 16) {
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) a0[j] = fmaf(val[ii + j], val[ii + j], a0[j]);
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) a1[j] = fmaf(val[ii + 8 + j], val[ii + 8 + j], a1[j]);
+                }
+                float s[8], t[4];
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) s[j] = a0[j] + a1[j];
+                #pragma unroll
+                for (int j = 0; j < 4; ++j) t[j] = s[j] + s[j + 4];
+                const float acc = (t[0] + t[1]) + (t[2] + t[3]);
+                val[QPL_ID] = __fdiv_rn(1.0f,
+                    __fsqrt_rn(__fdiv_rn(acc, (float)QPL_ID) + eps));
+            }
+            __syncthreads();
+            const float sc = val[QPL_ID];
+            dst[i] = (val[i] * sc) * gamma[i];
+        }
+        // row-count version of fnx_qsa_pool_rope_apply_kernel (same
+        // __f*_rn-only arithmetic, PARTIAL rotary, gptj layout flag).
+        __global__ void fnx_qsa_rope_rows_kernel(float* __restrict__ x,
+            const float* __restrict__ cs, int half, int gj) {
+            const int i = threadIdx.x;
+            if (i >= half) return;
+            float* xr = x + (size_t)blockIdx.x * QPL_ID;
+            const float c = cs[i], s = cs[half + i];
+            const int ia = gj ? 2 * i : i;
+            const int ib = gj ? 2 * i + 1 : i + half;
+            const float a = xr[ia], b = xr[ib];
+            xr[ia] = __fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s));
+            xr[ib] = __fadd_rn(__fmul_rn(a, s), __fmul_rn(b, c));
+        }
+        // hostRing/hostPool keep the HOST indexer mirrors current (the
+        // ctx->idx_raw / ctx->idx_pooled arrays). A continuation prefill
+        // at j != 0 reads the host ring, and the fallback scorer arm
+        // reads the host pool - after the chain ran those copies must
+        // still hold this token's bytes. Stream-ordered, async, never
+        // synced here (the pick call syncs later).
+        bool qsa_idx_dev_chain(int qi, const int* slots, const int* kinds,
+            const int64_t* rows, const int64_t* cols, const float* d_x,
+            const float* gamma_q, const float* gamma_k, float eps, int f16,
+            double rope_base, int nr, int gj, long long pos,
+            float* hostRing, float* hostPool) {
+            // NOTE: no g_qplSelfOk here on purpose - that flag is set only
+            // after this gate's selftests return, so the chain gate itself
+            // could never call the chain. The mirror + stream guards below
+            // are the real runtime condition.
+            if (!g_qplDev || !g_natS || qi < 0 || qi >= g_qplNL) {
+                fprintf(stderr, "  qsa idx dev: chain reject: state dev=%d natS=%d nlay=%d\n",
+                    (int)(g_qplDev != nullptr), (int)g_natS, g_qplNL);
+                return false;
+            }
+            if (nr < 2 || (nr & 1) || nr > QPL_ID) {
+                fprintf(stderr, "  qsa idx dev: chain reject: nr=%d\n", nr);
+                return false;
+            }
+            if (pos < 0 || pos / QPL_KP >= g_qplRows) {
+                fprintf(stderr, "  qsa idx dev: chain reject: pos=%lld rows=%d\n", pos, (int)g_qplRows);
+                return false;
+            }
+            if (!qpl_fill_check(qi, pos)) {
+                fprintf(stderr, "  qsa idx dev: chain rejected at pos %lld (fill)\n", pos);
+                return false;
+            }
+            const int half = nr / 2;
+            float* rb = g_qplDev + (size_t)qi * qplStride();
+            float* dGammaK = rb + (size_t)QPL_KP * QPL_ID;
+            float* dCsPool = dGammaK + QPL_ID;
+            float* dPool = dCsPool + 2 * QPL_HALF;
+            float* dIqr = dPool + (size_t)g_qplRows * QPL_ID;
+            float* dIkr = dIqr + (size_t)QPL_IH * QPL_ID;
+            float* dIqz = dIkr + QPL_ID;
+            float* dGammaQ = dIqz + (size_t)QPL_IH * QPL_ID;
+            float* dCsTok = dGammaQ + QPL_ID;
+            if (d_x) {
+                if (!slots || !kinds || !rows || !cols) return false;
+                float* const dYs[2] = { dIqr, dIkr };
+                if (!native_gemv_group_dev(2, slots, kinds, rows, cols, d_x, dYs))
+                    return false;
+            }
+            if (!gamma_q || !gamma_k) return false;
+            const long long j = pos % QPL_KP, b = pos / QPL_KP;
+            fnx_qsa_ikr_ring_kernel<<<1, QPL_ID, 0, g_natS>>>(
+                dIkr, rb + (size_t)j * QPL_ID, f16);
+            if (cudaGetLastError() != cudaSuccess) {
+                fprintf(stderr, "  qsa idx dev: chain reject: ikr_ring launch\n");
+                cudaGetLastError(); return false;
+            }
+            if (hostRing &&
+                cudaMemcpyAsync(hostRing + (size_t)j * QPL_ID,
+                    rb + (size_t)j * QPL_ID, (size_t)QPL_ID * 4,
+                    cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaMemcpyAsync(dGammaK, gamma_k, (size_t)QPL_ID * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
+                cudaMemcpyAsync(dGammaQ, gamma_q, (size_t)QPL_ID * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            // q side: rms(gamma_q) + rope at the TOKEN position, no f16.
+            float hcs[2 * QPL_HALF];
+            for (int i = 0; i < half; ++i) {
+                const double f = 1.0 / pow(rope_base, (double)(2 * i) / (double)nr);
+                const double th = (double)pos * f;
+                hcs[i] = (float)cos(th);
+                hcs[half + i] = (float)sin(th);
+            }
+            if (cudaMemcpyAsync(dCsTok, hcs, (size_t)(2 * half) * 4,
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            fnx_qsa_iqz_norm_kernel << <QPL_IH, QPL_ID, 0, g_natS >> > (
+                dIqr, dGammaQ, dIqz, eps);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            fnx_qsa_rope_rows_kernel << <QPL_IH, QPL_HALF, 0, g_natS >> > (
+                dIqz, dCsTok, half, gj);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            // pool close at the block boundary: host-authority cs at b*KP
+            // (same rule as qsa_idx_append_dev - CUDA double pow/cos differ
+            // ~1 ulp from MSVC, so the tables come from the host).
+            if (j == QPL_KP - 1) {
+                float* dRow = dPool + (size_t)b * QPL_ID;
+                fnx_qsa_pool_close_kernel << <1, QPL_ID, 0, g_natS >> > (
+                    rb, dGammaK, dRow, 1.0f / (float)QPL_KP, eps);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                float hcq[2 * QPL_HALF];
+                for (int i = 0; i < half; ++i) {
+                    const double f = 1.0 / pow(rope_base, (double)(2 * i) / (double)nr);
+                    const double th = (double)(b * QPL_KP) * f;
+                    hcq[i] = (float)cos(th);
+                    hcq[half + i] = (float)sin(th);
+                }
+                if (cudaMemcpyAsync(dCsPool, hcq, (size_t)(2 * half) * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                fnx_qsa_pool_rope_apply_kernel << <1, QPL_HALF, 0, g_natS >> > (
+                    dRow, dCsPool, half, gj);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                if (f16) {
+                    fnx_qsa_f16_row_kernel << <1, QPL_ID, 0, g_natS >> > (dRow, QPL_ID);
+                    if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+                }
+                if (hostPool &&
+                    cudaMemcpyAsync(hostPool + (size_t)b * QPL_ID, dRow,
+                        (size_t)QPL_ID * 4, cudaMemcpyDeviceToHost,
+                        g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                g_qplFill[qi] = (int)b + 1;
+            }
+            static bool first = true;
+            if (first) {
+                first = false;
+                fprintf(stderr, "  qsa idx dev: indexer chain on-device active\n");
+            }
+            return true;
+        }
+        // Device q for the scorer (dIqz base). NULL when the mirror is off.
+        float* qsa_idx_dev_q(int qi) {
+            if (!g_qplDev || qi < 0 || qi >= g_qplNL) return nullptr;
+            return g_qplDev + (size_t)qi * qplStride()
+                + (size_t)g_qplRows * QPL_ID
+                + ((size_t)QPL_KP + 1) * QPL_ID + 2 * QPL_HALF
+                + (size_t)QPL_IH * QPL_ID + QPL_ID;
+        }
+        bool qsa_idx_dev_fits(long long pos) {
+            return pos >= 0 && pos / QPL_KP < g_qplRows;
+        }
         // Mirror one indexer token. `ring_slot` is the HOST ring slot, already
         // f16-corrected by the host writer, so the device sees identical bytes.
         // pos must arrive in order per layer; a gap invalidates the mirror
@@ -10248,18 +10479,7 @@ static bool rope_dev_selftest() {
             if (nr < 2 || (nr & 1) || nr > QPL_ID) return false;
             const int half = nr / 2;
             if (pos < 0 || pos / QPL_KP >= g_qplRows) return false;
-            if (g_qplFill[qi] != (int)(pos / QPL_KP)) {
-                // New context: positions restarted below the mirror's fill.
-                // Rewind the counter; rows are overwritten from row 0 up.
-                if (g_qplFill[qi] >= 0 && pos / QPL_KP < g_qplFill[qi]) {
-                    g_qplFill[qi] = 0;
-                } else {
-                    g_qplFill[qi] = -1;
-                    fprintf(stderr, "  qsa pool dev: layer %d fill gap at pos %lld, mirror off\n",
-                        qi, pos);
-                }
-                return false;
-            }
+            if (!qpl_fill_check(qi, pos)) return false;
             float* rb = g_qplDev + (size_t)qi * qplStride();
             float* dGamma = rb + (size_t)QPL_KP * QPL_ID;
             float* dCs = dGamma + QPL_ID;
@@ -11492,6 +11712,219 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        // P11-D D10a-2: q is ALSO device-resident (qsa_idx_dev_chain wrote
+        // dQ = the rope'd iqz rows). No upload at all. Bit-identical to the
+        // pool arm - the score kernel reads the same float bytes.
+        bool qsa_score_pick_dev_qdev(const float* dQ, int qi,
+            int T, int64_t n_vis, int64_t n_stride, uint32_t n_head,
+            uint32_t dim, float scale, int64_t pos_start, uint32_t kpool,
+            int np, uint32_t* pick_out) {
+            if (!g_qsa_dev_ok) return false;
+            const float* dPooled = qsa_pool_ptr(qi);
+            if (!dPooled || !qsa_pool_ready(qi, n_vis)) return false;
+            if (!dQ || !pick_out || T != 1 || n_vis < 1) return false;
+            if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
+            if (np < 1 || n_stride < n_vis) return false;
+            if ((int64_t)np >= n_vis) return false;
+            if (dim != QPL_ID) return false;   // the mirror is ID=128-shaped
+            const size_t ns = (size_t)T * (size_t)n_stride;
+            const size_t ni = (size_t)T * (size_t)np;
+            if (!qs_buf(g_qsS, g_qsSc, ns) ||
+                !qs_buf(g_qsT2, g_qsT2c, (size_t)T) ||
+                !qs_buf(g_qsI, g_qsIc, ni) || !qs_host(ni)) return false;
+            StepParams sp;
+            sp.pos_start = pos_start; sp.n_vis = (int)n_vis;
+            sp.n_kv = sp.nsplit = sp.pad = 0;
+            if (!step_upload(sp)) return false;
+            const int64_t tot = (int64_t)T * (int64_t)n_vis;
+            const int nb = (int)std::min<int64_t>((tot + 255) / 255, 65535);
+            qsa_score_TM_dev_kernel << <nb, 256, 0, g_natS >> > (
+                dQ, dPooled, g_qsS, T, (int)n_stride, n_head, dim, scale, kpool);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_tau_dev_kernel << <(unsigned)T, 256, 0, g_natS >> > (
+                g_qsS, (int)n_stride, np, g_qsT2);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            qsa_pick_dev_kernel << <(unsigned)T, 256, 0, g_natS >> > (
+                g_qsS, g_qsT2, (int)n_stride, np, np, (uint32_t*)g_qsI);
+            if (cudaGetLastError() != cudaSuccess) return false;
+            if (cudaMemcpyAsync(g_qsH, g_qsI, ni * sizeof(uint32_t),
+                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            memcpy(pick_out, g_qsH, ni * sizeof(uint32_t));
+            return true;
+        }
+
+        // Gate for the full chain (D10a-2). Skips the projection gemv (no
+        // weight slots in ktest/early init): synthetic iq/ik are uploaded
+        // straight into the device gemv outputs, then the chain's ring
+        // copy, pool close, iqz norm + rope and the scorer feed are all
+        // compared bit-exact against a host replica of forward.cpp.
+        static bool qsa_idx_dev_selftest() {
+            if (!g_qplDev || g_qplNL < 1 || !g_natS) return false;
+            const float eps = 1e-6f;
+            const double base = 1000000.0;
+            const int NB = 9;
+            const int NR = 64, nhalf = NR / 2;
+            double freq[nhalf];
+            for (int i = 0; i < nhalf; ++i)
+                freq[i] = 1.0 / pow(base, (double)(2 * i) / (double)NR);
+            std::vector<float> gq(QPL_ID), gk(QPL_ID);
+            uint32_t sd = 20261221u;
+            auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+            for (auto& x : gq) x = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
+            for (auto& x : gk) x = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
+            // host rms replica, same op order as fnx_qsa_iqz_norm_kernel
+            auto rmsRep = [&](const float* in, float* out, const float* gam) {
+                float a0[8], a1[8];
+                for (int j = 0; j < 8; ++j) { a0[j] = 0.f; a1[j] = 0.f; }
+                for (int i2 = 0; i2 + 16 <= QPL_ID; i2 += 16) {
+                    for (int j = 0; j < 8; ++j)
+                        a0[j] = fmaf(in[i2 + j], in[i2 + j], a0[j]);
+                    for (int j = 0; j < 8; ++j)
+                        a1[j] = fmaf(in[i2 + 8 + j], in[i2 + 8 + j], a1[j]);
+                }
+                float t[4];
+                for (int j = 0; j < 4; ++j)
+                    t[j] = (a0[j] + a1[j]) + (a0[j + 4] + a1[j + 4]);
+                const float acc = (t[0] + t[1]) + (t[2] + t[3]);
+                const float sc = 1.0f / sqrtf(acc / (float)QPL_ID + eps);
+                for (int i = 0; i < QPL_ID; ++i) out[i] = (in[i] * sc) * gam[i];
+            };
+            float* dIqr = qplIqr(0);
+            float* dIkr = dIqr + (size_t)QPL_IH * QPL_ID;
+            size_t bad = 0, tested = 0;
+            for (int arm = 0; arm < 4 && !bad; ++arm) {
+                const int f16 = arm & 1, gj = (arm >> 1) & 1;
+                qsa_pool_reset();
+                std::vector<float> hRing((size_t)QPL_KP * QPL_ID, 0.f);
+                std::vector<float> shRing(hRing), shPool((size_t)g_qplRows * QPL_ID, 0.f);
+                for (long long pos = 0; pos < (long long)NB * QPL_KP && !bad; ++pos) {
+                    const long long b = pos / QPL_KP, j = pos % QPL_KP;
+                    std::vector<float> iq((size_t)QPL_IH * QPL_ID), ik(QPL_ID);
+                    for (auto& x : iq) x = ((float)(rnd() % 4001u) - 2000.0f) / 1000.0f;
+                    for (auto& x : ik) x = ((float)(rnd() % 4001u) - 2000.0f) / 1000.0f;
+                    if (cudaMemcpy(dIqr, iq.data(), (size_t)QPL_IH * QPL_ID * 4,
+                        cudaMemcpyHostToDevice) != cudaSuccess ||
+                        cudaMemcpy(dIkr, ik.data(), (size_t)QPL_ID * 4,
+                            cudaMemcpyHostToDevice) != cudaSuccess) {
+                        cudaGetLastError(); bad = 1; break;
+                    }
+                    for (int i = 0; i < QPL_ID; ++i)
+                        hRing[(size_t)j * QPL_ID + i] =
+                            f16 ? __half2float(__float2half_rn(ik[i])) : ik[i];
+                    if (!qsa_idx_dev_chain(0, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, gq.data(), gk.data(), eps, f16, base, NR, gj, pos,
+                        shRing.data(), shPool.data())) {
+                        bad = 1; break;
+                    }
+                    if (memcmp(shRing.data() + (size_t)j * QPL_ID,
+                        hRing.data() + (size_t)j * QPL_ID,
+                        (size_t)QPL_ID * 4) != 0) {
+                        if (!bad)
+                            fprintf(stderr, "  idx chain selftest: host ring mirror mismatch at pos %lld\n", pos);
+                        bad = 1; break;
+                    }
+                    // q side: rms of the RAW projection, rope at pos, no f16
+                    std::vector<float> hQz((size_t)QPL_IH * QPL_ID);
+                    for (int h = 0; h < QPL_IH; ++h) {
+                        rmsRep(&iq[(size_t)h * QPL_ID],
+                            &hQz[(size_t)h * QPL_ID], gq.data());
+                        for (int i = 0; i < nhalf; ++i) {
+                            const double thd = (double)pos * freq[i];
+                            const float c = (float)cos(thd), s = (float)sin(thd);
+                            const int ia = gj ? 2 * i : i;
+                            const int ib = gj ? 2 * i + 1 : i + nhalf;
+                            float* pr = &hQz[(size_t)h * QPL_ID];
+                            const float a = pr[ia], z = pr[ib];
+                            pr[ia] = a * c - z * s;
+                            pr[ib] = a * s + z * c;
+                        }
+                    }
+                    std::vector<float> dQz((size_t)QPL_IH * QPL_ID);
+                    if (cudaMemcpy(dQz.data(), qsa_idx_dev_q(0),
+                        (size_t)QPL_IH * QPL_ID * 4,
+                        cudaMemcpyDeviceToHost) != cudaSuccess) {
+                        cudaGetLastError(); bad = 1; break;
+                    }
+                    ++tested;
+                    for (size_t i = 0; i < dQz.size(); ++i)
+                        if (!(dQz[i] == hQz[i])) {
+                            if (bad < 4)
+                                fprintf(stderr, "  idx chain selftest: arm %d pos %lld q i %zu host 0x%08X dev 0x%08X\n",
+                                    arm, pos, i, *(unsigned*)&hQz[i], *(unsigned*)&dQz[i]);
+                            ++bad;
+                        }
+                    if (j != QPL_KP - 1) continue;
+                    // pool row replica (identical to qsa_pool_selftest's)
+                    std::vector<float> pnorm(QPL_ID);
+                    {
+                        float psum[QPL_ID];
+                        for (int i = 0; i < QPL_ID; ++i) {
+                            float a = hRing[i];
+                            for (int u = 1; u < QPL_KP; ++u)
+                                a += hRing[(size_t)u * QPL_ID + i];
+                            psum[i] = a * 0.25f;
+                        }
+                        float a0[8], a1[8];
+                        for (int j2 = 0; j2 < 8; ++j2) { a0[j2] = 0.f; a1[j2] = 0.f; }
+                        for (int i2 = 0; i2 + 16 <= QPL_ID; i2 += 16) {
+                            for (int j2 = 0; j2 < 8; ++j2)
+                                a0[j2] = fmaf(psum[i2 + j2], psum[i2 + j2], a0[j2]);
+                            for (int j2 = 0; j2 < 8; ++j2)
+                                a1[j2] = fmaf(psum[i2 + 8 + j2], psum[i2 + 8 + j2], a1[j2]);
+                        }
+                        float t[4];
+                        for (int j2 = 0; j2 < 4; ++j2)
+                            t[j2] = (a0[j2] + a1[j2]) + (a0[j2 + 4] + a1[j2 + 4]);
+                        const float acc = (t[0] + t[1]) + (t[2] + t[3]);
+                        const float sc = 1.0f / sqrtf(acc / (float)QPL_ID + eps);
+                        for (int i = 0; i < QPL_ID; ++i)
+                            pnorm[i] = (psum[i] * sc) * gk[i];
+                        for (int i = 0; i < nhalf; ++i) {
+                            const double thd = (double)(b * QPL_KP) * freq[i];
+                            const float c = (float)cos(thd), s = (float)sin(thd);
+                            const int ia = gj ? 2 * i : i;
+                            const int ib = gj ? 2 * i + 1 : i + nhalf;
+                            const float a = pnorm[ia], z = pnorm[ib];
+                            pnorm[ia] = a * c - z * s;
+                            pnorm[ib] = a * s + z * c;
+                        }
+                        if (f16)
+                            for (int i = 0; i < QPL_ID; ++i)
+                                pnorm[i] = __half2float(__float2half_rn(pnorm[i]));
+                    }
+                    std::vector<float> drow(QPL_ID);
+                    if (cudaMemcpy(drow.data(),
+                        qsa_pool_ptr(0) + (size_t)b * QPL_ID,
+                        (size_t)QPL_ID * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                        cudaGetLastError(); bad = 1; break;
+                    }
+                    for (int i = 0; i < QPL_ID; ++i) if (!(drow[i] == pnorm[i])) {
+                        if (bad < 4)
+                            fprintf(stderr, "  idx chain selftest: arm %d pos %lld pool i %d host 0x%08X dev 0x%08X\n",
+                                arm, pos, i, *(unsigned*)&pnorm[i], *(unsigned*)&drow[i]);
+                        ++bad;
+                    }
+                    // the HOST pool mirror must carry the same bytes (the
+                    // fallback scorer arm and continuation prefills read it).
+                    for (int i = 0; i < QPL_ID; ++i) if (!(shPool[(size_t)b * QPL_ID + i] == pnorm[i])) {
+                        if (bad < 4)
+                            fprintf(stderr, "  idx chain selftest: host pool mirror i %d 0x%08X != 0x%08X\n",
+                                i, *(unsigned*)&shPool[(size_t)b * QPL_ID + i], *(unsigned*)&pnorm[i]);
+                        ++bad;
+                    }
+                }
+            }
+            qsa_pool_reset();
+            fprintf(stderr, "  qsa idx chain selftest: %s (%llu tokens x 4 arms)\n",
+                bad ? "FAIL" : "PASS", (unsigned long long)tested);
+            return bad == 0;
+        }
+
         // Gate: device pool builder BIT-EXACT vs a host copy of the
         // forward.cpp indexer pool pipeline (ring, sequential sum, *inv_kp,
         // AVX2-order rms with fmaf lanes, rope at b*KP, optional f16).
@@ -11603,7 +12036,8 @@ static bool rope_dev_selftest() {
                 cudaGetLastError(); return false;
                 }
             if (!qsa_pool_reserve(nQsaLayers, poolRows)) return false;
-            return qsa_pool_selftest();
+            if (!qsa_pool_selftest()) return false;
+            return qsa_idx_dev_selftest();
         }
         // Gate: dev-scalar chain vs the argument chain, SAME data, bitwise.
         // Scores compared float-bitwise; tau float-bitwise; ids exact.
@@ -12128,7 +12562,7 @@ static bool rope_dev_selftest() {
             // window test (rows = 4096/KP + 1); above that the consumer
             // falls back to the H2D arm. Selftest gates it (g_qplOk).
             if (g_qsa_dev_ok && qsa_pool_reserve(12, 1025))
-                g_qplSelfOk = qsa_pool_selftest();
+                g_qplSelfOk = qsa_pool_selftest() && qsa_idx_dev_selftest();
             if (!gemv_q6kMC_selftest()) return false;
             if (!gemv_q8MC_selftest()) return false;
             if (!gemv_q5MC_selftest()) return false;

@@ -18,7 +18,7 @@ rem the window host process also owns the OMP terminal - killing it closed
 rem every terminal window, including the agent session.
 >  "%APKILL%" echo Add-Type -Namespace APK -Name W -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern System.IntPtr FindWindow(string cls, string title); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint msg, System.IntPtr w, System.IntPtr l);'
 >> "%APKILL%" echo $hwnd = [APK.W]::FindWindow([NullString]::Value, 'Strata IQ3_S'); if ($hwnd -ne [System.IntPtr]::Zero) { [void][APK.W]::PostMessage($hwnd, 0x0010, [System.IntPtr]::Zero, [System.IntPtr]::Zero) }
->> "%APKILL%" echo Get-Process strata,ultrallm,fnx_fwd,fnx_infer,fnx_bench,fnx_spec,fnx_vtest,fnx_qtest,ktest -ErrorAction SilentlyContinue ^| ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+>> "%APKILL%" echo Get-Process strata,ultrallm,fnx_fwd,fnx_infer,fnx_bench,fnx_spec,fnx_vtest,fnx_qtest,fnx_ktest -ErrorAction SilentlyContinue ^| ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 >> "%APKILL%" echo Get-CimInstance Win32_Process -Filter "Name='python.exe'" ^| Where-Object { $_.CommandLine -match 'server\.py' } ^| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 powershell -NoProfile -ExecutionPolicy Bypass -File "%APKILL%" >nul 2>nul
 
