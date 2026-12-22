@@ -13,6 +13,8 @@
 
 // P10a: CUDA Graph capture/replay infrastructure
 #include "graph_capture.h"
+#include "host_graph_launch.hpp"  // P11-D D10b: WDDM-safe graph launch (Strata)
+#include <memory>
 
 // Set to 0 if src/cpu/vec_dot_avx2.cpp is not in the project yet.
 #ifndef FNX_USE_FUSED_VDOT
@@ -49,6 +51,23 @@
 #pragma comment(lib, "psapi.lib")
 
 namespace fnx {
+// ---- FNX_TRACE=1: enter/exit markers on the graph/service/QSA path.
+// A hang then shows up as a "> name" line with no matching "< name" line.
+// (User rule 2026-12-21: instrument suspects; the CUDA API alone cannot
+// tell a blocked host from a blocked device.) Also every graph/CUDA error
+// on that path is LOGE-named at its call site. Off by default = no cost.
+bool fnx_trc_on() {
+    static const bool v = [] { const char* e = getenv("FNX_TRACE"); return e && e[0] == '1'; }();
+    return v;
+}
+inline void fnx_trc(const char* s) { if (fnx_trc_on()) fprintf(stderr, "[TRC] %s\n", s); }
+struct FnxTrc {
+    const char* n; bool on;
+    explicit FnxTrc(const char* name, bool enable) : n(name), on(enable) {
+        if (on) fprintf(stderr, "[TRC] > %s\n", n);
+    }
+    ~FnxTrc() { if (on) fprintf(stderr, "[TRC] < %s\n", n); }
+};
 
     // P10a.4: defined in infer_context.cpp, which is CUDA-free. Registered in
     // gpu_reserve_all once the GDN device workspace exists.
@@ -3542,6 +3561,9 @@ namespace fnx {
             auto moe_service = [&](uint32_t L) -> bool {
                 const int64_t NX = hp.n_expert, NU = hp.n_expert_used, FE = hp.n_ff_exp;
                 const int64_t FS = hp.n_ff_shexp;
+                // FNX_TRACE: enter/exit marker for the whole expert service
+                // path (router -> expert dispatch -> wait). The hang suspect.
+                FnxTrc _trc("moe_service", fnx_trc_on() && T == 1);
                 const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
                 if (!prsh) return false;
                 const std::vector<float>& rsh = *prsh;
@@ -3633,7 +3655,10 @@ namespace fnx {
                     bool* on;
                     ~ShAsyncGuard() { if (*on) cuda::native_gemv_finish(); }
                 } sh_guard{ &sh_async };
-                if (T == 1) {
+                // D10b: the async submit's finish() syncs subm_stream, which is
+                // illegal inside the step capture. During the walk run the
+                // capture-aware sync path instead (records nodes, no sync).
+                if (T == 1 && !cuda::step_capture_active()) {
                     ScopedNs _t(g_ns_dense);
                     sh_h.resize((size_t)FS); sh_o.resize((size_t)E);
                     for (int64_t j = 0; j < FS; ++j) sh_h[(size_t)j] = silu(shg.at(0)[j]) * shu.at(0)[j];
@@ -4520,11 +4545,27 @@ namespace fnx {
         // capturing so the refusal names the exact stage and layer.
         auto capchk = [&](const char* stage, uint32_t L) -> bool {
             if (!cuda::step_capture_active()) return true;
+            // D10b diagnostics: a sticky flag only surfaces at the NEXT call,
+            // far from the call that invalidated the capture. Query the capture
+            // itself so the stage check right after the illegal op names it.
             const cudaError_t ce = cudaGetLastError();
-            if (ce == cudaSuccess) return true;
-            err = "capture sticky at L" + std::to_string((int)L) + " " + stage
-                + ": " + cudaGetErrorName(ce);
-            return false;
+            cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+            unsigned long long cid = 0;
+            const cudaError_t qe = cudaStreamGetCaptureInfo(
+                cuda::native_stream(), &cst, &cid);
+            if (ce != cudaSuccess) {
+                err = "capture sticky at L" + std::to_string((int)L) + " " + stage
+                    + ": " + cudaGetErrorName(ce)
+                    + " (capture state=" + std::to_string((int)cst) + ")";
+                return false;
+            }
+            if (qe != cudaSuccess || cst != cudaStreamCaptureStatusActive) {
+                err = "capture INVALIDATED at L" + std::to_string((int)L) + " " + stage
+                    + ": q=" + cudaGetErrorName(qe)
+                    + " state=" + std::to_string((int)cst);
+                return false;
+            }
+            return true;
         };
         // D10b segmented capture: PLE is a host island (Strata keeps PLE
         // host-side as well and graphs around it). run_layers takes a range:
@@ -4532,6 +4573,9 @@ namespace fnx {
         //   PLE already ran eagerly between the two graph segments);
         //   mode 2 = ONLY the PLE island (eager between segments, never captured).
         auto run_layers = [&](int L0, int L1, int mode) -> bool {
+            const bool trc_on = fnx_trc_on() && T == 1; // decode/walk only, no prefill spam
+            if (trc_on) fprintf(stderr, "[TRC] > run_layers L=%d..%d mode=%d cap=%d\n",
+                L0, L1, mode, (int)cuda::step_capture_active());
         // ---- layer loop ----
         int64_t _ll_prev = 0;
         for (uint32_t L = (uint32_t)L0; L < (uint32_t)L1; ++L) {
@@ -4541,6 +4585,7 @@ namespace fnx {
             if (_ll_prev) g_ns_layerloop.fetch_add(_ll_now - _ll_prev);
             _ll_prev = _ll_now;
             const bool full = hp.is_full_attn(L);
+            if (trc_on) fprintf(stderr, "[TRC] layer %u\n", L);
             if (!capchk("layer entry", L)) return false;
 
             // ---------- PLE ----------
@@ -4803,7 +4848,8 @@ namespace fnx {
                 // inside its GPU execution window. Falls back to the blocking path if the
                 // submit is refused for any reason.
                 bool gdn_async = false;
-                if (!gdn_dev && T == 1 && gdn_overlap_wanted()) {
+                if (!gdn_dev && T == 1 && gdn_overlap_wanted() &&
+                    !cuda::step_capture_active()) {
                     NativeEntry e0, e1;
                     if (native_resolve(m, L_name(L, "attn_qkv.weight"), e0) &&
                         native_resolve(m, L_name(L, "attn_gate.weight"), e1)) {
@@ -4918,6 +4964,10 @@ namespace fnx {
                                 esB.slot, esB.kind, esB.rows, esB.cols, (int)HC)) {
                                 attnBody = true;
                             } else cudaGetLastError();
+                        } else if (cuda::step_capture_active()) {
+                            cudaGetLastError();
+                            err = "walk: ssm_out native resolve failed L" + std::to_string((int)L);
+                            return false;
                         } else cudaGetLastError();
                     }
                     if (ok && !attnBody) ok = (T == 1)
@@ -5219,6 +5269,7 @@ namespace fnx {
                         }
                     }
                 }
+                if (!capchk("after GDN arm", L)) return false;
             }
             else {
                 // ===== QSA =====
@@ -5894,6 +5945,15 @@ namespace fnx {
                                     }
                                 }
                                 if (pick_dev && !maskdev) {
+                                    // D10b: the fetch variant SYNCS (D2H). A
+                                    // sync inside a capture kills the capture
+                                    // with an anonymous error far from here.
+                                    // Name the walk-refusal instead.
+                                    if (cuda::step_capture_active()) {
+                                        err = "walk: qsa recovery-fetch (sync) at pos "
+                                            + std::to_string((long long)pos_start);
+                                        return false;
+                                    }
                                     // mask row build failed: the host fallbacks
                                     // below read pickbuf. Re-run score+pick in
                                     // the fetch variant (rare path) so they
@@ -6355,6 +6415,13 @@ namespace fnx {
                             // the device mask was built. Pull the same row
                             // back so the CPU/staged fallbacks see a mask.
                             if (!fa2_done && maskdev) {
+                                // D10b: the fetch SYNCs - illegal inside a
+                                // capture. Refuse the walk by name instead.
+                                if (cuda::step_capture_active()) {
+                                    err = "walk: fa2 mask fetch (sync) at L"
+                                        + std::to_string(qi);
+                                    return false;
+                                }
                                 imask.resize((size_t)n_kv_total);
                                 if (cuda::qsa_mask_dev_fetch(imask.data(), (int)n_kv_total))
                                     mk = imask.data();
@@ -6438,6 +6505,7 @@ namespace fnx {
                     }
                 }
             }
+            if (!capchk("after mixer+attn_out", L)) return false;
 
             // D2 combine (attn): blk/inj are host-produced here (the output
             // GEMVs write host y), so they are uploaded and the combine runs
@@ -6449,12 +6517,24 @@ namespace fnx {
                 // D10b: during the capture walk the host rows are NOT uploaded -
                 // the replay's service loop uploads them before raising go, and
                 // the graph's combine node reads the rc device buffers.
-                bool ok = (cuda::step_capture_active()
-                        || (cuda::rc_blk_upload(blk.at(0), E)
-                            && cuda::rc_inj_upload(inj.at(0), HC)))
-                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
+                bool ok = (cuda::step_capture_active())
+                    ? cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream())
+                    : (cuda::rc_blk_upload(blk.at(0), E)
+                        && cuda::rc_inj_upload(inj.at(0), HC)
+                        && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                            cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream()));
                 if (ok) { /* device stays authoritative */ }
+                else if (cuda::step_capture_active()) {
+                    // D10b: name the exact walk refusal (attn combine).
+                    err = "walk attn combine refused L" + std::to_string((int)L)
+                        + " res=" + (cuda::rc_res_dev() ? "ok" : "NULL")
+                        + " blk=" + (cuda::rc_blk_dev() ? "ok" : "NULL")
+                        + " inj=" + (cuda::rc_inj_dev() ? "ok" : "NULL")
+                        + " E=" + std::to_string((int)E) + " hc=" + std::to_string((int)HC)
+                        + " lasterr=" + cudaGetErrorName(cudaGetLastError());
+                    return false;
+                }
                 else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
                 else { err = "rc: combine/flush failed"; return false; }
             }
@@ -6488,12 +6568,24 @@ namespace fnx {
             // D2 combine (MoE): same pattern as the attn combine.
             if (resdev) {
                 // D10b: same capture skip as the attn combine (see above).
-                bool ok = (cuda::step_capture_active()
-                        || (cuda::rc_blk_upload(blk.at(0), E)
-                            && cuda::rc_inj_upload(inj.at(0), HC)))
-                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
+                bool ok = (cuda::step_capture_active())
+                    ? cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream())
+                    : (cuda::rc_blk_upload(blk.at(0), E)
+                        && cuda::rc_inj_upload(inj.at(0), HC)
+                        && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                            cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream()));
                 if (ok) { /* device stays authoritative */ }
+                else if (cuda::step_capture_active()) {
+                    // D10b: name the exact walk refusal (MoE combine).
+                    err = "walk moe combine refused L" + std::to_string((int)L)
+                        + " res=" + (cuda::rc_res_dev() ? "ok" : "NULL")
+                        + " blk=" + (cuda::rc_blk_dev() ? "ok" : "NULL")
+                        + " inj=" + (cuda::rc_inj_dev() ? "ok" : "NULL")
+                        + " E=" + std::to_string((int)E) + " hc=" + std::to_string((int)HC)
+                        + " lasterr=" + cudaGetErrorName(cudaGetLastError());
+                    return false;
+                }
                 else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
                 else { err = "rc: combine/flush failed"; return false; }
             }
@@ -6519,6 +6611,7 @@ namespace fnx {
             }
             out.layers_run = (int)L + 1;
         }
+            if (trc_on) fprintf(stderr, "[TRC] < run_layers done L=%d..%d\n", L0, L1);
             return true;
         };
 
@@ -6565,10 +6658,16 @@ namespace fnx {
                         LOGI("graph-step: captured (%zu + %zu nodes, split at PLE layer %d, %u boundary waits)",
                             g_sgA.nodes, g_sgB.nodes, sgP, (unsigned)NL);
                     else {
-                        g_sgA.refused = g_sgB.refused = true;
                         // the walk's own err names the exact fail-closed site.
-                        LOGW("graph-step: capture refused (%s; walk: %s) -> eager for this run",
-                            gerr.c_str(), err.c_str());
+                        // Plan D10.6: at most ONE retry. Lazy one-time inits
+                        // (pinned staging allocs, lazy builders) run during the
+                        // first walk even when it is abandoned; a walk that
+                        // only tripped on such an init succeeds on the retry.
+                        static int s_captries = 0;
+                        LOGW("graph-step: capture refused (%s; walk: %s)%s",
+                            gerr.c_str(), err.c_str(),
+                            (++s_captries <= 1) ? " -> retry once" : " -> eager for this run");
+                        if (s_captries > 1) { g_sgA.refused = g_sgB.refused = true; }
                         err.clear();
                     }
                 }
@@ -6578,38 +6677,72 @@ namespace fnx {
                 cuda::step_go_reset();
                 cuda::step_service_mode(true);
                 bool ok = true;
-                if (g_sgA.exec &&
-                    cudaGraphLaunch(g_sgA.exec, cuda::native_stream()) != cudaSuccess) {
-                    cudaGetLastError(); ok = false;
+                // Strata host_graph_launch.hpp rule (their WDDM proof is the
+                // graph_step_selftest): an instrumented cudaGraphLaunch can
+                // BLOCK until the device work completes. A graph that waits
+                // on host doorbells must NEVER be launched on the thread that
+                // services those doorbells -> launch on a worker, service,
+                // join before synchronizing. release_all() guarantees the
+                // worker's graph can retire even when service failed.
+                auto release_all = [&] {
+                    for (uint32_t j = 1u; j <= (uint32_t)NL; ++j) cuda::step_go_raise(j);
+                };
+                std::unique_ptr<fnx::HostGraphLaunch> hA, hB;
+                if (g_sgA.exec) {
+                    fnx_trc("> graph launch A");
+                    hA = std::make_unique<fnx::HostGraphLaunch>(
+                        g_sgA.exec, cuda::native_stream(), 0, true, release_all);
                 }
                 auto service = [&](uint32_t L0, uint32_t L1) {
                     for (uint32_t L2 = L0; ok && L2 < L1; ++L2) {
-                        if (!cuda::native_mixf_wait(base + L2 + 1u) ||
-                            !cuda::hc_mix_mirror(cur.at(0), inj.at(0), E, HC) ||
-                            !moe_service(L2) ||
-                            !cuda::rc_blk_upload(blk.at(0), E) ||
-                            !cuda::rc_inj_upload(inj.at(0), HC) ||
-                            !cuda::rc_uploads_finish()) { ok = false; break; }
+                        if (fnx_trc_on()) fprintf(stderr, "[TRC] graph service L=%u\n", (unsigned)L2);
+                        const char* bad = nullptr;
+                        if (!cuda::native_mixf_wait(base + L2 + 1u)) bad = "mixf_wait";
+                        else if (!cuda::hc_mix_mirror(cur.at(0), inj.at(0), E, HC)) bad = "hc_mix_mirror";
+                        else if (!moe_service(L2)) bad = "moe_service";
+                        else if (!cuda::rc_blk_upload(blk.at(0), E)) bad = "rc_blk_upload";
+                        else if (!cuda::rc_inj_upload(inj.at(0), HC)) bad = "rc_inj_upload";
+                        else if (!cuda::rc_uploads_finish()) bad = "rc_uploads_finish";
+                        if (bad) {
+                            LOGE("graph-step: service L=%u failed at %s", (unsigned)L2, bad);
+                            ok = false; break;
+                        }
                         cuda::step_go_raise(L2 + 1u);
                     }
                 };
                 service(0, (uint32_t)sgP);
+                if (hA) {
+                    const cudaError_t le = hA->finish();
+                    if (le != cudaSuccess) {
+                        LOGE("graph-step: launch A failed: %s", cudaGetErrorName(le));
+                        ok = false;
+                    }
+                }
                 if (ok && !noB) {
                     // PLE island eager between the segments: it syncs the
                     // native stream itself (gemv_gpu_group, rc_res_download),
                     // so segment A is complete when its rows are read.
                     if (!run_layers(sgP, sgP + 1, 2)) ok = false;
-                    if (ok && g_sgB.exec &&
-                        cudaGraphLaunch(g_sgB.exec, cuda::native_stream()) != cudaSuccess) {
-                        cudaGetLastError(); ok = false;
+                    if (ok && g_sgB.exec) {
+                        fnx_trc("> graph launch B");
+                        hB = std::make_unique<fnx::HostGraphLaunch>(
+                            g_sgB.exec, cuda::native_stream(), 0, true, release_all);
                     }
                 }
                 service((uint32_t)sgP, (uint32_t)NL);
                 // Raise any gos the service loop never reached: the graph must
                 // be able to retire its pending wait nodes before we drain it.
-                if (!ok)
-                    for (uint32_t j = 1u; j <= (uint32_t)NL; ++j) cuda::step_go_raise(j);
-                if (cudaStreamSynchronize(cuda::native_stream()) != cudaSuccess) {
+                if (!ok) release_all();
+                if (hB) {
+                    const cudaError_t le = hB->finish();
+                    if (le != cudaSuccess) {
+                        LOGE("graph-step: launch B failed: %s", cudaGetErrorName(le));
+                        ok = false;
+                    }
+                }
+                const cudaError_t se = cudaStreamSynchronize(cuda::native_stream());
+                if (se != cudaSuccess) {
+                    LOGE("graph-step: native stream sync failed: %s", cudaGetErrorName(se));
                     cudaGetLastError(); ok = false;
                 }
                 cuda::step_service_mode(false);

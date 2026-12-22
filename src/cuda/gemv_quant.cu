@@ -22,6 +22,18 @@ namespace fnx {
 #define QK4_NL 32
 #define QK_K   256
 #define QK8_0  32
+// ---- FNX_TRACE=1: hang debugging (user 2026-12-21). The QSA/window/MoE
+// device helpers fail CLOSED and silent; a hang then has no witness. These
+// macros name every reject and mark entry/exit of the suspects. Off by
+// default = a static bool check on the reject path only.
+static bool fnx_trc_on() {
+    static const bool v = [] { const char* e = getenv("FNX_TRACE"); return e && e[0] == '1'; }();
+    return v;
+}
+#define FNX_TRC(s) do { if (fnx_trc_on()) fprintf(stderr, "[TRC] %s\n", (s)); } while (0)
+#define FNX_REJ(fmt, ...) do { \
+    if (fnx_trc_on()) fprintf(stderr, "[TRC] " fmt "\n", __VA_ARGS__); \
+} while (0)
 
         // ---- P4d async-group state ------------------------------------------
         // Declared HERE, not next to the definitions: nat_run,
@@ -7725,7 +7737,11 @@ static bool rope_dev_selftest() {
                 && cudaMemcpyAsync(h_k, dka, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
                 && cudaMemcpyAsync(h_v, dva, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
                 && cudaMemcpyAsync(h_g, dga, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess;
-            ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
+            // D10b: during a step walk the D2H above is a recorded node; the
+            // host readers (CPU attention, host scoring fallbacks) are NOT on
+            // the graph path (fa2/mask/pick are device-resident there), so
+            // syncing would only invalidate the capture - it did, at L3.
+            if (!g_step_cap) ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
             if (!ok) { cudaGetLastError(); ++g_qsn_refus; return false; }
             fprintf(stderr, "  qsa dev: stage tail-sync\n");
             if (g_qsn_calls == 0)
@@ -8075,29 +8091,47 @@ static bool rope_dev_selftest() {
             const float* h_gg, const float* h_be, const float* h_inj,
             int ssmSlot, int ssmKind, int64_t ssmRows, int64_t ssmCols, int hc) {
             if (!g_gd.ok || !g_gd.pin_in || !g_natS) return false;
+
+            // D10b walk diagnostic: one print per refusal code, walk only.
+            auto bdref = [&](int code) -> bool {
+                if (g_step_cap) {
+                    static int seen[16] = { 0 };
+                    if (code >= 0 && code < 16 && !seen[code]) {
+                        seen[code] = 1;
+                        fprintf(stderr, "  gdn body walk refuse L%d code=%d\n", gidx, code);
+                        fflush(stderr);
+                    }
+                }
+                return false;
+            };
             // ab_dev graph: gg/be come from dgg/dbe, caller may pass null for them.
             const bool gdev = gdn_gate_dev_wanted();
-            if (gidx < 0 || gidx >= g_gd.n || !h_inj) return false;
-            if (!gdev && (!h_gg || !h_be)) return false;
-            if (Hk <= 0 || Hv <= 0 || Sk <= 0 || hc <= 0 || hc > 8) return false;
-            if (g_agPend || g_asPend) return false;
-            if (!g_rcRes || !g_rcBlk || !g_rcInj) return false;
-            if (ssmRows <= 0 || ssmCols <= 0 || ssmRows > (int64_t)HD_E) return false;
-            if (!g_step_cap && !g_gdcg[gidx].ex) return false;   // chain graph must arm first
-            if (!nat_valid(ssmSlot, ssmRows, ssmCols) || !g_nat[ssmSlot].dM) return false;
-            if (!gdn_dev_o()) return false;
+            if (gidx < 0 || gidx >= g_gd.n || !h_inj) return bdref(1);
+            if (!gdev && (!h_gg || !h_be)) return bdref(2);
+            if (Hk <= 0 || Hv <= 0 || Sk <= 0 || hc <= 0 || hc > 8) return bdref(3);
+            if (g_agPend || g_asPend) return bdref(4);
+            if (!g_rcRes || !g_rcBlk || !g_rcInj) return bdref(5);
+            if (ssmRows <= 0 || ssmCols <= 0 || ssmRows > (int64_t)HD_E) return bdref(5);
+            if (!g_step_cap && !g_gdcg[gidx].ex) return bdref(14);   // chain graph must arm first
+            if (!nat_valid(ssmSlot, ssmRows, ssmCols) || !g_nat[ssmSlot].dM) return bdref(6);
+            if (!gdn_dev_o()) return bdref(7);
             GdnBodyG& G = g_gdbody[gidx];
             const void* st = gdn_dev_state(gidx); const void* hi = gdn_dev_hist(gidx);
             const void* wt = gdn_dev_wT(gidx);     const void* sn = gdn_dev_sn(gidx);
             const void* wo = g_nat[ssmSlot].dM;
             if (!st || !hi || !wt || !sn) return false;
-            if (G.ex) {
+            // D10b: during the step-capture walk the standalone body graph is
+            // NOT built or replayed - its builder syncs g_natS (the captured
+            // stream), which invalidates the whole capture. Record inline
+            // below instead. (Found 2026-12-22: L0 capture died with
+            // cudaErrorStreamCaptureInvalidated at the first combine.)
+            if (G.ex && !g_step_cap) {
                 // The graph bakes every pointer below; any change -> refuse.
                 if (G.eps != eps || G.qsc != qsc || G.tiled != tiled ||
                     G.st != st || G.hi != hi || G.wt != wt || G.sn != sn ||
                     G.wo != wo || G.hc != hc) return false;
-            } else {
-                // qkv/gate GEMV was issued on g_natS just before this call;
+                } else if (!g_step_cap) {
+                    // qkv/gate GEMV was issued on g_natS just before this call;
                 // the capture must start from a drained stream (same rule as
                 // the chain graph). The group GEMV stays in flight on the
                 // PRE-capture stream and is not re-recorded; the body reads
@@ -8105,6 +8139,7 @@ static bool rope_dev_selftest() {
                 // R-table entries created by the first uncaptured ssm GEMV:
                 // if one is missing the group GEMV refuses inside the capture
                 // and we fall back; the next token arms. Fail-closed.
+                // (builder only: reached when !g_step_cap - see guard above)
                 if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                 cudaGraph_t gr = nullptr;
                 if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
@@ -8116,12 +8151,12 @@ static bool rope_dev_selftest() {
                 const cudaError_t ce = cudaStreamEndCapture(g_natS, &gr0);
                 if (!body || ce != cudaSuccess || !gr0) {
                     if (gr0) cudaGraphDestroy(gr0);
-                    cudaGetLastError(); return false;
+                    cudaGetLastError(); return bdref(10);
                 }
                 size_t nn = 0;
                 cudaGraphGetNodes(gr0, nullptr, &nn);
                 if (nn == 0 || cudaGraphInstantiate(&G.ex, gr0, 0) != cudaSuccess) {
-                    cudaGraphDestroy(gr0); cudaGetLastError(); G.ex = nullptr; return false;
+                    cudaGraphDestroy(gr0); cudaGetLastError(); G.ex = nullptr; return bdref(10);
                 }
                 cudaGraphDestroy(gr0);
                 G.eps = eps; G.qsc = qsc; G.tiled = tiled;
@@ -8151,11 +8186,11 @@ static bool rope_dev_selftest() {
             const float* isrc = h_inj;
             if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
             if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return bdref(12); }
             if (g_step_cap) {   // step graph: record the body inline, no child graph
                 if (!gdn_body_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc,
                         tiled, gdev, ssmSlot, ssmKind, ssmRows, ssmCols, hc))
-                    return false;
+                    return bdref(13);
                 return true;
             }
             const bool meas = gd_timer_ensure(G.t0, G.t1) && ((g_gd_body_replays % 144) < 36);
@@ -10276,12 +10311,17 @@ static bool rope_dev_selftest() {
         // Per-LAYER readiness. Attention for layer L runs BEFORE layers L+1..
         // write this token's row, so an all-layers check is false for every L
         // but the last -- it silently limited the window to 1 of 12 layers.
+        // P11-D D10b note: qsa_kv_row_dev's fill advance is intentionally
+        // capture-aware; the row nodes precede every reader in stream order.
         bool kv_dev_ready(int qidx, int n_kv) {
-            if (!g_kvDev || n_kv < 1 || n_kv > g_kvN) return false;
-            if (qidx < 0 || qidx >= g_kvNL) return false;
+            if (!g_kvDev || n_kv < 1 || n_kv > g_kvN) { FNX_REJ("kv_ready q=%d n=%d: dev=%d capN=%d", qidx, n_kv, (int)(g_kvDev != nullptr), g_kvN); return false; }
+            if (qidx < 0 || qidx >= g_kvNL) { FNX_REJ("kv_ready q=%d out of %d", qidx, g_kvNL); return false; }
             if (g_kvFill.size() != (size_t)g_kvNL * 2) return false;
-            return g_kvFill[(size_t)qidx * 2] >= n_kv &&
-                g_kvFill[(size_t)qidx * 2 + 1] >= n_kv;
+            const bool okK = g_kvFill[(size_t)qidx * 2] >= n_kv;
+            const bool okV = g_kvFill[(size_t)qidx * 2 + 1] >= n_kv;
+            if (!okK || !okV) FNX_REJ("kv_ready q=%d n=%d fillK=%d fillV=%d", qidx, n_kv,
+                (int)g_kvFill[(size_t)qidx * 2], (int)g_kvFill[(size_t)qidx * 2 + 1]);
+            return okK && okV;
         }
         // nullptr when the geometry was not reserved, or the cell is outside
         // the window. FAIL-CLOSED: the caller must not read a missing row.
@@ -10320,26 +10360,31 @@ static bool rope_dev_selftest() {
             if (Hkv > 4 || rb * 2 > (size_t)544 * 4) return false;
             uint8_t* dKw = kv_dev_ptr(qidx, false, cell);
             uint8_t* dVw = kv_dev_ptr(qidx, true, cell);
-            if (!dKw || !dVw) return false;                  // window not resident
+            if (!dKw || !dVw) { FNX_REJ("kv_row_dev rej: window q=%d cell=%d qidx range=%d n=%d", qidx, cell, g_kvNL, g_kvN); return false; }                  // window not resident
             float* d_rot = g_gd.scr + g_gd.okvr;
             uint8_t* d_byt = (uint8_t*)(g_gd.scr + g_gd.okvb);
             fnx_fwht256_scalar_kernel<<<Hkv, 1, 0, g_natS>>>(dva, d_rot, Hkv);
             fnx_q8_quant_kernel<<<(int)((nf / 32 + 63) / 64), 64, 0, g_natS>>>(dka, d_byt, (int)(nf / 32));
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             if (cudaMemcpyAsync(dKw, d_byt, rb, cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+                FNX_REJ("kv_row_dev K D2D failed: %s", cudaGetErrorName(cudaGetLastError())); return false;
             }
             fnx_q8_quant_kernel<<<(int)((nf / 32 + 63) / 64), 64, 0, g_natS>>>(d_rot, d_byt + rb, (int)(nf / 32));
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             if (cudaMemcpyAsync(dVw, d_byt + rb, rb, cudaMemcpyDeviceToDevice, g_natS) != cudaSuccess ||
                 cudaMemcpyAsync(h_poolK, d_byt, rb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess ||
                 cudaMemcpyAsync(h_poolV, d_byt + rb, rb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+                FNX_REJ("kv_row_dev V/pool copy failed: %s", cudaGetErrorName(cudaGetLastError())); return false;
             }
             // The caller may read the host pool rows right after (dense-exact
             // attention). The head-chain tail-sync ended before this call, so
             // make these bytes visible now. D5c (graph) removes the need.
-            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            // D10b: during the step walk the D2H above is a RECORDED node -
+            // syncing would invalidate the capture (it did: the walk died at
+            // the L3 window gate because fill never advanced). The graph's
+            // stream order runs the row nodes before any reader, so advance
+            // the bookkeeping without the sync.
+            if (!g_step_cap && cudaStreamSynchronize(g_natS) != cudaSuccess) { FNX_REJ("kv_row_dev sync failed: %s", cudaGetErrorName(cudaGetLastError())); return false; }
             const size_t fk = (size_t)qidx * 2 + 0;
             if (fk < g_kvFill.size() && g_kvFill[fk] == cell) g_kvFill[fk] = cell + 1;
             const size_t fv = fk + 1;
@@ -11990,15 +12035,16 @@ static bool rope_dev_selftest() {
 
         // Pull a kept pick back to the host (fallback path only).
         bool qsa_pick_dev_fetch(int T, int np, uint32_t* out) {
-            if (!g_qsa_dev_ok || !g_natS || !out || T < 1 || np < 1) return false;
+            FNX_TRC("qsa_pick_dev_fetch enter");
+            if (!g_qsa_dev_ok || !g_natS || !out || T < 1 || np < 1) { FNX_REJ("qsa_pick_dev_fetch rej: gate T=%d np=%d ok=%d", T, np, (int)g_qsa_dev_ok); return false; }
             const size_t ni = (size_t)T * (size_t)np;
-            if (g_qsIc < ni) return false;
+            if (g_qsIc < ni) { FNX_REJ("qsa_pick_dev_fetch rej: cap %zu < %zu", g_qsIc, ni); return false; }
             if (cudaMemcpyAsync(g_qsH, g_qsI, ni * sizeof(uint32_t),
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+                FNX_REJ("qsa_pick_dev_fetch D2H failed: %s", cudaGetErrorName(cudaGetLastError())); return false;
             }
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+                FNX_REJ("qsa_pick_dev_fetch sync failed: %s", cudaGetErrorName(cudaGetLastError())); return false;
             }
             memcpy(out, g_qsH, ni * sizeof(uint32_t));
             return true;
@@ -12052,10 +12098,10 @@ static bool rope_dev_selftest() {
             if (n_kv < 1 || kpool < 1 || np < 1 || pos_start < 0) return false;
             if ((uint64_t)pos_start + 1 > (uint64_t)n_kv) return false;
             if ((uint64_t)nv * kpool + nt != (uint64_t)pos_start + 1) return false;
-            if (nv > 65536u || np > 65536u) return false;   // single-block bitmap
-            if (g_qsIc < (size_t)np) return false;           // pick must be kept
-            if (!fa_buf(g_qsBM, g_qsBMc, (size_t)nv + 64)) return false;
-            if (!fa_buf(g_faM, g_faMc, (size_t)n_kv)) return false;
+            if (nv > 65536u || np > 65536u) { FNX_REJ("mask_dev rej: nv=%u np=%u too large", nv, np); return false; }   // single-block bitmap
+            if (g_qsIc < (size_t)np) { FNX_REJ("mask_dev rej: pick cap %llu < np=%u", (unsigned long long)g_qsIc, np); return false; }           // pick must be kept
+            if (!fa_buf(g_qsBM, g_qsBMc, (size_t)nv + 64)) { FNX_REJ("mask_dev rej: bitmap buf nv=%u", nv); return false; }
+            if (!fa_buf(g_faM, g_faMc, (size_t)n_kv)) { FNX_REJ("mask_dev rej: mask buf n_kv=%d", n_kv); return false; }
             qs_bm_build_kernel <<<1, 512, 0, g_natS >>> (
                 (const uint32_t*)g_qsI, g_qsBM, (int)np, (int)nv);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }

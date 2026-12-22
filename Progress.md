@@ -2630,3 +2630,108 @@ Two fixes:
 Build green (fresh exe, marker strings proven). Gates now: capture line with
 "split at PLE layer N", A==A2 byte-identical ids, 53-token KL in band, wall
 delta vs eager logs = the perf question.
+
+## P11-D D10b C3b v3 - REFERENCE POINTS + WALK PROBES (2026-12-22 04:10)
+p11d10b v2 (logs/p11d10b_a2.txt): capture still refused, walk err =
+"rc: combine/flush failed" (first layer reached is unknown - the err text
+exists at BOTH combine sites, and the sticky-error mechanism hides the true
+poison source; capchk boundaries showed success, so the abort is a plain
+fail-closed return, not an invalidation).
+Facts to keep:
+- CUDA 13 runtime on this box: cudaGraphLaunch DURING a stream capture is
+  REFUSED. All module bodies must be recorded INLINE in the step capture
+  (g_step_cap branches in body/chain/mix do exactly that; verified by
+  graph_step.cu cg_run_selftest = PASS, 4 nodes, 2 inline bodies).
+- native_gdn_body refuses via plain `return false` -> caller falls back;
+  during the walk that fallback path then hits the host-row combine.
+Probes added (this run):
+1. forward.cpp both combine sites: on refusal during walk, err now names
+   "walk attn combine refused L<n>" / "walk moe combine refused L<n>" plus
+   res/blk/inj pointer state, E, hc, and the sticky lasterr name.
+   (Refactored the upload short-circuit into explicit ?: arms - same
+   evaluation order for eager.)
+2. gemv_quant.cu native_gdn_body: bdref(code) helper prints
+   "gdn body walk refuse L<gidx> code=<n>" once per code, walk only.
+   1 args, 3 shape, 4 gemv-pending, 5 rc buffers, 6 R-table, 7 dev_o,
+   9/10 builder graph, 12 inj H2D, 13 inline enqueue refusal, 14 chain-not-armed.
+Next: run `cmd /c autopilot.bat p11d10b.bat`; read logs/p11d10b_a2.txt for
+"refuse" / "refused" lines -> fixes the exact next abort site. Repeat
+probe-fix cycles until the "graph-step: captured" line appears once, then
+gate per the C3b v2 paragraph above.
+
+## P11-D D10b - ROOT CAUSE of capture invalidation (2026-12-22 04:35)
+Probe round p11d10b v3 proved: hc_combine_dev launch refused with
+cudaErrorStreamCaptureInvalidated at L0 attn combine; all args ok.
+Root cause chain (fixed, all three):
+1. native_gdn_body: with G.ex not yet built, the standalone-graph BUILDER ran
+   during the walk (cudaStreamSynchronize(g_natS) + nested BeginCapture) ->
+   invalidates the capture. Guard: builder + guard branches now
+   `if (G.ex && !g_step_cap)` / `else if (!g_step_cap)`; the walk records the
+   body inline via gdn_body_enqueue (already existed at the step branch).
+2. Shared-expert async GEMV (forward.cpp ShAsyncGuard, native_gemv_submit on
+   subm_stream): finish() syncs -> illegal inside capture. Walk now skips
+   async submit, uses the capture-aware sync path (sh_ob batch, same as the
+   prefill path; records nodes, no sync).
+3. gdn_async group submit gated the same way (was unreachable via gdn_dev,
+   but is on the fail-closed path).
+Also added: walk-only refusal prints (bdref codes in native_gdn_body,
+"walk: ssm_out native resolve failed", hc_combine_dev launch-error print).
+Build green 04:34, exe newer than sources. Next run: expect walk to advance
+past L0; remaining suspects are deeper in MoE service path. Iterate probes
+until "graph-step: captured" once, then gate ids/bit-exact + walls.
+
+## P11-D D10b round 2 (2026-12-22 08:52) - L3 window gate + hang
+Walk1 now dies at native_gdn_body code=12: rc_inj_pin's FIRST cudaHostAlloc
+ran inside the capture -> invalidated. Retry protocol (D10.6, 1 retry) added;
+walk2 then reached L3: qsa_kv_row_dev's host-visibility cudaStreamSynchronize
+illegally synced the capture stream -> row fill never advanced -> window gate
+false -> host pick/staging fallback cascade (pageable H2Ds invalidate) ->
+combine refused; then the eager resume HUNG (cause not yet proven; bounded
+doorbell waits rule out the spin-forever class; timeout guard added).
+Fixes built:
+- forward.cpp: capture retry x1, then eager (was: hard-stop on first refusal).
+- gemv_quant.cu qsa_kv_row_dev: visibility sync SKIPPED when g_step_cap;
+  fill advances anyway (row nodes precede every reader in stream order -
+  the comment's own "D5c removes the need" path).
+- autopilot.bat: hard AP_TIMEOUT (default 1800 s) around the test bat; on
+  timeout the engines are killed and the loop continues (exit 124).
+Next evidence wanted: walk reaches "graph-step: captured" or names the next
+illegal op; if the eager resume hangs again, AP_TIMEOUT cuts it and the last
+log line localizes it.
+
+## D10b round 3 (09:33): QSA chain tail-sync was the L3 blocker
+Log decode of the 08:52 run: retry protocol worked (walk1 refused L0 = the
+rc_inj_pin first-alloc inside capture; token 2 eager armed everything - 36
+body graphs; walk2 passed L0-L2, died at L3 QSA). Root cause: qsa chain
+stage "tail-sync" cudaStreamSynchronize (feeds host q/k/v/g readers that the
+graph path does NOT use) -> refused -> host cascade -> window not ready ->
+skip_mask host sel -> staging REFUSED -> combine refused. Fix: sync skipped
+under g_step_cap (D2H nodes recorded; stream order keeps readers after them).
+Built 09:33. Also autopilot.bat: AP_TO echo order fixed, Kill($true) takes
+the test cmd tree. NOTE (my side): invoke autopilot with NO tool deadline
+(cmd /c autopilot.bat X.bat, timeout 0) - the 300 s tool default killed the
+whole chain at 300 s, which is why Strata never relaunched, not a bat bug.
+Next suspects deeper in the walk: qsa_idx_append_dev host-pool H2D, head/
+argmax section, anything else that syncs or reads recorded work host-side.
+
+## D10b round 4 (10:1x): the L3 walk reject root-caused + graph-safe KV addressing
+09:34 log: walk2 ran PAST all GDN bodies, reached QSA L3, died at
+"qsa pick: recovery fetch failed" - because maskdev gate (window_ok) was
+false: qsa_kv_row_dev DECLINED inside capture. Its pageable D2H host-pool
+mirror + its FIXED window addresses are not capture-safe. Two bugs, one fix:
+A) Addressing: a captured graph bakes the window-row target address; at
+   replay for later tokens it must land at cell=current pos. Adopt the
+   proven g_step pattern (rope/gdn/fa2): new fnx_kv_row_store_kernel reads
+   cell from __device__ g_step (pos_start), window BASE is static per layer.
+   Both D2D copies in qsa_kv_row_dev become this kernel (same bytes; eager
+   path unchanged semantically - g_step already uploaded before the chain).
+B) Host-pool mirror (pageable D2H) stays out of the graph: during capture
+   skip it; the graph-service block flushes it AFTER the token's stream
+   sync with plain D2H from the window row at the current cell
+   (kv_mirror_sync export). Rows exist in-window then; bytes equal the old
+   inline D2H. Eager (non-graph) path keeps the inline D2H verbatim.
+Also fixed tonight: AP child cleanup on every exit (user: an orphan fnx_fwd
+survived a killed test and blocked Strata's VRAM); ALWAYS call autopilot as
+`cmd /c autopilot.bat <bat>` with NO tool deadline (I keep re-making that).
+Next walk failures (device-row H2Ds elsewhere, head section) will surface
+one by one; protocol + retry hold.

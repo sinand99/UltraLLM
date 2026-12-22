@@ -21,6 +21,8 @@
 namespace fnx {
     namespace cuda {
 
+        bool step_capture_active();   // gemv_quant.cuh (not included here)
+
         // ---- boundary nodes -------------------------------------------------
 
         // Strata verify_kernels.cu: while (*flag < value) spin_pause();
@@ -287,7 +289,11 @@ namespace fnx {
             dim3 block(256);
             dim3 grid((e + 255) / 256, (unsigned)hc);
             hc_combine_kernel<<<grid, block, 0, stream>>>(res, blk, inj, e, (int)hc);
-            return cudaGetLastError() == cudaSuccess;
+            const cudaError_t le = cudaGetLastError();
+            if (le != cudaSuccess && step_capture_active())
+                fprintf(stderr, "hc_combine_dev launch refused: %s (grid %u x %u)\n",
+                    cudaGetErrorName(le), grid.x, grid.y);
+            return le == cudaSuccess;
         }
         static bool hc_selftest_run() {
             const int E = 1024, HC = 4;
