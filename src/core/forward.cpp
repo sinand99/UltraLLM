@@ -4514,6 +4514,18 @@ namespace fnx {
         // walk. Wrapping it in a lambda keeps ONE copy of the loop for the eager
         // path, the capture walk, and (recorded) the replay. A `return false`
         // inside aborts the walk/step exactly as before.
+        // D10b diagnostics: during the capture walk a forbidden op poisons the
+        // stream capture; the first later launch reports the stale error far
+        // from its cause. Check the flag at every stage boundary while
+        // capturing so the refusal names the exact stage and layer.
+        auto capchk = [&](const char* stage, uint32_t L) -> bool {
+            if (!cuda::step_capture_active()) return true;
+            const cudaError_t ce = cudaGetLastError();
+            if (ce == cudaSuccess) return true;
+            err = "capture sticky at L" + std::to_string((int)L) + " " + stage
+                + ": " + cudaGetErrorName(ce);
+            return false;
+        };
         // D10b segmented capture: PLE is a host island (Strata keeps PLE
         // host-side as well and graphs around it). run_layers takes a range:
         //   mode 0 = normal; mode 1 = skip the PLE island (segment-B capture:
@@ -4529,6 +4541,7 @@ namespace fnx {
             if (_ll_prev) g_ns_layerloop.fetch_add(_ll_now - _ll_prev);
             _ll_prev = _ll_now;
             const bool full = hp.is_full_attn(L);
+            if (!capchk("layer entry", L)) return false;
 
             // ---------- PLE ----------
             if (have_ple && hp.has_ple(L) && mode != 1) {
@@ -4647,6 +4660,7 @@ namespace fnx {
             bool attnBody = false;
             hc_mix_T(ha, L_name(L, "hc_attn"), m, res, cur, inj, T,
                 E, HC, eps, xn, lo, gate, err, resdev, &mixA_chain);
+            if (!capchk("after mix A", L)) return false;
 
             // ---------- token mixer ----------
             if (!full) {
@@ -6456,8 +6470,10 @@ namespace fnx {
             bool mixF_chain = false;
             hc_mix_T(hf, L_name(L, "hc_ffn"), m, res, cur, inj, T,
                 E, HC, eps, xn, lo, gate, err, resdev, &mixF_chain);
+            if (!capchk("after mix F", L)) return false;
 
             // ---------- MoE ----------
+            if (!capchk("after mixer", L)) return false;
             if (cuda::step_capture_active()) {
                 // D10b: the walk records only the boundary here. The mix chain
                 // body published the layer's rows (its graph carries its own
