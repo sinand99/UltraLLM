@@ -1394,6 +1394,11 @@ static bool fnx_trc_on() {
             // normed q/k, v, gate rows, norm weights. Bounds Hq<=32, Hkv<=4,
             // Dh<=256 like the rope staging below.
             size_t oqf = 0, oqa = 0, okq = 0, oqv = 0, ogq = 0, onq = 0, onk = 0;
+            // P11-D D10b: per-layer norm-weight rows are model constants; they
+            // must be device-resident (a pageable H2D is illegal during a
+            // stream capture). Pool reserved HERE - no cudaMalloc after arena
+            // pinning, ever. 24 slots = 12 QSA layers x 2 arrays, no margin.
+            size_t ownq = 0, ownk = 0;
             // P11-D D5a device KV row: rotated-v scratch + Q8 byte scratch.
             size_t okvr = 0, okvb = 0;
             // P11-D D9: device mirror of ssm_alpha/ssm_beta rows (bit-exact
@@ -1406,6 +1411,34 @@ static bool fnx_trc_on() {
             bool ok = false;
         };
         static GdnDev g_gd;
+
+        // P11-D10b: pinned staging for the GDN body's 32 B per-layer inj
+        // upload. It must never fall back to a pageable H2D: inside the
+        // step-capture walk a pageable cudaMemcpyAsync returns an error and
+        // silently invalidates the whole capture (p11d10g: walk refused at
+        // L0 "gdn body code=12" + "capture INVALIDATED after GDN arm").
+        // The lazy alloc used to happen at the FIRST body call in the
+        // process, which after the 44 GiB host-arena cudaHostRegister can
+        // fail on this box (WDDM pinned pool). So it is taken here, beside
+        // gdn_dev_reserve's successful pin_in/pin_out, where headroom exists.
+        static float* g_rcInjPin = nullptr;
+        static bool rc_inj_pin_ensure() {
+            if (g_rcInjPin) return true;
+            if (cudaHostAlloc((void**)&g_rcInjPin, 64 * 8 * 4,
+                cudaHostAllocDefault) != cudaSuccess) {
+                cudaGetLastError();
+                static bool complained = false;
+                if (!complained) {
+                    complained = true;
+                    fprintf(stderr, "rc_inj: cudaHostAlloc(2 KB) failed - "
+                        "inj uploads stay pageable; the step walk will refuse "
+                        "the GDN body (code=12)\n");
+                    fflush(stderr);
+                }
+                return false;
+            }
+            return true;
+        }
 
         void gdn_dev_free() {
             if (g_gd.state) { cudaFree(g_gd.state); g_gd.state = nullptr; }
@@ -1459,6 +1492,8 @@ static bool fnx_trc_on() {
             g_gd.ogq = o; o += (size_t)32 * 256;
             g_gd.onq = o; o += 256;
             g_gd.onk = o; o += 256;
+            g_gd.ownq = o; o += (size_t)24 * 256;
+            g_gd.ownk = o; o += (size_t)24 * 256;
             // D5a: v-rotation scratch (Hkv*Dh floats) + K/V Q8 bytes
             // (2 * Hkv*Dh/32*34 = 2176 B = 544 floats).
             g_gd.okvr = o; o += (size_t)4 * 256;
@@ -1485,6 +1520,10 @@ static bool fnx_trc_on() {
             cudaMemset(g_gd.state, 0, bs);
             cudaMemset(g_gd.hist, 0, bh);
             g_gd.n = n_gdn; g_gd.ok = true;
+            // Not fatal: rc_inj_pin retries lazily; the body graph simply
+            // refuses while the stage is missing. But this call succeeds
+            // where a later one (first decode, under capture) can fail.
+            rc_inj_pin_ensure();
             // D9: optional weight mirror. Failure only disables the device-dot
             // path (gdn_dev_ab_ready() stays false); reserve must not fail.
             if (wcols > 0 && n_gdn <= (int)sizeof(g_gd.abBound)) {
@@ -3411,6 +3450,10 @@ static bool fnx_trc_on() {
         static cudaStream_t g_subm = nullptr;
         static cudaStream_t subm_stream() { return g_subm ? g_subm : g_natS; }
         void native_subm_set(cudaStream_t s) { g_subm = s; }
+        // D10b round-5: declared up here because native_mixf_wait below needs
+        // it. The step_service_mode() switch that sets it lives with the
+        // service helpers further down. True ONLY inside the graph replay.
+        static bool g_step_svc = false;
 
         // Forward uses (all defined below in this namespace). The size constants
         // are the HcDevG/D2 ones, moved up so the D3c/D10 service helpers below
@@ -3428,6 +3471,16 @@ static bool fnx_trc_on() {
             if (!g_db_mixF.mapped) return false;
             if (doorbell_wait(g_db_mixF, want, g_natS, 500)) return true;
             ++g_db_timeouts;
+            // D10b round-5 guard: during the graph service window a streamSync
+            // on g_natS waits behind the graph's own pending go node and can
+            // NEVER complete. Fail closed instead: the caller names the site
+            // and the run exits with the error (owner's fatal-refusal rule).
+            if (g_step_svc) {
+                fprintf(stderr, "  db: mixf service wait timeout (want=%u have=%u)"
+                    " -> fail-closed (service window)\n",
+                    want, (unsigned)*(volatile uint32_t*)g_db_mixF.h_seq);
+                return false;
+            }
             fprintf(stderr, "  db: mixf service wait timeout (want=%u have=%u) -> streamSync\n",
                 want, (unsigned)*(volatile uint32_t*)g_db_mixF.h_seq);
             return cudaStreamSynchronize(g_natS) == cudaSuccess;
@@ -5840,12 +5893,16 @@ static bool fnx_trc_on() {
             g_moe_freelist[need].push_back(slot);
         }
 
+        // D10b round-5: the GPU expert batch path runs inside the MoE SERVICE
+        // window (moe_service) while the whole-step graph holds g_natS. Like
+        // native_gemv_group already does, it follows the submission override
+        // (subm_stream). Outside the service window subm_stream() IS g_natS.
         bool moe_down_upload(int slot, const void* host, int64_t nbytes) {
             if (g_moe_segs.empty() || !host || slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
             void* dst = (void*)g_moe_off[slot];
             if (cudaMemcpyAsync(dst, host, (size_t)nbytes,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
-            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+                cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess) return false;
+            return cudaStreamSynchronize(subm_stream()) == cudaSuccess;
         }
 
         bool moe_down_upload_async(int slot, const void* host, int64_t nbytes) {
@@ -5853,7 +5910,7 @@ static bool fnx_trc_on() {
             if (slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
             void* dst = (void*)g_moe_off[slot];
             if (cudaMemcpyAsync(dst, host, (size_t)nbytes,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess) {
                 cudaGetLastError();
                 return false;
             }
@@ -6427,7 +6484,7 @@ static bool fnx_trc_on() {
 
             const size_t stg = offr + tsr + (size_t)nx * (size_t)E * 4;
             if (cudaMemcpyAsync(g_mx_stgd, g_mx_stgh, stg,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+                cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess) return false;
 
             const size_t* doff = (const size_t*)g_mx_stgd;
             const int* dts = (const int*)(g_mx_stgd + offr);
@@ -6451,10 +6508,10 @@ static bool fnx_trc_on() {
                 else                   gsmem += 512 * 4;         // IQ3_S
             }
             if (grid_smem)
-                moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, g_natS >> > (
+                moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, subm_stream() >> > (
                     doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             else
-                moe_gu_swiglu_kernel<0> << <ggu, blk, (size_t)E * 4, g_natS >> > (
+                moe_gu_swiglu_kernel<0> << <ggu, blk, (size_t)E * 4, subm_stream() >> > (
                     doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
@@ -6474,16 +6531,16 @@ static bool fnx_trc_on() {
                 down_once = (e && e[0] == '1') ? 1 : 0;
             }
             if (down_once)
-                moe_down_once_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
+                moe_down_once_kernel << <gdn, blk, (size_t)FE * 4, subm_stream() >> > (
                     doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             else
-                moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
+                moe_down_kernel << <gdn, blk, (size_t)FE * 4, subm_stream() >> > (
                     doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             const size_t ny = (size_t)n * (size_t)E;
             if (cudaMemcpyAsync(g_mx_y, g_mx_o, ny * 4,
-                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+                cudaMemcpyDeviceToHost, subm_stream()) != cudaSuccess) return false;
             g_mx_dst = y; g_mx_dstn = ny; g_mx_pend = true;
             ++g_moe_calls;
             return true;
@@ -6493,13 +6550,13 @@ static bool fnx_trc_on() {
             if (!g_mx_pend) {
                 // No batch, but an async single GEMV may be in flight on g_natS.
                 if (g_asNeedSync) {
-                    const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+                    const bool ok = (cudaStreamSynchronize(subm_stream()) == cudaSuccess);
                     if (ok) g_asNeedSync = false;
                     if (!ok) { cudaGetLastError(); return false; }
                 }
                 return true;
             }
-            const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            const bool ok = (cudaStreamSynchronize(subm_stream()) == cudaSuccess);
             if (ok && g_mx_dst) memcpy(g_mx_dst, g_mx_y, g_mx_dstn * 4);
             g_mx_pend = false; g_mx_dst = nullptr; g_mx_dstn = 0;
             if (ok) g_asNeedSync = false;   // our sync covered the async GEMV too
@@ -6679,7 +6736,7 @@ static bool fnx_trc_on() {
         // the graph holds g_natS; uploads must go to the experts (subm) stream
         // and are ordered against the combine node by the go flag the service
         // raises after them. Outside the service window nothing changes.
-        static bool g_step_svc = false;
+        // (g_step_svc is defined next to subm_stream(), near native_mixf_wait.)
         // D10b (whole-step graph): the replay service stream. Every host submission
         // made while the graph holds g_natS goes here - it can never queue behind
         // the graph. subm_stream() and rc_up_stream() both follow this switch.
@@ -6724,13 +6781,9 @@ static bool fnx_trc_on() {
         // A pageable cudaMemcpyAsync costs WDDM staging + often blocks;
         // 36/token was ~1-2 ms of the dense window. Per-gidx slot, reused
         // only a token later (the H2D completed long before).
-        static float* g_rcInjPin = nullptr;
         static float* rc_inj_pin(int gidx) {
-            if (!g_rcInjPin) {
-                if (cudaHostAlloc((void**)&g_rcInjPin, 64 * 8 * 4, cudaHostAllocDefault) != cudaSuccess) {
-                    cudaGetLastError(); return nullptr;
-                }
-            }
+            rc_inj_pin_ensure();
+            if (!g_rcInjPin) return nullptr;
             if (gidx < 0 || gidx >= 64) return nullptr;
             return g_rcInjPin + (size_t)gidx * 8;
         }
@@ -7349,8 +7402,27 @@ static bool fnx_trc_on() {
         __device__ StepParams g_step;
 
         static StepParams* g_stepPin = nullptr;
-        static bool step_upload(const StepParams& p) {
+        // STRATA RULE (host_graph_launch.hpp, pcie-frac service loop): during a
+        // stream capture every host<->device memcpy is illegal and INVALIDATES
+        // the capture - the call itself reports success, so the error only
+        // surfaces at the next kernel launch guard. Per-step scalars therefore
+        // travel through MAPPED pinned memory + an in-graph copy node; the host
+        // writes need no CUDA call at all, per token or per capture.
+        enum { ST_ROPE = 0, ST_IDX = 1, ST_FA2 = 2, ST_NSLOT = 3 };
+        static int32_t* g_stepMapH = nullptr;
+        static void* g_stepDev = nullptr;
+        static bool step_upload(const StepParams& p, int slot = ST_ROPE) {
             if (!g_natS) return false;
+            if (g_step_cap) {
+                // Capture walk: no H2D. Write this consumer's mapped slot and
+                // record the copy node (D3a pattern, replay-legal). Per-slot:
+                // rope/indexer/fa2 parameters differ within one token, and at
+                // replay every copy node re-reads its OWN slot.
+                if (slot < 0 || slot >= ST_NSLOT || !step_mapped_init()) return false;
+                memcpy(g_stepMapH + (size_t)slot * (sizeof(StepParams) / 4),
+                    &p, sizeof(StepParams));
+                return step_copy_node(g_natS, slot);
+            }
             if (!g_stepPin && cudaHostAlloc((void**)&g_stepPin, sizeof(StepParams),
                 cudaHostAllocDefault) != cudaSuccess) { cudaGetLastError(); return false; }
             memcpy(g_stepPin, &p, sizeof(StepParams));
@@ -7364,24 +7436,28 @@ static bool fnx_trc_on() {
         // copy_i32_from_mapped node re-reads it every replay; the host writes
         // token/pos/n_kv into the mapped ints with NO CUDA call per token
         // (Strata's per-token 8 B memcpyAsync, without the copy call).
-        static int32_t* g_stepMapH = nullptr;
-        static void* g_stepDev = nullptr;
         bool step_mapped_init() {
             if (g_stepMapH) return true;
             if (!g_stepDev && cudaGetSymbolAddress(&g_stepDev, g_step) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
-            if (cudaHostAlloc((void**)&g_stepMapH, sizeof(StepParams),
+            // One mapped slot per consumer (ST_*): at replay each in-graph copy
+            // node re-reads its own slot, so rope/indexer/fa2 keep distinct
+            // parameters within one token.
+            if (cudaHostAlloc((void**)&g_stepMapH,
+                (size_t)ST_NSLOT * sizeof(StepParams),
                 cudaHostAllocMapped) != cudaSuccess) {
                 cudaGetLastError(); g_stepMapH = nullptr; return false;
             }
-            memset(g_stepMapH, 0, sizeof(StepParams));
+            memset(g_stepMapH, 0, (size_t)ST_NSLOT * sizeof(StepParams));
             return true;
         }
         int32_t* step_mapped_host() { return g_stepMapH; }
-        bool step_copy_node(cudaStream_t s) {
-            if (!g_stepMapH || !g_stepDev || !s) return false;
-            copy_i32_from_mapped((int32_t*)g_stepDev, g_stepMapH,
+        bool step_copy_node(cudaStream_t s, int slot) {
+            if (!g_stepMapH || !g_stepDev || !s || slot < 0 || slot >= ST_NSLOT)
+                return false;
+            copy_i32_from_mapped((int32_t*)g_stepDev,
+                g_stepMapH + (size_t)slot * (sizeof(StepParams) / 4),
                 (int64_t)(sizeof(StepParams) / 4), s);
             return cudaGetLastError() == cudaSuccess;
         }
@@ -7673,6 +7749,28 @@ static bool rope_dev_selftest() {
         // Graph-capturable once the caller drops that tail sync (D6).
         static int g_qsn_ok = -1;
         static int64_t g_qsn_calls = 0, g_qsn_refus = 0;
+        // P11-D D10b: capture-safe norm-weight residency. A pageable host->
+        // device memcpy is legal in eager but INVALIDATES a stream capture
+        // (the call itself reports success) - this killed the D10b walk at
+        // the first QSA layer. Upload once on first eager use; under capture
+        // only look up. No allocation anywhere: the pool is reserved in
+        // gdn_dev_reserve (no cudaMalloc at steady state).
+        static const float* g_qsnWh[2][24];
+        static int g_qsnWn[2] = { 0, 0 };
+        static float* qsn_w_row(const float* h, int n, int pool) {
+            if (!h || n < 1 || n > 256 || pool < 0 || pool > 1) return nullptr;
+            for (int i = 0; i < g_qsnWn[pool]; ++i)
+                if (g_qsnWh[pool][i] == h)
+                    return g_gd.scr + (pool ? g_gd.ownk : g_gd.ownq) + (size_t)i * 256;
+            if (g_step_cap) return nullptr;   // a capture never uploads
+            if (g_qsnWn[pool] >= 24) return nullptr;
+            float* d = g_gd.scr + (pool ? g_gd.ownk : g_gd.ownq)
+                + (size_t)g_qsnWn[pool] * 256;
+            if (cudaMemcpyAsync(d, h, (size_t)n * 4, cudaMemcpyHostToDevice,
+                g_natS) != cudaSuccess) { cudaGetLastError(); return nullptr; }
+            g_qsnWh[pool][g_qsnWn[pool]++] = h;
+            return d;
+        }
         bool native_qsa_head_dev(const int* sl, const int* kd, const int64_t* rr,
             const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
@@ -7702,19 +7800,20 @@ static bool rope_dev_selftest() {
             float* dka = g_gd.scr + g_gd.okq;
             float* dva = g_gd.scr + g_gd.oqv;
             float* dga = g_gd.scr + g_gd.ogq;
-            float* dnq = g_gd.scr + g_gd.onq;
-            float* dnk = g_gd.scr + g_gd.onk;
             float* dkf = g_gd.scr + g_gd.orq;
             float* dvf = dkf + (size_t)4 * 256;
             float* dy[3] = { dqf, dkf, dvf };
             fprintf(stderr, "  qsa dev: stage gemv (rows %lld/%lld/%lld)\n",
                 (long long)rr[0], (long long)rr[1], (long long)rr[2]);
             if (!native_gemv_group_dev(3, sl, kd, rr, cc, dcur, dy)) { ++g_qsn_refus; return false; }
-            if (cudaMemcpyAsync(dnq, h_nq, (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess ||
-                cudaMemcpyAsync(dnk, h_nk, (size_t)Dh * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
-                cudaGetLastError(); ++g_qsn_refus; return false; }
+            float* wnq = qsn_w_row(h_nq, Dh, 0);
+            float* wnk = qsn_w_row(h_nk, Dh, 1);
+            if (!wnq || !wnk) {
+                FNX_REJ("qsa head: norm weight not resident (cap=%d)", (int)g_step_cap);
+                ++g_qsn_refus; return false;
+            }
             fnx_qsa_split_norm_kernel<<<(Hq + Hkv + 31) / 32, 32, 0, g_natS>>>(
-                dqf, dkf, dvf, dnq, dnk, dqa, dka, dva, dga, Hq, Hkv, Dh, eps);
+                dqf, dkf, dvf, wnq, wnk, dqa, dka, dva, dga, Hq, Hkv, Dh, eps);
             const int half = nr / 2;
             // The table kernel reads pos from g_step: upload it exactly like
             // native_rope_staged does. Without this the table used the PREVIOUS
@@ -7733,15 +7832,19 @@ static bool rope_dev_selftest() {
             if (dq_out) *dq_out = dqa;   // rope-applied q stays in g_gd.oqa
             if (dk_out) *dk_out = dka;
             if (dv_out) *dv_out = dva;
-            bool ok = cudaMemcpyAsync(h_q, dqa, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
-                && cudaMemcpyAsync(h_k, dka, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
-                && cudaMemcpyAsync(h_v, dva, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
-                && cudaMemcpyAsync(h_g, dga, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess;
-            // D10b: during a step walk the D2H above is a recorded node; the
-            // host readers (CPU attention, host scoring fallbacks) are NOT on
-            // the graph path (fa2/mask/pick are device-resident there), so
-            // syncing would only invalidate the capture - it did, at L3.
-            if (!g_step_cap) ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
+            // STRATA RULE: host<->device memcpys are NOT recorded during a
+            // capture - they invalidate the capture and report success. The
+            // head mirrors (h_q/h_k/h_v/h_g) feed CPU attention and host
+            // scoring fallbacks, which are NOT on the graph path (q/pick/
+            // mask/fa2 stay device-resident there) - so skip them under cap.
+            bool ok = true;
+            if (!g_step_cap) {
+                ok = cudaMemcpyAsync(h_q, dqa, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_k, dka, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_v, dva, (size_t)Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_g, dga, (size_t)Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess;
+                ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
+            }
             if (!ok) { cudaGetLastError(); ++g_qsn_refus; return false; }
             fprintf(stderr, "  qsa dev: stage tail-sync\n");
             if (g_qsn_calls == 0)
@@ -8185,6 +8288,9 @@ static bool rope_dev_selftest() {
             float* pinj = rc_inj_pin(gidx);
             const float* isrc = h_inj;
             if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
+            // No pinned stage: under the step walk a pageable H2D would
+            // invalidate the capture silently - refuse cleanly instead.
+            else if (g_step_cap) return bdref(12);
             if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
                 cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return bdref(12); }
             if (g_step_cap) {   // step graph: record the body inline, no child graph
@@ -10317,8 +10423,15 @@ static bool rope_dev_selftest() {
             if (!g_kvDev || n_kv < 1 || n_kv > g_kvN) { FNX_REJ("kv_ready q=%d n=%d: dev=%d capN=%d", qidx, n_kv, (int)(g_kvDev != nullptr), g_kvN); return false; }
             if (qidx < 0 || qidx >= g_kvNL) { FNX_REJ("kv_ready q=%d out of %d", qidx, g_kvNL); return false; }
             if (g_kvFill.size() != (size_t)g_kvNL * 2) return false;
-            const bool okK = g_kvFill[(size_t)qidx * 2] >= n_kv;
-            const bool okV = g_kvFill[(size_t)qidx * 2 + 1] >= n_kv;
+            // P11-D D10b: during the step walk the CURRENT token's row node
+            // is recorded before every reader in this same graph, so at replay
+            // the window IS filled - but a recorded node has not run, so the
+            // host fill can never show that last row here. Require n-1 while
+            // capturing; strict everywhere else. (Strata: readiness during a
+            // graph comes from graph order, never from host state.)
+            const int need = g_step_cap ? n_kv - 1 : n_kv;
+            const bool okK = g_kvFill[(size_t)qidx * 2] >= need;
+            const bool okV = g_kvFill[(size_t)qidx * 2 + 1] >= need;
             if (!okK || !okV) FNX_REJ("kv_ready q=%d n=%d fillK=%d fillV=%d", qidx, n_kv,
                 (int)g_kvFill[(size_t)qidx * 2], (int)g_kvFill[(size_t)qidx * 2 + 1]);
             return okK && okV;
@@ -10994,18 +11107,34 @@ static bool rope_dev_selftest() {
                 }
             }
             // dev_kv: the KV is already on the device. Nothing to allocate.
-            if (dev_args && !dev_kv) return false;
+            if (dev_args && !dev_kv) {
+                FNX_REJ("fa2 devargs without devkv dK=%d dV=%d", dK8 ? 1 : 0,
+                    dV8 ? 1 : 0); return false;
+            }
             // mask_dev: the mask was built into g_faM by qsa_mask_from_pick_dev.
             // D10a-4a: q_dev (optional) is the rope-applied q still resident
             // in device scratch (g_gd.oqa via dq_out). Same bytes the host
             // copy would upload; the head chain D2H's q only for the CPU
             // fallbacks. Replaces the 24 KB pageable H2D with a device copy.
             // Only legal in dev_args mode - the graph-safe window kernel.
-            if (mask_dev && (!dev_args || mk)) return false;
+            if (mask_dev && (!dev_args || mk)) {
+                FNX_REJ("fa2 mask gate devargs=%d mk=%d maskdev=%d",
+                    (int)dev_args, mk ? 1 : 0, (int)mask_dev); return false;
+            }
             if (!fa2_decode_reserve(Hq, dev_args ? (nsplit > 24 ? nsplit : 24) : nsplit)) {
                 size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
                 fprintf(stderr, "fa2_decode: partials FAILED Hq=%d ns=%d free=%.1f MB err=%s\n",
                     Hq, nsplit, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
+                return false;
+            }
+            // Graph arm = fully device-resident window: device q, device KV,
+            // device mask, device args. Anything else needs an H2D that would
+            // silently kill the capture - refuse by name, BEFORE any memcpy
+            // (the 15:09 walk log showed the q upload poisoning the capture
+            // before the check below could run).
+            if (g_step_cap && !(dev_args && q8 && dev_kv && !mk && q_dev)) {
+                FNX_REJ("fa2 graph args devargs=%d q8=%d devkv=%d mk=%d qdev=%d",
+                    (int)dev_args, (int)q8, (int)dev_kv, mk ? 1 : 0, q_dev ? 1 : 0);
                 return false;
             }
             constexpr int GRP = 12, ST = 8;
@@ -11044,7 +11173,7 @@ static bool rope_dev_selftest() {
             if (dev_args) {
                 StepParams p; memset(&p, 0, sizeof(p));
                 p.pos_start = pos_start; p.n_kv = n_kv; p.nsplit = nsplit;
-                if (!step_upload(p)) return false;
+                if (!step_upload(p, ST_FA2)) return false;
             }
             mark(0);
             if (dev_args)
@@ -11078,11 +11207,16 @@ static bool rope_dev_selftest() {
                 fa2_merge_kernel<256, GRP> <<<dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS>>>
                 (g_fdPO, g_fdPM, g_fdPL, nsplit, Hq, g_faO);
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
-            if (cudaMemcpyAsync(g_faH, g_faO, nq * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+            // D10b: under capture the output STAYS on device (g_faO). The
+            // D2H + sync are host-side completion; recording them would be
+            // the same invalidation as above.
+            if (!g_step_cap) {
+                if (cudaMemcpyAsync(g_faH, g_faO, nq * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                memcpy(ao_out, g_faH, nq * 4);
             }
-            if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
-            memcpy(ao_out, g_faH, nq * 4);
             if (rep) {
                 rep[2] = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - tt0).count();
@@ -11171,6 +11305,63 @@ static bool rope_dev_selftest() {
             return fa2_decode(q, nullptr, nullptr, nullptr, nullptr, row_bytes,
                 nullptr, 1, n, Hq, Hkv, DH, (int64_t)n - 1, kqsc, nsplit,
                 ao_out, rep, g_kvStgD, g_kvStgD + plane);
+        }
+
+        // ~42 MB at T=512/n_kv=3416. Released at the same points as the
+        // ================= P11-D D10a-3: device attention tail ===============
+        // The walk's QSA arm is fully device-resident up to g_faO (the graph
+        // arm of fa2 leaves the merged output there). This is the rest of the
+        // host tail (forward.cpp run_layers), in graph-capturable form:
+        //   1. un-rotate every ao row: FWHT-256 is self-inverse; scale 1/16
+        //      applied ONCE (fwht256_host_inplace does scale-then-butterfly);
+        //   2. multiply by the sigmoid of the chain's gate row (g_gd.ogq) --
+        //      forward.cpp's sig() = 1/(1+expf(-x)), same expression;
+        //   3. attn_out GEMV with x = the gated ao row, y written DIRECTLY
+        //      into the device rc blk buffer (the combine node reads it).
+        // One thread per row, scalar butterfly: identical op order to
+        // fwht256_host_inplace, so eager and graph results are bit-identical.
+        __global__ void qsa_unrot_gate_kernel(float* __restrict__ ao,
+            const float* __restrict__ gate, int nrows, int Dh) {
+            int r = blockIdx.x;
+            if (r >= nrows) return;
+            __shared__ float a[256];
+            float* row = ao + (size_t)r * Dh;
+            for (int j = 0; j < Dh; ++j) a[j] = row[j] * 0.0625f;
+            for (int h = 1; h < Dh; h *= 2)
+                for (int j = 0; j < Dh; j += 2 * h)
+                    for (int k = 0; k < h; ++k) {
+                        const float x = a[j + k], y = a[j + k + h];
+                        a[j + k] = x + y;
+                        a[j + k + h] = x - y;
+                    }
+            const float* g = gate + (size_t)r * Dh;
+            for (int j = 0; j < Dh; ++j)
+                row[j] = a[j] * (1.0f / (1.0f + expf(-g[j])));
+        }
+
+        // Captures only inside a step-graph walk (g_step_cap): the eager path
+        // keeps its host tail. x is g_faO, y is rc_blk_dev(). T=1 only.
+        bool qsa_attn_tail_dev(int slot, int kind, int64_t rows, int64_t cols,
+            int Hq, int Dh) {
+            if (!g_step_cap) { fprintf(stderr, "  qsa tail: REFUSED (not capturing)\n"); return false; }
+            if (!g_gd.ok || !g_faO || Dh != 256 || Hq < 1 || Hq > 32) {
+                fprintf(stderr, "  qsa tail: REFUSED (gd %d faO %d Dh %d Hq %d)\n",
+                    g_gd.ok ? 1 : 0, g_faO ? 1 : 0, Dh, Hq);
+                return false;
+            }
+            qsa_unrot_gate_kernel<<<Hq, 1, 0, g_natS>>>(g_faO, g_gd.scr + g_gd.ogq, Hq, Dh);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            float* dy_blk = rc_blk_dev();
+            if (!dy_blk) return false;
+            const int sl = slot, kd = kind;
+            const int64_t rr = rows, cc = cols;
+            float* dy[1] = { dy_blk };
+            if (!native_gemv_group_dev(1, &sl, &kd, &rr, &cc, g_faO, dy)) {
+                fprintf(stderr, "  qsa tail: attn_out GEMV refused (slot %d kind %d rows %lld cols %lld)\n",
+                    slot, kind, (long long)rows, (long long)cols);
+                return false;
+            }
+            return true;
         }
 
         // ~42 MB at T=512/n_kv=3416. Released at the same points as the
@@ -11887,6 +12078,9 @@ static bool rope_dev_selftest() {
             int np, uint32_t* pick_out) {
             if (!g_qsa_dev_ok) return false;
             if (!q || !pooled || !pick_out || T < 1 || n_vis < 1) return false;
+            // This arm uploads q and the pool (H2D) - illegal during capture.
+            // The graph arm is qdev_keep (all inputs already device-resident).
+            if (g_step_cap) return false;
             if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
             if (np < 1 || n_stride < n_vis) return false;
             if ((int64_t)np >= n_vis) return false;
@@ -11901,7 +12095,7 @@ static bool rope_dev_selftest() {
             StepParams sp;
             sp.pos_start = pos_start; sp.n_vis = (int)n_vis;
             sp.n_kv = 0; sp.nsplit = 0; sp.pad = 0;
-            if (!step_upload(sp)) return false;
+            if (!step_upload(sp, ST_IDX)) return false;
             const int64_t tot = (int64_t)T * n_vis;
             const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
             if (cudaMemcpyAsync(g_qsQ, q, nq * sizeof(float),
@@ -11942,6 +12136,8 @@ static bool rope_dev_selftest() {
             const float* dPooled = qsa_pool_ptr(qi);
             if (!dPooled || !qsa_pool_ready(qi, n_vis)) return false;
             if (!q || !pick_out || T < 1 || n_vis < 1) return false;
+            // This arm uploads q (H2D) - illegal during capture.
+            if (g_step_cap) return false;
             if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
             if (np < 1 || n_stride < n_vis) return false;
             if ((int64_t)np >= n_vis) return false;
@@ -11955,7 +12151,7 @@ static bool rope_dev_selftest() {
             StepParams sp;
             sp.pos_start = pos_start; sp.n_vis = (int)n_vis;
             sp.n_kv = sp.nsplit = sp.pad = 0;
-            if (!step_upload(sp)) return false;
+            if (!step_upload(sp, ST_IDX)) return false;
             const int64_t tot = (int64_t)T * (int64_t)n_vis;
             const int nb = (int)std::min<int64_t>((tot + 255) / 256, 65535);
             if (cudaMemcpyAsync(g_qsQ, q, nq * 4,
@@ -12008,7 +12204,7 @@ static bool rope_dev_selftest() {
             StepParams sp;
             sp.pos_start = pos_start; sp.n_vis = (int)n_vis;
             sp.n_kv = sp.nsplit = sp.pad = 0;
-            if (!step_upload(sp)) return false;
+            if (!step_upload(sp, ST_IDX)) return false;
             const int64_t tot = (int64_t)T * (int64_t)n_vis;
             const int nb = (int)std::min<int64_t>((tot + 255) / 255, 65535);
             qsa_score_TM_dev_kernel << <nb, 256, 0, g_natS >> > (
@@ -12094,23 +12290,54 @@ static bool rope_dev_selftest() {
         }
         bool qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
             uint32_t np, uint32_t nv, uint32_t nt) {
-            if (!g_qsa_dev_ok || !g_natS) return false;
-            if (n_kv < 1 || kpool < 1 || np < 1 || pos_start < 0) return false;
-            if ((uint64_t)pos_start + 1 > (uint64_t)n_kv) return false;
-            if ((uint64_t)nv * kpool + nt != (uint64_t)pos_start + 1) return false;
+            if (!g_qsa_dev_ok || !g_natS) { FNX_REJ("mask_dev rej: dev_off (ok=%d natS=%d)", (int)g_qsa_dev_ok, (int)(g_natS != nullptr)); return false; }
+            if (n_kv < 1 || kpool < 1 || np < 1 || pos_start < 0) {
+                FNX_REJ("mask_dev rej: args n_kv=%d kpool=%u np=%u pos=%lld", n_kv, kpool, np, (long long)pos_start);
+                return false;
+            }
+            if ((uint64_t)pos_start + 1 > (uint64_t)n_kv) {
+                FNX_REJ("mask_dev rej: pos_start=%lld > n_kv=%d", (long long)pos_start, n_kv);
+                return false;
+            }
+            // Strata identity rule (qsar kernel contract): the picked pools
+            // must cover exactly [0, nv*kpool) and nt is the open block's
+            // phase. A mismatch means the caller's nv/nt disagree with the
+            // position - never silent (run-F L3 debug cost one full round).
+            if ((uint64_t)nv * kpool + nt != (uint64_t)pos_start + 1) {
+                FNX_REJ("mask_dev rej: identity nv=%u kpool=%u nt=%u pos_start=%lld n_kv=%d",
+                    nv, kpool, nt, (long long)pos_start, n_kv);
+                return false;
+            }
             if (nv > 65536u || np > 65536u) { FNX_REJ("mask_dev rej: nv=%u np=%u too large", nv, np); return false; }   // single-block bitmap
-            if (g_qsIc < (size_t)np) { FNX_REJ("mask_dev rej: pick cap %llu < np=%u", (unsigned long long)g_qsIc, np); return false; }           // pick must be kept
-            if (!fa_buf(g_qsBM, g_qsBMc, (size_t)nv + 64)) { FNX_REJ("mask_dev rej: bitmap buf nv=%u", nv); return false; }
-            if (!fa_buf(g_faM, g_faMc, (size_t)n_kv)) { FNX_REJ("mask_dev rej: mask buf n_kv=%d", n_kv); return false; }
+            if (g_qsIc < (size_t)np) { FNX_REJ("mask_dev rej: pick cap %llu < np=%u", (unsigned long long)g_qsIc, np); return false; }   // pick must be kept
+            // Graph safety (D10b): n_kv grows by 1 every token. Exact-size
+            // fa_buf would cudaFree+cudaMalloc inside a capture (refused)
+            // and, worse, dangle the pointer baked into an instantiated
+            // step graph. Grow these two with 1.5x slack: the reallocation
+            // happens on an eager step BEFORE any capture, and baked
+            // addresses stay stable while a graph is alive.
+            // Block-rounded, NOT proportional: slack=n+n/2 grew on EVERY
+            // token (slack(3419) > slack(3417)) - caught in the next run.
+            const auto slack = [](size_t n) {
+                const size_t r = (n + 4095u) & ~(size_t)4095u;
+                return r * 2u; };
+            if (!fa_buf(g_qsBM, g_qsBMc, slack((size_t)nv + 64))) { FNX_REJ("mask_dev rej: bitmap buf nv=%u", nv); return false; }
+            if (!fa_buf(g_faM, g_faMc, slack((size_t)n_kv))) { FNX_REJ("mask_dev rej: mask buf n_kv=%d", n_kv); return false; }
             qs_bm_build_kernel <<<1, 512, 0, g_natS >>> (
                 (const uint32_t*)g_qsI, g_qsBM, (int)np, (int)nv);
-            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaGetLastError() != cudaSuccess) {
+                FNX_REJ("mask_dev rej: bm_build launch failed (np=%u nv=%u)", np, nv);
+                cudaGetLastError(); return false;
+            }
             const int dense = (nv <= np) ? 1 : 0;
             const int nb = (n_kv + 255) / 256;
             qs_mask_kernel <<<nb, 256, 0, g_natS >>> (g_faM, n_kv,
                 (long long)pos_start, kpool, (uint32_t)((uint64_t)nv * kpool),
                 nt, dense, g_qsBM);
-            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaGetLastError() != cudaSuccess) {
+                FNX_REJ("mask_dev rej: mask launch failed (n_kv=%d nb=%d nv=%u nt=%u dense=%d)", n_kv, nb, nv, nt, dense);
+                cudaGetLastError(); return false;
+            }
             return true;
         }
         bool qsa_mask_dev_fetch(uint8_t* out, int n_kv) {
@@ -12849,6 +13076,21 @@ static bool rope_dev_selftest() {
             if (!hd_ensure()) return false;   // HC dev, fixed HD_* sizes
             if (!rc_ensure()) return false;   // P11-D D2 device residual chain
             db_init_all();                    // P11-D D3c (mapped pinned, pre-pin only)
+            // D10b: step control plane + L5 parameter map. Every pinned
+            // allocation must be created HERE: after the arena's
+            // cudaHostRegister even a 2 KB cudaHostAlloc fails on this box
+            // and the failure corrupts the engine (p11d10g: walk refused at
+            // L0, code=12). step_mapped_init / step_go_init / step_out_init
+            // were lazily called at decode entry before this fix.
+            if (!step_mapped_init()) return false;
+            if (!step_go_init()) return false;
+            if (!step_out_init()) return false;
+            // D10b: the two lazy pinned allocs that used to fail silently
+            // post-pin and quietly disable their feature (the logs never
+            // checked): the device residual chain's injection pin and the
+            // sampler's top-1 pin. Pre-create them like everything else.
+            rc_inj_pin_ensure();
+            top1_ready();
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
             // Sized for the P10e 2-deep pipeline (2 * per-tile buffers) plus

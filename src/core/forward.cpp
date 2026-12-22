@@ -3230,6 +3230,14 @@ struct FnxTrc {
         long long replays = 0;
     };
     static SgState g_sgA, g_sgB;
+    // Half-capture guard: a refused walk must leave NO graph behind.
+    // Replaying segment A alone would park the service loop at a boundary
+    // whose second half does not exist - the go flag nobody publishes
+    // again = the 10:53 run-F hang. Destroy any partial exec, stay eager.
+    static void step_graph_clear(SgState& sg) {
+        if (sg.exec) { cudaGraphExecDestroy(sg.exec); sg.exec = nullptr; }
+        sg.nodes = 0;
+    }
     static bool step_graph_wanted() {
         static int v = -1;
         if (v < 0) { const char* e = getenv("FNX_GRAPH_DECODE"); v = (e && e[0] == '1') ? 1 : 0; }
@@ -5840,7 +5848,13 @@ struct FnxTrc {
                                         (uint32_t)KP, (int)np, pickbuf.data());
                                     if (qsa_dev_used) pick_done = true;
                                 }
-                                if (!pick_done && fused_want && qsa_dev_want) {
+                                // !pick_dev: the keep arm already put the pick
+                                // in g_qsI. Re-scoring here would use the
+                                // STALE host qzbuf (the chain never rebuilds
+                                // it), would overwrite qsa_dev_used, and in a
+                                // capture its internal sync refused the whole
+                                // graph walk (D10b, 2026-12-22).
+                                if (!pick_done && !pick_dev && fused_want && qsa_dev_want) {
                                     qsa_dev_used = cuda::qsa_score_pick_dev(qzbuf.at(0), pooled,
                                         (int)T, (int64_t)nvmax, (int64_t)nvmax,
                                         (uint32_t)IH, (uint32_t)ID,
@@ -5950,7 +5964,20 @@ struct FnxTrc {
                                     // with an anonymous error far from here.
                                     // Name the walk-refusal instead.
                                     if (cuda::step_capture_active()) {
-                                        err = "walk: qsa recovery-fetch (sync) at pos "
+                                        static bool rq_diag = false;
+                                        if (!rq_diag) {
+                                            rq_diag = true;
+                                            LOGW("walk qsa-recovery diag: L=%d pos=%lld n_kv=%llu "
+                                                "win_ok=%d qsa_dev=%d pick_done=%d pick_dev=%d "
+                                                "maskdev=%d np=%u nvmax=%u",
+                                                qi, (long long)pos_start,
+                                                (unsigned long long)n_kv_total,
+                                                (int)window_ok, (int)qsa_dev_used, (int)pick_done,
+                                                (int)pick_dev, (int)maskdev,
+                                                (unsigned)np, (unsigned)nvmax);
+                                        }
+                                        err = "walk: qsa recovery-fetch (sync) at L"
+                                            + std::to_string(qi) + " pos "
                                             + std::to_string((long long)pos_start);
                                         return false;
                                     }
@@ -6371,7 +6398,12 @@ struct FnxTrc {
                         const int v = e ? atoi(e) : 512;
                         return v > 0 ? v : 512;
                         }();
-                    if (n_kv_total >= dmin && cuda::kv_dev_ready(qi, (int)n_kv_total)) {
+                    // P11-D D10b: readiness is answered by kv_dev_ready itself
+                    // - while a step walk records it relaxes by exactly one
+                    // row: the current row is a graph node ordered before this
+                    // reader at replay, but a recorded node has not run yet.
+                    const bool kvok = cuda::kv_dev_ready(qi, (int)n_kv_total);
+                    if (n_kv_total >= dmin && kvok) {
                         const uint8_t* dK = cuda::kv_dev_ptr(qi, false, 0);
                         const uint8_t* dV = cuda::kv_dev_ptr(qi, true, 0);
                         if (dK && dV) {
@@ -6469,6 +6501,33 @@ struct FnxTrc {
                     else if (qnt == 1) { qsa_body(0, 1); }
                     else { parallel_for(qnt, qsa_body); }
                 }
+                // P11-D D10b: under capture the QSA attention itself must come
+                // from the fa2 device arm - the host body reads/writes host
+                // arrays and would leave no device ao for the tail.
+                if (cuda::step_capture_active() && !fa2_done) {
+                    err = "walk: qsa attention host body, no fa2 dev arm L"
+                        + std::to_string((int)L);
+                    return false;
+                }
+                // P11-D D10a-3: under capture the tail (un-rotate, sigmoid
+                // gate, attn_out GEMV) runs on device: the fa2 graph arm left
+                // the merged output in g_faO, the chain's gate row is at
+                // g_gd.ogq, and the GEMV writes straight into the device rc
+                // blk. Any missing precondition refuses the walk by name.
+                if (cuda::step_capture_active()) {
+                    bool tail = false;
+                    NativeEntry eoT;
+                    if (!g_ref.on && ctx && ctx->kv_rot && Dh == 256 && T == 1 &&
+                        native_resolve(m, L_name(L, "attn_output.weight"), eoT) &&
+                        eoT.cols == Hq * Dh && eoT.rows == E)
+                        tail = cuda::qsa_attn_tail_dev(eoT.slot, eoT.kind,
+                            eoT.rows, eoT.cols, (int)Hq, (int)Dh);
+                    if (!tail) {
+                        err = "walk: qsa attn tail dev refused L" + std::to_string((int)L);
+                        return false;
+                    }
+                }
+                else {
                 // P9a: un-rotate. Covers BOTH paths (FA2 and CPU). MUST precede
                 // the sigmoid gate: rotation mixes dims within a head, the gate
                 // is elementwise, so they do not commute. H is self-inverse.
@@ -6504,6 +6563,7 @@ struct FnxTrc {
                             gemv_gpu(m, L_name(L, "attn_output.weight"), ao.at(t), blk.at(t), err);
                     }
                 }
+                } // eager attention tail
             }
             if (!capchk("after mixer+attn_out", L)) return false;
 
@@ -6668,11 +6728,15 @@ struct FnxTrc {
                             gerr.c_str(), err.c_str(),
                             (++s_captries <= 1) ? " -> retry once" : " -> eager for this run");
                         if (s_captries > 1) { g_sgA.refused = g_sgB.refused = true; }
+                        // A's walk may have succeeded while B's failed below:
+                        // both halves or none. Clear the partial (round-5 fix:
+                        // run F replayed A alone and hung in moe_service L0).
+                        step_graph_clear(g_sgA); step_graph_clear(g_sgB);
                         err.clear();
                     }
                 }
             }
-            if (g_sgA.exec || g_sgB.exec) {
+            if ((noA || g_sgA.exec) && (noB || g_sgB.exec)) {
                 const uint32_t base = cuda::native_mixf_seq();
                 cuda::step_go_reset();
                 cuda::step_service_mode(true);

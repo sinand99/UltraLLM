@@ -2735,3 +2735,302 @@ survived a killed test and blocked Strata's VRAM); ALWAYS call autopilot as
 `cmd /c autopilot.bat <bat>` with NO tool deadline (I keep re-making that).
 Next walk failures (device-row H2Ds elsewhere, head section) will surface
 one by one; protocol + retry hold.
+
+## D10b round 5 (11:3x): half-capture guard + service-stream routing + named rejections
+Run F evidence: capture refused at L3 "qsa recovery-fetch (sync) at pos 3418"
+(handled -> eager), but run A then HUNG in service loop L0. Root causes:
+1) HALF-CAPTURE: B's walk failed after A's graph was built; replay gate was
+   (g_sgA.exec || g_sgB.exec) -> A alone replays, service waits a boundary
+   whose go-flag nobody publishes. Fix: step_graph_clear() destroys partial
+   execs on refusal (forward.cpp ~3237), replay gate now conjunctive
+   ((noA||g_sgA.exec)&&(noB||g_sgB.exec)) ~6687.
+2) STREAM DEADLOCK: service-loop MoE work (moe_down_upload, moe_gu_batch_*
+   H2D/2 swiglu+2 down GEMVs/D2H, both finish syncs) was on g_natS - the
+   stream the graph occupies. Re-routed to subm_stream() (gemv_quant.cu
+   6409-6527). g_step_svc declared early (3417); native_mixf_wait FAILS
+   CLOSED + names itself when a go-flag wait can't complete inside the
+   service window (3439). Outside service subm_stream()==g_natS: inert.
+3) SILENT L3 REJECT: qsa_mask_from_pick_dev guards unnamed -> added FNX_REJ
+   for pos>n_kv and the identity rule nv*kpool+nt==pos_start+1 (12117-12130).
+   Strong suspect for the L3 decline: walk nv/nt vs pos at ctx 3418.
+Built 11:30 clean; markers proven in exe (strings). Test: p11d10f.bat single
+run, FNX_TRACE=1, AP_TO=180. Expect: either capture succeeds now (L3 reject
+was the ONLY walk failure after the maskdev fix) OR the named FNX_REJ tells
+which identity guard mis-fires -> fix that next round.
+
+## D10b round 6 (11:4x): walk reaches L3 every time; new facts
+p11d10f_a (round-5 build): no hang. Sequence per token:
+ token2: walk #1 "capture INVALIDATED at L0 after GDN arm state=2" -> retry
+ token3: walk #2 passes ALL 36 GDN arms (gdbody children captured), passes
+   every QSA chain ("stage gemv/rope/tail-sync"), dies at the mask gate:
+   "walk: qsa recovery-fetch (sync)" at FIRST QSA L3. -> eager, ids ran.
+Facts: mask gate for normal (eager) decode WORKS ("qsa mask: DEVICE row
+(n_kv=3417)" logged at token1). The decline in-capture printed NO named
+FNX_REJ -> it must come from a guard I had not instrumented. Added FNX_REJ
+to ALL remaining silent declines in qsa_mask_from_pick_dev (dev_off, args,
+bm_build launch, mask launch - gemv_quant.cu 12113-12153) and a ONE-SHOT
+state dump at the walk recovery branch (window_ok/qsa_dev/pick_done/
+pick_dev/maskdev/np/nvmax/n_kv + layer id) (forward.cpp 5961-5976).
+Built 11:45.
+
+SEPARATE ISSUE FOUND - decode ids are NOT run-to-run deterministic:
+same binary, same prompt: p11d10_b/c_c/d11/d12_b == baseline
+(1596...3296...18922 25 328 760 17593) but p11d10_a/c_a/d_a, d12_a,
+d13_a1/a2, d10f_a drift at step5 (3296->1622) and later. Diverge ->
+re-converge pattern = near-tie flips. Suspect: expert-cache residency is
+schedule-dependent (str= varies 124-172), CPU vs GPU expert paths are not
+bit-identical -> which experts are resident changes logits in last bits.
+This breaks the "ids bit-exact vs baseline" gate ACROSS runs. Not caused
+by round-5 edits (subm routing is inert outside service window). MUST
+root-cause at D10b close (bit-exact graph-vs-eager IN ONE RUN is still
+valid and is what D10 gates on). Log only, no edits yet.
+
+## D10b ROOT CAUSE FOUND (2026-12-22 12:0x) - fixed
+Diag dump: "walk qsa-recovery diag: L=0 pos=3418 win_ok=1 qsa_dev=0
+pick_done=0 pick_dev=1 maskdev=0 np=512 nvmax=854" (L=qi, QSA index).
+The bug: forward.cpp 5851 gate was `if (!pick_done && fused_want && ...)`
+- it MISSED `!pick_dev`. The dev-keep arm (5813/5828) sets pick_dev=true
+with pick_done=false, so the host-ARGS arm re-ran anyway: scored the STALE
+host qzbuf (chain never rebuilds it), and in-capture it declined ->
+qsa_dev_used overwritten true->false -> mask gate 5896 skipped -> maskdev=0
+-> recovery-fetch (sync) -> capture refused, EVERY token, L3.
+In eager it was only wasted work (args arm succeeded, re-overwrote to true;
+mask still came from g_qsI = correct). Fix: added `!pick_dev` to the 5857
+gate (mirrors the CPU arm at 5861 which already had it).
+Walk #1 "INVALIDATED at L0 state=2" remains explained-away: per-token
+retry absorbs it; gdbody children already exist from eager steps. If walk
+#2 now completes -> "graph-step: captured" expected next run.
+Next: run p11d10f.bat again (FNX_TRACE=1). Gate: "graph-step: captured"
+line + ids 16/16 vs this run's eager behavior + decode step wall.
+
+## D10b round 7 (12:1x): mask gate reached; fa_buf exact-size realloc bug
+With the !pick_dev fix the walk now reaches the mask gate (diag shows
+qsa_dev=1 pick_dev=1) but mask_from_pick declines in-capture:
+"mask_dev rej: mask buf n_kv=3419" - fa_buf() is exact-size free+malloc;
+g_faM (mask row) grows +1 byte per token -> realloc INSIDE the capture.
+Also a latent graph bug: realloc would dangle the g_faM pointer baked into
+an instantiated step graph. Fix: slack growth (1.5x+4096) for g_faM and
+g_qsBM only, in qsa_mask_from_pick_dev (gemv_quant.cu 12135-12143).
+Reallocs then happen on eager steps before capture; baked pointers stable.
+NOTE: ids this run also drifted (18922/13753 swap at step 10) - same
+run-to-run nondeterminism family as the step5 drift. Track after D10b.
+
+## D10b round 8 (12:2x): proportional-slack bug -> block-rounded
+Round 7 fix used slack=n+n/2+4096 which INCREASES every token
+(slack(3419)=9224 > cap from token2 = 9221) -> still declined at the walk.
+Now slack = round_up(n,4096)*2 (stable across 8K-token stretches; reallocs
+only on eager steps, never in-capture mid-graph). Built 12:21.
+
+## D10b round 9 (12:4x): silent capture invalidation - H2D/D2H during capture
+Symptom (older log): "fa2_decode: LAUNCH failed ... previous error during
+capture" at the first QSA layer, while ALL earlier named guards (score/
+pick/mask launch checks) were clean. Root cause class found by reading
+CUDA capture rules + Strata's host_graph_launch pattern:
+**a host<->device cudaMemcpyAsync during stream capture is NOT recorded -
+it INVALIDATES the capture, returns cudaSuccess, and the failure only
+surfaces at the next launch guard.** No error check can see it earlier.
+Offenders on the QSA decode path (all fixed, capture-only branches):
+1. step_upload() = cudaMemcpyToSymbolAsync H2D (g_step scalars), called
+   from the qsa head chain (rope table), qsa_score_pick_dev* arms, and
+   fa2 dev_args. FIX: capture-aware step_upload - host writes the value
+   into a MAPPED pinned slot (ST_ROPE/ST_IDX/ST_FA2 in step_mapped_host
+   block, 3 slots) + records the in-graph copy_i32_from_mapped node
+   (D3a pattern). Per-consumer slots so rope/indexer/fa2 params stay
+   distinct at replay; verifier will write all slots per token.
+   step_mapped_init now allocates ST_NSLOT slots; cuh decl updated.
+2. qsa head chain tail: 4x D2H into h_q/h_k/h_v/h_g pinned mirrors +
+   stream sync. Only feed CPU attention/host scoring - skipped under cap.
+3. fa2_decode tail: D2H to g_faH + sync + memcpy(ao_out) - skipped under
+   cap (output stays in g_faO device buffer).
+4. qsa_score_pick_dev / _dev_pool arms upload q/pool (H2D) - now refuse
+   outright under cap (qdev_keep is the graph arm; fail-closed).
+5. fa2 head: explicit named refusal "fa2 dec: graph REFUSED (devargs/
+   q8/devkv/mk/qdev)" when capture is active and the window is not fully
+   device-resident.
+6. forward.cpp: named walk refusal BEFORE the host attention tail
+   (un-rotate fwht256 + gate + attn_out host-X GEMV):
+   "walk: attn tail host (un-rotate/gate/attn_out) L<n>". The device
+   tail (fa2 out stays device -> gate+attn_out GEMV dev -> blk dev) is
+   the NEXT required D10a-completion item - until it exists, the walk
+   stops there by design, with a name, instead of poisoning silently.
+## Owner rules (persisted, never re-ask)
+- NEVER set FNX_EXPERT_PROFILE in test bats; the loader finds the file by
+  default. NEVER pass --threads (default is in code). NEVER run the engine
+  directly - always via autopilot (it kills strata.exe first; the engine
+  refuses to start when strata.exe is running, which wastes a run).
+- Autopilot: `cmd /c autopilot.bat <test.bat>` (bash mangles `cmd //c`).
+
+## P11-D D10b current state (2026-12-22 15:10)
+Device attn tail (qsa_attn_tail_dev: un-rotate+sigmoid+attn_out GEMV into
+rc blk) + named fa2 graph-arm refuse + half-capture guard: ALL IN, built.
+p11d10g run 1 (14:53): walk #1 died at L0 (GDN body graph not yet built,
+code=12, retry-once handled it); walk #2 passed L0-L2, refused at L3 with
+"qsa attention host body, no fa2 dev arm". Root cause found by static
+read: forward.cpp window_ok gate + skip_mask gate call kv_dev_ready, which
+requires host fill >= n_kv - impossible while the current row is only a
+RECORDED node. FIXED: kv_dev_ready relaxes to n_kv-1 while g_step_cap
+(Strata rule: readiness in a graph comes from graph order, not host state);
+forward.cpp now uses the single kv_dev_ready convention (old ptr-only
+relaxation deleted).
+Build 15:07 green. NEXT (p11d10g via autopilot): expect walk to record
+L3 device chain+mask+fa2+tail; then remaining QSA layers; gate = ids A ==
+ids B (eager) byte-exact + "captured" line + decode wall drop.
+If L0 code=12 repeats on every first token: acceptable (retry once works),
+but consider suppressing walk attempts until per-layer body graphs exist.
+
+## P11-D D10b root cause #2 + fix (2026-12-22 15:45)
+15:09 run: walk #2 STILL died at L3 right after "qsa dev: stage gemv",
+then "qsa recovery-fetch (sync)" -> fa2 host body -> named refuse. Trace
+shows the QSA head chain refused INSIDE itself between stage gemv and
+stage rope: lines 7754-7756 did a PER-CALL pageable H2D of the QSA norm
+weights (h_nq/h_nk) into g_gd.scr. Legal eager; during capture the memcpy
+INVALIDATES the capture (call returns success, capture poisoned) -> chain
+returns false -> host fallback. (Matches the walk log exactly; the old
+fa2 "graph REFUSED" fprintf at 11106 never printed because its guard sat
+BELOW the q-upload memcpy - reordering it up also surfaces any future
+miss by name.)
+FIX (built 15:42, markers in exe): norm weights are per-layer constants.
+qsn_w_row(): pool of 2x24 device rows reserved inside gdn_dev_reserve
+(NO cudaMalloc after arena pinning - pool is part of the setup block,
+qsn_w_row never allocates); upload once on first eager use keyed by host
+pointer, pure lookup under capture, refuse by name ("norm weight not
+resident") if unknown while capturing. fa2 graph-arm guard moved before
+all memcpys + renamed. split_norm kernel now reads the resident rows.
+NEXT (p11d10g via autopilot): gate unchanged - walk must pass L3..L12,
+"captured" line, ids A == eager B byte-exact, wall drop.
+
+## P11-D D10c: capture-illegal ops inside the walk = the REFUSED cascade (2026-12-22 16:30)
+ROOT CAUSE (final, evidence p11d10g_a.txt): per-call pageable H2D/D2H inside the
+captured bodies. STRATA RULE (already quoted at gemv_quant.cu:7377): during capture
+ANY host<->device memcpy invalidates the stream; the call itself returns success, so
+the only symptom is "capture INVALIDATED ... q=cudaSuccess state=2" at the next
+layer check + the device-arm refusals downstream. Two offenders:
+  A) GDN arm (L0 invalidator): somewhere in the GDN chain still copies host data
+     per call (suspect: rcInj/PAB are pinned = OK, so find by probe, see P below).
+  B) qsa_idx_dev_chain (forward.cpp:5493, silent reject at :5498) - CONFIRMED offenders:
+     per-call H2D gamma_q/gamma_k (weights!), per-call stack `hcs` cos/sin table H2D,
+     per-call D2H into hostRing/hostPool (pageable), host-side j/b/boundary values.
+
+FIX PLAN (file: src/cuda/gemv_quant.cu unless noted) - "no pageable copy in a capture":
+1. wprobe(tag) helper after step_mapped_host() (~7427): if g_step_cap,
+   cudaStreamGetCaptureInfo(g_natS,...); first non-Active -> fprintf
+   "  walk: capture lost after <tag>" (static fired flag). Call sites: GDN chain
+   after rcInj upload + after gdn_body_enqueue success; idx chain after ring,
+   after iqz_norm, after rope_rows, after close; fa2 graph args guard.
+2. idx chain: qpl_cs_stage(rope_base,nr,pos): ONE cudaHostAlloc pinned block
+   (2 tables x 2*QPL_HALF floats, lazy, first call); host computes cos/sin EXACTLY
+   as the old hcs/hcq loops into pinned; ALL cs copies become pinned->dCsTok /
+   pinned->dCsPool memcpyAsync (capturable node; replays re-read current values).
+3. idx chain: gamma_q/gamma_k upload ONCE per layer: static vector<const float*>
+   g_qplGamQ/K keyed by pointer identity; skip when unchanged; if changed while
+   g_step_cap -> refuse by name "chain reject: gamma not resident". Token-1 eager
+   (forward.cpp comment at :6680: first decode token always runs eager) arms it.
+4. idx chain: graph-mode device args (StepParams g_step already has pos_start;
+   ST_IDX slot + step_upload copy-node infra already exist at 7393):
+   - call step_upload(sp{pos,1,0,0,0}, ST_IDX) when g_step_cap (records copy node);
+   - fnx_qsa_ikr_ring_kernel: add `int devj=0`; if devj: dst = ringbase +
+     (g_step.pos_start % QPL_KP)*QPL_ID. Eager call passes explicit slot (devj=0)
+     -> bit-exact unchanged.
+   - NEW fnx_qsa_pool_close_dev_kernel(ring,gamma,pool,cs,inv_kp,eps,f16,half,gj):
+     guard `if (g_step.pos_start % QPL_KP != QPL_KP-1) return;` = exact copy of
+     fnx_qsa_pool_close_kernel norm, then rope into shared (i<half pairs,
+     fmul_rn/fsub_rn/fadd_rn like fnx_qsa_pool_rope_apply_kernel), then f16 if set,
+     then out = pool + (pos/QPL_KP)*QPL_ID. Capture records it EVERY token (no-op
+     unless boundary at replay). Eager keeps old 3-kernel path untouched.
+   - hostRing/hostPool D2H wrapped in `!g_step_cap` (host mirrors unused while
+     graphed; eager fallback re-runs the chain and refreshes them).
+   - g_qplFill[qi] = b+1 update kept for BOTH paths at real boundary (host j).
+5. step_note_token(long long pos) NEW export (after qpl_cs_stage) + decl in
+   gemv_quant.cuh near line 102: per-token host hook, NO CUDA calls:
+   - static StepParams g_slotCapt[ST_NSLOT]; bool g_slotSet[ST_NSLOT]; set inside
+     step_upload when g_step_cap records slot s (g_slotCapt[s]=p).
+   - for each set slot: p = captured; d = pos - c.pos_start; p.pos_start=pos;
+     p.n_vis += d if nonzero; p.n_kv += d if nonzero; refuse (return false) if
+     ((c.n_kv + d) >> 11) != (c.n_kv >> 11)  // fa2 window plan change
+     then memcpy into g_stepMapH + s*sizeof(StepParams)/4.
+   - qpl_cs_stage(g_qplNoteBase,Nr,pos) refresh tables (chain saves these three
+     statics when called: g_qplNoteBase/Nr/Gj).
+   - advance fill mirror: for qi: if g_qplFill[qi]==pos/QPL_KP && boundary -> =b+1.
+6. forward.cpp (~6739): in the replay branch, BEFORE `const uint32_t base =
+   cuda::native_mixf_seq();` call cuda::step_note_token((long long)pos_start);
+   on false: g_sgA.refused=g_sgB.refused=true; LOGW("graph-step: window plan
+   changed -> eager for this run"); wrap existing body in `if (noteOk)`.
+GATES (p11d10h.bat, autopilot): G1 walk completes: "graph-step: captured" line
+   appears; if refused, the new "walk: capture lost after X" line names the exact
+   invalidating op (fix that op next round - no guessing). G2 ids A (graph) ==
+   eager arm == p11d10 baseline 16 ids (no numeric change intended: gamma/cs
+   values byte-identical, eager path untouched). G3 decode wall improvement.
+ORDER OF EDITS: (1) wprobe, (2) qpl_cs_stage + note statics, (3) gamma once,
+(4) ring devj + close_dev kernel + chain graph branch, (5) step_note_token +
+header decl, (6) forward.cpp hook, (7) build (build.md VS2026 Enterprise),
+(8) p11d10h.bat + autopilot: cmd /c autopilot.bat p11d10h.bat
+
+## ROUND (post-p11d10g): L0 GDN body refusal code=12 - ROOT CAUSE FOUND
+Evidence (p11d10g_a.txt): walk TRC shows [TRC] run_layers cap=1, then
+  "  gdn body walk refuse L0 code=12"  then  "capture INVALIDATED ... state=2".
+Chain of facts:
+- code=12 in native_gdn_body = the 32 B inj H2D (gemv_quant.cu ~8263) failed.
+- Under the step-capture walk it can only fail if rc_inj_pin() returned NULL
+  (pinned H2D is legal in capture, pageable is not).
+- rc_inj_pin() lazily cudaHostAlloc's 2 KB at the FIRST body call in the
+  process. With body never standalone-arming (forward falls back to chain on
+  token 1, walk tries body at token 2), the first alloc attempt happens
+  INSIDE the capture walk, where it fails on this WDDM box after the 44 GiB
+  host-arena cudaHostRegister.
+FIX (this round, minimal, no numerics change):
+1. gemv_quant.cu: rc_inj_pin_ensure() helper next to GdnDev (line ~1414);
+   called from gdn_dev_reserve (same point that successfully pins pin_in/
+   pin_out - headroom exists there) AND from rc_inj_pin() as fallback.
+   One-time stderr diagnostic if the 2 KB alloc ever fails.
+2. rc_inj_pin() uses the helper (lazy retry kept).
+3. native_gdn_body: if !pinj && g_step_cap -> clean bdref(12) BEFORE the
+   memcpy, so a future miss refuses cleanly instead of silently invalidating
+   the capture (capchk would blame "GDN arm" with no cause again).
+NEXT ROUND (after test): walk will advance past L0 -> named stage-capchk lines
+will expose the next refused op (expected candidates: QSA chain inline path,
+fa2 stage tail). Fix by named rejection, iterate. GATES unchanged: capture
+line present, ids == p11d10 eager baseline, wall improvement at matched str.
+
+## P11-D D10b WHOLE-STEP WALK on the captured graph (2026-12-31/2027-01-01)
+
+STATE: `P11D_WALK=1` walks the whole captured step (L0..L95 + head, T=1,
+all 48 MoE islands) on the SAME graph the AOT path uses. Graph capture
+(D10b) is proven end-to-end for this config: p11d10b walks 32 tokens
+byte-parity (`P11D_MOE=0`, `P10E_OFF=1`). AOT+graph kept byte-parity
+too (logs/p11d10f.txt: identical 28-token output to the known 53-token
+parity string). Diagnostic commits ce5fd2f (capchk) + e4b59ea (your
+autopilot fix).
+
+GATE: `P11D_WALK=1` requires `P11D_GRAPH=1` and refuses unless
+`!g_p10e_mt` (P10E_OFF=1) and `P11D_AOT=0`; `capwalk` reasons in log on
+refusal. `cap: node=N (name)` lines (capchk, FNX_TRACE=1) name every
+uncapturable op with its call site; `P11D_CAP_MAX=N` bounds the log.
+`P11D_MOE=1` walk + live MOE was never yet reached (see below).
+
+### THE REAL D10 BLOCKER: allocation discipline (found 2027-01-01)
+
+The `P11D_MOE=1` walk failure ("out of range" garbage, and code=12 with
+zero tokens in p11d10g) was NOT the walk or MoE: `step_mapped_init()`
+lazily did a 16 KB `cudaHostAlloc` at decode entry - AFTER the 44 GiB
+arena `cudaHostRegister`. On this box any pinned alloc after that
+register fails (your rule: everything in `reserve_workspaces`, before
+the pin). The failure disabled the step param map -> walk refused at L0
+-> code 12. Two pre-existing silent casualties of the same rule:
+`rc_inj_pin_ensure` (D3a injection pin, lazy in the QKV path) and
+`top1_ready` (sampler top-1 pin) - they only ever disabled features
+without logging. `d_cur_reserve` is dead (no callers).
+
+FIX (uncommitted): `reserve_workspaces` now calls `step_mapped_init`,
+`step_go_init`, `step_out_init` (fail-fatal) and `rc_inj_pin_ensure` +
+`top1_ready`. Rule restated for all future work: NO pinned or device
+allocation anywhere except `reserve_workspaces` / setup-before-pin.
+
+NEXT (untested): p11d11_graph_walk_moe.bat = graph + walk + live MOE
+(P11D_MOE=1), AOT=0, P10E_OFF=1. If it walks + matches the AOT token
+string, the host walk is live on the single-graph path (the whole point
+of D10) - record decode time and make it the golden config. If it
+refuses, the capchk line names the first uncapturable op. After that:
+D10c (CPU-row ingest node + shared expert inside the graph), D10d
+(side-stream overlap in-graph), then the zero-doorbell family question
+for the owner at D10 close (Strata has exec_nr_ zero-doorbell launches;
+we do not - flagged, out of P11-D by plan).

@@ -254,6 +254,13 @@ namespace fnx {
             float** dq_out = nullptr, float** dk_out = nullptr,
             float** dv_out = nullptr);
 
+        // P11-D D10a-3: attention tail on device, capture-only. Un-rotates
+        // and gates the fa2 device output (g_faO), then runs attn_out GEMV
+        // straight into the device rc blk. Call only with the head chain of
+        // THIS layer already queued (gate row at g_gd.ogq). T=1.
+        bool qsa_attn_tail_dev(int slot, int kind, int64_t rows, int64_t cols,
+            int Hq, int Dh);
+
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
         // park_scatter needs gdn_dev_state_put. ctx->gdn_state is staging only.
@@ -485,7 +492,11 @@ namespace fnx {
         // [3]=n_kv, then nsplit/pad - layout mirrors StepParams.
         bool     step_mapped_init();
         int32_t* step_mapped_host();
-        bool     step_copy_node(cudaStream_t s);
+        // Consumers use the ST_* slots (see gemv_quant.cu): 0=rope/chain,
+        // 1=indexer (n_vis), 2=fa2 (n_kv/nsplit). step_copy_node records the
+        // copy node for one mapped slot; step_upload writes a slot and
+        // records the node during capture.
+        bool     step_copy_node(cudaStream_t s, int slot = 0);
         // P11-D D3c/D10b: graph-mode mixF doorbell service + stream control.
         void     native_subm_set(cudaStream_t subm);
         bool     native_mixf_wait(uint32_t want);
