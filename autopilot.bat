@@ -25,8 +25,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%APKILL%" >nul 2>nul
 echo [autopilot] 2. waiting 5 s for RAM/VRAM unload ...
 ping -n 6 127.0.0.1 >nul
 
-echo [autopilot] 3. running %~nx1 ...
-call "%~f1"
+rem A hung engine must NEVER stall the loop: run the test bat under a hard
+rem deadline (default 1800 s, override with AP_TO before invoking).
+rem On timeout the engine AND the test cmd tree are killed, then we continue.
+if "%AP_TO%"=="" set AP_TO=1800
+echo [autopilot] 3. running %~nx1 (AP_TO=%AP_TO% s) ...
+powershell -NoProfile -Command "$p=Start-Process cmd -ArgumentList '/c','\"%~f1\"' -PassThru -NoNewWindow; if(-not $p.WaitForExit(%AP_TO%*1000)){ Write-Output '[autopilot] TEST TIMEOUT after %AP_TO% s - killing engine + test tree'; Get-Process ultrallm,fnx_fwd,fnx_infer,fnx_bench,fnx_spec,fnx_vtest,fnx_qtest -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; try{ $p.Kill($true) } catch {}; Start-Sleep -Seconds 2; exit 124 }; exit $p.ExitCode"
 echo [autopilot]    test bat exit code: %ERRORLEVEL%
 
 echo [autopilot] 4. waiting 5 s for RAM/VRAM unload ...
