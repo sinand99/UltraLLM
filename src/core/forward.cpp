@@ -24,6 +24,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <algorithm>
 #include <numeric>
 #include <thread>
@@ -3193,6 +3194,68 @@ namespace fnx {
     }
 
     // ================================================================== forward
+    // ---------- P11-D D10b (C3b): whole-step decode graph ---------------------
+    // v8 plan SS.2d D10b/D10.2/D10.6: one graph per (Decode,T=1) shape. The layer
+    // loop is walked once under stream capture; every later decode token replays
+    // it while the host serves the MoE regions on the service stream between the
+    // in-graph boundary wait nodes (Strata's window service loop, ARCHITECTURE_
+    // ANALYSIS sec.7). Boundary protocol exactly D3a's doorbell: the mix chain
+    // body's publish node is the progress signal; the host raises the go flag
+    // only after the expert rows are uploaded (gemv rc_uploads_finish).
+    // Capture failure is STICKY (one retry at most, none here): the run falls
+    // back to the eager arm and the reason is logged (v8 D10.6).
+    struct SgState {
+        cudaGraphExec_t exec = nullptr;
+        bool tried = false, refused = false;
+        size_t nodes = 0;
+        long long replays = 0;
+    };
+    static SgState g_sgA, g_sgB;
+    static bool step_graph_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_GRAPH_DECODE"); v = (e && e[0] == '1') ? 1 : 0; }
+        return v == 1;
+    }
+    static bool step_graph_capture(const std::function<bool()>& walk, SgState& sg, std::string& err) {
+        if (!cuda::step_go_init() || !cuda::step_service_stream()) { err = "go/service stream init"; return false; }
+        if (cudaStreamSynchronize(cuda::native_stream()) != cudaSuccess) {
+            cudaGetLastError(); err = "pre-capture drain failed"; return false;
+        }
+        cudaGetLastError();   // clear any stale flag before capture
+        cudaStream_t s = cuda::native_stream();
+        if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+            cudaGetLastError(); err = "BeginCapture failed"; return false;
+        }
+        cuda::step_capture_begin();
+        const bool walk_ok = walk();
+        cuda::step_capture_end();
+        cudaGraph_t gr = nullptr;
+        const cudaError_t ceEnd = cudaStreamEndCapture(s, &gr);
+        if (!walk_ok || ceEnd != cudaSuccess || !gr) {
+            if (gr) cudaGraphDestroy(gr);
+            cudaGetLastError();
+            err = walk_ok ? "capture invalidated (illegal op in walk)" : "walk aborted";
+            return false;
+        }
+        size_t nn = 0;
+        cudaGraphGetNodes(gr, nullptr, &nn);
+        if (nn == 0) { cudaGraphDestroy(gr); err = "zero-node graph"; return false; }
+        if (cudaGraphInstantiate(&sg.exec, gr, 0) != cudaSuccess) {
+            cudaGraphDestroy(gr); cudaGetLastError(); sg.exec = nullptr;
+            err = "instantiate failed"; return false;
+        }
+        cudaGraphDestroy(gr);
+        // Upload once now (their graph.cpp discipline): first replay pays nothing.
+        if (cudaGraphUpload(sg.exec, s) != cudaSuccess) {
+            cudaGetLastError();
+            cudaGraphExecDestroy(sg.exec); sg.exec = nullptr;
+            err = "graph upload failed"; return false;
+        }
+        sg.nodes = nn;
+        return true;
+    }
+
+    // ================================================================== forward
     bool forward_run(const ModelSpec& m, const std::vector<int32_t>& tokens,
         const FwdConfig& cfg, FwdOutput& out, std::string& err,
         InferContext* ctx) {
@@ -3473,9 +3536,993 @@ namespace fnx {
             LOGW("fwd: CUDA init failed; FNX_ALLOW_CPU_FALLBACK=1 -- running CPU path");
         }
 
+            // P11-D C3a: the whole service block is a lambda so the whole-step
+            // graph (C3b) can run it per MoE boundary from its replay service
+            // loop. The eager path calls it inline, byte-identical behavior.
+            auto moe_service = [&](uint32_t L) -> bool {
+                const int64_t NX = hp.n_expert, NU = hp.n_expert_used, FE = hp.n_ff_exp;
+                const int64_t FS = hp.n_ff_shexp;
+                const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
+                if (!prsh) return false;
+                const std::vector<float>& rsh = *prsh;
+
+                std::vector<int32_t> sel((size_t)(T * NU));
+                std::vector<float>   sw((size_t)(T * NU));
+                std::vector<float>   pr((size_t)NX);
+                // router + shared-expert gate/up all read cur -> one upload, ONE D2H.
+                // Their outputs are consumed later by the shared-expert block below.
+                Act shg; shg.alloc(T, FS);
+                Act shu; shu.alloc(T, FS);
+                // P5b: the three router tensors all read cur, so batch them
+                // over T. Same kernels via multi_t (BF16 now has a T-loop),
+                // one H2D/D2H/sync per tile instead of per token. The CPU
+                // softmax/top-10 below is unchanged and still per token.
+                static const bool rt_batch = [] {
+                    const char* e = getenv("FNX_ROUTER_T");
+                    return !(e && e[0] == '0');
+                    }();
+                // P11-A: TC path for router + shared-expert gate/up as one group
+                // (single input cur, all tensors resident). FNX_GEMM_T_RT=0 keeps
+                // the bit-exact multi_t tile path.
+                static const bool rt_tc = [] {
+                    const char* e = getenv("FNX_GEMM_T_RT");
+                    return !(e && e[0] == '0');
+                    }();
+                static Act prb;
+                if (rt_batch && T > 1) {
+                    prb.alloc_nz(T, NX);
+                    const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
+                        L_name(L, "ffn_gate_shexp.weight"),
+                        L_name(L, "ffn_up_shexp.weight") };
+                    float* my[3] = { prb.at(0), shg.at(0), shu.at(0) };
+                    const int64_t ys[3] = { NX, FS, FS };
+                    if (rt_tc) gemv_gpu_group_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                    else       gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                }
+                for (int64_t t = 0; t < T; ++t) {
+                    float* prv = pr.data();
+                    if (rt_batch && T > 1) {
+                        prv = prb.at(t);
+                    }
+                    else {
+                        const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
+                        L_name(L, "ffn_gate_shexp.weight"),
+                        L_name(L, "ffn_up_shexp.weight") };
+                        float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
+                        gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
+                    }
+                    {
+                        SubNs _rt(P_ROUTER);
+                        float* const pr = prv;   // shadows the outer vector; body unchanged
+                        // P5a: device router path
+                        // Bit-exact to the CPU path below (same softmax, same argsort).
+                        // GPU-native by default: the router runs on device unless
+                        // explicitly disabled. FNX_DEV_ROUTER=0 restores the CPU
+                        // softmax+partial_sort path for A/B only.
+                        static const bool dev_rt = []() {
+                            const char* e = getenv("FNX_DEV_ROUTER");
+                            return !(e && e[0] == '0');
+                            }();
+                        bool rt_done = false;
+                        if (dev_rt && T == 1 && NX == 512 && NU == 10) {
+                            rt_done = cuda::native_router_top10(pr, sel.data(), sw.data());
+                        }
+                        if (!rt_done) {
+                            softmax(pr, NX);
+                            std::vector<int32_t> idx((size_t)NX);
+                            std::iota(idx.begin(), idx.end(), 0);
+                            std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
+                                [&](int32_t a, int32_t b) { return pr[a] > pr[b]; });
+                            double sum = 0.0;
+                            for (int64_t j = 0; j < NU; ++j) sum += pr[idx[j]];
+                            const float inv = (float)(1.0 / std::max(sum, (double)6.103515625e-5f));
+                            for (int64_t j = 0; j < NU; ++j) {
+                                sel[(size_t)(t * NU + j)] = idx[j];
+                                sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
+                            }
+                        }
+                    }   // SubNs(P_ROUTER)
+                }
+
+                // ---- shared expert: h now, down GEMV async on g_natS ----
+                // shg/shu came from the router group above (already synced). Same scalar
+                // silu expression, same kernel, same stream -> bit-identical to the sync path.
+                std::vector<float> sh_h, sh_o;
+                bool sh_async = false;
+                struct ShAsyncGuard {
+                    bool* on;
+                    ~ShAsyncGuard() { if (*on) cuda::native_gemv_finish(); }
+                } sh_guard{ &sh_async };
+                if (T == 1) {
+                    ScopedNs _t(g_ns_dense);
+                    sh_h.resize((size_t)FS); sh_o.resize((size_t)E);
+                    for (int64_t j = 0; j < FS; ++j) sh_h[(size_t)j] = silu(shg.at(0)[j]) * shu.at(0)[j];
+                    NativeEntry she;
+                    if (native_resolve(m, L_name(L, "ffn_down_shexp.weight"), she))
+                        sh_async = cuda::native_gemv_submit(she.slot, she.kind,
+                            sh_h.data(), sh_o.data(), she.rows, she.cols);
+                    if (sh_async) g_native_ok_count.fetch_add(1);   // submit bypasses gemv_gpu's counter
+                }
+                struct MoeTask { int32_t t; float w; int32_t slot; };
+                std::vector<std::vector<MoeTask>> bucket((size_t)NX);
+                std::vector<int32_t> active;
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    for (int64_t t = 0; t < T; ++t)
+                        for (int64_t j = 0; j < NU; ++j)
+                            bucket[sel[(size_t)(t * NU + j)]].push_back(
+                                MoeTask{ (int32_t)t, sw[(size_t)(t * NU + j)], (int32_t)j });
+                    for (int64_t e = 0; e < NX; ++e) if (!bucket[e].empty()) active.push_back((int32_t)e);
+                }
+
+                if (use_cache && !g_moe_built) {
+                    if (g_moe_route.size() != (size_t)(hp.n_layers * NX))
+                        g_moe_route.assign((size_t)(hp.n_layers * NX), 0u);
+                    for (int32_t e : active)
+                        g_moe_route[(size_t)L * NX + e] += (uint32_t)bucket[e].size();
+                }
+
+                // P3d: accumulate decode routing counts for adaptive admission
+                if (use_cache && T == 1 && !g_adapt_cnt.empty()) {
+                    for (int32_t e : active)
+                        g_adapt_cnt[(size_t)L * NX + e] += 1.0;
+                }
+
+                const auto _moe_t0 = std::chrono::steady_clock::now();
+                ++g_span_depth;   // covered accounting for this manual window
+                Act acc; acc.alloc(T, E);                 // accumulator: MUST be zeroed
+                static Act part; part.alloc_nz(T* NU, E); // fully overwritten (phase B / GPU)
+                std::atomic<bool> bad{ false };
+                std::string terr;
+
+                const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                const ModelSpec::Tensor* tdn = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                const int mf = moe_fused_mask();
+                const bool fused_g = (mf & 1) && tg && tg->ne[0] == E && tg->ne[1] == FE && fused_ok(tg->type, tg->ne[0]);
+                const bool fused_u = (mf & 2) && tu && tu->ne[0] == E && tu->ne[1] == FE && fused_ok(tu->type, tu->ne[0]);
+                const bool fused_d = (mf & 4) && tdn && tdn->ne[0] == FE && tdn->ne[1] == E && fused_ok(tdn->type, tdn->ne[0]);
+
+                // ---- resident experts -> GPU (decode only: shared input cur.at(0)) ----
+                // part layout: rows [0,ngpu) = GPU batch results (D2H lands here
+                // directly), rows [ngpu,ngpu+ncr) = CPU results. rowmap restores
+                // router-slot order for the reduction. Removes ~101 MB/token of
+                // collect memcpy. Same values, same summation order.
+                std::vector<int32_t> active_cpu;
+                std::vector<int> gs, us, ds;
+                std::vector<size_t> gslot;                       // batch idx -> router slot (fallback only)
+                std::vector<int> gtok;                             // batch idx -> x row (ts for the submit)
+                std::vector<size_t> rowmap((size_t)(T* NU), 0);
+                int guk = -1, dk = -1;
+                // P10d: the batch API takes ts[i] (x row per pair) and nx, so
+                // the resident cache serves k verify rows, not just T=1.
+                if (g_moe_on && tg && tu && tdn && tg->type == tu->type) {
+                    guk = moe_gu_kind(tg->type);
+                    dk = moe_dn_kind(tdn->type);
+                }
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    g_moe_route_count.fetch_add((int64_t)active.size());
+                    for (int32_t e : active) {
+                        const MoeRes* r = (guk >= 0 && dk >= 0) ? moe_lookup(L, e) : nullptr;
+                        // MOE_MAX_BATCH caps PAIRS, not experts. At k>=24 a layer
+                        // has T*NU pairs and the resident share exceeds 64, so the
+                        // submit was refused AFTER rowmap had already assigned those
+                        // rows to GPU -- they then took the slow gslot per-row
+                        // fallback. MEASURED: moe 1338 -> 5114 ms at k=64.
+                        // Assign whole experts only while they fit; the overflow
+                        // stays in active_cpu and takes the fast cr path.
+                        if (!r || gs.size() + bucket[e].size() > (size_t)cuda::MOE_MAX_BATCH) {
+                            active_cpu.push_back(e); continue;
+                        }
+                        g_moe_resident_count.fetch_add(1);
+                        for (auto& tw : bucket[e]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            rowmap[sl] = gs.size();
+                            gslot.push_back(sl);
+                            gtok.push_back((int)(sl / (size_t)NU));
+                            gs.push_back(r->g); us.push_back(r->u); ds.push_back(r->d);
+                        }
+                    }
+                }
+                // ---- PCIe miss tier ----
+                // The i-quant CPU is arithmetic-bound (~24 GB/s) and leaves RAM
+                // bandwidth free; pinned DMA runs 26.30 GB/s measured. They are
+                // independent resources, so splitting the misses makes the MoE
+                // phase max(CPU, DMA) instead of their sum.
+                //   k = m * 26.3/(24+26.3) = 0.523*m, capped at the streamable set.
+                // Deterministic in (m, s): same prompt -> same split.
+                // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
+                // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
+                // parity baseline never sees this.
+                // P3c STREAM PRIORITY: the HOT ARENA is the intended DMA source --
+                // a page-locked copy of the hottest non-resident experts, ranked
+                // by the prefill routing profile. It is consulted FIRST.
+                //
+                // The MAIN arena (registered, 44 GiB, one slice, 25.6 GB/s) is a
+                // FALLBACK ONLY, for experts the hot arena does not hold. Because
+                // the main arena stores experts in TENSOR ORDER (not contiguous),
+                // a fallback expert needs three DMA copies (gate, up, down)
+                // instead of one packed copy.
+                //
+                // FNX_MAIN_STREAM=0 disables the fallback (hot-arena-only).
+                static const bool main_stream_wanted = [] {
+                    const char* e = getenv("FNX_MAIN_STREAM");
+                    return !(e && e[0] == '0');
+                    }();
+
+                if (g_ring_ok && guk >= 0 && dk >= 0 && (m.hot_base() || m.arena_ptr)) {
+                    for (auto& c : g_ring_cls) c.used = 0;
+                    std::vector<int32_t> hot, cold;
+                    struct Src {
+                        bool from_hot;
+                        const uint8_t* src;                 // hot arena packed source
+                        const uint8_t* gp; const uint8_t* up; const uint8_t* dp;  // main arena
+                        int64_t total;                      // hot arena packed total
+                        int64_t gb, ub, db;                 // ring-class match sizes
+                    };
+                    std::vector<Src> srcs;
+                    srcs.reserve(active_cpu.size());
+
+                    const auto* tg = m.blk(L, "ffn_gate_exps.weight");
+                    const auto* tu = m.blk(L, "ffn_up_exps.weight");
+                    const auto* td = m.blk(L, "ffn_down_exps.weight");
+                    ExpertArena* ar = m.arena_ptr;
+                    const uint8_t* ab = ar ? ar->base() : nullptr;
+                    const size_t reg = ar ? ar->pin_stats().reg_bytes : 0;
+                    auto dma_ok = [&](const uint8_t* p, size_t n) {
+                        return ab && p >= ab && (size_t)(p - ab) + n <= reg;
+                        };
+
+                    for (int32_t e : active_cpu) {
+                        // 1) HOT ARENA FIRST: hottest experts win the ring slots.
+                        const ModelSpec::HotEntry* he = m.hot_find(L, e);
+                        if (he) {
+                            bool ok = false;
+                            for (const auto& c : g_ring_cls)
+                                if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
+                                    c.db == (int64_t)he->db) {
+                                    ok = true; break;
+                                }
+                            if (ok) {
+                                hot.push_back(e);
+                                srcs.push_back({ true, m.hot_base() + he->off,
+                                    nullptr, nullptr, nullptr,
+                                    (int64_t)he->gb + (int64_t)he->ub + (int64_t)he->db,
+                                    (int64_t)he->gb, (int64_t)he->ub, (int64_t)he->db });
+                                continue;
+                            }
+                        }
+                        // 2) MAIN ARENA FALLBACK: only if the hot arena missed.
+                        if (!main_stream_wanted || !tg || !tu || !td) { cold.push_back(e); continue; }
+                        const uint8_t* gp = m.row(*tg, 0, e);
+                        const uint8_t* up = m.row(*tu, 0, e);
+                        const uint8_t* dp = m.row(*td, 0, e);
+                        if (!gp || !up || !dp) { cold.push_back(e); continue; }
+                        const size_t gb = (size_t)tg->row_bytes * (size_t)tg->ne[1];
+                        const size_t ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
+                        const size_t db = (size_t)td->row_bytes * (size_t)td->ne[1];
+                        if (!dma_ok(gp, gb) || !dma_ok(up, ub) || !dma_ok(dp, db)) {
+                            cold.push_back(e); continue;
+                        }
+                        bool ok2 = false;
+                        for (const auto& c : g_ring_cls)
+                            if (c.gb == (int64_t)gb && c.ub == (int64_t)ub &&
+                                c.db == (int64_t)db) {
+                                ok2 = true; break;
+                            }
+                        if (ok2) {
+                            hot.push_back(e);
+                            srcs.push_back({ false, nullptr, gp, up, dp, 0,
+                                (int64_t)gb, (int64_t)ub, (int64_t)db });
+                        }
+                        else cold.push_back(e);
+                    }
+                    const int mc = (int)active_cpu.size();
+                    const int sc = (int)hot.size();
+                    // P3c: autotuned (or forced) split. During warmup g_f_tuned is
+                    // false and g_pcie_f stays at the 0.523 seed.
+                    int k = (int)((double)mc * g_pcie_f + 0.5);
+                    if (k > sc) k = sc;
+
+                    std::vector<int32_t> streamed;
+                    for (int i = 0; i < k; ++i) {
+                        const Src& S = srcs[i];
+                        RingClass* pc = nullptr;
+                        for (auto& c : g_ring_cls)
+                            if (c.gb == S.gb && c.ub == S.ub && c.db == S.db) {
+                                pc = &c; break;
+                            }
+                        if (!pc || pc->used >= 4) continue;
+                        RingSlot& s = pc->s[pc->used];
+                        if (!s.contig) continue;
+                        if (S.from_hot) {
+                            // ONE packed copy from the hot arena.
+                            if (!cuda::moe_down_upload_async(s.g, S.src, S.total)) continue;
+                        }
+                        else {
+                            // Three copies from the main arena's three tensors.
+                            if (!cuda::moe_down_upload_async(s.g, S.gp, S.gb)) continue;
+                            if (!cuda::moe_down_upload_async(s.u, S.up, S.ub)) continue;
+                            if (!cuda::moe_down_upload_async(s.d, S.dp, S.db)) continue;
+                        }
+                        ++pc->used;
+                        g_moe_stream_bytes.fetch_add((int64_t)(S.gb + S.ub + S.db));
+                        for (auto& tw : bucket[hot[i]]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            rowmap[sl] = gs.size();
+                            gslot.push_back(sl);
+                            gtok.push_back((int)(sl / (size_t)NU));
+                            gs.push_back(s.g); us.push_back(s.u); ds.push_back(s.d);
+                        }
+                        streamed.push_back(hot[i]);
+                    }
+                    if (!streamed.empty()) {
+                        g_moe_stream_count.fetch_add((int64_t)streamed.size());
+                        std::vector<int32_t> rest;
+                        for (int32_t e : cold) rest.push_back(e);
+                        for (int32_t e : hot) {
+                            bool done = false;
+                            for (int32_t s2 : streamed) if (s2 == e) { done = true; break; }
+                            if (!done) rest.push_back(e);
+                        }
+                        active_cpu.swap(rest);
+                    }
+                }
+
+                const int ngpu = (int)gs.size();
+
+                struct CpuRow { int32_t e; int32_t t; int32_t slot; size_t row; };
+                std::vector<CpuRow> cr;
+                {
+                    SubNs _t(P_MOE_PLAN);
+                    for (int32_t e : active_cpu)
+                        for (auto& tw : bucket[e]) {
+                            const size_t sl = (size_t)tw.t * NU + tw.slot;
+                            const size_t row = (size_t)ngpu + cr.size();
+                            rowmap[sl] = row;
+                            cr.push_back(CpuRow{ e, tw.t, tw.slot, row });
+                        }
+                }
+                const int64_t ncr = (int64_t)cr.size();
+                // Bytes the CPU WOULD read. Not counted here: this ran before the
+                // grouped path decided, so 25440 GPU rows were billed to the CPU
+                // (13.6 GB), biasing g_tune_rates -> g_cpu_bw_gbs -> the live
+                // PCIe split f. Added below, only when phase B runs on the CPU.
+                int64_t moe_by = 0;
+                for (int32_t e : active_cpu) {
+                    (void)e;
+                    if (tg)  moe_by += (int64_t)FE * (int64_t)tg->row_bytes;
+                    if (tu)  moe_by += (int64_t)FE * (int64_t)tu->row_bytes;
+                    if (tdn) moe_by += (int64_t)E * (int64_t)tdn->row_bytes;
+                }
+
+                bool gpu_ok = false;
+                if (ngpu > 0 && ngpu <= cuda::MOE_MAX_BATCH) {
+                    SubNs _t(P_MOE_SUBMIT);
+                    // T==1 passes the exact old defaults (ts=nullptr, nx=1),
+                    // so decode stays bit-identical. T>1 stages all T x rows
+                    // and ts selects per pair. cur is contiguous T*E -- the
+                    // grouped driver already memcpy's T*E*4 from cur.at(0).
+                    gpu_ok = cuda::moe_gu_batch_submit(guk, dk,
+                        gs.data(), us.data(), ds.data(),
+                        ngpu, E, FE, cur.at(0), part.at(0),
+                        T == 1 ? nullptr : gtok.data(), T);
+                }
+
+                static Act hb; if (ncr) hb.alloc_nz((int)ncr, FE);   // indexed by CPU row
+
+                // Non-fused types: dequantize once per expert-token before the phases.
+                // Never taken for this model (all gate/up/down formats are fused).
+                std::vector<Mat> Mg, Mu, Md;
+                if (ncr && (!fused_g || !fused_u || !fused_d)) {
+                    if (!fused_g) Mg.resize((size_t)ncr);
+                    if (!fused_u) Mu.resize((size_t)ncr);
+                    if (!fused_d) Md.resize((size_t)ncr);
+                    for (int64_t k = 0; k < ncr; ++k) {
+                        const int32_t e = cr[(size_t)k].e;
+                        if (!fused_g && !mat_load(m, L_name(L, "ffn_gate_exps.weight").c_str(), Mg[(size_t)k], terr, e)) { err = terr; return false; }
+                        if (!fused_u && !mat_load(m, L_name(L, "ffn_up_exps.weight").c_str(), Mu[(size_t)k], terr, e)) { err = terr; return false; }
+                        if (!fused_d && !mat_load(m, L_name(L, "ffn_down_exps.weight").c_str(), Md[(size_t)k], terr, e)) { err = terr; return false; }
+                    }
+                }
+
+                // ---- P6e: GPU MoE at T>1 in the lent scratch slab ----
+                // moe_gu_batch_submit takes ONE x for all n pairs, so it can
+                // only express a shared input. Per token, its NU experts DO
+                // share cur.at(t) -- exactly the decode case. So loop tokens
+                // and submit NU pairs each. This does NOT remove the per-pair
+                // dequant redundancy; it moves the work off the CPU. The
+                // per-pair-x kernel is the follow-up if round-trip overhead
+                // dominates.
+                //
+                // DEFAULT ON. Gated on the frozen 53-token parity, both arms:
+                //   off  top1 MATCH  18/20  KL 0.051815  mass 99.9440%  PASS
+                //   on   top1 MATCH  18/20  KL 0.052471  mass 99.9440%  PASS
+                // KL +0.000656 (+1.3%), gate 0.060. NOT bit-exact -- fp32
+                // order differs from the CPU path, so this ships on the KL
+                // yardstick, never on a bit-identity claim.
+                // The lent-window precondition was dropped 2026-12-04: the
+                // grouped driver owns its pool. FNX_MOE_PF_GPU=0 restores CPU.
+                static const bool pf_want = [] {
+                    const char* e = getenv("FNX_MOE_PF_GPU");
+                    return !(e && e[0] == '0');
+                    }();
+                bool pf_done = false;
+                // g_moe_lent dropped 2026-12-04: the grouped driver owns its
+                // pool and needs neither the slab, the cache nor the profile,
+                // so chunks 0 and 6 can use it too. MEASURED: they were the
+                // last two CPU chunks at 7483 and 5171 ms.
+                // Verify keeps the cache resident, so the slab has ~0.67 MB
+                // free and the grouped borrow cannot fit. Skip it instead of
+                // failing 48 borrows and logging 48 lines per window.
+                if (pf_want && ph != FwdPhase::Verify && T > 1 && ncr > 0 &&
+                    tg && tu && tdn && tg->type == tu->type &&
+                    tg->ne[0] == E && tg->ne[1] == FE &&
+                    tu->ne[0] == E && tu->ne[1] == FE &&
+                    tdn->ne[0] == FE && tdn->ne[1] == E &&
+                    (int64_t)(T * NU) <= 0x7fffffff) {
+                    // pk/pdk are KIND indices (0/1/2) for moe_gu_batch_submit
+                    // and are still used by the dead per-token block below.
+                    // moe_grouped_layer / gr_rb dispatch on RAW GGUF types
+                    // (18/22/21/23 gate/up, 20/42 down). Passing the kind index
+                    // made gr_rb return 0 and the call fail silently at its
+                    // row-bytes guard: every layer logged alloc=1 then fell back.
+                    // gu_ok admits 23 (IQ4_XS, L47) which moe_gu_kind rejects.
+                    const int pk = moe_gu_kind(tg->type);
+                    const int pdk = moe_dn_kind(tdn->type);
+                    const int gty = (int)tg->type, dty = (int)tdn->type;
+                    const bool gu_ok = gty == 18 || gty == 22 || gty == 21 || gty == 23;
+                    const bool dn_ok = dty == 20 || dty == 42;
+                    if (gu_ok && dn_ok && pdk >= 0 &&
+                        cuda::moe_down_slice_bytes(pdk, E, FE)
+                        == (int64_t)tdn->row_bytes * E &&
+                        true) {   // slab unused: the grouped driver owns its pool
+                        struct PfSlot { int g = -1, u = -1, d = -1; size_t bg = 0, bu = 0, bd = 0; };
+                        std::vector<PfSlot> pfs((size_t)NX);
+                        std::vector<int32_t> uploaded;
+                        uploaded.reserve(active.size());
+                        bool alloc_ok = true;
+                        const size_t bg = (size_t)FE * tg->row_bytes;
+                        const size_t bu = (size_t)FE * tu->row_bytes;
+                        const size_t bd = (size_t)E * tdn->row_bytes;
+                        {
+                            // DISABLED 2026-12-04. This loop uploaded all ~333
+                            // experts into the scratch slab, and moe_grouped_layer
+                            // then uploaded the SAME 34 GB again into its own pool.
+                            // MEASURED: moe plan 3354 ms/chunk of pure redundant
+                            // PCIe, and nothing ever read the slab copy.
+                            // The grouped driver owns its uploads.
+                            SubNs _t(P_MOE_PLAN);
+                            for (int32_t e : active) if (false) {
+                                const uint8_t* pg = m.row(*tg, 0, e);
+                                const uint8_t* pu = m.row(*tu, 0, e);
+                                const uint8_t* pd = m.row(*tdn, 0, e);
+                                if (!pg || !pu || !pd) { alloc_ok = false; break; }
+                                PfSlot s; s.bg = bg; s.bu = bu; s.bd = bd;
+                                s.g = cuda::moe_down_alloc((int64_t)bg);
+                                if (s.g < 0) { alloc_ok = false; break; }
+                                s.u = cuda::moe_down_alloc((int64_t)bu);
+                                if (s.u < 0) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    alloc_ok = false; break;
+                                }
+                                s.d = cuda::moe_down_alloc((int64_t)bd);
+                                if (s.d < 0) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    cuda::moe_down_free(s.u, (int64_t)bu);
+                                    alloc_ok = false; break;
+                                }
+                                if (!cuda::moe_down_upload(s.g, pg, (int64_t)bg) ||
+                                    !cuda::moe_down_upload(s.u, pu, (int64_t)bu) ||
+                                    !cuda::moe_down_upload(s.d, pd, (int64_t)bd)) {
+                                    cuda::moe_down_free(s.g, (int64_t)bg);
+                                    cuda::moe_down_free(s.u, (int64_t)bu);
+                                    cuda::moe_down_free(s.d, (int64_t)bd);
+                                    alloc_ok = false; break;
+                                }
+                                pfs[(size_t)e] = s;
+                                uploaded.push_back(e);
+                            }
+                        }
+                        // ONE submit for the whole layer. Pair p IS router
+                        // slot p: expert = sel[p], token = p/NU. So x is the
+                        // entire cur block (nx=T rows) and ts[p]=p/NU.
+                        // MEASURED with per-token submits: 24,576 round
+                        // trips/chunk cost ~8.6 s of pure overhead and made
+                        // the GPU path 1.8x SLOWER than CPU. This is 48.
+                        // Grouped WMMA replaces the per-token submit path.
+                        // cr is expert-major and ngpu==0 while lent, so
+                        // cr[k].row == k and part is already in cr order.
+                        bool run_ok = alloc_ok;
+                        if (run_ok) {
+                            std::vector<int32_t> ex((size_t)active.size());
+                            std::vector<int32_t> cs((size_t)active.size() + 1);
+                            std::vector<int32_t> tk((size_t)ncr);
+                            for (size_t j = 0; j < active.size(); ++j) ex[j] = active[j];
+                            cs[0] = 0;
+                            for (size_t j = 0; j < active.size(); ++j)
+                                cs[j + 1] = cs[j] + (int32_t)bucket[active[j]].size();
+                            for (int64_t k = 0; k < ncr; ++k) tk[(size_t)k] = cr[(size_t)k].t;
+                            run_ok = cuda::moe_grouped_layer(gty, dty, E, FE,
+                                m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
+                                (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
+                                (int64_t)E * tdn->row_bytes,
+                                ex.data(), (int)ex.size(), cs.data(),
+                                cur.at(0), (int)T, tk.data(), ncr, part.at(0),
+                                rowmap.data(), sw.data(), NU, acc.at(0));
+                        }
+                        if (false) {
+                            const int64_t np = T * NU;
+                            static std::vector<float> tmp;
+                            static std::vector<int> gs2, us2, ds2, ts2;
+                            if ((int64_t)tmp.size() < np * E) tmp.resize((size_t)(np * E));
+                            if ((int64_t)gs2.size() < np) {
+                                gs2.resize((size_t)np); us2.resize((size_t)np);
+                                ds2.resize((size_t)np); ts2.resize((size_t)np);
+                            }
+                            for (int64_t p = 0; p < np; ++p) {
+                                const int32_t e = sel[(size_t)p];
+                                const PfSlot& s = pfs[(size_t)e];
+                                gs2[(size_t)p] = s.g;
+                                us2[(size_t)p] = s.u;
+                                ds2[(size_t)p] = s.d;
+                                ts2[(size_t)p] = (int)(p / NU);
+                            }
+                            {
+                                SubNs _t(P_MOE_SUBMIT);
+                                if (!cuda::moe_gu_batch_submit(pk, pdk,
+                                    gs2.data(), us2.data(), ds2.data(), (int)np,
+                                    E, FE, cur.at(0), tmp.data(),
+                                    ts2.data(), T)) run_ok = false;
+                            }
+                            if (run_ok) {
+                                SubNs _t(P_MOE_WAIT);
+                                if (!cuda::moe_gu_batch_finish()) run_ok = false;
+                            }
+                            if (run_ok) {
+                                for (int64_t p = 0; p < np; ++p) {
+                                    float* dst = part.at(rowmap[(size_t)p]);
+                                    const float* src = tmp.data() + (size_t)p * E;
+                                    std::copy(src, src + E, dst);
+                                }
+                            }
+                        }
+                        // Free EVERY expert admitted this layer, including on
+                        // partial failure, so the next layer starts clean.
+                        for (int32_t e : uploaded) {
+                            const PfSlot& s = pfs[(size_t)e];
+                            cuda::moe_down_free(s.g, (int64_t)s.bg);
+                            cuda::moe_down_free(s.u, (int64_t)s.bu);
+                            cuda::moe_down_free(s.d, (int64_t)s.bd);
+                        }
+                        pf_done = run_ok;
+                        if (pf_done) g_moe_gpu_count.fetch_add(ncr);
+                        else LOGI("moe pf: L%u fell back to CPU (alloc=%d)", L, (int)alloc_ok);
+                    }
+                }
+
+                // P6e-cpu: cr is built per expert, so consecutive rows share c.e.
+                // At T=512 there are ~15 tokens per expert, so runs of 4 are the norm.
+                // At T=1 every run is length 1 and this path is inert.
+                //
+                // DEFAULT ON 2026-12-03. Runtime bit-pattern self-check OK
+                // (type=18), and tf KL 0.007455 / RMS 0.050234 / 32-32 top-1
+                // are IDENTICAL to six digits with x4 off -- bit-exact
+                // end-to-end, not just on the probe. moe A 12529 -> 5629 ms
+                // (2.23x), moe total -42.2%, prefill 224.9 -> 179.2 s.
+                // Process CPU time -68.7 s confirms real work removed.
+                // FNX_MOE_X4=0 restores the single-x path.
+                static const bool x4want = [] {
+                    const char* e = getenv("FNX_MOE_X4");
+                    return !(e && e[0] == '0');
+                    }();
+                bool x4on = x4want && fused_g && fused_u && ncr >= 4 &&
+                    vec_dot_fused_x4_supported(tg->type, E) &&
+                    vec_dot_fused_x4_supported(tu->type, E);
+                if (x4on) {
+                    // ONE-TIME bit-pattern verify on real weights and real activations.
+                    // Main thread only, before parallel_for. Same discipline as r_verify_exact.
+                    // KEYED BY TYPE: 18/21/22 share iq8_x4 but each has its own
+                    // index math transcribed separately, so a single flag would
+                    // verify IQ3_XXS on layer 0 and trust it for IQ3_S layers.
+                    static int  aver[64];
+                    static bool aver_init = false;
+                    if (!aver_init) {
+                        aver_init = true;
+                        for (int i = 0; i < 64; ++i) aver[i] = -1;
+                    }
+                    const int at = (tg->type < 64u) ? (int)tg->type : 63;
+                    if (aver[at] < 0) {
+                        aver[at] = 0;
+                        for (int64_t k = 0; k + 4 <= ncr; ++k) {
+                            if (cr[k].e != cr[k + 1].e || cr[k].e != cr[k + 2].e ||
+                                cr[k].e != cr[k + 3].e) continue;
+                            const float* xs[4] = { cur.at(cr[k].t), cur.at(cr[k + 1].t),
+                                                   cur.at(cr[k + 2].t), cur.at(cr[k + 3].t) };
+                            bool ok = true;
+                            for (int64_t r = 0; r < FE && ok; r += 37) {
+                                float a[4] = { 0,0,0,0 }, b4[4] = { 0,0,0,0 };
+                                for (int j = 0; j < 4; ++j)
+                                    ok = ok && fused_dot(tg->type, m.row(*tg, r, cr[k + j].e), xs[j], E, a[j]);
+                                ok = ok && vec_dot_fused_x4(tg->type, m.row(*tg, r, cr[k].e),
+                                    xs[0], xs[1], xs[2], xs[3], E, b4);
+                                for (int j = 0; j < 4 && ok; ++j) {
+                                    uint32_t ba = 0, bb = 0;
+                                    std::memcpy(&ba, &a[j], 4); std::memcpy(&bb, &b4[j], 4);
+                                    if (ba != bb) ok = false;
+                                }
+                            }
+                            aver[at] = ok ? 1 : 0;
+                            LOGI("moe x4: bit-exact self-check %s (type=%u)",
+                                ok ? "OK" : "FAILED -> disabled", (unsigned)tg->type);
+                            break;
+                        }
+                    }
+                    if (aver[at] != 1) x4on = false;
+                }
+                // Phase A: gate + up + SwiGLU. Contiguous row block per thread.
+                auto phaseA = [&](int tid, int nth) {
+                    const int64_t r0 = (FE * tid) / nth, r1 = (FE * (tid + 1)) / nth;
+                    if (r0 >= r1) return;
+                    const int64_t nb = r1 - r0;
+                    // 4 columns' worth of per-thread scratch; single path uses slot 0.
+                    std::vector<float> gb((size_t)nb * 4), ub((size_t)nb * 4);
+                    int64_t k = 0;
+                    while (k < ncr) {
+                        if (bad.load(std::memory_order_relaxed)) return;
+                        int64_t ke = k + 1;
+                        while (ke < ncr && cr[(size_t)ke].e == cr[(size_t)k].e) ++ke;
+                        if (x4on) {
+                            for (; k + 4 <= ke; k += 4) {
+                                const float* xs[4] = { cur.at(cr[(size_t)k].t),     cur.at(cr[(size_t)k + 1].t),
+                                                       cur.at(cr[(size_t)k + 2].t), cur.at(cr[(size_t)k + 3].t) };
+                                const int32_t e0 = cr[(size_t)k].e;
+                                for (int64_t r = r0; r < r1; ++r) {
+                                    const int64_t j = r - r0;
+                                    float g4[4] = { 0,0,0,0 }, u4[4] = { 0,0,0,0 };
+                                    if (!vec_dot_fused_x4(tg->type, m.row(*tg, r, e0),
+                                        xs[0], xs[1], xs[2], xs[3], E, g4) ||
+                                        !vec_dot_fused_x4(tu->type, m.row(*tu, r, e0),
+                                            xs[0], xs[1], xs[2], xs[3], E, u4)) {
+                                        bad.store(true); return;
+                                    }
+                                    for (int q = 0; q < 4; ++q) {
+                                        gb[(size_t)q * nb + j] = g4[q];
+                                        ub[(size_t)q * nb + j] = u4[q];
+                                    }
+                                }
+                                for (int q = 0; q < 4; ++q)
+                                    swiglu_block(hb.at(k + q) + r0,
+                                        gb.data() + (size_t)q * nb,
+                                        ub.data() + (size_t)q * nb, nb);
+                            }
+                        }
+                        for (; k < ke; ++k) {
+                            if (bad.load(std::memory_order_relaxed)) return;
+                            const CpuRow& c = cr[(size_t)k];
+                            const float* x = cur.at(c.t);
+                            float* hv = hb.at(k);
+                            for (int64_t r = r0; r < r1; ++r) {
+                                const int64_t j = r - r0;
+                                float g = 0.f, u = 0.f;
+                                bool ok = true;
+                                if (fused_g) ok = fused_dot(tg->type, m.row(*tg, r, c.e), x, E, g);
+                                else         g = (float)dot(Mg[(size_t)k].row(r), x, E);
+                                if (ok) {
+                                    if (fused_u) ok = fused_dot(tu->type, m.row(*tu, r, c.e), x, E, u);
+                                    else         u = (float)dot(Mu[(size_t)k].row(r), x, E);
+                                }
+                                if (!ok) { bad.store(true); return; }
+                                gb[(size_t)j] = g;
+                                ub[(size_t)j] = u;
+                            }
+                            swiglu_block(hv + r0, gb.data(), ub.data(), nb);
+                        }
+                    }
+                    };
+                if (!pf_done) { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
+                if (bad.load()) { err = "moe gate/up row failed"; return false; }
+
+                // ---- P6e-cpu phase B: one down-row decode, four hv vectors ----
+                // cr is built per expert, so consecutive rows share c.e --
+                // the same property phase A uses. hb was fully written by
+                // phase A above. Formats here are IQ4_NL (20) and Q2_0 (42):
+                // two DIFFERENT kernels, so the verify is keyed BY TYPE.
+                // DEFAULT ON 2026-12-03. Per-type bit-pattern self-checks OK
+                // for BOTH down kernels (20 IQ4_NL, 42 Q2_0). tf 32/32,
+                // RMS 0.050234, KL 0.007455 identical to six digits with
+                // dn4 off. moe B 4029.6 -> 1933.7 ms (2.08x); process CPU
+                // -22.6 s vs 2.096 s x 11 threads = 23.05 s (ratio 0.98).
+                // FNX_MOE_DN4=0 restores the single-x down path.
+                static const bool b4want = [] {
+                    const char* e = getenv("FNX_MOE_DN4");
+                    return !(e && e[0] == '0');
+                    }();
+                bool b4on = b4want && fused_d && ncr >= 4 && !pf_done &&
+                    vec_dot_fused_dn4_supported(tdn->type, FE);
+                // !pf_done is REQUIRED: the verify reads hb.at(k), which only
+                // phase A writes. With the GPU path replacing phase A, hb is
+                // uninitialised and the compare would fail spuriously and
+                // disable dn4 for the whole process.
+                if (b4on) {
+                    static int  bver[64];
+                    static bool bver_init = false;
+                    if (!bver_init) {
+                        bver_init = true;
+                        for (int i = 0; i < 64; ++i) bver[i] = -1;
+                    }
+                    const int tt = (tdn->type < 64u) ? (int)tdn->type : 63;
+                    if (bver[tt] < 0) {
+                        bver[tt] = 0;
+                        for (int64_t k = 0; k + 4 <= ncr; ++k) {
+                            if (cr[(size_t)k].e != cr[(size_t)k + 1].e ||
+                                cr[(size_t)k].e != cr[(size_t)k + 2].e ||
+                                cr[(size_t)k].e != cr[(size_t)k + 3].e) continue;
+                            const float* hs[4] = { hb.at(k),     hb.at(k + 1),
+                                                   hb.at(k + 2), hb.at(k + 3) };
+                            bool ok = true;
+                            for (int64_t r = 0; r < E && ok; r += 211) {
+                                float a[4] = { 0,0,0,0 }, b4[4] = { 0,0,0,0 };
+                                for (int j = 0; j < 4; ++j)
+                                    ok = ok && fused_dot(tdn->type,
+                                        m.row(*tdn, r, cr[(size_t)k + j].e),
+                                        hs[j], FE, a[j]);
+                                ok = ok && vec_dot_fused_dn4(tdn->type,
+                                    m.row(*tdn, r, cr[(size_t)k].e),
+                                    hs[0], hs[1], hs[2], hs[3], FE, b4);
+                                for (int j = 0; j < 4 && ok; ++j) {
+                                    uint32_t ba = 0, bb = 0;
+                                    std::memcpy(&ba, &a[j], 4);
+                                    std::memcpy(&bb, &b4[j], 4);
+                                    if (ba != bb) ok = false;
+                                }
+                            }
+                            bver[tt] = ok ? 1 : 0;
+                            LOGI("moe dn4: bit-exact self-check %s (type=%u)",
+                                ok ? "OK" : "FAILED -> disabled",
+                                (unsigned)tdn->type);
+                            break;
+                        }
+                    }
+                    if (bver[tt] != 1) b4on = false;
+                }
+                // Phase B: down projection straight into the slot's output row.
+                auto phaseB = [&](int tid, int nth) {
+                    const int64_t r0 = (E * tid) / nth, r1 = (E * (tid + 1)) / nth;
+                    if (r0 >= r1) return;
+                    int64_t k = 0;
+                    while (k < ncr) {
+                        if (bad.load(std::memory_order_relaxed)) return;
+                        int64_t ke = k + 1;
+                        while (ke < ncr && cr[(size_t)ke].e == cr[(size_t)k].e) ++ke;
+                        if (b4on) {
+                            for (; k + 4 <= ke; k += 4) {
+                                const float* hs[4] = { hb.at(k),     hb.at(k + 1),
+                                                       hb.at(k + 2), hb.at(k + 3) };
+                                float* pv[4] = {
+                                    part.at(cr[(size_t)k].row),
+                                    part.at(cr[(size_t)k + 1].row),
+                                    part.at(cr[(size_t)k + 2].row),
+                                    part.at(cr[(size_t)k + 3].row) };
+                                const int32_t e0 = cr[(size_t)k].e;
+                                for (int64_t r = r0; r < r1; ++r) {
+                                    float s4[4] = { 0,0,0,0 };
+                                    if (!vec_dot_fused_dn4(tdn->type,
+                                        m.row(*tdn, r, e0),
+                                        hs[0], hs[1], hs[2], hs[3], FE, s4)) {
+                                        bad.store(true); return;
+                                    }
+                                    pv[0][r] = s4[0]; pv[1][r] = s4[1];
+                                    pv[2][r] = s4[2]; pv[3][r] = s4[3];
+                                }
+                            }
+                        }
+                        for (; k < ke; ++k) {
+                            if (bad.load(std::memory_order_relaxed)) return;
+                            const CpuRow& c = cr[(size_t)k];
+                            const float* hv = hb.at(k);
+                            float* pv = part.at(c.row);
+                            for (int64_t r = r0; r < r1; ++r) {
+                                float s = 0.f;
+                                bool ok = true;
+                                if (fused_d) ok = fused_dot(tdn->type, m.row(*tdn, r, c.e), hv, FE, s);
+                                else         s = (float)dot(Md[(size_t)k].row(r), hv, FE);
+                                if (!ok) { bad.store(true); return; }
+                                pv[r] = s;
+                            }
+                        }
+                    }
+                    };
+                if (!pf_done) {
+                    SubNs _t(P_MOE_B);
+                    if (ncr) parallel_for(nt, phaseB);
+                    // CPU-executed work only. Residual bias: experts the PCIe
+                    // tier streamed are still in active_cpu, so this overcounts
+                    // by the streamed set at T=1.
+                    g_moe_cpu_bytes.fetch_add(moe_by);
+                }
+                if (bad.load()) { err = "moe down row failed"; return false; }
+                if (fused_d) g_moe_fused_count.fetch_add(ncr);
+                else         g_moe_cpu_count.fetch_add(ncr);
+
+                // ---- collect the GPU batch (ran concurrently with phases A/B) ----
+                if (ngpu > 0) {
+                    {
+                        SubNs _t(P_MOE_WAIT);
+                        if (!cuda::moe_gu_batch_finish()) gpu_ok = false;
+                    }
+                    if (gpu_ok) {
+                        // already in place: D2H wrote part rows [0,ngpu)
+                        g_moe_gpu_count.fetch_add(ngpu);
+                    }
+                    else {
+                        for (int i = 0; i < ngpu && !bad.load(); ++i) {
+                            const size_t row = gslot[i];
+                            const int32_t t = (int32_t)(row / NU), sl = (int32_t)(row % NU);
+                            const int32_t e = sel[(size_t)t * NU + sl];
+                            const float* x = cur.at(t);
+                            std::vector<float> h((size_t)FE);
+                            for (int64_t r = 0; r < FE; ++r) {
+                                float g = 0.f, u = 0.f;
+                                if (!fused_dot(tg->type, m.row(*tg, r, e), x, E, g)) { bad.store(true); break; }
+                                if (!fused_dot(tu->type, m.row(*tu, r, e), x, E, u)) { bad.store(true); break; }
+                                h[(size_t)r] = silu(g) * u;
+                            }
+                            float* a = part.at((size_t)i);
+                            for (int64_t r = 0; r < E && !bad.load(); ++r) {
+                                float s = 0.f;
+                                if (!fused_dot(tdn->type, m.row(*tdn, r, e), h.data(), FE, s)) { bad.store(true); break; }
+                                a[r] = s;
+                            }
+                            g_moe_cpu_count.fetch_add(1);
+                        }
+                        if (bad.load()) { err = "moe GPU fallback failed"; return false; }
+                    }
+                }
+
+                // collect the async shared-expert GEMV (awaited by the batch sync when
+                // ngpu > 0; otherwise this does the stream wait itself)
+                {
+                    SubNs _t(P_MOE_WAIT);
+                    if (sh_async && !cuda::native_gemv_finish()) sh_async = false;
+                }
+                // fixed-order reduction over router slots (deterministic)
+                {
+                    SubNs _t(P_MOE_REDUCE);
+                    // BIT-EXACT: each t owns acc.at(t) exclusively, part/sw/rowmap
+                    // are read-only, and each row's k-ascending then j-ascending
+                    // order is untouched. Only the t partition changes.
+                    // MEASURED single-threaded: reduce 293.5 ms/chunk, ~1.9 s of
+                    // prefill. T>=64 guard keeps decode (T=1, 0.7 ms) inline --
+                    // a pool dispatch there costs more than the work.
+                    auto reduce_rows = [&](int tid, int nth) {
+                        const int64_t t0 = (T * tid) / nth, t1 = (T * (tid + 1)) / nth;
+                        for (int64_t t = t0; t < t1; ++t) {
+                            float* dst = acc.at(t);
+                            for (int64_t k = 0; k < NU; ++k) {
+                                const float* src = part.at(rowmap[(size_t)t * NU + k]);
+                                const float  w = sw[(size_t)(t * NU + k)];
+                                for (int64_t j = 0; j < E; ++j) dst[j] += w * src[j];
+                            }
+                        }
+                        };
+                    // pf_done => moe_grouped_layer already reduced on device,
+                    // bit-exactly, and wrote acc directly.
+                    if (!pf_done) {
+                        if (T >= 64) parallel_for(nt, reduce_rows);
+                        else reduce_rows(0, 1);
+                    }
+                }
+                {
+                    const int64_t _mel = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - _moe_t0).count();
+                    g_ns_moe.fetch_add(_mel);
+                    if (--g_span_depth == 0) g_ns_covered.fetch_add(_mel);
+                }
+
+                // shared expert (main thread only: gemv_gpu shared scratch)
+                {
+                    SubNs _t(P_SHEXP);
+                    // P6e: batch the down projection over T. Kind 6 (IQ4_NL) has
+                    // no T-kernel, so multi_t uses the per-column launch_kind_r
+                    // fallback -- the SAME kernel and order nat_run uses. The
+                    // saving is one H2D/D2H/sync per tile instead of per token.
+                    // T==1 keeps the measured async submit path untouched.
+                    static int shexp_mt = -1;
+                    if (shexp_mt < 0) {
+                        const char* e = getenv("FNX_SHEXP_MT");
+                        // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
+                        // KL 0.007455 identical. groups +3072 = 48x64.
+                        // shexp sub-timer 1557.6 -> 893.9 ms (-42.6%),
+                        // dense 9124.7 -> 8409.9 (-7.8%), prefill -> 139.7 s.
+                        // FNX_SHEXP_MT=0 restores the per-token path.
+                        shexp_mt = (e && e[0] == '0') ? 0 : 1;
+                    }
+                    const bool sh_batch = (T > 1 && !sh_async && shexp_mt);
+                    static Act sh_hb, sh_ob;   // grow-only; every element written first
+                    std::vector<float> h((size_t)FS), o((size_t)E);
+                    if (sh_batch) {
+                        sh_hb.alloc_nz(T, FS);
+                        sh_ob.alloc_nz(T, E);
+                        // REVERTED 2026-12-04. Measured gain only 18.5 ms/chunk
+                        // (not the 87 estimated), and the dispatch wakes a pool
+                        // that slept through the ~3.5 s GPU MoE. See the
+                        // moe-reduce note: wake cost exceeded work saved.
+                        for (int64_t t = 0; t < T; ++t) {
+                            const float* gp = shg.at(t);
+                            const float* up = shu.at(t);
+                            float* hp2 = sh_hb.at(t);
+                            for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
+                        }
+                        const std::string dn = L_name(L, "ffn_down_shexp.weight");
+                        float* dy = sh_ob.at(0);
+                        const int64_t dys = E;
+                        // P6d coverage: this site never attempted the FP16
+                        // cuBLAS GEMM -- only 2 of 6 dense sites do, hence
+                        // gemm_t 120 calls vs multi_t 61488 tiles at T=2048.
+                        // shexp down is a plain projection into the residual
+                        // (no selection depends on it), so it is the safest
+                        // first candidate. DEFAULT OFF; gate on KL + top-1.
+                        // DEFAULT ON 2026-12-13. Clean A/B, chunk 2048, 3416 tok:
+                        //   dense 44488.6 -> 40493.2 ms (-9.0%)
+                        //   prefill wall 67254.4 -> 63363.5 ms (-5.8%), 50.8 -> 53.9 t/s
+                        //   multi_t tiles 61488 -> 40992 (-33%); gemm_t 120 -> 216
+                        //   greedy ids IDENTICAL (1596 1144 4087 1156 579 3296 25 328)
+                        // shexp down is a plain projection into the residual -- no
+                        // selection depends on it. FNX_GEMM_T_SHEXP=0 restores.
+                        static int gt_sh = -1;
+                        if (gt_sh < 0) {
+                            const char* e = getenv("FNX_GEMM_T_SHEXP");
+                            gt_sh = (e && e[0] == '0') ? 0 : 1;
+                        }
+                        if (gt_sh && T > 1)
+                            gemv_gpu_group_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+                        else
+                            gemv_gpu_multi_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
+                    }
+                    for (int64_t t = 0; t < T; ++t) {
+                        const float* op;
+                        if (sh_async) {
+                            op = sh_o.data();   // T==1: already ran async, collected above
+                        }
+                        else if (sh_batch) {
+                            op = sh_ob.at(t);
+                        }
+                        else {
+                            const float* gp = shg.at(t);
+                            const float* up = shu.at(t);
+                            for (int64_t j = 0; j < FS; ++j) h[j] = silu(gp[j]) * up[j];
+                            gemv_gpu(m, L_name(L, "ffn_down_shexp.weight"), h.data(), o.data(), err);
+                            op = o.data();
+                        }
+                        const float sg = sig((float)dot(rsh.data(), cur.at(t), E));
+                        for (int64_t j = 0; j < E; ++j) acc.at(t)[j] += sg * op[j];
+                    }
+                }
+                {
+                    SubNs _c(P_COPY);
+                    for (int64_t t = 0; t < T; ++t) std::copy(acc.at(t), acc.at(t) + E, blk.at(t));
+                }
+                if (cfg.verbose)
+                    LOGI("fwd: L%u %s  moe experts=%zu/%lld gpu=%d cpu=%lld", L,
+                hp.is_full_attn(L) ? "QSA" : "GDN",
+                        active.size(), (long long)NX, ngpu, (long long)ncr);
+                return true;
+            };
+        // P11-D D10b (C3b): the layer loop is also the whole-step graph's capture
+        // walk. Wrapping it in a lambda keeps ONE copy of the loop for the eager
+        // path, the capture walk, and (recorded) the replay. A `return false`
+        // inside aborts the walk/step exactly as before.
+        // D10b segmented capture: PLE is a host island (Strata keeps PLE
+        // host-side as well and graphs around it). run_layers takes a range:
+        //   mode 0 = normal; mode 1 = skip the PLE island (segment-B capture:
+        //   PLE already ran eagerly between the two graph segments);
+        //   mode 2 = ONLY the PLE island (eager between segments, never captured).
+        auto run_layers = [&](int L0, int L1, int mode) -> bool {
         // ---- layer loop ----
         int64_t _ll_prev = 0;
-        for (uint32_t L = 0; L < (uint32_t)NL; ++L) {
+        for (uint32_t L = (uint32_t)L0; L < (uint32_t)L1; ++L) {
             const int64_t _ll_now = (int64_t)std::chrono::duration_cast<
                 std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -3484,7 +4531,7 @@ namespace fnx {
             const bool full = hp.is_full_attn(L);
 
             // ---------- PLE ----------
-            if (have_ple && hp.has_ple(L)) {
+            if (have_ple && hp.has_ple(L) && mode != 1) {
                 // Host island: PLE's query reads res (rms_norm_w below) and
                 // the block adds into res, so the device copy is flushed to
                 // host first and re-seeded at the end of the block.
@@ -3587,6 +4634,7 @@ namespace fnx {
                 if (resdev && !cuda::rc_res_upload(res.at(0), W)) resdev = false;
                 if (cfg.verbose) LOGI("fwd: L%u PLE done", L);
             }
+            if (mode == 2) return true;   // PLE-island-only walk ends here
 
             // ---------- HC mix (attn) ----------
             HcW ha;
@@ -3616,9 +4664,9 @@ namespace fnx {
                 // Every element of these is written before it is read in this
                 // pass, so grow-only (no memset) is safe. ~12 MB/token of
                 // alloc+zero removed across GDN+QSA.
-                static Act qkv, z, al, be, gg, conv, qn, kn, o;
+                static Act qkv, z, al, be, gg, gdnC, qn, kn, o;  // gdnC: was 'conv' (namespace clash)
                 qkv.alloc_nz(T, qkvD); z.alloc_nz(T, inner); al.alloc_nz(T, Hv); be.alloc_nz(T, Hv);
-                gg.alloc_nz(T, Hv); conv.alloc_nz(T, qkvD); qn.alloc_nz(T, Hk* Sk); kn.alloc_nz(T, Hk* Sk);
+                gg.alloc_nz(T, Hv); gdnC.alloc_nz(T, qkvD); qn.alloc_nz(T, Hk* Sk); kn.alloc_nz(T, Hk* Sk);
                 o.alloc_nz(T, inner);
 
                 const Mat* Wa = small_mat(m, L_name(L, "ssm_alpha.weight"), err);
@@ -3912,7 +4960,7 @@ namespace fnx {
                                     : nullptr;
                             }
                         }
-                        conv::rows_avx2(pwT->data(), qkvD, kern, srcs, conv.at(t), false);
+                        conv::rows_avx2(pwT->data(), qkvD, kern, srcs, gdnC.at(t), false);
                     }
                 }
 
@@ -3933,16 +4981,16 @@ namespace fnx {
                 // 10240 contiguous floats per token -> one 8-wide pass instead of 10240
                 // scalar expf inside the channel/tap loop. Same values, same order.
                 if (!gdn_dev)
-                    for (int64_t t = 0; t < T; ++t) silu_inplace(conv.at(t), qkvD);
+                    for (int64_t t = 0; t < T; ++t) silu_inplace(gdnC.at(t), qkvD);
 
                 const float qsc = (g_ref.on && g_ref.gdn_qsc == 1)
                     ? 1.0f : 1.0f / sqrtf((float)Sk);
                 for (int64_t t = 0; !gdn_dev && t < T; ++t) {
                     SubNs _n(P_NORM);
                     for (int64_t h = 0; h < Hk; ++h) {
-                        l2_norm(conv.at(t) + h * Sk, qn.at(t) + h * Sk, Sk, eps);
+                        l2_norm(gdnC.at(t) + h * Sk, qn.at(t) + h * Sk, Sk, eps);
                         for (int64_t i = 0; i < Sk; ++i) qn.at(t)[h * Sk + i] *= qsc;
-                        l2_norm(conv.at(t) + Hk * Sk + h * Sk, kn.at(t) + h * Sk, Sk, eps);
+                        l2_norm(gdnC.at(t) + Hk * Sk + h * Sk, kn.at(t) + h * Sk, Sk, eps);
                     }
                 }
 
@@ -3984,7 +5032,7 @@ namespace fnx {
                                 for (int64_t t = 0; t < T; ++t) {
                                     const float* k = kn.at(t) + hk * Sk;
                                     const float* q = qn.at(t) + hk * Sk;
-                                    const float* v = conv.at(t) + 2 * Hk * Sk;
+                                    const float* v = gdnC.at(t) + 2 * Hk * Sk;
                                     const float dec = expf(gg.at(t)[h]);
                                     const float bet = be.at(t)[h];
                                     for (int64_t j = 0; j < Sk; ++j) {
@@ -5384,17 +6432,24 @@ namespace fnx {
             // attnBody: the graph wrote blk into the device rc blk and ran
             // the combine inside itself -- nothing to upload or fold.
             if (resdev && !attnBody) {
-                bool ok = cuda::rc_blk_upload(blk.at(0), E)
-                    && cuda::rc_inj_upload(inj.at(0), HC)
+                // D10b: during the capture walk the host rows are NOT uploaded -
+                // the replay's service loop uploads them before raising go, and
+                // the graph's combine node reads the rc device buffers.
+                bool ok = (cuda::step_capture_active()
+                        || (cuda::rc_blk_upload(blk.at(0), E)
+                            && cuda::rc_inj_upload(inj.at(0), HC)))
                     && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
                         cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
                 if (ok) { /* device stays authoritative */ }
                 else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
                 else { err = "rc: combine/flush failed"; return false; }
             }
-            if (!resdev)
+            if (!resdev) {
+                if (cuda::step_capture_active()) {
+                    err = "graph-step: host combine in walk (resdev fell back)"; return false;
+                }
                 for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
-
+            }
             // ---------- HC mix (ffn) ----------
             HcW hf;
             if (!hc_load(m, L_name(L, "hc_ffn"), hf, true, err)) return false;
@@ -5403,993 +6458,35 @@ namespace fnx {
                 E, HC, eps, xn, lo, gate, err, resdev, &mixF_chain);
 
             // ---------- MoE ----------
-            // P11-D C3a: the whole service block is a lambda so the whole-step
-            // graph (C3b) can run it per MoE boundary from its replay service
-            // loop. The eager path calls it inline, byte-identical behavior.
-            auto moe_service = [&](uint32_t L) -> bool {
-                const int64_t NX = hp.n_expert, NU = hp.n_expert_used, FE = hp.n_ff_exp;
-                const int64_t FS = hp.n_ff_shexp;
-                const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
-                if (!prsh) return false;
-                const std::vector<float>& rsh = *prsh;
-
-                std::vector<int32_t> sel((size_t)(T * NU));
-                std::vector<float>   sw((size_t)(T * NU));
-                std::vector<float>   pr((size_t)NX);
-                // router + shared-expert gate/up all read cur -> one upload, ONE D2H.
-                // Their outputs are consumed later by the shared-expert block below.
-                Act shg; shg.alloc(T, FS);
-                Act shu; shu.alloc(T, FS);
-                // P5b: the three router tensors all read cur, so batch them
-                // over T. Same kernels via multi_t (BF16 now has a T-loop),
-                // one H2D/D2H/sync per tile instead of per token. The CPU
-                // softmax/top-10 below is unchanged and still per token.
-                static const bool rt_batch = [] {
-                    const char* e = getenv("FNX_ROUTER_T");
-                    return !(e && e[0] == '0');
-                    }();
-                // P11-A: TC path for router + shared-expert gate/up as one group
-                // (single input cur, all tensors resident). FNX_GEMM_T_RT=0 keeps
-                // the bit-exact multi_t tile path.
-                static const bool rt_tc = [] {
-                    const char* e = getenv("FNX_GEMM_T_RT");
-                    return !(e && e[0] == '0');
-                    }();
-                static Act prb;
-                if (rt_batch && T > 1) {
-                    prb.alloc_nz(T, NX);
-                    const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
-                        L_name(L, "ffn_gate_shexp.weight"),
-                        L_name(L, "ffn_up_shexp.weight") };
-                    float* my[3] = { prb.at(0), shg.at(0), shu.at(0) };
-                    const int64_t ys[3] = { NX, FS, FS };
-                    if (rt_tc) gemv_gpu_group_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
-                    else       gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+            if (cuda::step_capture_active()) {
+                // D10b: the walk records only the boundary here. The mix chain
+                // body published the layer's rows (its graph carries its own
+                // publish node); the graph waits on the host go flag before the
+                // combine node consumes the expert rows (Strata's window).
+                if (!cuda::step_wait_node(L + 1u, cuda::native_stream())) {
+                    err = "graph-step: wait node failed"; return false;
                 }
-                for (int64_t t = 0; t < T; ++t) {
-                    float* prv = pr.data();
-                    if (rt_batch && T > 1) {
-                        prv = prb.at(t);
-                    }
-                    else {
-                        const std::string mn[3] = { L_name(L, "ffn_gate_inp.weight"),
-                        L_name(L, "ffn_gate_shexp.weight"),
-                        L_name(L, "ffn_up_shexp.weight") };
-                        float* my[3] = { pr.data(), shg.at(t), shu.at(t) };
-                        gemv_gpu_group(m, mn, 3, cur.at(t), my, err);
-                    }
-                    {
-                        SubNs _rt(P_ROUTER);
-                        float* const pr = prv;   // shadows the outer vector; body unchanged
-                        // P5a: device router path
-                        // Bit-exact to the CPU path below (same softmax, same argsort).
-                        // GPU-native by default: the router runs on device unless
-                        // explicitly disabled. FNX_DEV_ROUTER=0 restores the CPU
-                        // softmax+partial_sort path for A/B only.
-                        static const bool dev_rt = []() {
-                            const char* e = getenv("FNX_DEV_ROUTER");
-                            return !(e && e[0] == '0');
-                            }();
-                        bool rt_done = false;
-                        if (dev_rt && T == 1 && NX == 512 && NU == 10) {
-                            rt_done = cuda::native_router_top10(pr, sel.data(), sw.data());
-                        }
-                        if (!rt_done) {
-                            softmax(pr, NX);
-                            std::vector<int32_t> idx((size_t)NX);
-                            std::iota(idx.begin(), idx.end(), 0);
-                            std::partial_sort(idx.begin(), idx.begin() + NU, idx.end(),
-                                [&](int32_t a, int32_t b) { return pr[a] > pr[b]; });
-                            double sum = 0.0;
-                            for (int64_t j = 0; j < NU; ++j) sum += pr[idx[j]];
-                            const float inv = (float)(1.0 / std::max(sum, (double)6.103515625e-5f));
-                            for (int64_t j = 0; j < NU; ++j) {
-                                sel[(size_t)(t * NU + j)] = idx[j];
-                                sw[(size_t)(t * NU + j)] = pr[idx[j]] * inv;
-                            }
-                        }
-                    }   // SubNs(P_ROUTER)
-                }
-
-                // ---- shared expert: h now, down GEMV async on g_natS ----
-                // shg/shu came from the router group above (already synced). Same scalar
-                // silu expression, same kernel, same stream -> bit-identical to the sync path.
-                std::vector<float> sh_h, sh_o;
-                bool sh_async = false;
-                struct ShAsyncGuard {
-                    bool* on;
-                    ~ShAsyncGuard() { if (*on) cuda::native_gemv_finish(); }
-                } sh_guard{ &sh_async };
-                if (T == 1) {
-                    ScopedNs _t(g_ns_dense);
-                    sh_h.resize((size_t)FS); sh_o.resize((size_t)E);
-                    for (int64_t j = 0; j < FS; ++j) sh_h[(size_t)j] = silu(shg.at(0)[j]) * shu.at(0)[j];
-                    NativeEntry she;
-                    if (native_resolve(m, L_name(L, "ffn_down_shexp.weight"), she))
-                        sh_async = cuda::native_gemv_submit(she.slot, she.kind,
-                            sh_h.data(), sh_o.data(), she.rows, she.cols);
-                    if (sh_async) g_native_ok_count.fetch_add(1);   // submit bypasses gemv_gpu's counter
-                }
-                struct MoeTask { int32_t t; float w; int32_t slot; };
-                std::vector<std::vector<MoeTask>> bucket((size_t)NX);
-                std::vector<int32_t> active;
-                {
-                    SubNs _t(P_MOE_PLAN);
-                    for (int64_t t = 0; t < T; ++t)
-                        for (int64_t j = 0; j < NU; ++j)
-                            bucket[sel[(size_t)(t * NU + j)]].push_back(
-                                MoeTask{ (int32_t)t, sw[(size_t)(t * NU + j)], (int32_t)j });
-                    for (int64_t e = 0; e < NX; ++e) if (!bucket[e].empty()) active.push_back((int32_t)e);
-                }
-
-                if (use_cache && !g_moe_built) {
-                    if (g_moe_route.size() != (size_t)(hp.n_layers * NX))
-                        g_moe_route.assign((size_t)(hp.n_layers * NX), 0u);
-                    for (int32_t e : active)
-                        g_moe_route[(size_t)L * NX + e] += (uint32_t)bucket[e].size();
-                }
-
-                // P3d: accumulate decode routing counts for adaptive admission
-                if (use_cache && T == 1 && !g_adapt_cnt.empty()) {
-                    for (int32_t e : active)
-                        g_adapt_cnt[(size_t)L * NX + e] += 1.0;
-                }
-
-                const auto _moe_t0 = std::chrono::steady_clock::now();
-                ++g_span_depth;   // covered accounting for this manual window
-                Act acc; acc.alloc(T, E);                 // accumulator: MUST be zeroed
-                static Act part; part.alloc_nz(T* NU, E); // fully overwritten (phase B / GPU)
-                std::atomic<bool> bad{ false };
-                std::string terr;
-
-                const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
-                const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
-                const ModelSpec::Tensor* tdn = m.find(L_name(L, "ffn_down_exps.weight").c_str());
-                const int mf = moe_fused_mask();
-                const bool fused_g = (mf & 1) && tg && tg->ne[0] == E && tg->ne[1] == FE && fused_ok(tg->type, tg->ne[0]);
-                const bool fused_u = (mf & 2) && tu && tu->ne[0] == E && tu->ne[1] == FE && fused_ok(tu->type, tu->ne[0]);
-                const bool fused_d = (mf & 4) && tdn && tdn->ne[0] == FE && tdn->ne[1] == E && fused_ok(tdn->type, tdn->ne[0]);
-
-                // ---- resident experts -> GPU (decode only: shared input cur.at(0)) ----
-                // part layout: rows [0,ngpu) = GPU batch results (D2H lands here
-                // directly), rows [ngpu,ngpu+ncr) = CPU results. rowmap restores
-                // router-slot order for the reduction. Removes ~101 MB/token of
-                // collect memcpy. Same values, same summation order.
-                std::vector<int32_t> active_cpu;
-                std::vector<int> gs, us, ds;
-                std::vector<size_t> gslot;                       // batch idx -> router slot (fallback only)
-                std::vector<int> gtok;                             // batch idx -> x row (ts for the submit)
-                std::vector<size_t> rowmap((size_t)(T* NU), 0);
-                int guk = -1, dk = -1;
-                // P10d: the batch API takes ts[i] (x row per pair) and nx, so
-                // the resident cache serves k verify rows, not just T=1.
-                if (g_moe_on && tg && tu && tdn && tg->type == tu->type) {
-                    guk = moe_gu_kind(tg->type);
-                    dk = moe_dn_kind(tdn->type);
-                }
-                {
-                    SubNs _t(P_MOE_PLAN);
-                    g_moe_route_count.fetch_add((int64_t)active.size());
-                    for (int32_t e : active) {
-                        const MoeRes* r = (guk >= 0 && dk >= 0) ? moe_lookup(L, e) : nullptr;
-                        // MOE_MAX_BATCH caps PAIRS, not experts. At k>=24 a layer
-                        // has T*NU pairs and the resident share exceeds 64, so the
-                        // submit was refused AFTER rowmap had already assigned those
-                        // rows to GPU -- they then took the slow gslot per-row
-                        // fallback. MEASURED: moe 1338 -> 5114 ms at k=64.
-                        // Assign whole experts only while they fit; the overflow
-                        // stays in active_cpu and takes the fast cr path.
-                        if (!r || gs.size() + bucket[e].size() > (size_t)cuda::MOE_MAX_BATCH) {
-                            active_cpu.push_back(e); continue;
-                        }
-                        g_moe_resident_count.fetch_add(1);
-                        for (auto& tw : bucket[e]) {
-                            const size_t sl = (size_t)tw.t * NU + tw.slot;
-                            rowmap[sl] = gs.size();
-                            gslot.push_back(sl);
-                            gtok.push_back((int)(sl / (size_t)NU));
-                            gs.push_back(r->g); us.push_back(r->u); ds.push_back(r->d);
-                        }
-                    }
-                }
-                // ---- PCIe miss tier ----
-                // The i-quant CPU is arithmetic-bound (~24 GB/s) and leaves RAM
-                // bandwidth free; pinned DMA runs 26.30 GB/s measured. They are
-                // independent resources, so splitting the misses makes the MoE
-                // phase max(CPU, DMA) instead of their sum.
-                //   k = m * 26.3/(24+26.3) = 0.523*m, capped at the streamable set.
-                // Deterministic in (m, s): same prompt -> same split.
-                // NOT bit-exact vs the CPU path (fp32 accumulation order differs);
-                // gate on KL and greedy ids. fnx_fwd passes ctx=nullptr so the
-                // parity baseline never sees this.
-                // P3c STREAM PRIORITY: the HOT ARENA is the intended DMA source --
-                // a page-locked copy of the hottest non-resident experts, ranked
-                // by the prefill routing profile. It is consulted FIRST.
-                //
-                // The MAIN arena (registered, 44 GiB, one slice, 25.6 GB/s) is a
-                // FALLBACK ONLY, for experts the hot arena does not hold. Because
-                // the main arena stores experts in TENSOR ORDER (not contiguous),
-                // a fallback expert needs three DMA copies (gate, up, down)
-                // instead of one packed copy.
-                //
-                // FNX_MAIN_STREAM=0 disables the fallback (hot-arena-only).
-                static const bool main_stream_wanted = [] {
-                    const char* e = getenv("FNX_MAIN_STREAM");
-                    return !(e && e[0] == '0');
-                    }();
-
-                if (g_ring_ok && guk >= 0 && dk >= 0 && (m.hot_base() || m.arena_ptr)) {
-                    for (auto& c : g_ring_cls) c.used = 0;
-                    std::vector<int32_t> hot, cold;
-                    struct Src {
-                        bool from_hot;
-                        const uint8_t* src;                 // hot arena packed source
-                        const uint8_t* gp; const uint8_t* up; const uint8_t* dp;  // main arena
-                        int64_t total;                      // hot arena packed total
-                        int64_t gb, ub, db;                 // ring-class match sizes
-                    };
-                    std::vector<Src> srcs;
-                    srcs.reserve(active_cpu.size());
-
-                    const auto* tg = m.blk(L, "ffn_gate_exps.weight");
-                    const auto* tu = m.blk(L, "ffn_up_exps.weight");
-                    const auto* td = m.blk(L, "ffn_down_exps.weight");
-                    ExpertArena* ar = m.arena_ptr;
-                    const uint8_t* ab = ar ? ar->base() : nullptr;
-                    const size_t reg = ar ? ar->pin_stats().reg_bytes : 0;
-                    auto dma_ok = [&](const uint8_t* p, size_t n) {
-                        return ab && p >= ab && (size_t)(p - ab) + n <= reg;
-                        };
-
-                    for (int32_t e : active_cpu) {
-                        // 1) HOT ARENA FIRST: hottest experts win the ring slots.
-                        const ModelSpec::HotEntry* he = m.hot_find(L, e);
-                        if (he) {
-                            bool ok = false;
-                            for (const auto& c : g_ring_cls)
-                                if (c.gb == (int64_t)he->gb && c.ub == (int64_t)he->ub &&
-                                    c.db == (int64_t)he->db) {
-                                    ok = true; break;
-                                }
-                            if (ok) {
-                                hot.push_back(e);
-                                srcs.push_back({ true, m.hot_base() + he->off,
-                                    nullptr, nullptr, nullptr,
-                                    (int64_t)he->gb + (int64_t)he->ub + (int64_t)he->db,
-                                    (int64_t)he->gb, (int64_t)he->ub, (int64_t)he->db });
-                                continue;
-                            }
-                        }
-                        // 2) MAIN ARENA FALLBACK: only if the hot arena missed.
-                        if (!main_stream_wanted || !tg || !tu || !td) { cold.push_back(e); continue; }
-                        const uint8_t* gp = m.row(*tg, 0, e);
-                        const uint8_t* up = m.row(*tu, 0, e);
-                        const uint8_t* dp = m.row(*td, 0, e);
-                        if (!gp || !up || !dp) { cold.push_back(e); continue; }
-                        const size_t gb = (size_t)tg->row_bytes * (size_t)tg->ne[1];
-                        const size_t ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
-                        const size_t db = (size_t)td->row_bytes * (size_t)td->ne[1];
-                        if (!dma_ok(gp, gb) || !dma_ok(up, ub) || !dma_ok(dp, db)) {
-                            cold.push_back(e); continue;
-                        }
-                        bool ok2 = false;
-                        for (const auto& c : g_ring_cls)
-                            if (c.gb == (int64_t)gb && c.ub == (int64_t)ub &&
-                                c.db == (int64_t)db) {
-                                ok2 = true; break;
-                            }
-                        if (ok2) {
-                            hot.push_back(e);
-                            srcs.push_back({ false, nullptr, gp, up, dp, 0,
-                                (int64_t)gb, (int64_t)ub, (int64_t)db });
-                        }
-                        else cold.push_back(e);
-                    }
-                    const int mc = (int)active_cpu.size();
-                    const int sc = (int)hot.size();
-                    // P3c: autotuned (or forced) split. During warmup g_f_tuned is
-                    // false and g_pcie_f stays at the 0.523 seed.
-                    int k = (int)((double)mc * g_pcie_f + 0.5);
-                    if (k > sc) k = sc;
-
-                    std::vector<int32_t> streamed;
-                    for (int i = 0; i < k; ++i) {
-                        const Src& S = srcs[i];
-                        RingClass* pc = nullptr;
-                        for (auto& c : g_ring_cls)
-                            if (c.gb == S.gb && c.ub == S.ub && c.db == S.db) {
-                                pc = &c; break;
-                            }
-                        if (!pc || pc->used >= 4) continue;
-                        RingSlot& s = pc->s[pc->used];
-                        if (!s.contig) continue;
-                        if (S.from_hot) {
-                            // ONE packed copy from the hot arena.
-                            if (!cuda::moe_down_upload_async(s.g, S.src, S.total)) continue;
-                        }
-                        else {
-                            // Three copies from the main arena's three tensors.
-                            if (!cuda::moe_down_upload_async(s.g, S.gp, S.gb)) continue;
-                            if (!cuda::moe_down_upload_async(s.u, S.up, S.ub)) continue;
-                            if (!cuda::moe_down_upload_async(s.d, S.dp, S.db)) continue;
-                        }
-                        ++pc->used;
-                        g_moe_stream_bytes.fetch_add((int64_t)(S.gb + S.ub + S.db));
-                        for (auto& tw : bucket[hot[i]]) {
-                            const size_t sl = (size_t)tw.t * NU + tw.slot;
-                            rowmap[sl] = gs.size();
-                            gslot.push_back(sl);
-                            gtok.push_back((int)(sl / (size_t)NU));
-                            gs.push_back(s.g); us.push_back(s.u); ds.push_back(s.d);
-                        }
-                        streamed.push_back(hot[i]);
-                    }
-                    if (!streamed.empty()) {
-                        g_moe_stream_count.fetch_add((int64_t)streamed.size());
-                        std::vector<int32_t> rest;
-                        for (int32_t e : cold) rest.push_back(e);
-                        for (int32_t e : hot) {
-                            bool done = false;
-                            for (int32_t s2 : streamed) if (s2 == e) { done = true; break; }
-                            if (!done) rest.push_back(e);
-                        }
-                        active_cpu.swap(rest);
-                    }
-                }
-
-                const int ngpu = (int)gs.size();
-
-                struct CpuRow { int32_t e; int32_t t; int32_t slot; size_t row; };
-                std::vector<CpuRow> cr;
-                {
-                    SubNs _t(P_MOE_PLAN);
-                    for (int32_t e : active_cpu)
-                        for (auto& tw : bucket[e]) {
-                            const size_t sl = (size_t)tw.t * NU + tw.slot;
-                            const size_t row = (size_t)ngpu + cr.size();
-                            rowmap[sl] = row;
-                            cr.push_back(CpuRow{ e, tw.t, tw.slot, row });
-                        }
-                }
-                const int64_t ncr = (int64_t)cr.size();
-                // Bytes the CPU WOULD read. Not counted here: this ran before the
-                // grouped path decided, so 25440 GPU rows were billed to the CPU
-                // (13.6 GB), biasing g_tune_rates -> g_cpu_bw_gbs -> the live
-                // PCIe split f. Added below, only when phase B runs on the CPU.
-                int64_t moe_by = 0;
-                for (int32_t e : active_cpu) {
-                    (void)e;
-                    if (tg)  moe_by += (int64_t)FE * (int64_t)tg->row_bytes;
-                    if (tu)  moe_by += (int64_t)FE * (int64_t)tu->row_bytes;
-                    if (tdn) moe_by += (int64_t)E * (int64_t)tdn->row_bytes;
-                }
-
-                bool gpu_ok = false;
-                if (ngpu > 0 && ngpu <= cuda::MOE_MAX_BATCH) {
-                    SubNs _t(P_MOE_SUBMIT);
-                    // T==1 passes the exact old defaults (ts=nullptr, nx=1),
-                    // so decode stays bit-identical. T>1 stages all T x rows
-                    // and ts selects per pair. cur is contiguous T*E -- the
-                    // grouped driver already memcpy's T*E*4 from cur.at(0).
-                    gpu_ok = cuda::moe_gu_batch_submit(guk, dk,
-                        gs.data(), us.data(), ds.data(),
-                        ngpu, E, FE, cur.at(0), part.at(0),
-                        T == 1 ? nullptr : gtok.data(), T);
-                }
-
-                static Act hb; if (ncr) hb.alloc_nz((int)ncr, FE);   // indexed by CPU row
-
-                // Non-fused types: dequantize once per expert-token before the phases.
-                // Never taken for this model (all gate/up/down formats are fused).
-                std::vector<Mat> Mg, Mu, Md;
-                if (ncr && (!fused_g || !fused_u || !fused_d)) {
-                    if (!fused_g) Mg.resize((size_t)ncr);
-                    if (!fused_u) Mu.resize((size_t)ncr);
-                    if (!fused_d) Md.resize((size_t)ncr);
-                    for (int64_t k = 0; k < ncr; ++k) {
-                        const int32_t e = cr[(size_t)k].e;
-                        if (!fused_g && !mat_load(m, L_name(L, "ffn_gate_exps.weight").c_str(), Mg[(size_t)k], terr, e)) { err = terr; return false; }
-                        if (!fused_u && !mat_load(m, L_name(L, "ffn_up_exps.weight").c_str(), Mu[(size_t)k], terr, e)) { err = terr; return false; }
-                        if (!fused_d && !mat_load(m, L_name(L, "ffn_down_exps.weight").c_str(), Md[(size_t)k], terr, e)) { err = terr; return false; }
-                    }
-                }
-
-                // ---- P6e: GPU MoE at T>1 in the lent scratch slab ----
-                // moe_gu_batch_submit takes ONE x for all n pairs, so it can
-                // only express a shared input. Per token, its NU experts DO
-                // share cur.at(t) -- exactly the decode case. So loop tokens
-                // and submit NU pairs each. This does NOT remove the per-pair
-                // dequant redundancy; it moves the work off the CPU. The
-                // per-pair-x kernel is the follow-up if round-trip overhead
-                // dominates.
-                //
-                // DEFAULT ON. Gated on the frozen 53-token parity, both arms:
-                //   off  top1 MATCH  18/20  KL 0.051815  mass 99.9440%  PASS
-                //   on   top1 MATCH  18/20  KL 0.052471  mass 99.9440%  PASS
-                // KL +0.000656 (+1.3%), gate 0.060. NOT bit-exact -- fp32
-                // order differs from the CPU path, so this ships on the KL
-                // yardstick, never on a bit-identity claim.
-                // The lent-window precondition was dropped 2026-12-04: the
-                // grouped driver owns its pool. FNX_MOE_PF_GPU=0 restores CPU.
-                static const bool pf_want = [] {
-                    const char* e = getenv("FNX_MOE_PF_GPU");
-                    return !(e && e[0] == '0');
-                    }();
-                bool pf_done = false;
-                // g_moe_lent dropped 2026-12-04: the grouped driver owns its
-                // pool and needs neither the slab, the cache nor the profile,
-                // so chunks 0 and 6 can use it too. MEASURED: they were the
-                // last two CPU chunks at 7483 and 5171 ms.
-                // Verify keeps the cache resident, so the slab has ~0.67 MB
-                // free and the grouped borrow cannot fit. Skip it instead of
-                // failing 48 borrows and logging 48 lines per window.
-                if (pf_want && ph != FwdPhase::Verify && T > 1 && ncr > 0 &&
-                    tg && tu && tdn && tg->type == tu->type &&
-                    tg->ne[0] == E && tg->ne[1] == FE &&
-                    tu->ne[0] == E && tu->ne[1] == FE &&
-                    tdn->ne[0] == FE && tdn->ne[1] == E &&
-                    (int64_t)(T * NU) <= 0x7fffffff) {
-                    // pk/pdk are KIND indices (0/1/2) for moe_gu_batch_submit
-                    // and are still used by the dead per-token block below.
-                    // moe_grouped_layer / gr_rb dispatch on RAW GGUF types
-                    // (18/22/21/23 gate/up, 20/42 down). Passing the kind index
-                    // made gr_rb return 0 and the call fail silently at its
-                    // row-bytes guard: every layer logged alloc=1 then fell back.
-                    // gu_ok admits 23 (IQ4_XS, L47) which moe_gu_kind rejects.
-                    const int pk = moe_gu_kind(tg->type);
-                    const int pdk = moe_dn_kind(tdn->type);
-                    const int gty = (int)tg->type, dty = (int)tdn->type;
-                    const bool gu_ok = gty == 18 || gty == 22 || gty == 21 || gty == 23;
-                    const bool dn_ok = dty == 20 || dty == 42;
-                    if (gu_ok && dn_ok && pdk >= 0 &&
-                        cuda::moe_down_slice_bytes(pdk, E, FE)
-                        == (int64_t)tdn->row_bytes * E &&
-                        true) {   // slab unused: the grouped driver owns its pool
-                        struct PfSlot { int g = -1, u = -1, d = -1; size_t bg = 0, bu = 0, bd = 0; };
-                        std::vector<PfSlot> pfs((size_t)NX);
-                        std::vector<int32_t> uploaded;
-                        uploaded.reserve(active.size());
-                        bool alloc_ok = true;
-                        const size_t bg = (size_t)FE * tg->row_bytes;
-                        const size_t bu = (size_t)FE * tu->row_bytes;
-                        const size_t bd = (size_t)E * tdn->row_bytes;
-                        {
-                            // DISABLED 2026-12-04. This loop uploaded all ~333
-                            // experts into the scratch slab, and moe_grouped_layer
-                            // then uploaded the SAME 34 GB again into its own pool.
-                            // MEASURED: moe plan 3354 ms/chunk of pure redundant
-                            // PCIe, and nothing ever read the slab copy.
-                            // The grouped driver owns its uploads.
-                            SubNs _t(P_MOE_PLAN);
-                            for (int32_t e : active) if (false) {
-                                const uint8_t* pg = m.row(*tg, 0, e);
-                                const uint8_t* pu = m.row(*tu, 0, e);
-                                const uint8_t* pd = m.row(*tdn, 0, e);
-                                if (!pg || !pu || !pd) { alloc_ok = false; break; }
-                                PfSlot s; s.bg = bg; s.bu = bu; s.bd = bd;
-                                s.g = cuda::moe_down_alloc((int64_t)bg);
-                                if (s.g < 0) { alloc_ok = false; break; }
-                                s.u = cuda::moe_down_alloc((int64_t)bu);
-                                if (s.u < 0) {
-                                    cuda::moe_down_free(s.g, (int64_t)bg);
-                                    alloc_ok = false; break;
-                                }
-                                s.d = cuda::moe_down_alloc((int64_t)bd);
-                                if (s.d < 0) {
-                                    cuda::moe_down_free(s.g, (int64_t)bg);
-                                    cuda::moe_down_free(s.u, (int64_t)bu);
-                                    alloc_ok = false; break;
-                                }
-                                if (!cuda::moe_down_upload(s.g, pg, (int64_t)bg) ||
-                                    !cuda::moe_down_upload(s.u, pu, (int64_t)bu) ||
-                                    !cuda::moe_down_upload(s.d, pd, (int64_t)bd)) {
-                                    cuda::moe_down_free(s.g, (int64_t)bg);
-                                    cuda::moe_down_free(s.u, (int64_t)bu);
-                                    cuda::moe_down_free(s.d, (int64_t)bd);
-                                    alloc_ok = false; break;
-                                }
-                                pfs[(size_t)e] = s;
-                                uploaded.push_back(e);
-                            }
-                        }
-                        // ONE submit for the whole layer. Pair p IS router
-                        // slot p: expert = sel[p], token = p/NU. So x is the
-                        // entire cur block (nx=T rows) and ts[p]=p/NU.
-                        // MEASURED with per-token submits: 24,576 round
-                        // trips/chunk cost ~8.6 s of pure overhead and made
-                        // the GPU path 1.8x SLOWER than CPU. This is 48.
-                        // Grouped WMMA replaces the per-token submit path.
-                        // cr is expert-major and ngpu==0 while lent, so
-                        // cr[k].row == k and part is already in cr order.
-                        bool run_ok = alloc_ok;
-                        if (run_ok) {
-                            std::vector<int32_t> ex((size_t)active.size());
-                            std::vector<int32_t> cs((size_t)active.size() + 1);
-                            std::vector<int32_t> tk((size_t)ncr);
-                            for (size_t j = 0; j < active.size(); ++j) ex[j] = active[j];
-                            cs[0] = 0;
-                            for (size_t j = 0; j < active.size(); ++j)
-                                cs[j + 1] = cs[j] + (int32_t)bucket[active[j]].size();
-                            for (int64_t k = 0; k < ncr; ++k) tk[(size_t)k] = cr[(size_t)k].t;
-                            run_ok = cuda::moe_grouped_layer(gty, dty, E, FE,
-                                m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
-                                (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
-                                (int64_t)E * tdn->row_bytes,
-                                ex.data(), (int)ex.size(), cs.data(),
-                                cur.at(0), (int)T, tk.data(), ncr, part.at(0),
-                                rowmap.data(), sw.data(), NU, acc.at(0));
-                        }
-                        if (false) {
-                            const int64_t np = T * NU;
-                            static std::vector<float> tmp;
-                            static std::vector<int> gs2, us2, ds2, ts2;
-                            if ((int64_t)tmp.size() < np * E) tmp.resize((size_t)(np * E));
-                            if ((int64_t)gs2.size() < np) {
-                                gs2.resize((size_t)np); us2.resize((size_t)np);
-                                ds2.resize((size_t)np); ts2.resize((size_t)np);
-                            }
-                            for (int64_t p = 0; p < np; ++p) {
-                                const int32_t e = sel[(size_t)p];
-                                const PfSlot& s = pfs[(size_t)e];
-                                gs2[(size_t)p] = s.g;
-                                us2[(size_t)p] = s.u;
-                                ds2[(size_t)p] = s.d;
-                                ts2[(size_t)p] = (int)(p / NU);
-                            }
-                            {
-                                SubNs _t(P_MOE_SUBMIT);
-                                if (!cuda::moe_gu_batch_submit(pk, pdk,
-                                    gs2.data(), us2.data(), ds2.data(), (int)np,
-                                    E, FE, cur.at(0), tmp.data(),
-                                    ts2.data(), T)) run_ok = false;
-                            }
-                            if (run_ok) {
-                                SubNs _t(P_MOE_WAIT);
-                                if (!cuda::moe_gu_batch_finish()) run_ok = false;
-                            }
-                            if (run_ok) {
-                                for (int64_t p = 0; p < np; ++p) {
-                                    float* dst = part.at(rowmap[(size_t)p]);
-                                    const float* src = tmp.data() + (size_t)p * E;
-                                    std::copy(src, src + E, dst);
-                                }
-                            }
-                        }
-                        // Free EVERY expert admitted this layer, including on
-                        // partial failure, so the next layer starts clean.
-                        for (int32_t e : uploaded) {
-                            const PfSlot& s = pfs[(size_t)e];
-                            cuda::moe_down_free(s.g, (int64_t)s.bg);
-                            cuda::moe_down_free(s.u, (int64_t)s.bu);
-                            cuda::moe_down_free(s.d, (int64_t)s.bd);
-                        }
-                        pf_done = run_ok;
-                        if (pf_done) g_moe_gpu_count.fetch_add(ncr);
-                        else LOGI("moe pf: L%u fell back to CPU (alloc=%d)", L, (int)alloc_ok);
-                    }
-                }
-
-                // P6e-cpu: cr is built per expert, so consecutive rows share c.e.
-                // At T=512 there are ~15 tokens per expert, so runs of 4 are the norm.
-                // At T=1 every run is length 1 and this path is inert.
-                //
-                // DEFAULT ON 2026-12-03. Runtime bit-pattern self-check OK
-                // (type=18), and tf KL 0.007455 / RMS 0.050234 / 32-32 top-1
-                // are IDENTICAL to six digits with x4 off -- bit-exact
-                // end-to-end, not just on the probe. moe A 12529 -> 5629 ms
-                // (2.23x), moe total -42.2%, prefill 224.9 -> 179.2 s.
-                // Process CPU time -68.7 s confirms real work removed.
-                // FNX_MOE_X4=0 restores the single-x path.
-                static const bool x4want = [] {
-                    const char* e = getenv("FNX_MOE_X4");
-                    return !(e && e[0] == '0');
-                    }();
-                bool x4on = x4want && fused_g && fused_u && ncr >= 4 &&
-                    vec_dot_fused_x4_supported(tg->type, E) &&
-                    vec_dot_fused_x4_supported(tu->type, E);
-                if (x4on) {
-                    // ONE-TIME bit-pattern verify on real weights and real activations.
-                    // Main thread only, before parallel_for. Same discipline as r_verify_exact.
-                    // KEYED BY TYPE: 18/21/22 share iq8_x4 but each has its own
-                    // index math transcribed separately, so a single flag would
-                    // verify IQ3_XXS on layer 0 and trust it for IQ3_S layers.
-                    static int  aver[64];
-                    static bool aver_init = false;
-                    if (!aver_init) {
-                        aver_init = true;
-                        for (int i = 0; i < 64; ++i) aver[i] = -1;
-                    }
-                    const int at = (tg->type < 64u) ? (int)tg->type : 63;
-                    if (aver[at] < 0) {
-                        aver[at] = 0;
-                        for (int64_t k = 0; k + 4 <= ncr; ++k) {
-                            if (cr[k].e != cr[k + 1].e || cr[k].e != cr[k + 2].e ||
-                                cr[k].e != cr[k + 3].e) continue;
-                            const float* xs[4] = { cur.at(cr[k].t), cur.at(cr[k + 1].t),
-                                                   cur.at(cr[k + 2].t), cur.at(cr[k + 3].t) };
-                            bool ok = true;
-                            for (int64_t r = 0; r < FE && ok; r += 37) {
-                                float a[4] = { 0,0,0,0 }, b4[4] = { 0,0,0,0 };
-                                for (int j = 0; j < 4; ++j)
-                                    ok = ok && fused_dot(tg->type, m.row(*tg, r, cr[k + j].e), xs[j], E, a[j]);
-                                ok = ok && vec_dot_fused_x4(tg->type, m.row(*tg, r, cr[k].e),
-                                    xs[0], xs[1], xs[2], xs[3], E, b4);
-                                for (int j = 0; j < 4 && ok; ++j) {
-                                    uint32_t ba = 0, bb = 0;
-                                    std::memcpy(&ba, &a[j], 4); std::memcpy(&bb, &b4[j], 4);
-                                    if (ba != bb) ok = false;
-                                }
-                            }
-                            aver[at] = ok ? 1 : 0;
-                            LOGI("moe x4: bit-exact self-check %s (type=%u)",
-                                ok ? "OK" : "FAILED -> disabled", (unsigned)tg->type);
-                            break;
-                        }
-                    }
-                    if (aver[at] != 1) x4on = false;
-                }
-                // Phase A: gate + up + SwiGLU. Contiguous row block per thread.
-                auto phaseA = [&](int tid, int nth) {
-                    const int64_t r0 = (FE * tid) / nth, r1 = (FE * (tid + 1)) / nth;
-                    if (r0 >= r1) return;
-                    const int64_t nb = r1 - r0;
-                    // 4 columns' worth of per-thread scratch; single path uses slot 0.
-                    std::vector<float> gb((size_t)nb * 4), ub((size_t)nb * 4);
-                    int64_t k = 0;
-                    while (k < ncr) {
-                        if (bad.load(std::memory_order_relaxed)) return;
-                        int64_t ke = k + 1;
-                        while (ke < ncr && cr[(size_t)ke].e == cr[(size_t)k].e) ++ke;
-                        if (x4on) {
-                            for (; k + 4 <= ke; k += 4) {
-                                const float* xs[4] = { cur.at(cr[(size_t)k].t),     cur.at(cr[(size_t)k + 1].t),
-                                                       cur.at(cr[(size_t)k + 2].t), cur.at(cr[(size_t)k + 3].t) };
-                                const int32_t e0 = cr[(size_t)k].e;
-                                for (int64_t r = r0; r < r1; ++r) {
-                                    const int64_t j = r - r0;
-                                    float g4[4] = { 0,0,0,0 }, u4[4] = { 0,0,0,0 };
-                                    if (!vec_dot_fused_x4(tg->type, m.row(*tg, r, e0),
-                                        xs[0], xs[1], xs[2], xs[3], E, g4) ||
-                                        !vec_dot_fused_x4(tu->type, m.row(*tu, r, e0),
-                                            xs[0], xs[1], xs[2], xs[3], E, u4)) {
-                                        bad.store(true); return;
-                                    }
-                                    for (int q = 0; q < 4; ++q) {
-                                        gb[(size_t)q * nb + j] = g4[q];
-                                        ub[(size_t)q * nb + j] = u4[q];
-                                    }
-                                }
-                                for (int q = 0; q < 4; ++q)
-                                    swiglu_block(hb.at(k + q) + r0,
-                                        gb.data() + (size_t)q * nb,
-                                        ub.data() + (size_t)q * nb, nb);
-                            }
-                        }
-                        for (; k < ke; ++k) {
-                            if (bad.load(std::memory_order_relaxed)) return;
-                            const CpuRow& c = cr[(size_t)k];
-                            const float* x = cur.at(c.t);
-                            float* hv = hb.at(k);
-                            for (int64_t r = r0; r < r1; ++r) {
-                                const int64_t j = r - r0;
-                                float g = 0.f, u = 0.f;
-                                bool ok = true;
-                                if (fused_g) ok = fused_dot(tg->type, m.row(*tg, r, c.e), x, E, g);
-                                else         g = (float)dot(Mg[(size_t)k].row(r), x, E);
-                                if (ok) {
-                                    if (fused_u) ok = fused_dot(tu->type, m.row(*tu, r, c.e), x, E, u);
-                                    else         u = (float)dot(Mu[(size_t)k].row(r), x, E);
-                                }
-                                if (!ok) { bad.store(true); return; }
-                                gb[(size_t)j] = g;
-                                ub[(size_t)j] = u;
-                            }
-                            swiglu_block(hv + r0, gb.data(), ub.data(), nb);
-                        }
-                    }
-                    };
-                if (!pf_done) { SubNs _t(P_MOE_A); if (ncr) parallel_for(nt, phaseA); }
-                if (bad.load()) { err = "moe gate/up row failed"; return false; }
-
-                // ---- P6e-cpu phase B: one down-row decode, four hv vectors ----
-                // cr is built per expert, so consecutive rows share c.e --
-                // the same property phase A uses. hb was fully written by
-                // phase A above. Formats here are IQ4_NL (20) and Q2_0 (42):
-                // two DIFFERENT kernels, so the verify is keyed BY TYPE.
-                // DEFAULT ON 2026-12-03. Per-type bit-pattern self-checks OK
-                // for BOTH down kernels (20 IQ4_NL, 42 Q2_0). tf 32/32,
-                // RMS 0.050234, KL 0.007455 identical to six digits with
-                // dn4 off. moe B 4029.6 -> 1933.7 ms (2.08x); process CPU
-                // -22.6 s vs 2.096 s x 11 threads = 23.05 s (ratio 0.98).
-                // FNX_MOE_DN4=0 restores the single-x down path.
-                static const bool b4want = [] {
-                    const char* e = getenv("FNX_MOE_DN4");
-                    return !(e && e[0] == '0');
-                    }();
-                bool b4on = b4want && fused_d && ncr >= 4 && !pf_done &&
-                    vec_dot_fused_dn4_supported(tdn->type, FE);
-                // !pf_done is REQUIRED: the verify reads hb.at(k), which only
-                // phase A writes. With the GPU path replacing phase A, hb is
-                // uninitialised and the compare would fail spuriously and
-                // disable dn4 for the whole process.
-                if (b4on) {
-                    static int  bver[64];
-                    static bool bver_init = false;
-                    if (!bver_init) {
-                        bver_init = true;
-                        for (int i = 0; i < 64; ++i) bver[i] = -1;
-                    }
-                    const int tt = (tdn->type < 64u) ? (int)tdn->type : 63;
-                    if (bver[tt] < 0) {
-                        bver[tt] = 0;
-                        for (int64_t k = 0; k + 4 <= ncr; ++k) {
-                            if (cr[(size_t)k].e != cr[(size_t)k + 1].e ||
-                                cr[(size_t)k].e != cr[(size_t)k + 2].e ||
-                                cr[(size_t)k].e != cr[(size_t)k + 3].e) continue;
-                            const float* hs[4] = { hb.at(k),     hb.at(k + 1),
-                                                   hb.at(k + 2), hb.at(k + 3) };
-                            bool ok = true;
-                            for (int64_t r = 0; r < E && ok; r += 211) {
-                                float a[4] = { 0,0,0,0 }, b4[4] = { 0,0,0,0 };
-                                for (int j = 0; j < 4; ++j)
-                                    ok = ok && fused_dot(tdn->type,
-                                        m.row(*tdn, r, cr[(size_t)k + j].e),
-                                        hs[j], FE, a[j]);
-                                ok = ok && vec_dot_fused_dn4(tdn->type,
-                                    m.row(*tdn, r, cr[(size_t)k].e),
-                                    hs[0], hs[1], hs[2], hs[3], FE, b4);
-                                for (int j = 0; j < 4 && ok; ++j) {
-                                    uint32_t ba = 0, bb = 0;
-                                    std::memcpy(&ba, &a[j], 4);
-                                    std::memcpy(&bb, &b4[j], 4);
-                                    if (ba != bb) ok = false;
-                                }
-                            }
-                            bver[tt] = ok ? 1 : 0;
-                            LOGI("moe dn4: bit-exact self-check %s (type=%u)",
-                                ok ? "OK" : "FAILED -> disabled",
-                                (unsigned)tdn->type);
-                            break;
-                        }
-                    }
-                    if (bver[tt] != 1) b4on = false;
-                }
-                // Phase B: down projection straight into the slot's output row.
-                auto phaseB = [&](int tid, int nth) {
-                    const int64_t r0 = (E * tid) / nth, r1 = (E * (tid + 1)) / nth;
-                    if (r0 >= r1) return;
-                    int64_t k = 0;
-                    while (k < ncr) {
-                        if (bad.load(std::memory_order_relaxed)) return;
-                        int64_t ke = k + 1;
-                        while (ke < ncr && cr[(size_t)ke].e == cr[(size_t)k].e) ++ke;
-                        if (b4on) {
-                            for (; k + 4 <= ke; k += 4) {
-                                const float* hs[4] = { hb.at(k),     hb.at(k + 1),
-                                                       hb.at(k + 2), hb.at(k + 3) };
-                                float* pv[4] = {
-                                    part.at(cr[(size_t)k].row),
-                                    part.at(cr[(size_t)k + 1].row),
-                                    part.at(cr[(size_t)k + 2].row),
-                                    part.at(cr[(size_t)k + 3].row) };
-                                const int32_t e0 = cr[(size_t)k].e;
-                                for (int64_t r = r0; r < r1; ++r) {
-                                    float s4[4] = { 0,0,0,0 };
-                                    if (!vec_dot_fused_dn4(tdn->type,
-                                        m.row(*tdn, r, e0),
-                                        hs[0], hs[1], hs[2], hs[3], FE, s4)) {
-                                        bad.store(true); return;
-                                    }
-                                    pv[0][r] = s4[0]; pv[1][r] = s4[1];
-                                    pv[2][r] = s4[2]; pv[3][r] = s4[3];
-                                }
-                            }
-                        }
-                        for (; k < ke; ++k) {
-                            if (bad.load(std::memory_order_relaxed)) return;
-                            const CpuRow& c = cr[(size_t)k];
-                            const float* hv = hb.at(k);
-                            float* pv = part.at(c.row);
-                            for (int64_t r = r0; r < r1; ++r) {
-                                float s = 0.f;
-                                bool ok = true;
-                                if (fused_d) ok = fused_dot(tdn->type, m.row(*tdn, r, c.e), hv, FE, s);
-                                else         s = (float)dot(Md[(size_t)k].row(r), hv, FE);
-                                if (!ok) { bad.store(true); return; }
-                                pv[r] = s;
-                            }
-                        }
-                    }
-                    };
-                if (!pf_done) {
-                    SubNs _t(P_MOE_B);
-                    if (ncr) parallel_for(nt, phaseB);
-                    // CPU-executed work only. Residual bias: experts the PCIe
-                    // tier streamed are still in active_cpu, so this overcounts
-                    // by the streamed set at T=1.
-                    g_moe_cpu_bytes.fetch_add(moe_by);
-                }
-                if (bad.load()) { err = "moe down row failed"; return false; }
-                if (fused_d) g_moe_fused_count.fetch_add(ncr);
-                else         g_moe_cpu_count.fetch_add(ncr);
-
-                // ---- collect the GPU batch (ran concurrently with phases A/B) ----
-                if (ngpu > 0) {
-                    {
-                        SubNs _t(P_MOE_WAIT);
-                        if (!cuda::moe_gu_batch_finish()) gpu_ok = false;
-                    }
-                    if (gpu_ok) {
-                        // already in place: D2H wrote part rows [0,ngpu)
-                        g_moe_gpu_count.fetch_add(ngpu);
-                    }
-                    else {
-                        for (int i = 0; i < ngpu && !bad.load(); ++i) {
-                            const size_t row = gslot[i];
-                            const int32_t t = (int32_t)(row / NU), sl = (int32_t)(row % NU);
-                            const int32_t e = sel[(size_t)t * NU + sl];
-                            const float* x = cur.at(t);
-                            std::vector<float> h((size_t)FE);
-                            for (int64_t r = 0; r < FE; ++r) {
-                                float g = 0.f, u = 0.f;
-                                if (!fused_dot(tg->type, m.row(*tg, r, e), x, E, g)) { bad.store(true); break; }
-                                if (!fused_dot(tu->type, m.row(*tu, r, e), x, E, u)) { bad.store(true); break; }
-                                h[(size_t)r] = silu(g) * u;
-                            }
-                            float* a = part.at((size_t)i);
-                            for (int64_t r = 0; r < E && !bad.load(); ++r) {
-                                float s = 0.f;
-                                if (!fused_dot(tdn->type, m.row(*tdn, r, e), h.data(), FE, s)) { bad.store(true); break; }
-                                a[r] = s;
-                            }
-                            g_moe_cpu_count.fetch_add(1);
-                        }
-                        if (bad.load()) { err = "moe GPU fallback failed"; return false; }
-                    }
-                }
-
-                // collect the async shared-expert GEMV (awaited by the batch sync when
-                // ngpu > 0; otherwise this does the stream wait itself)
-                {
-                    SubNs _t(P_MOE_WAIT);
-                    if (sh_async && !cuda::native_gemv_finish()) sh_async = false;
-                }
-                // fixed-order reduction over router slots (deterministic)
-                {
-                    SubNs _t(P_MOE_REDUCE);
-                    // BIT-EXACT: each t owns acc.at(t) exclusively, part/sw/rowmap
-                    // are read-only, and each row's k-ascending then j-ascending
-                    // order is untouched. Only the t partition changes.
-                    // MEASURED single-threaded: reduce 293.5 ms/chunk, ~1.9 s of
-                    // prefill. T>=64 guard keeps decode (T=1, 0.7 ms) inline --
-                    // a pool dispatch there costs more than the work.
-                    auto reduce_rows = [&](int tid, int nth) {
-                        const int64_t t0 = (T * tid) / nth, t1 = (T * (tid + 1)) / nth;
-                        for (int64_t t = t0; t < t1; ++t) {
-                            float* dst = acc.at(t);
-                            for (int64_t k = 0; k < NU; ++k) {
-                                const float* src = part.at(rowmap[(size_t)t * NU + k]);
-                                const float  w = sw[(size_t)(t * NU + k)];
-                                for (int64_t j = 0; j < E; ++j) dst[j] += w * src[j];
-                            }
-                        }
-                        };
-                    // pf_done => moe_grouped_layer already reduced on device,
-                    // bit-exactly, and wrote acc directly.
-                    if (!pf_done) {
-                        if (T >= 64) parallel_for(nt, reduce_rows);
-                        else reduce_rows(0, 1);
-                    }
-                }
-                {
-                    const int64_t _mel = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - _moe_t0).count();
-                    g_ns_moe.fetch_add(_mel);
-                    if (--g_span_depth == 0) g_ns_covered.fetch_add(_mel);
-                }
-
-                // shared expert (main thread only: gemv_gpu shared scratch)
-                {
-                    SubNs _t(P_SHEXP);
-                    // P6e: batch the down projection over T. Kind 6 (IQ4_NL) has
-                    // no T-kernel, so multi_t uses the per-column launch_kind_r
-                    // fallback -- the SAME kernel and order nat_run uses. The
-                    // saving is one H2D/D2H/sync per tile instead of per token.
-                    // T==1 keeps the measured async submit path untouched.
-                    static int shexp_mt = -1;
-                    if (shexp_mt < 0) {
-                        const char* e = getenv("FNX_SHEXP_MT");
-                        // DEFAULT ON 2026-12-03. Bit-exact: 32/32, RMS 0.050234,
-                        // KL 0.007455 identical. groups +3072 = 48x64.
-                        // shexp sub-timer 1557.6 -> 893.9 ms (-42.6%),
-                        // dense 9124.7 -> 8409.9 (-7.8%), prefill -> 139.7 s.
-                        // FNX_SHEXP_MT=0 restores the per-token path.
-                        shexp_mt = (e && e[0] == '0') ? 0 : 1;
-                    }
-                    const bool sh_batch = (T > 1 && !sh_async && shexp_mt);
-                    static Act sh_hb, sh_ob;   // grow-only; every element written first
-                    std::vector<float> h((size_t)FS), o((size_t)E);
-                    if (sh_batch) {
-                        sh_hb.alloc_nz(T, FS);
-                        sh_ob.alloc_nz(T, E);
-                        // REVERTED 2026-12-04. Measured gain only 18.5 ms/chunk
-                        // (not the 87 estimated), and the dispatch wakes a pool
-                        // that slept through the ~3.5 s GPU MoE. See the
-                        // moe-reduce note: wake cost exceeded work saved.
-                        for (int64_t t = 0; t < T; ++t) {
-                            const float* gp = shg.at(t);
-                            const float* up = shu.at(t);
-                            float* hp2 = sh_hb.at(t);
-                            for (int64_t j = 0; j < FS; ++j) hp2[j] = silu(gp[j]) * up[j];
-                        }
-                        const std::string dn = L_name(L, "ffn_down_shexp.weight");
-                        float* dy = sh_ob.at(0);
-                        const int64_t dys = E;
-                        // P6d coverage: this site never attempted the FP16
-                        // cuBLAS GEMM -- only 2 of 6 dense sites do, hence
-                        // gemm_t 120 calls vs multi_t 61488 tiles at T=2048.
-                        // shexp down is a plain projection into the residual
-                        // (no selection depends on it), so it is the safest
-                        // first candidate. DEFAULT OFF; gate on KL + top-1.
-                        // DEFAULT ON 2026-12-13. Clean A/B, chunk 2048, 3416 tok:
-                        //   dense 44488.6 -> 40493.2 ms (-9.0%)
-                        //   prefill wall 67254.4 -> 63363.5 ms (-5.8%), 50.8 -> 53.9 t/s
-                        //   multi_t tiles 61488 -> 40992 (-33%); gemm_t 120 -> 216
-                        //   greedy ids IDENTICAL (1596 1144 4087 1156 579 3296 25 328)
-                        // shexp down is a plain projection into the residual -- no
-                        // selection depends on it. FNX_GEMM_T_SHEXP=0 restores.
-                        static int gt_sh = -1;
-                        if (gt_sh < 0) {
-                            const char* e = getenv("FNX_GEMM_T_SHEXP");
-                            gt_sh = (e && e[0] == '0') ? 0 : 1;
-                        }
-                        if (gt_sh && T > 1)
-                            gemv_gpu_group_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
-                        else
-                            gemv_gpu_multi_t(m, &dn, 1, sh_hb.at(0), FS, &dy, &dys, (int)T, err);
-                    }
-                    for (int64_t t = 0; t < T; ++t) {
-                        const float* op;
-                        if (sh_async) {
-                            op = sh_o.data();   // T==1: already ran async, collected above
-                        }
-                        else if (sh_batch) {
-                            op = sh_ob.at(t);
-                        }
-                        else {
-                            const float* gp = shg.at(t);
-                            const float* up = shu.at(t);
-                            for (int64_t j = 0; j < FS; ++j) h[j] = silu(gp[j]) * up[j];
-                            gemv_gpu(m, L_name(L, "ffn_down_shexp.weight"), h.data(), o.data(), err);
-                            op = o.data();
-                        }
-                        const float sg = sig((float)dot(rsh.data(), cur.at(t), E));
-                        for (int64_t j = 0; j < E; ++j) acc.at(t)[j] += sg * op[j];
-                    }
-                }
-                {
-                    SubNs _c(P_COPY);
-                    for (int64_t t = 0; t < T; ++t) std::copy(acc.at(t), acc.at(t) + E, blk.at(t));
-                }
-                if (cfg.verbose)
-                    LOGI("fwd: L%u %s  moe experts=%zu/%lld gpu=%d cpu=%lld", L, full ? "QSA" : "GDN",
-                        active.size(), (long long)NX, ngpu, (long long)ncr);
-                return true;
-            };
-            if (!moe_service(L)) return false;
+            }
+            else if (!moe_service(L)) return false;
 
             // D2 combine (MoE): same pattern as the attn combine.
             if (resdev) {
-                bool ok = cuda::rc_blk_upload(blk.at(0), E)
-                    && cuda::rc_inj_upload(inj.at(0), HC)
+                // D10b: same capture skip as the attn combine (see above).
+                bool ok = (cuda::step_capture_active()
+                        || (cuda::rc_blk_upload(blk.at(0), E)
+                            && cuda::rc_inj_upload(inj.at(0), HC)))
                     && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
                         cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
                 if (ok) { /* device stays authoritative */ }
                 else if (cuda::rc_res_download(res.at(0), W)) { resdev = false; }
                 else { err = "rc: combine/flush failed"; return false; }
             }
-            if (!resdev)
+            if (!resdev) {
+                if (cuda::step_capture_active()) {
+                    err = "graph-step: host combine in walk (resdev fell back)"; return false;
+                }
                 for (int64_t t = 0; t < T; ++t) hc_combine(res.at(t), blk.at(t), inj.at(t), E, HC);
+            }
             // The dump scans host res; flush the authoritative copy first.
             if (resdev && cfg.dump_layer == (int)L)
                 cuda::rc_res_download(res.at(0), W);
@@ -6406,6 +6503,111 @@ namespace fnx {
             }
             out.layers_run = (int)L + 1;
         }
+            return true;
+        };
+
+        // ---------- P11-D D10b: whole-step decode graph (C3b) ----------
+        // Shape: Decode, T=1, full layer count, no layer dump. Token 1 of the
+        // shape runs eager (arms every lazy builder); token 2 captures; the rest
+        // replay. At each boundary the graph waits for go; the host mirrors
+        // cur/inj (hc_mix_mirror), runs the MoE on the service stream
+        // (moe_service, unchanged code), uploads the expert rows on the service
+        // stream, waits for them to land (rc_uploads_finish), raises go.
+        bool stepped = false;
+        static unsigned long s_gtok = 0;
+        // PLE layer in this range (or NL when there is none): the split point.
+        int sgP = (int)NL;
+        if (have_ple) for (int32_t v : hp.ple_layers)
+            if (v >= 0 && v < (int)NL) { sgP = v; break; }
+        // one split point only serves one PLE layer (this model has exactly 1);
+        // with more, decline capture instead of silently dropping islands.
+        if (hp.ple_layers.size() > 1) sgP = -1;
+        const bool noA = (sgP == 0), noB = (sgP == (int)NL);
+        const bool graph_shape = step_graph_wanted()
+            && !(g_sgA.refused || g_sgB.refused) && sgP >= 0
+            && ph == FwdPhase::Decode && T == 1 && cfg.dump_layer < 0
+            && NL == (int64_t)hp.n_layers;
+        if (graph_shape) {
+            ++s_gtok;
+            if (!g_sgA.exec && !g_sgB.exec && s_gtok >= 2) {
+                // step_wait_node in the walk reads g_goMap: the control plane
+                // must exist BEFORE the capture, not only at replay time.
+                std::string gerr;
+                if (!cuda::step_go_init() || !cuda::step_service_stream()) {
+                    g_sgA.refused = g_sgB.refused = true;
+                    LOGW("graph-step: go/service init failed -> eager for this run");
+                }
+                else {
+                    bool capOk = true;
+                    if (!noA)
+                        capOk = step_graph_capture(
+                            [&] { return run_layers(0, sgP, 0); }, g_sgA, gerr);
+                    if (capOk && !noB)
+                        capOk = step_graph_capture(
+                            [&] { return run_layers(sgP, (int)NL, 1); }, g_sgB, gerr);
+                    if (capOk)
+                        LOGI("graph-step: captured (%zu + %zu nodes, split at PLE layer %d, %u boundary waits)",
+                            g_sgA.nodes, g_sgB.nodes, sgP, (unsigned)NL);
+                    else {
+                        g_sgA.refused = g_sgB.refused = true;
+                        // the walk's own err names the exact fail-closed site.
+                        LOGW("graph-step: capture refused (%s; walk: %s) -> eager for this run",
+                            gerr.c_str(), err.c_str());
+                        err.clear();
+                    }
+                }
+            }
+            if (g_sgA.exec || g_sgB.exec) {
+                const uint32_t base = cuda::native_mixf_seq();
+                cuda::step_go_reset();
+                cuda::step_service_mode(true);
+                bool ok = true;
+                if (g_sgA.exec &&
+                    cudaGraphLaunch(g_sgA.exec, cuda::native_stream()) != cudaSuccess) {
+                    cudaGetLastError(); ok = false;
+                }
+                auto service = [&](uint32_t L0, uint32_t L1) {
+                    for (uint32_t L2 = L0; ok && L2 < L1; ++L2) {
+                        if (!cuda::native_mixf_wait(base + L2 + 1u) ||
+                            !cuda::hc_mix_mirror(cur.at(0), inj.at(0), E, HC) ||
+                            !moe_service(L2) ||
+                            !cuda::rc_blk_upload(blk.at(0), E) ||
+                            !cuda::rc_inj_upload(inj.at(0), HC) ||
+                            !cuda::rc_uploads_finish()) { ok = false; break; }
+                        cuda::step_go_raise(L2 + 1u);
+                    }
+                };
+                service(0, (uint32_t)sgP);
+                if (ok && !noB) {
+                    // PLE island eager between the segments: it syncs the
+                    // native stream itself (gemv_gpu_group, rc_res_download),
+                    // so segment A is complete when its rows are read.
+                    if (!run_layers(sgP, sgP + 1, 2)) ok = false;
+                    if (ok && g_sgB.exec &&
+                        cudaGraphLaunch(g_sgB.exec, cuda::native_stream()) != cudaSuccess) {
+                        cudaGetLastError(); ok = false;
+                    }
+                }
+                service((uint32_t)sgP, (uint32_t)NL);
+                // Raise any gos the service loop never reached: the graph must
+                // be able to retire its pending wait nodes before we drain it.
+                if (!ok)
+                    for (uint32_t j = 1u; j <= (uint32_t)NL; ++j) cuda::step_go_raise(j);
+                if (cudaStreamSynchronize(cuda::native_stream()) != cudaSuccess) {
+                    cudaGetLastError(); ok = false;
+                }
+                cuda::step_service_mode(false);
+                if (!ok) {
+                    g_sgA.refused = g_sgB.refused = true;
+                    // The graph already advanced KV/GDN state for this token;
+                    // re-running it eagerly would double-apply. Fail closed.
+                    LOGW("graph-step: replay/service failure -> run aborted (state already advanced)");
+                    return false;
+                }
+                ++g_sgA.replays; stepped = true;
+            }
+        }
+        if (!stepped && !run_layers(0, (int)NL, 0)) return false;
 
         // P6c: FNX_MOE_PROFILE_FULL=1 defers the resident-cache build to the LAST
         // prefill chunk, so g_moe_route (which accumulates while !g_moe_built)

@@ -3391,6 +3391,108 @@ namespace fnx {
             return true;
         }
 
+        // ---- P11-D C3b: submission-stream override (plan v8 2d D10.1) ----
+        // While the whole-step graph holds g_natS, the replay service loop
+        // must submit host-side MoE GEMVs on the expert stream, exactly
+        // Strata's split. The override is process-wide and set ONLY around
+        // moe_service calls in graph mode; every other user keeps g_natS.
+        static cudaStream_t g_subm = nullptr;
+        static cudaStream_t subm_stream() { return g_subm ? g_subm : g_natS; }
+        void native_subm_set(cudaStream_t s) { g_subm = s; }
+
+        // Forward uses (all defined below in this namespace). The size constants
+        // are the HcDevG/D2 ones, moved up so the D3c/D10 service helpers below
+        // compile; single definition, values identical to the originals.
+        static const int64_t HD_UP = 1024;
+        static const size_t  HD_WR = 16384;   // >= hc_width 10240
+        static const size_t  HD_E = 4096;    // >= n_embd 2560
+        static float* g_hdHy = nullptr;   // pinned out (E + 8)
+        static float* g_rcRes = nullptr;  // rc chain device res
+        static bool rc_ensure();
+        // Graph-mode service loop: wait for the n-th mixF publish (the mixF
+        // body's own doorbell, D3c), with the standard driver poke. Same
+        // 500 ms bound and streamSync fallback as the per-layer engine path.
+        bool native_mixf_wait(uint32_t want) {
+            if (!g_db_mixF.mapped) return false;
+            if (doorbell_wait(g_db_mixF, want, g_natS, 500)) return true;
+            ++g_db_timeouts;
+            fprintf(stderr, "  db: mixf service wait timeout (want=%u have=%u) -> streamSync\n",
+                want, (unsigned)*(volatile uint32_t*)g_db_mixF.h_seq);
+            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+        }
+        uint32_t native_mixf_seq() {
+            return g_db_mixF.mapped ? (uint32_t)*(volatile uint32_t*)g_db_mixF.h_seq : 0u;
+        }
+        // The mix body's D2H mirror (out at [0,E), inj at [E,E+hc)) - read by
+        // the service loop AFTER native_mixf_wait, never before.
+        bool hc_mix_mirror(float* out, float* inj, int64_t E, int64_t hc) {
+            if (!out || !inj || E <= 0 || E > HD_E || hc <= 0 || hc > 8) return false;
+            memcpy(out, g_hdHy, (size_t)E * 4);
+            memcpy(inj, g_hdHy + E, (size_t)hc * 4);
+            return true;
+        }
+
+        // ---- P11-D D10b C3: step control plane (go flag + island/output
+        // doorbell). Strata counterpart: the verifier's ring + publish pair. ----
+        // go: one mapped uint32, reset per replay; every boundary wait node
+        // bakes its own j+1 (Strata's ring, one counter for all sites).
+        static uint32_t* g_goMap = nullptr;   // host view (UVA)
+        bool step_go_init() {
+            if (g_goMap) return true;
+            if (cudaHostAlloc((void**)&g_goMap, 4, cudaHostAllocMapped) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+        void step_go_reset() { if (g_goMap) *g_goMap = 0u; }
+        void step_go_raise(uint32_t j1) { if (g_goMap) *g_goMap = j1; }
+        uint32_t* step_go_dev() { return g_goMap; }   // same UVA address both views
+        // Record the boundary wait node inside the walk.
+        bool step_wait_node(uint32_t j1, cudaStream_t s) {
+            if (!g_goMap || !s) return false;
+            wait_flag_ge(g_goMap, j1, s);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        // Island + tail handshake: [res -> mapped][publish] ... host ...
+        // [mapped -> res]. One doorbell for every such site plus the tail;
+        // the service waits its running count, exactly like mixF's.
+        static Doorbell g_db_step;
+        static float* g_stepOutH = nullptr;   // mapped [HD_WR] res mirror
+        bool step_out_init() {
+            if (g_stepOutH) return true;
+            if (!rc_ensure()) return false;
+            if (cudaHostAlloc((void**)&g_stepOutH, HD_WR * 4, cudaHostAllocMapped) != cudaSuccess) {
+                cudaGetLastError(); g_stepOutH = nullptr; return false;
+            }
+            if (!doorbell_init(g_db_step, 1)) {
+                cudaFreeHost(g_stepOutH); g_stepOutH = nullptr; return false;
+            }
+            return true;
+        }
+        const float* step_out_mapped() { return g_stepOutH; }
+        bool step_out_node(cudaStream_t s) {          // res -> mapped, publish
+            if (!g_stepOutH || !s) return false;
+            copy_f32_to_mapped(g_stepOutH, g_rcRes, HD_WR, s);
+            doorbell_publish(g_db_step.d_seq, s);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        bool step_in_node(cudaStream_t s) {           // mapped -> res
+            if (!g_stepOutH || !s) return false;
+            copy_i32_from_mapped((int32_t*)g_rcRes, (const int32_t*)g_stepOutH, HD_WR, s);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        uint32_t step_out_seq() {
+            return g_db_step.mapped ? (uint32_t)*(volatile uint32_t*)g_db_step.h_seq : 0u;
+        }
+        bool step_out_wait(uint32_t want) {
+            if (!g_db_step.mapped) return false;
+            if (doorbell_wait(g_db_step, want, g_natS, 500)) return true;
+            ++g_db_timeouts;
+            fprintf(stderr, "  db: step wait timeout (want=%u have=%u) -> streamSync\n",
+                want, (unsigned)*(volatile uint32_t*)g_db_step.h_seq);
+            return cudaStreamSynchronize(g_natS) == cudaSuccess;
+        }
+
         bool native_gemv_submit(int slot, int kind, const float* x, float* y,
             int64_t rows, int64_t cols) {
             if (g_agPend && !native_gemv_group_finish()) return false;  // P4d: drain async group
@@ -3404,13 +3506,13 @@ namespace fnx {
 
             const auto t0 = std::chrono::steady_clock::now();
             memcpy(g_asX, x, (size_t)cols * 4);
-            if (cudaMemcpyAsync(g_natX, g_asX, (size_t)cols * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+            if (cudaMemcpyAsync(g_natX, g_asX, (size_t)cols * 4, cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess)
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
-            launch_kind(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, g_natS);
+            launch_kind(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, subm_stream());
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             const auto t2 = std::chrono::steady_clock::now();
-            if (cudaMemcpyAsync(g_asY, g_natY, (size_t)rows * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+            if (cudaMemcpyAsync(g_asY, g_natY, (size_t)rows * 4, cudaMemcpyDeviceToHost, subm_stream()) != cudaSuccess)
                 return false;
             const auto t3 = std::chrono::steady_clock::now();
             typedef std::chrono::nanoseconds ns;
@@ -3426,7 +3528,7 @@ namespace fnx {
         bool native_gemv_finish() {
             if (!g_asPend) return true;
             bool ok = true;
-            if (g_asNeedSync) ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            if (g_asNeedSync) ok = (cudaStreamSynchronize(subm_stream()) == cudaSuccess);
             if (ok && g_asDst) memcpy(g_asDst, g_asY, g_asDstN * 4);
             g_asPend = false; g_asNeedSync = false; g_asDst = nullptr; g_asDstN = 0;
             if (!ok) cudaGetLastError();
@@ -3676,13 +3778,13 @@ namespace fnx {
             // ---- graph replay path (opt-in, FNX_CUDA_GRAPH=1) ----
             if (graph_wanted() && pin_xy(rows, cols) && graph_get(slot, rows, cols, kind)) {
                 memcpy(g_pinX, x, xb);
-                if (graph_launch(s.gexec, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                if (graph_launch(s.gexec, subm_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
                 // P10-T4: argmax rides the same stream right after the graph.
                 const bool want_top1 = top1 && rows <= 0x7FFFFFFF && top1_ready();
                 if (want_top1)
-                    argmax_f32_kernel << <1, 1024, 0, g_natS >> > (
+                    argmax_f32_kernel << <1, 1024, 0, subm_stream() >> > (
                         g_natY, (int)rows, g_pinTopD);
-                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+                if (cudaStreamSynchronize(subm_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
                 memcpy(y, g_pinY, yb);
                 if (want_top1) *top1 = *g_pinTopH;
                 return true;
@@ -3699,12 +3801,12 @@ namespace fnx {
             const int R = r_pick(kind, rows, cols, s.dM);
 
             const auto t0 = std::chrono::steady_clock::now();
-            if (cudaMemcpyAsync(g_natX, xsrc, xb, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+            if (cudaMemcpyAsync(g_natX, xsrc, xb, cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess)
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
-            gb_mark(g_natS);
+            gb_mark(subm_stream());
 
-            launch_kind_r(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, R, g_natS);
+            launch_kind_r(kind, s.dM, g_natX, g_natY, (int)rows, (int)cols, R, subm_stream());
             const cudaError_t le = cudaGetLastError();
             if (le != cudaSuccess) {
                 static bool w = false;
@@ -3714,16 +3816,16 @@ namespace fnx {
             // P10-T4: same-stream argmax, ordered after the GEMV, before D2H.
             const bool want_top1 = top1 && rows <= 0x7FFFFFFF && top1_ready();
             if (want_top1)
-                argmax_f32_kernel << <1, 1024, 0, g_natS >> > (
+                argmax_f32_kernel << <1, 1024, 0, subm_stream() >> > (
                     g_natY, (int)rows, g_pinTopD);
-            gb_mark(g_natS);
+            gb_mark(subm_stream());
             const auto t2 = std::chrono::steady_clock::now();
 
-            if (cudaMemcpyAsync(ydst, g_natY, yb, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess)
+            if (cudaMemcpyAsync(ydst, g_natY, yb, cudaMemcpyDeviceToHost, subm_stream()) != cudaSuccess)
                 return false;
             const auto t3 = std::chrono::steady_clock::now();
 
-            if (!nat_sync(g_natS)) {
+            if (!nat_sync(subm_stream())) {
                 static bool w = false;
                 if (!w) { fprintf(stderr, "native exec: %s\n", cudaGetErrorString(cudaGetLastError())); w = true; }
                 return false;
@@ -3894,10 +3996,10 @@ namespace fnx {
             float* land = s_land.data();
 
             const auto t0 = std::chrono::steady_clock::now();
-            if (cudaMemcpyAsync(g_natX, x, (size_t)xc * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess)
+            if (cudaMemcpyAsync(g_natX, x, (size_t)xc * 4, cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess)
                 return false;
             const auto t1 = std::chrono::steady_clock::now();
-            gb_mark(g_natS);
+            gb_mark(subm_stream());
 
             // P4c: one merged launch when every member shares kind and cols.
             // Covers GDN qkv+gate (both Q6_K, cols 2560) and PLE key+value
@@ -3914,18 +4016,18 @@ namespace fnx {
             bool use_multi = false;
             if (multi_eligible(n, kinds, rows, cols)) {
                 use_multi = multi_decide(kinds[0], n, Ms, rows, offs, (int)xc,
-                    g_natX, Rs.data(), g_natS);
+                    g_natX, Rs.data(), subm_stream());
             }
             if (use_multi) {
                 launch_multi(kinds[0], n, Ms, rows, offs, (int)xc,
-                    g_natX, g_natY, g_natS);
+                    g_natX, g_natY, subm_stream());
                 ++g_multi_calls;
                 g_multi_saved += (n - 1);
             }
             else {
                 for (int i = 0; i < n; ++i) {
                     launch_kind_r(kinds[i], Ms[i], g_natX, g_natY + offs[i],
-                        (int)rows[i], (int)cols[i], Rs[i], g_natS);
+                        (int)rows[i], (int)cols[i], Rs[i], subm_stream());
                 }
             }
             const cudaError_t le = cudaGetLastError();
@@ -3934,15 +4036,15 @@ namespace fnx {
                 if (!w) { fprintf(stderr, "native group launch: %s\n", cudaGetErrorString(le)); w = true; }
                 return false;
             }
-            gb_mark(g_natS);
+            gb_mark(subm_stream());
             const auto t2 = std::chrono::steady_clock::now();
 
             // ONE pageable D2H for the whole group. It blocks until complete, which is
             // the wait we would otherwise pay N times.
             if (cudaMemcpyAsync(land, g_natY, (size_t)tot * 4,
-                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+                cudaMemcpyDeviceToHost, subm_stream()) != cudaSuccess) return false;
             const auto t3 = std::chrono::steady_clock::now();
-            if (!nat_sync(g_natS)) { cudaGetLastError(); return false; }
+            if (!nat_sync(subm_stream())) { cudaGetLastError(); return false; }
             const auto t4 = std::chrono::steady_clock::now();
 
             // offs[i] is the same cumulative row offset the old `off` accumulator
@@ -4015,7 +4117,7 @@ namespace fnx {
             const auto t0 = std::chrono::steady_clock::now();
             memcpy(g_agX, x, (size_t)xc * 4);
             if (cudaMemcpyAsync(g_natX, g_agX, (size_t)xc * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                cudaMemcpyHostToDevice, subm_stream()) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
             const auto t1 = std::chrono::steady_clock::now();
@@ -4025,11 +4127,11 @@ namespace fnx {
             bool use_multi = false;
             if (multi_eligible(n, kinds, rows, cols))
                 use_multi = multi_decide(kinds[0], n, Ms, rows, offs, (int)xc,
-                    g_natX, Rs.data(), g_natS);
+                    g_natX, Rs.data(), subm_stream());
 
             const auto tL0 = std::chrono::steady_clock::now();
             if (use_multi) {
-                launch_multi(kinds[0], n, Ms, rows, offs, (int)xc, g_natX, g_natY, g_natS);
+                launch_multi(kinds[0], n, Ms, rows, offs, (int)xc, g_natX, g_natY, subm_stream());
                 ++g_multi_calls;
                 g_multi_saved += (n - 1);
                 ++g_multi_asub;
@@ -4037,13 +4139,13 @@ namespace fnx {
             else {
                 for (int i = 0; i < n; ++i)
                     launch_kind_r(kinds[i], Ms[i], g_natX, g_natY + offs[i],
-                        (int)rows[i], (int)cols[i], Rs[i], g_natS);
+                        (int)rows[i], (int)cols[i], Rs[i], subm_stream());
             }
             if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             const auto tL1 = std::chrono::steady_clock::now();
 
             if (cudaMemcpyAsync(g_agY, g_natY, (size_t)tot * 4,
-                cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) {
+                cudaMemcpyDeviceToHost, subm_stream()) != cudaSuccess) {
                 cudaGetLastError(); return false;
             }
             const auto t2 = std::chrono::steady_clock::now();
@@ -4065,7 +4167,7 @@ namespace fnx {
         bool native_gemv_group_finish() {
             if (!g_agPend) return true;
             const auto t0 = std::chrono::steady_clock::now();
-            const bool ok = (cudaStreamSynchronize(g_natS) == cudaSuccess);
+            const bool ok = (cudaStreamSynchronize(subm_stream()) == cudaSuccess);
             const auto t1 = std::chrono::steady_clock::now();
             if (ok) {
                 for (int i = 0; i < g_agN; ++i)
@@ -6522,11 +6624,9 @@ namespace fnx {
         static float* g_hdX = nullptr;   // device [0,Wr)=x  [Wr,2Wr)=xn
         static float* g_hdY = nullptr;   // device [0,lr)=lo [lr,lr+hc)=inj [HD_UP,..)=gate
         static float* g_hdO = nullptr;   // device [0,E)=out
+        // g_hdHy + the HD_* sizes moved to the D3c/D10 service-helper block near
+        // the top of this namespace (single definition, same values).
         static float* g_hdHx = nullptr;  // pinned in  (Wr)
-        static float* g_hdHy = nullptr;  // pinned out (E + 8)
-        static const int64_t HD_UP = 1024;
-        static const size_t  HD_WR = 16384;   // >= hc_width 10240
-        static const size_t  HD_E = 4096;    // >= n_embd 2560
         static int64_t g_hd_calls = 0, g_hd_graphs = 0;
 
         // ---- P11-D D2: permanent device-residual chain (T=1 decode) ----------
@@ -6536,7 +6636,7 @@ namespace fnx {
         // buffers: fixed addresses, reserved PRE-pin in reserve_workspaces,
         // never released (hd_ensure pattern, NOT the d_cur try-and-free ladder).
         // Sizes cover the whole model (HD_WR=16384 >= W=10240, HD_E >= E=2560).
-        static float* g_rcRes = nullptr;  // device [HD_WR]
+        // g_rcRes defined above (forward-use block).
         static float* g_rcCur = nullptr;  // device [HD_E]
         static float* g_rcBlk = nullptr;  // device [HD_E]
         static float* g_rcInj = nullptr;  // device [8]
@@ -6563,17 +6663,50 @@ namespace fnx {
         // Host<->chain edges. Uploads are stream-ordered against the chain's own
         // kernels (all on g_natS) - no sync. Downloads SYNC: the caller reads
         // host memory the moment the call returns.
+        // D10b: during a whole-step graph replay the service loop runs while
+        // the graph holds g_natS; uploads must go to the experts (subm) stream
+        // and are ordered against the combine node by the go flag the service
+        // raises after them. Outside the service window nothing changes.
+        static bool g_step_svc = false;
+        // D10b (whole-step graph): the replay service stream. Every host submission
+        // made while the graph holds g_natS goes here - it can never queue behind
+        // the graph. subm_stream() and rc_up_stream() both follow this switch.
+        static cudaStream_t g_svcS = nullptr;
+        bool step_service_stream() {
+            if (!g_svcS && cudaStreamCreateWithFlags(&g_svcS, cudaStreamNonBlocking) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return g_svcS != nullptr;
+        }
+        void step_service_mode(bool on) {
+            g_step_svc = on;
+            native_subm_set(on ? g_svcS : nullptr);
+        }
+        static cudaStream_t rc_up_stream() {
+            return (g_step_svc && subm_stream()) ? subm_stream() : g_natS;
+        }
         static bool rc_xfer(float* dst, const float* src, size_t nb, cudaMemcpyKind k, bool sync) {
             if (!g_rcOk || !dst || !src || nb == 0 || (nb / 4) > HD_WR) return false;
-            if (cudaMemcpyAsync(dst, src, nb, k, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
-            if (sync && cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMemcpyAsync(dst, src, nb, k, rc_up_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (sync && cudaStreamSynchronize(rc_up_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
             return true;
         }
         bool rc_res_upload(const float* h, int64_t n) { return rc_xfer(g_rcRes, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
         bool rc_blk_upload(const float* h, int64_t n) { return rc_xfer(g_rcBlk, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
+        // D10b: during graph replay the service loop uploads this while the
+        // graph holds g_natS -> experts (subm) stream. The go flag raised
+        // afterwards orders it against the combine node that reads it.
         bool rc_inj_upload(const float* h, int64_t hc) {
-            if (!rc_chain_ok() || !h || hc <= 0 || hc > 8 || !g_natS) return false;
-            return cudaMemcpyAsync(g_rcInj, h, (size_t)hc * 4, cudaMemcpyHostToDevice, g_natS) == cudaSuccess;
+            if (!rc_chain_ok() || !h || hc <= 0 || hc > 8 || !rc_up_stream()) return false;
+            return cudaMemcpyAsync(g_rcInj, h, (size_t)hc * 4, cudaMemcpyHostToDevice, rc_up_stream()) == cudaSuccess;
+        }
+        // D10b: land the service-side uploads on-device BEFORE the go flag is
+        // raised - the in-graph combine node reads rcBlk/rcInj right after it.
+        bool rc_uploads_finish() {
+            cudaStream_t s = rc_up_stream();
+            if (!s) return false;
+            if (cudaStreamSynchronize(s) != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
         }
         // Pinned staging for the per-layer 32 B inj upload (body graph).
         // A pageable cudaMemcpyAsync costs WDDM staging + often blocks;
@@ -13012,7 +13145,10 @@ static bool rope_dev_selftest() {
         }
 
         bool native_router_top10(const float* h_logits, int32_t* h_ids, float* h_weights) {
-            if (g_step_cap) return false;   // host-fed path; walk uses _dev
+            // D10b: the rt graph launches on g_natS, which the whole-step graph
+            // owns; both graph phases decline this host-fed path. During graph
+            // service the caller takes the bit-exact host softmax/top-10 branch.
+            if (g_step_cap || g_step_svc) return false;
             if (!router_ensure()) return false;
             if (!g_natS) return false;
             const size_t smem = 512 + RT_N * 8 + RT_N * 4;  // taken + s_ex + s_p

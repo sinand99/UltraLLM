@@ -486,6 +486,30 @@ namespace fnx {
         bool     step_mapped_init();
         int32_t* step_mapped_host();
         bool     step_copy_node(cudaStream_t s);
+        // P11-D D3c/D10b: graph-mode mixF doorbell service + stream control.
+        void     native_subm_set(cudaStream_t subm);
+        bool     native_mixf_wait(uint32_t want);
+        uint32_t native_mixf_seq();
+        bool     hc_mix_mirror(float* out, float* inj, int64_t E, int64_t hc);
+        // D10b whole-step graph: go flag + island/tail doorbell.
+        bool     step_go_init();
+        void     step_go_reset();
+        void     step_go_raise(uint32_t j1);
+        uint32_t* step_go_dev();
+        bool     step_wait_node(uint32_t j1, cudaStream_t s);
+        bool     step_out_init();
+        const float* step_out_mapped();
+        bool     step_out_node(cudaStream_t s);
+        bool     step_in_node(cudaStream_t s);
+        uint32_t step_out_seq();
+        bool     step_out_wait(uint32_t want);
+        void step_service_mode(bool on);
+        bool     step_service_stream();
+        bool     rc_uploads_finish();
+        bool     step_go_init();
+        void     step_go_reset();
+        uint32_t native_mixf_seq();
+        bool     step_wait_node(uint32_t j1, cudaStream_t s);
         bool     qsa_mask_dev_ok();
         bool     qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
             uint32_t np, uint32_t nv, uint32_t nt);

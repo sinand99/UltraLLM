@@ -55,6 +55,26 @@ namespace fnx {
                 dst, (const volatile int32_t*)src, n);
         }
 
+        // Device -> mapped pinned, for the host islands (PLE) that sit inside a
+        // captured graph: the graph records [copy res out][publish][wait go]
+        // [copy res back]; the host services the island between the flags.
+        // Stores go through volatile ints so every thread's writes land posted
+        // before the doorbell publish's system fence orders them (same
+        // guarantee from_mapped relies on for loads).
+        __global__ void copy_f32_to_mapped_kernel(volatile int32_t* dst,
+            const int32_t* __restrict__ src, int64_t n) {
+            for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x; i < n;
+                i += (int64_t)gridDim.x * blockDim.x)
+                dst[i] = src[i];
+        }
+
+        void copy_f32_to_mapped(void* dst_mapped, const float* src, int64_t n, cudaStream_t stream) {
+            if (n <= 0) return;
+            const unsigned bx = (unsigned)((n + 127) / 128 < 64 ? (n + 127) / 128 : 64);
+            copy_f32_to_mapped_kernel<<<bx < 1 ? 1 : bx, 128, 0, stream>>>(
+                (volatile int32_t*)dst_mapped, (const int32_t*)src, n);
+        }
+
         __global__ void doorbell_publish_kernel(volatile uint32_t* seq) {
             __threadfence_system();
             *seq += 1;

@@ -2552,3 +2552,81 @@ the bat = the deliberate PARITY: FAIL line, ignored per owner rule.)
   bit-exact vs eager arm; one "graph-step: captured" line.
 - C3c: wall A/B at matched str (expect dense 21ms + gap 19ms -> single-digit ms;
   MoE 33-44ms untouched = ceiling). Then flip default ON.
+
+### C3b FINAL implementation decisions (written with the code, 2026-12-31)
+All CUDA-side primitives were already built (D3a/D3c/C2): step_go_init/reset/raise,
+step_wait_node, step_service_mode (rc_up_stream -> subm), native_subm_set,
+graph-mode mixF service wait (native_mixf_wait/seq), hc_mix_mirror (g_hdHy),
+chain bodies record inline under step_capture_active. Added now:
+- gemv_quant: g_svcS service stream + step_service_stream(); rc_uploads_finish()
+  (sync service stream after the two uploads, before go); native_router_top10
+  returns false when g_step_svc -> service uses the bit-exact host top-10 path
+  (the rt graph would queue behind the whole-step graph on native = deadlock).
+- forward.cpp: layer loop (4451..6408) wrapped verbatim in a run_layers lambda
+  (bool; inner `return false` keeps abort semantics at the call site); capture =
+  ThreadLocal capture on native around the walk, instantiate + upload once,
+  sticky-refused on any failure with the reason logged (eager arm for the run);
+  boundary recording at the old moe_service call site: under step_capture_active
+  skip moe_service + the two rc uploads, record step_wait_node(L+1) only; the
+  mix body's own publish node is the boundary progress signal; combine nodes
+  (hc_combine_dev / body-graph combine) stay recorded in-graph.
+- Replay service loop (host, FNX_GRAPH_DECODE=1, decode T=1 only, no dump):
+  base=mixf_seq; go reset; graph launch on native; for L=0..NL-1:
+  native_mixf_wait(base+L+1) -> hc_mix_mirror(cur,inj) -> moe_service(L)
+  (subm=service stream) -> rc blk/inj uploads (service stream) ->
+  rc_uploads_finish() -> step_go_raise(L+1). Failure: raise remaining gos,
+  drain, sticky-refuse, abort the run (state already consumed).
+- Capture attempt: token 2 of the shape (token 1 eager warms lazy builders -
+  same protocol as every chain builder).
+- GATE: ids 16/16 == p11d3 baseline with FNX_GRAPH_DECODE=1, "graph-step:
+  captured" once; a refusal reason in the log names the next fix.
+
+## 2026-12-22 D10b C3 STATUS: IMPLEMENTED, BUILD GREEN, TEST PENDING (p11d10b.bat)
+Implementation as landed (supersedes the plan sketches above):
+- run_layers lambda = the original decode layer loop verbatim (forward.cpp ~4516-6500);
+  eager call site unchanged. FNX_GRAPH_DECODE=1 = opt-in, default OFF.
+- Capture walk deltas: under step_capture_active the walk records step_wait_node(L+1)
+  at the old moe_service call site, SKIPS moe_service + rc blk/inj host uploads,
+  host combine fails closed (resdev chain required); mix chains and QSA bodies
+  record inline (their existing step_capture arms); head/out stay host-side
+  (final res downloaded by the existing pre-head rc_res_download).
+- Replay: one cudaGraphLaunch on g_natS + service loop (mixf_seq gate ->
+  host mirror refresh -> moe_service -> uploads on service stream ->
+  rc_uploads_finish -> step_go_raise). go/seq reset per replay. On service-loop
+  failure: raise all gos, drain native, disable graph for the run (state consumed).
+- Lazy capture at decode token>=2 (T==1, no dump, need_logits), upload +
+  instantiate once; any capture failure -> abandon once, eager arm for the run.
+- g_svcS service stream + step_service_mode() switch subm target while serving.
+- One compile bug fixed post-compact: name collision `conv` (local) vs
+  `namespace fnx::cuda::conv` in run_layers -> local renamed gdnC.
+Verification run: p11d10b.bat (A = FNX_GRAPH_DECODE=1, B = eager). Gates: ids 16/16
+== standing baseline both arms; exactly one "graph-step: captured" line in A; zero
+post-capture fallbacks; decode step lines show dense/gap collapse, wall delta is the
+MoE floor (unchanged by D10). Next after green: D10c (CPU-tier row ingest node +
+shared-expert node in-graph), then D10d overlap, then P11-D checklist close.
+Autopilot invocation: `cmd /c autopilot.bat p11d10b.bat` (NOT bare autopilot.bat).
+
+## P11-D D10b C3b v2 - SEGMENTED CAPTURE around the PLE host island (2026-12-22 03:30)
+p11d10b v1 result: run A "capture refused (walk aborted)" -> eager; ids A==B but
+differ from the old p11dgate long-prompt sequence. NOT a bug: per the closed
+D10a-4a root cause, timing shifts move MoE placement -> CPU/GPU expert bit
+differences -> near-tie flips. Gate policy (from that closure) applies:
+determinism repeat + 53-token KL band + capture markers, not cross-timing ids.
+Two fixes:
+1. step_go_init/step_service_stream moved BEFORE the capture attempt (the walk's
+   step_wait_node reads g_goMap; null at capture was the first abort site).
+   Refusal log now prints the walk's own err (exact fail-closed site).
+2. PLE is a host island (gemv_gpu_group syncs, host RMS/dot/conv) -> a single
+   whole-step capture can never span it. Strata keeps PLE host-side too and
+   graphs around it. Implemented: two graph segments split at the PLE layer:
+   - run_layers(L0,L1,mode): 0=normal, 1=skip PLE (segment B capture),
+     2=ONLY the PLE island (runs eagerly between the segments, never captured).
+   - capture: segment A = [0,ple), segment B = [ple,NL) with PLE skipped;
+     empty segments skipped (no PLE -> single segment as before).
+   - replay: launch A; service loop [0,ple); PLE island eager (its own
+     rc_res_download/gemv syncs order it after segment A); launch B; service
+     [ple,NL). go/mixF counters are absolute layer indices - unchanged.
+   - multi-PLE-layer models decline capture (this model has exactly 1).
+Build green (fresh exe, marker strings proven). Gates now: capture line with
+"split at PLE layer N", A==A2 byte-identical ids, 53-token KL in band, wall
+delta vs eager logs = the perf question.

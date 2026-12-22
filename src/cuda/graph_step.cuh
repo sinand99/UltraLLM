@@ -32,6 +32,11 @@ namespace fnx {
         // plan §2d "Inputs cross into the graph as kernels").
         void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, cudaStream_t stream);
 
+        // Device node, reverse direction: dst = mapped pinned, src = device.
+        // PLE host-island boundary (plan D10.4 shape): [copy res out]
+        // [publish][host services][wait go][copy res back].
+        void copy_f32_to_mapped(void* dst_mapped, const float* src, int64_t n, cudaStream_t stream);
+
         // Device node: system fence, then (*seq)++ in mapped pinned memory.
         // A GPU-published plan reaches the host without any host sync; the
         // host spins *seq (poking the driver per Strata graph.hpp NOTE 1 -
