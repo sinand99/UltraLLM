@@ -1,0 +1,371 @@
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: shard 0 data_off=11024384 (align 32)
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: shard 1 data_off=192 (align 32)
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+22:15:26.707 [INFO ] [MODEL-LOAD ] [t20884] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7422.9 MB  total  8589.4 MB
+22:15:26.723 [INFO ] [RESERVE    ] [t20884] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+22:15:26.739 [INFO ] [RESERVE    ] [t20884] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+22:15:26.770 [INFO ] [RESERVE    ] [t20884] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+22:15:26.770 [INFO ] [RESERVE    ] [t20884] native: requant ... (rest suppressed; total in vram census)
+22:15:31.206 [INFO ] [RESERVE    ] [t20884] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3943.7 MB  total  8589.4 MB
+22:15:31.524 [INFO ] [RESERVE    ] [t20884] head: resident 497 MiB in VRAM (slot 736), 3761 MiB free before upload
+vram: after head_preload           free  3421.5 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3497.0 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+  db: doorbells mixA/mixF/router ready (FNX_DB=0 disables)
+  step moe: in-graph router+shared chain buffers reserved (pre-pin)
+vram: rw: after fixed bufs + mt_buf free  3476.0 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3476.0 MB  total  8589.4 MB
+vram: after gt_buf                 free  3356.5 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3274.7 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3274.7 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3171.9 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args BIT-EXACT PASS
+vram: rw: after FA2 + decode partials free  3109.0 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+qsa pool dev: reserved 12 layers x 1025 rows (6.4 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  qsa idx chain selftest: PASS (144 tokens x 4 arms)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3098.5 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+gdn ab: weight mirror 35.4 MB (36 layers x 2 x 48x2560)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.33 MB | total 260.9 MB
+vram: after rung reserve           free  2716.9 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free     0.0 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free     0.0 MB  total  8589.4 MB
+22:15:31.948 [INFO ] [RESERVE    ] [t20884] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3422 MB)
+22:15:31.948 [INFO ] [ARENA      ] [t20884] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=58.12 GB faults=1446094
+22:15:32.049 [INFO ] [ARENA      ] [t20884] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+22:15:32.049 [INFO ] [ARENA      ] [t20884] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+22:15:35.412 [INFO ] [ARENA      ] [t20884] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+22:15:35.412 [INFO ] [ARENA      ] [t20884] ExpertArena: right after register, before any write: meminfo=no error free=0 MB total=8191 MB
+22:15:48.695 [INFO ] [ARENA      ] [t20884] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+22:15:48.695 [INFO ] [ARENA      ] [t20884] spec: pinned 144 expert tensors (50.29 GB) in 13.3 s (3.79 GB/s, 4 readers)
+22:15:49.019 [INFO ] [ARENA      ] [t20884] spec: 2 views released across registration
+22:15:49.019 [INFO ] [ARENA      ] [t20884] ExpertArena: after the 50 GB write, before tail lock: no error free=0 MB total=8191 MB
+22:15:51.793 [INFO ] [ARENA      ] [t20884] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+22:15:51.793 [INFO ] [ARENA      ] [t20884] ExpertArena: after tail VirtualLock: no error free=0 MB total=8191 MB
+22:15:51.793 [INFO ] [ARENA      ] [t20884] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=10.95 GB
+22:15:51.809 [INFO ] [ARENA      ] [t20884] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.11 GiB
+22:15:51.809 [INFO ] [ARENA      ] [t20884] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.69 -> 10.95 GB, page faults +743657
+22:15:51.857 [INFO ] [ARENA      ] [t20884] ExpertArena: after cudaFreeHost(soft reserve): no error free=0 MB total=8191 MB
+22:15:51.857 [INFO ] [ARENA      ] [t20884] spec: CUDA error state after registration: no error
+22:15:51.857 [INFO ] [ARENA      ] [t20884] spec: views restored (all)
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] parsed probe_long\llamacpp_long_gold.tsv: 20 entries (20 encoded-key, 0 raw-key)
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] gold: top1 id=1596 lp=-0.005615 'We'
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] reference: probe_long\llamacpp_long_gold.tsv (20 entries, top1 id 1596)
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+22:15:51.943 [INFO ] [TOKENIZER  ] [t20884] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+22:15:51.952 [INFO ] [PREFILL    ] [t20884] fwd: T=3416 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=OFF pos_start=0
+22:15:51.952 [INFO ] [PREFILL    ] [t20884] cpu probe: 218 ns (entry)
+LAZY-GROW gt_buf X32: have 5242880 want 34979840 -- post-pin realloc, reserve is wrong
+LAZY-GROW gt_buf Xf: have 5242880 want 34979840 -- post-pin realloc, reserve is wrong
+22:15:52.788 [INFO ] [PREFILL    ] [t20884] gemm_t: warm-up done (rows=320 cols=10240 T=3416)
+LAZY-GROW gt_buf Y: have 6291456 want 34979840 -- post-pin realloc, reserve is wrong
+LAZY-GROW gt_buf Hy pinned: have 8388608 want 34979840 -- post-pin realloc, reserve is wrong
+LAZY-GROW gt_buf Hy pinned: have 34979840 want 55967744 -- post-pin realloc, reserve is wrong
+gemv R table: loaded 15 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 239.8 GB/s
+gemv peak: probed 608.1 GB/s (memclk 9501000 kHz x bus 256 bit, DDR x2); override with FNX_GEMV_PEAK_GBS for a measured number
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.019 ms | 49.3 GB/s  [8.1% of peak]
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.031 ms | 28.3 GB/s  [4.6% of peak]
+gemv rate: kind=6 rows=2560 cols=640 R=1 | 0.029 ms | 31.7 GB/s  [5.2% of peak]
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:15:53.784 [INFO ] [PREFILL    ] [t20884] moe pf: L0 fell back to CPU (alloc=1)
+22:15:53.784 [INFO ] [PREFILL    ] [t20884] moe x4: bit-exact self-check OK (type=18)
+22:15:54.452 [INFO ] [PREFILL    ] [t20884] moe dn4: bit-exact self-check OK (type=20)
+22:15:54.704 [INFO ] [PREFILL    ] [t20884] fwd: L0 GDN  moe experts=362/512 gpu=0 cpu=34160
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 540.8 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 457.1 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+22:15:55.790 [INFO ] [PREFILL    ] [t20884] fwd: L1 PLE done
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:15:56.146 [INFO ] [PREFILL    ] [t20884] moe pf: L1 fell back to CPU (alloc=1)
+22:15:56.146 [INFO ] [PREFILL    ] [t20884] moe x4: bit-exact self-check OK (type=22)
+22:15:56.806 [INFO ] [PREFILL    ] [t20884] moe dn4: bit-exact self-check OK (type=42)
+22:15:57.283 [INFO ] [PREFILL    ] [t20884] fwd: L1 GDN  moe experts=321/512 gpu=0 cpu=34160
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 119.3 GB/s
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:15:57.664 [INFO ] [PREFILL    ] [t20884] moe pf: L2 fell back to CPU (alloc=1)
+22:15:58.583 [INFO ] [PREFILL    ] [t20884] fwd: L2 GDN  moe experts=358/512 gpu=0 cpu=34160
+LAZY-GROW gt_buf Y: have 34979840 want 41975808 -- post-pin realloc, reserve is wrong
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.058 ms | 152.5 GB/s  [25.1% of peak]
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:15:59.918 [INFO ] [PREFILL    ] [t20884] moe pf: L3 fell back to CPU (alloc=1)
+22:16:00.832 [INFO ] [PREFILL    ] [t20884] fwd: L3 QSA  moe experts=357/512 gpu=0 cpu=34160
+pool: slow wake 17.28 ms (nth=11 spin=20000 region=26.25 ms)
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.020 ms | 56.3 GB/s  [9.3% of peak]
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:01.213 [INFO ] [PREFILL    ] [t20884] moe pf: L4 fell back to CPU (alloc=1)
+22:16:02.134 [INFO ] [PREFILL    ] [t20884] fwd: L4 GDN  moe experts=314/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:02.499 [INFO ] [PREFILL    ] [t20884] moe pf: L5 fell back to CPU (alloc=1)
+22:16:03.418 [INFO ] [PREFILL    ] [t20884] fwd: L5 GDN  moe experts=377/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:03.768 [INFO ] [PREFILL    ] [t20884] moe pf: L6 fell back to CPU (alloc=1)
+22:16:04.686 [INFO ] [PREFILL    ] [t20884] fwd: L6 GDN  moe experts=399/512 gpu=0 cpu=34160
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 290.8 GB/s
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:05.968 [INFO ] [PREFILL    ] [t20884] moe pf: L7 fell back to CPU (alloc=1)
+22:16:06.863 [INFO ] [PREFILL    ] [t20884] fwd: L7 QSA  moe experts=399/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:07.220 [INFO ] [PREFILL    ] [t20884] moe pf: L8 fell back to CPU (alloc=1)
+22:16:08.301 [INFO ] [PREFILL    ] [t20884] fwd: L8 GDN  moe experts=414/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:08.634 [INFO ] [PREFILL    ] [t20884] moe pf: L9 fell back to CPU (alloc=1)
+22:16:09.557 [INFO ] [PREFILL    ] [t20884] fwd: L9 GDN  moe experts=427/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:09.901 [INFO ] [PREFILL    ] [t20884] moe pf: L10 fell back to CPU (alloc=1)
+22:16:10.952 [INFO ] [PREFILL    ] [t20884] fwd: L10 GDN  moe experts=418/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:12.220 [INFO ] [PREFILL    ] [t20884] moe pf: L11 fell back to CPU (alloc=1)
+22:16:13.152 [INFO ] [PREFILL    ] [t20884] fwd: L11 QSA  moe experts=442/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:13.522 [INFO ] [PREFILL    ] [t20884] moe pf: L12 fell back to CPU (alloc=1)
+22:16:14.540 [INFO ] [PREFILL    ] [t20884] fwd: L12 GDN  moe experts=431/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:14.870 [INFO ] [PREFILL    ] [t20884] moe pf: L13 fell back to CPU (alloc=1)
+22:16:15.926 [INFO ] [PREFILL    ] [t20884] fwd: L13 GDN  moe experts=437/512 gpu=0 cpu=34160
+pool: slow wake 2.74 ms (nth=11 spin=20000 region=7.78 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:16.266 [INFO ] [PREFILL    ] [t20884] moe pf: L14 fell back to CPU (alloc=1)
+22:16:17.180 [INFO ] [PREFILL    ] [t20884] fwd: L14 GDN  moe experts=461/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:18.455 [INFO ] [PREFILL    ] [t20884] moe pf: L15 fell back to CPU (alloc=1)
+22:16:19.374 [INFO ] [PREFILL    ] [t20884] fwd: L15 QSA  moe experts=437/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:19.723 [INFO ] [PREFILL    ] [t20884] moe pf: L16 fell back to CPU (alloc=1)
+22:16:20.641 [INFO ] [PREFILL    ] [t20884] fwd: L16 GDN  moe experts=443/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:20.990 [INFO ] [PREFILL    ] [t20884] moe pf: L17 fell back to CPU (alloc=1)
+22:16:20.990 [INFO ] [PREFILL    ] [t20884] moe x4: bit-exact self-check OK (type=21)
+22:16:22.085 [INFO ] [PREFILL    ] [t20884] fwd: L17 GDN  moe experts=466/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:22.434 [INFO ] [PREFILL    ] [t20884] moe pf: L18 fell back to CPU (alloc=1)
+22:16:23.401 [INFO ] [PREFILL    ] [t20884] fwd: L18 GDN  moe experts=444/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:24.684 [INFO ] [PREFILL    ] [t20884] moe pf: L19 fell back to CPU (alloc=1)
+22:16:25.639 [INFO ] [PREFILL    ] [t20884] fwd: L19 QSA  moe experts=467/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:25.992 [INFO ] [PREFILL    ] [t20884] moe pf: L20 fell back to CPU (alloc=1)
+22:16:27.030 [INFO ] [PREFILL    ] [t20884] fwd: L20 GDN  moe experts=463/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:27.377 [INFO ] [PREFILL    ] [t20884] moe pf: L21 fell back to CPU (alloc=1)
+22:16:28.608 [INFO ] [PREFILL    ] [t20884] fwd: L21 GDN  moe experts=456/512 gpu=0 cpu=34160
+pool: slow wake 4.61 ms (nth=11 spin=20000 region=55.92 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:28.964 [INFO ] [PREFILL    ] [t20884] moe pf: L22 fell back to CPU (alloc=1)
+22:16:29.868 [INFO ] [PREFILL    ] [t20884] fwd: L22 GDN  moe experts=451/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:31.148 [INFO ] [PREFILL    ] [t20884] moe pf: L23 fell back to CPU (alloc=1)
+22:16:32.068 [INFO ] [PREFILL    ] [t20884] fwd: L23 QSA  moe experts=489/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:32.434 [INFO ] [PREFILL    ] [t20884] moe pf: L24 fell back to CPU (alloc=1)
+pool: slow wake 8.75 ms (nth=11 spin=20000 region=12.28 ms)
+22:16:33.382 [INFO ] [PREFILL    ] [t20884] fwd: L24 GDN  moe experts=451/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:33.747 [INFO ] [PREFILL    ] [t20884] moe pf: L25 fell back to CPU (alloc=1)
+pool: slow wake 2.79 ms (nth=11 spin=20000 region=872.77 ms)
+22:16:34.875 [INFO ] [PREFILL    ] [t20884] fwd: L25 GDN  moe experts=481/512 gpu=0 cpu=34160
+pool: slow wake 6.46 ms (nth=11 spin=20000 region=11.80 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:35.224 [INFO ] [PREFILL    ] [t20884] moe pf: L26 fell back to CPU (alloc=1)
+22:16:36.191 [INFO ] [PREFILL    ] [t20884] fwd: L26 GDN  moe experts=449/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:37.465 [INFO ] [PREFILL    ] [t20884] moe pf: L27 fell back to CPU (alloc=1)
+22:16:38.573 [INFO ] [PREFILL    ] [t20884] fwd: L27 QSA  moe experts=474/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:38.937 [INFO ] [PREFILL    ] [t20884] moe pf: L28 fell back to CPU (alloc=1)
+22:16:40.079 [INFO ] [PREFILL    ] [t20884] fwd: L28 GDN  moe experts=453/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:40.441 [INFO ] [PREFILL    ] [t20884] moe pf: L29 fell back to CPU (alloc=1)
+22:16:41.553 [INFO ] [PREFILL    ] [t20884] fwd: L29 GDN  moe experts=456/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:41.917 [INFO ] [PREFILL    ] [t20884] moe pf: L30 fell back to CPU (alloc=1)
+22:16:42.965 [INFO ] [PREFILL    ] [t20884] fwd: L30 GDN  moe experts=472/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:44.264 [INFO ] [PREFILL    ] [t20884] moe pf: L31 fell back to CPU (alloc=1)
+22:16:45.182 [INFO ] [PREFILL    ] [t20884] fwd: L31 QSA  moe experts=464/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:45.547 [INFO ] [PREFILL    ] [t20884] moe pf: L32 fell back to CPU (alloc=1)
+pool: slow wake 6.66 ms (nth=11 spin=20000 region=685.39 ms)
+22:16:46.481 [INFO ] [PREFILL    ] [t20884] fwd: L32 GDN  moe experts=461/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:46.845 [INFO ] [PREFILL    ] [t20884] moe pf: L33 fell back to CPU (alloc=1)
+22:16:47.766 [INFO ] [PREFILL    ] [t20884] fwd: L33 GDN  moe experts=472/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:48.116 [INFO ] [PREFILL    ] [t20884] moe pf: L34 fell back to CPU (alloc=1)
+22:16:49.050 [INFO ] [PREFILL    ] [t20884] fwd: L34 GDN  moe experts=447/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:50.314 [INFO ] [PREFILL    ] [t20884] moe pf: L35 fell back to CPU (alloc=1)
+22:16:51.410 [INFO ] [PREFILL    ] [t20884] fwd: L35 QSA  moe experts=451/512 gpu=0 cpu=34160
+pool: slow wake 2.34 ms (nth=11 spin=20000 region=7.14 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:51.776 [INFO ] [PREFILL    ] [t20884] moe pf: L36 fell back to CPU (alloc=1)
+22:16:52.820 [INFO ] [PREFILL    ] [t20884] fwd: L36 GDN  moe experts=449/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:53.185 [INFO ] [PREFILL    ] [t20884] moe pf: L37 fell back to CPU (alloc=1)
+22:16:54.105 [INFO ] [PREFILL    ] [t20884] fwd: L37 GDN  moe experts=452/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:54.470 [INFO ] [PREFILL    ] [t20884] moe pf: L38 fell back to CPU (alloc=1)
+22:16:55.372 [INFO ] [PREFILL    ] [t20884] fwd: L38 GDN  moe experts=429/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:56.633 [INFO ] [PREFILL    ] [t20884] moe pf: L39 fell back to CPU (alloc=1)
+22:16:57.561 [INFO ] [PREFILL    ] [t20884] fwd: L39 QSA  moe experts=459/512 gpu=0 cpu=34160
+pool: slow wake 2.99 ms (nth=11 spin=20000 region=7.80 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:57.912 [INFO ] [PREFILL    ] [t20884] moe pf: L40 fell back to CPU (alloc=1)
+22:16:59.014 [INFO ] [PREFILL    ] [t20884] fwd: L40 GDN  moe experts=472/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:16:59.368 [INFO ] [PREFILL    ] [t20884] moe pf: L41 fell back to CPU (alloc=1)
+22:17:00.294 [INFO ] [PREFILL    ] [t20884] fwd: L41 GDN  moe experts=469/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:00.621 [INFO ] [PREFILL    ] [t20884] moe pf: L42 fell back to CPU (alloc=1)
+pool: slow wake 4.79 ms (nth=11 spin=20000 region=11.25 ms)
+22:17:01.554 [INFO ] [PREFILL    ] [t20884] fwd: L42 GDN  moe experts=442/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:02.821 [INFO ] [PREFILL    ] [t20884] moe pf: L43 fell back to CPU (alloc=1)
+22:17:03.695 [INFO ] [PREFILL    ] [t20884] fwd: L43 QSA  moe experts=470/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:04.060 [INFO ] [PREFILL    ] [t20884] moe pf: L44 fell back to CPU (alloc=1)
+pool: slow wake 7.76 ms (nth=11 spin=20000 region=857.85 ms)
+22:17:05.171 [INFO ] [PREFILL    ] [t20884] fwd: L44 GDN  moe experts=435/512 gpu=0 cpu=34160
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:05.513 [INFO ] [PREFILL    ] [t20884] moe pf: L45 fell back to CPU (alloc=1)
+22:17:06.597 [INFO ] [PREFILL    ] [t20884] fwd: L45 GDN  moe experts=413/512 gpu=0 cpu=34160
+pool: slow wake 5.27 ms (nth=11 spin=20000 region=57.04 ms)
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:06.962 [INFO ] [PREFILL    ] [t20884] moe pf: L46 fell back to CPU (alloc=1)
+22:17:07.884 [INFO ] [PREFILL    ] [t20884] fwd: L46 GDN  moe experts=403/512 gpu=0 cpu=34160
+gemv R table: kind=5 rows=2560 cols=640 -> R=2 (cached) | 98.1 GB/s
+moe grp: borrow failed at ncr=34160 (largest region 349798400 B, segment 268435456 B)
+22:17:09.164 [INFO ] [PREFILL    ] [t20884] moe pf: L47 fell back to CPU (alloc=1)
+pool: slow wake 4.51 ms (nth=11 spin=20000 region=206.43 ms)
+22:17:10.640 [INFO ] [PREFILL    ] [t20884] fwd: L47 QSA  moe experts=380/512 gpu=0 cpu=34160
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 185.7 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 300.0 GB/s
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 378.6 GB/s
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: logits computed for last position (248320 vocab)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: step dense=5800.1 moe=47213.3 gdn=1852.2 head=12.4 sum=54877.9 wall=78730.4 gap=23852.4 | ok=2179411 gpu=0 str=0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: layerloop=75360.2 ms of gap 23852.4 ms (316%) -- rest is outside the loop
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: gap split: in_loop=75360.2 (covered=54877.9 unacc=20482.3) out_of_loop=3370.1 | db_wait=0.00 (0 calls, 0 pokes)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: GPU native: uploads=0 ok=2179411 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] moe census: slots=0 routes=20837 resident=0 (0.0%) stream=0 (0.0%) cpu=20837 (100.0%) stream=0 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: MoE down: uploads=0 gpu=0 fused=1639680 cpu=0 streamed=0 (0.0 MB)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: moe split: resident=0.0% streamed=0.0% cpu=100.0% of 1639680 rows | cpu_now=0.0 GB/s (n/a, T>1)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: graph: builds=0 replays=0 direct=2179411 pinned=0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: gemv multi: merged=3416 launches_saved=3416
+launch sites (step): total 6835
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 384 calls, 1272 launches, launch 231.8 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=3416       50.0%
+  rows=2560    cols=2560   kind=1  n=3416       50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: sub ms: weights=16.98 hc_norm=1879.0 hc_comb=1697.1 hc_inj=702.6
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: sub ms: moe A=34781.3 B=11650.9 reduce=474.7 rest=306.4
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: sub ms: moe plan=47.54 submit=0.00 wait=0.00 shexp=913.12 | wall=78730.4 gap=23852.4
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: sub ms: gdn ab=216.8 conv=992.9 epi=861.8 | qsa att=12552.7
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: sub ms: router=491.01 embed=13.98 ple=832.09 | NX=512 NU=10 FS=640
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: gap ms: alloc=706.0 copy=115.1 norm=446.7 rope=328.7 idxmask=0.0 kvwrite=0.0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: moe cpu traffic=42732.2 MB, A+B=46432.2 ms -> 0.9 GB/s effective
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: gemv ms/step: h2d=2117.08 launch=264.70 d2h=1783.17 sync=1549.51 (over 1 passes, n=2179411 groups=3800)
+gemv size/step: calls=3 total=2.32 ms
+  <4M    calls=2       elems=6553600      ms=   0.11    4.7% of time
+  >=4M   calls=1       elems=635699200    ms=   2.21   95.3% of time
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: hc fused calls=0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] cpu probe: 213 ns (exit)
+22:17:10.680 [INFO ] [PREFILL    ] [t20884] fwd: mem: faults=25182823 (+10457363) ws=46565 MB (+39314) peak=55557 MB availPhys=8.86 GB vramFree=0.00 GB cpu=621515.6 ms
+22:17:10.680 [WARN ] [PREFILL    ] [t20884] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+22:17:10.688 [INFO ] [PREFILL    ] [t20884] === our top-20 ===
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 0] id=  1596  lp=-0.005428  'We'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 1] id=  1421  lp=-5.449838  'User'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 2] id= 22916  lp=-7.824768  'Need'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 3] id=   760  lp=-8.291589  'The'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 4] id= 90700  lp=-9.764722  'Thinking'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 5] id= 14162  lp=-10.472860  'Question'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 6] id=109849  lp=-11.010488  'æĪĳä»¬éľĢè¦ģ'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 7] id= 24342  lp=-11.150162  'Reason'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 8] id= 31248  lp=-11.414080  'Okay'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [ 9] id=   868  lp=-11.424775  'we'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [10] id=  1465  lp=-11.483869  'He'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [11] id=  3733  lp=-11.500612  'There'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [12] id=    50  lp=-11.561826  'S'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [13] id=   846  lp=-11.578565  'user'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [14] id= 16936  lp=-11.613828  'Done'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [15] id=  6820  lp=-11.615514  'Now'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [16] id= 18656  lp=-11.667450  'Summary'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [17] id=   623  lp=-11.789817  'In'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [18] id= 52782  lp=-11.909894  'Prompt'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   [19] id= 77264  lp=-11.976820  'Hmm'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884] === golden comparison (aligned by ID, all 20 entries) ===
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=  1596  gold=-0.005615  ours=-0.005428  delta=+0.00019  rank=  0      'We'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=  1421  gold=-5.353924  ours=-5.449838  delta=-0.09591  rank=  1      'User'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 22916  gold=-8.155388  ours=-7.824768  delta=+0.33062  rank=  2      'Need'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=   760  gold=-8.313711  ours=-8.291589  delta=+0.02212  rank=  3      'The'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 90700  gold=-9.732444  ours=-9.764722  delta=-0.03228  rank=  4      'Thinking'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 14162  gold=-10.758673  ours=-10.472860  delta=+0.28581  rank=  5      'Question'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=109849  gold=-11.162040  ours=-11.010488  delta=+0.15155  rank=  6      'æĪĳä»¬éľĢè¦ģ'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=   868  gold=-11.267520  ours=-11.424775  delta=-0.15725  rank=  9      'we'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=   846  gold=-11.387146  ours=-11.578565  delta=-0.19142  rank= 13      'user'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 24342  gold=-11.423853  ours=-11.150162  delta=+0.27369  rank=  7      'Reason'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=    50  gold=-11.576285  ours=-11.561826  delta=+0.01446  rank= 12      'S'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=  1465  gold=-11.739222  ours=-11.483869  delta=+0.25535  rank= 10      'He'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 16936  gold=-11.757544  ours=-11.613828  delta=+0.14372  rank= 14      'Done'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 31248  gold=-11.869445  ours=-11.414080  delta=+0.45536  rank=  8      'Okay'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=  3733  gold=-11.923861  ours=-11.500612  delta=+0.42325  rank= 11      'There'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 52782  gold=-12.112528  ours=-11.909894  delta=+0.20263  rank= 18      'Prompt'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 18656  gold=-12.115549  ours=-11.667450  delta=+0.44810  rank= 16      'Summary'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=   623  gold=-12.183841  ours=-11.789817  delta=+0.39402  rank= 17      'In'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id=  6820  gold=-12.218765  ours=-11.615514  delta=+0.60325  rank= 15      'Now'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   id= 77264  gold=-12.238564  ours=-11.976820  delta=+0.26174  rank= 19      'Hmm'
+22:17:10.688 [INFO ] [PREFILL    ] [t20884] === verdict ===
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   top1            = id 1596 'We'  -> MATCH
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   top1 margin     = 5.444410  (gold 2.104868)
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   top20 overlap   = 20/20
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   logprob RMS(20) = 0.288363
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   linear fit      : ours = 0.9693*gold -0.1290   R2=0.9952  resid RMS=0.197837
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   KL(gold||ours)  = 0.000143 nats   over 99.9857% of gold mass
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   band            : Strata-vs-llama.cpp 0.022 | llama.cpp CPU-vs-GPU 0.058
+22:17:10.688 [INFO ] [PREFILL    ] [t20884]   PARITY: PASS  (gate: top1 match, mass > 99%, KL < 0.060)
+  qsa mask dev selftest: PASS (8 ranks)

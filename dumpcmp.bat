@@ -1,1 +1,0 @@
-bin\fnx_dumpcmp.exe base.fnxd after.fnxd

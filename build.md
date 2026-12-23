@@ -14,9 +14,13 @@ below is the ONLY working build path — use it as-is, every time.**
 
 VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental relink of the whole solution in ~40 s when only one .cu changes):
 
-    "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" fnx.sln -p:Configuration=Release -p:Platform=x64 -m -v:m
+    "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" fnx.sln -p:Configuration=Release -p:Platform=x64 -m -v:m -nodeReuse:false
 
 From git-bash use the /c/... path form and `-p:` switches (NOT `/p:` — MSBuild.exe rejects the doubled slash that git-bash produces). Log to a file: `> logs\build_now.txt 2>&1`, then check `exit=0` and tail.
+**`-nodeReuse:false` is required:** without it MSBuild's worker nodes linger in
+Task Manager after the build and hold RAM (2026-12-22: ten leftover MSBuild.exe
+nodes had to be killed manually; kill leftovers with
+`taskkill /IM MSBuild.exe /F`).
 **NEVER omit `-p:Configuration=Release`.** Without it each project picks its
 own default config (apps default to Debug, ultrallm's include dirs exist only
 in the Release item groups) and the result is a mix of Debug/Release objects
@@ -25,6 +29,8 @@ in `bin\fnx_core.lib` -> LNK2038/LNK1319 failures on every app link and
 `-t:Rebuild -p:Configuration=Release` pass (2026-12-20/21).
 
 CUDA toolkit used by the project: v13.4 (picked up automatically by the vcxproj).
+
+Lots of MSBuild.exe processes linger in Task Manager after each build. They use RAM. Kill them all.
 
 ## fnx_ktest (kernel tests, no model - safe to run)
 Source: `apps\fnx_ktest\fnx_ktest.vcxproj` (renamed from apps\ktest on

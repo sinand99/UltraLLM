@@ -1,0 +1,3593 @@
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: shard 0 data_off=11024384 (align 32)
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: shard 1 data_off=192 (align 32)
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+18:03:46.159 [INFO ] [MODEL-LOAD ] [t5448] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7422.9 MB  total  8589.4 MB
+18:03:46.175 [INFO ] [RESERVE    ] [t5448] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+18:03:46.191 [INFO ] [RESERVE    ] [t5448] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+18:03:46.223 [INFO ] [RESERVE    ] [t5448] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+18:03:46.223 [INFO ] [RESERVE    ] [t5448] native: requant ... (rest suppressed; total in vram census)
+18:03:50.405 [INFO ] [RESERVE    ] [t5448] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3943.7 MB  total  8589.4 MB
+18:03:50.722 [INFO ] [RESERVE    ] [t5448] head: resident 497 MiB in VRAM (slot 736), 3761 MiB free before upload
+vram: after head_preload           free  3421.5 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3497.0 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+  db: doorbells mixA/mixF/router ready (FNX_DB=0 disables)
+vram: rw: after fixed bufs + mt_buf free  3482.3 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3482.3 MB  total  8589.4 MB
+vram: after gt_buf                 free  3362.8 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3281.0 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3281.0 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3178.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args BIT-EXACT PASS
+vram: rw: after FA2 + decode partials free  3115.3 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+qsa pool dev: reserved 12 layers x 1025 rows (6.4 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  qsa idx chain selftest: PASS (144 tokens x 4 arms)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3104.8 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+gdn ab: weight mirror 35.4 MB (36 layers x 2 x 48x2560)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.33 MB | total 260.9 MB
+vram: after rung reserve           free  2723.2 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free    38.8 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free    38.8 MB  total  8589.4 MB
+18:03:51.134 [INFO ] [RESERVE    ] [t5448] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3422 MB)
+18:03:51.134 [INFO ] [ARENA      ] [t5448] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=56.91 GB faults=1445909
+18:03:51.261 [INFO ] [ARENA      ] [t5448] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+18:03:51.261 [INFO ] [ARENA      ] [t5448] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+18:03:54.493 [INFO ] [ARENA      ] [t5448] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+18:03:54.493 [INFO ] [ARENA      ] [t5448] ExpertArena: right after register, before any write: meminfo=no error free=0 MB total=8191 MB
+18:04:07.442 [INFO ] [ARENA      ] [t5448] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+18:04:07.442 [INFO ] [ARENA      ] [t5448] spec: pinned 144 expert tensors (50.29 GB) in 12.9 s (3.88 GB/s, 4 readers)
+18:04:07.767 [INFO ] [ARENA      ] [t5448] spec: 2 views released across registration
+18:04:07.768 [INFO ] [ARENA      ] [t5448] ExpertArena: after the 50 GB write, before tail lock: no error free=0 MB total=8191 MB
+18:04:10.265 [INFO ] [ARENA      ] [t5448] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+18:04:10.265 [INFO ] [ARENA      ] [t5448] ExpertArena: after tail VirtualLock: no error free=0 MB total=8191 MB
+18:04:10.265 [INFO ] [ARENA      ] [t5448] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.27 GB
+18:04:10.272 [INFO ] [ARENA      ] [t5448] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.11 GiB
+18:04:10.272 [INFO ] [ARENA      ] [t5448] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 8.06 -> 9.26 GB, page faults +744132
+18:04:10.322 [INFO ] [ARENA      ] [t5448] ExpertArena: after cudaFreeHost(soft reserve): no error free=0 MB total=8191 MB
+18:04:10.322 [INFO ] [ARENA      ] [t5448] spec: CUDA error state after registration: no error
+18:04:10.323 [INFO ] [ARENA      ] [t5448] spec: views restored (all)
+18:04:10.413 [INFO ] [TOKENIZER  ] [t5448] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+18:04:10.416 [INFO ] [TOKENIZER  ] [t5448] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+18:04:10.435 [INFO ] [TOKENIZER  ] [t5448] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+18:04:10.435 [WARN ] [TOKENIZER  ] [t5448] reference: COMPILED TABLE — provenance unknown, prompt may not match
+18:04:10.435 [INFO ] [TOKENIZER  ] [t5448] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+18:04:10.435 [INFO ] [TOKENIZER  ] [t5448] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+18:04:10.435 [INFO ] [TOKENIZER  ] [t5448] === greedy continuation (16 steps, CACHED) ===
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448]   GDN state: 36 x 786432 floats (113.2 MB)
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448]   GDN conv:  36 x 30720 floats (4.4 MB)
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448]   PLE conv:  92160 floats (0.4 MB)
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448] cached: prefill 3416 tokens, chunk=0, max_ctx=4096
+18:04:10.450 [INFO ] [TOKENIZER  ] [t5448] fwd: core chunk 3416 tokens into 512-token passes (planned)
+18:04:10.450 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+18:04:10.450 [INFO ] [PREFILL    ] [t5448] cpu probe: 202 ns (entry)
+18:04:10.950 [INFO ] [PREFILL    ] [t5448] gemm_t: warm-up done (rows=320 cols=10240 T=512)
+gemm_t_dev: warm-up done (rows=10240 cols=2560 T=512)
+  gdn chainT: L0 T=512 captured 8 nodes
+18:04:11.093 [INFO ] [PREFILL    ] [t5448] moe x4: bit-exact self-check OK (type=18)
+gemv R table: loaded 14 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 538.9 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 462.7 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+  gdn chainT: L1 T=512 captured 8 nodes
+18:04:11.346 [INFO ] [PREFILL    ] [t5448] moe x4: bit-exact self-check OK (type=22)
+  gdn chainT: L2 T=512 captured 8 nodes
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+18:04:11.661 [INFO ] [PREFILL    ] [t5448] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+  gdn chainT: L3 T=512 captured 8 nodes
+pool: slow wake 2.86 ms (nth=11 spin=20000 region=3.53 ms)
+  gdn chainT: L4 T=512 captured 8 nodes
+pool: slow wake 2.92 ms (nth=11 spin=20000 region=3.51 ms)
+  gdn chainT: L5 T=512 captured 8 nodes
+  gdn chainT: L6 T=512 captured 8 nodes
+  gdn chainT: L7 T=512 captured 8 nodes
+  gdn chainT: L8 T=512 captured 8 nodes
+  gdn chainT: L9 T=512 captured 8 nodes
+  gdn chainT: L10 T=512 captured 8 nodes
+  gdn chainT: L11 T=512 captured 8 nodes
+  gdn chainT: L12 T=512 captured 8 nodes
+  gdn chainT: L13 T=512 captured 8 nodes
+18:04:13.182 [INFO ] [PREFILL    ] [t5448] moe x4: bit-exact self-check OK (type=21)
+  gdn chainT: L14 T=512 captured 8 nodes
+  gdn chainT: L15 T=512 captured 8 nodes
+  gdn chainT: L16 T=512 captured 8 nodes
+  gdn chainT: L17 T=512 captured 8 nodes
+  gdn chainT: L18 T=512 captured 8 nodes
+  gdn chainT: L19 T=512 captured 8 nodes
+  gdn chainT: L20 T=512 captured 8 nodes
+  gdn chainT: L21 T=512 captured 8 nodes
+  gdn chainT: L22 T=512 captured 8 nodes
+  gdn chainT: L23 T=512 captured 8 nodes
+pool: slow wake 4.16 ms (nth=11 spin=20000 region=4.69 ms)
+  gdn chainT: L24 T=512 captured 8 nodes
+pool: slow wake 13.32 ms (nth=11 spin=20000 region=13.88 ms)
+  gdn chainT: L25 T=512 captured 8 nodes
+pool: slow wake 9.49 ms (nth=11 spin=20000 region=10.05 ms)
+  gdn chainT: L26 T=512 captured 8 nodes
+  gdn chainT: L27 T=512 captured 8 nodes
+  gdn chainT: L28 T=512 captured 8 nodes
+  gdn chainT: L29 T=512 captured 8 nodes
+  gdn chainT: L30 T=512 captured 8 nodes
+  gdn chainT: L31 T=512 captured 8 nodes
+pool: slow wake 3.10 ms (nth=11 spin=20000 region=3.69 ms)
+  gdn chainT: L32 T=512 captured 8 nodes
+  gdn chainT: L33 T=512 captured 8 nodes
+  gdn chainT: L34 T=512 captured 8 nodes
+  gdn chainT: L35 T=512 captured 8 nodes
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: step dense=789.9 moe=2585.9 gdn=122.4 head=0.0 sum=3498.2 wall=6105.2 gap=2607.0 | ok=302152 gpu=245760 str=0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=5503.4 ms of gap 2607.0 ms (211%) -- rest is outside the loop
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: gap split: in_loop=5503.4 (covered=3498.2 unacc=2005.2) out_of_loop=601.8 | db_wait=0.00 (0 calls, 0 pokes)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: GPU native: uploads=0 ok=302152 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] moe census: slots=0 routes=16005 resident=0 (0.0%) stream=0 (0.0%) cpu=16005 (100.0%) stream=0 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.350  <-- coverage-bound
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: graph: builds=0 replays=36 direct=283648 pinned=0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: gemv multi: merged=512 launches_saved=512
+launch sites (step): total 1024
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 396 calls, 1320 launches, launch 154.9 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=512        50.0%
+  rows=2560    cols=2560   kind=1  n=512        50.0%
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: sub ms: weights=14.17 hc_norm=271.8 hc_comb=266.0 hc_inj=89.8
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2585.9
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: sub ms: moe plan=13.58 submit=0.00 wait=0.00 shexp=140.31 | wall=6105.2 gap=2607.0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: grp ms: gather=15.4 copy=1102.9 bcopy=10.7 gemm_gu=68.5 swiglu=10.6 gemm_dn=13.8 | rdPin=18.4 rdA=59.4 rdMap=1.2 rdKern=0.8 rdD2H=0.5 | SUBMIT=1302.2 SYNC=1195.9
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: sub ms: gdn ab=69.5 conv=0.0 epi=0.0 | qsa att=291.6
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: sub ms: router=75.83 embed=10.44 ple=433.84 | NX=512 NU=10 FS=640
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: gap ms: alloc=152.0 copy=11.9 norm=0.0 rope=235.3 idxmask=0.0 kvwrite=129.3
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: moe staging: 32.80 GB, 16005 experts -> 12.7 GB/s of moe wall
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: gemv ms/step: h2d=199.50 launch=160.22 d2h=223.93 sync=189.93 (over 1 passes, n=283648 groups=836)
+gemv size/step: calls=0 total=0.00 ms
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: hc fused calls=0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] cpu probe: 208 ns (exit)
+18:04:16.560 [INFO ] [PREFILL    ] [t5448] fwd: mem: faults=15136995 (+368578) ws=8219 MB (+790) peak=55590 MB availPhys=8.95 GB vramFree=0.00 GB cpu=6390.6 ms
+18:04:16.560 [WARN ] [PREFILL    ] [t5448] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+18:04:16.569 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+pool: slow wake 15.83 ms (nth=11 spin=20000 region=16.41 ms)
+pool: slow wake 2.77 ms (nth=11 spin=20000 region=3.34 ms)
+pool: slow wake 17.83 ms (nth=11 spin=20000 region=18.38 ms)
+18:04:21.457 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:21.457 [INFO ] [PREFILL    ] [t5448] fwd: step dense=643.3 moe=2237.6 gdn=109.5 head=0.0 sum=2990.3 wall=4889.2 gap=1898.9 | ok=302152 gpu=245760 str=0
+18:04:21.457 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=4690.5 ms of gap 1898.9 ms (247%) -- rest is outside the loop
+18:04:21.459 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+pool: slow wake 4.41 ms (nth=11 spin=20000 region=5.37 ms)
+18:04:26.465 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:26.465 [INFO ] [PREFILL    ] [t5448] fwd: step dense=641.1 moe=2325.3 gdn=111.1 head=0.0 sum=3077.5 wall=5007.9 gap=1930.4 | ok=302152 gpu=245760 str=0
+18:04:26.465 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=4805.7 ms of gap 1930.4 ms (249%) -- rest is outside the loop
+18:04:26.468 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+pool: slow wake 3.56 ms (nth=11 spin=20000 region=4.09 ms)
+pool: slow wake 3.71 ms (nth=11 spin=20000 region=4.25 ms)
+pool: slow wake 5.15 ms (nth=11 spin=20000 region=5.75 ms)
+pool: slow wake 2.09 ms (nth=11 spin=20000 region=2.80 ms)
+18:04:31.528 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:31.528 [INFO ] [PREFILL    ] [t5448] fwd: step dense=637.2 moe=2314.9 gdn=111.3 head=0.0 sum=3063.4 wall=5059.9 gap=1996.5 | ok=302152 gpu=245760 str=0
+18:04:31.528 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=4858.1 ms of gap 1996.5 ms (243%) -- rest is outside the loop
+18:04:31.529 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+18:04:31.993 [INFO ] [PREFILL    ] [t5448] qsa topk: DEV-SCALAR arm active (FNX_QSA_DEV=0 to compare)
+18:04:31.993 [INFO ] [PREFILL    ] [t5448] qsa topk: FUSED score+tau+pick dev-scalar, T=512 nv=640 np=512
+18:04:31.993 [WARN ] [PREFILL    ] [t5448] qsa score: GPU path failed, CPU
+18:04:32.030 [INFO ] [PREFILL    ] [t5448] fa2 prefill: SPARSE 1049344 cells, T=512, n_kv=2560
+pool: slow wake 7.72 ms (nth=11 spin=20000 region=8.31 ms)
+pool: slow wake 3.96 ms (nth=11 spin=20000 region=4.50 ms)
+pool: slow wake 8.50 ms (nth=11 spin=20000 region=9.06 ms)
+pool: slow wake 2.05 ms (nth=11 spin=20000 region=2.78 ms)
+pool: slow wake 8.77 ms (nth=11 spin=20000 region=9.35 ms)
+pool: slow wake 2.16 ms (nth=11 spin=20000 region=3.07 ms)
+pool: slow wake 2.96 ms (nth=11 spin=20000 region=3.61 ms)
+18:04:36.818 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:36.818 [INFO ] [PREFILL    ] [t5448] fwd: step dense=644.2 moe=2382.9 gdn=111.7 head=0.0 sum=3138.7 wall=5289.1 gap=2150.3 | ok=302152 gpu=245760 str=0
+18:04:36.818 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=5075.9 ms of gap 2150.3 ms (236%) -- rest is outside the loop
+18:04:36.820 [INFO ] [PREFILL    ] [t5448] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+pool: slow wake 17.54 ms (nth=11 spin=20000 region=18.26 ms)
+18:04:42.060 [INFO ] [PREFILL    ] [t5448] fwd: head skipped (non-final chunk, 512 tokens)
+18:04:42.060 [INFO ] [PREFILL    ] [t5448] fwd: step dense=640.8 moe=2341.3 gdn=111.0 head=0.0 sum=3093.1 wall=5241.6 gap=2148.5 | ok=302152 gpu=245760 str=0
+18:04:42.060 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=5031.9 ms of gap 2148.5 ms (234%) -- rest is outside the loop
+18:04:42.064 [INFO ] [PREFILL    ] [t5448] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+  gdn chainT: L0 T=344 captured 8 nodes
+  gdn chainT: L1 T=344 captured 8 nodes
+  gdn chainT: L2 T=344 captured 8 nodes
+  gdn chainT: L3 T=344 captured 8 nodes
+  gdn chainT: L4 T=344 captured 8 nodes
+  gdn chainT: L5 T=344 captured 8 nodes
+  gdn chainT: L6 T=344 captured 8 nodes
+  gdn chainT: L7 T=344 captured 8 nodes
+  gdn chainT: L8 T=344 captured 8 nodes
+  gdn chainT: L9 T=344 captured 8 nodes
+  gdn chainT: L10 T=344 captured 8 nodes
+  gdn chainT: L11 T=344 captured 8 nodes
+  gdn chainT: L12 T=344 captured 8 nodes
+  gdn chainT: L13 T=344 captured 8 nodes
+  gdn chainT: L14 T=344 captured 8 nodes
+  gdn chainT: L15 T=344 captured 8 nodes
+  gdn chainT: L16 T=344 captured 8 nodes
+  gdn chainT: L17 T=344 captured 8 nodes
+  gdn chainT: L18 T=344 captured 8 nodes
+  gdn chainT: L19 T=344 captured 8 nodes
+  gdn chainT: L20 T=344 captured 8 nodes
+  gdn chainT: L21 T=344 captured 8 nodes
+  gdn chainT: L22 T=344 captured 8 nodes
+  gdn chainT: L23 T=344 captured 8 nodes
+  gdn chainT: L24 T=344 captured 8 nodes
+  gdn chainT: L25 T=344 captured 8 nodes
+  gdn chainT: L26 T=344 captured 8 nodes
+  gdn chainT: L27 T=344 captured 8 nodes
+  gdn chainT: L28 T=344 captured 8 nodes
+  gdn chainT: L29 T=344 captured 8 nodes
+  gdn chainT: L30 T=344 captured 8 nodes
+  gdn chainT: L31 T=344 captured 8 nodes
+  gdn chainT: L32 T=344 captured 8 nodes
+  gdn chainT: L33 T=344 captured 8 nodes
+  gdn chainT: L34 T=344 captured 8 nodes
+  gdn chainT: L35 T=344 captured 8 nodes
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.07 GB)
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe cache: VRAM free 0.07 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe slab: host availPhys 9.13 -> 9.13 GB (delta 0.00 GB) for 2.68 GB of VRAM
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] kv stage: borrowed, 26.78 MB of slab (12 x 2051 cells x 544 B x 2)
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe cache: expert profile: D:\dev\proj\personal\UltraLLM\bin\..\data\expert-profile.bin
+18:04:46.436 [INFO ] [PREFILL    ] [t5448] moe cache: calibration profile 24576 pairs, 24576 slots
+18:04:46.598 [INFO ] [PREFILL    ] [t5448] moe cache: 1261 experts resident (gate+up+down), 2.60 GB of 2.68 GB (24576 candidates)
+18:04:46.598 [INFO ] [PREFILL    ] [t5448] moe cache fill: skipped 22803 on capacity, 0 on upload error | experts 2597.81 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+18:04:46.598 [INFO ] [PREFILL    ] [t5448] moe cache: adaptive admission armed (interval=1, swaps=160, decay=0.97)
+18:04:46.602 [INFO ] [PREFILL    ] [t5448] moe cache: self-check worst_abs=1.637e-11 OK
+18:04:46.602 [INFO ] [PREFILL    ] [t5448] hot arena: ranked by calibration profile (24576 pairs)
+18:04:46.602 [INFO ] [PREFILL    ] [t5448] hot arena: physical available 9.12 GB, reserve 2.50 GB, cap 6.62 GB
+18:04:47.438 [INFO ] [PREFILL    ] [t5448] hot arena: 1038 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.83 s
+18:04:47.438 [INFO ] [PREFILL    ] [t5448] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+18:04:47.438 [INFO ] [PREFILL    ] [t5448] hot arena: route coverage 8.7% of non-resident routes (23677640/271821143)
+18:04:47.545 [INFO ] [PREFILL    ] [t5448] pcie tier: main arena 2MB x32 base 25.63 | reg-tail 24.94 GB/s (hot 25.30)
+18:04:47.545 [INFO ] [PREFILL    ] [t5448] pcie tier: f=0.350 (code default), autotune skipped, H2D 25.30 GB/s
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 200.0 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 291.4 GB/s
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 389.1 GB/s
+18:04:47.562 [INFO ] [PREFILL    ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:47.562 [INFO ] [PREFILL    ] [t5448] fwd: step dense=467.9 moe=2353.4 gdn=88.3 head=11.9 sum=2921.4 wall=5499.0 gap=2577.6 | ok=203035 gpu=165120 str=0
+18:04:47.562 [INFO ] [PREFILL    ] [t5448] fwd: layerloop=4166.9 ms of gap 2577.6 ms (162%) -- rest is outside the loop
+launch sites (prefill): total 6835
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 372.2 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=3416       50.0%
+  rows=2560    cols=2560   kind=1  n=3416       50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+18:04:47.564 [INFO ] [PREFILL    ] [t5448]   greedy step  0: id=  1596 'We'
+18:04:47.564 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+18:04:47.564 [INFO ] [DECODE     ] [t5448] fwd: D2 device residual chain active (T=1)
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+gemv R table: kind=5 rows=4 cols=10240 -> R=1 (cached) | 2.7 GB/s
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 352.0 GB/s
+gemv peak: probed 608.1 GB/s (memclk 9501000 kHz x bus 256 bit, DDR x2); override with FNX_GEMV_PEAK_GBS for a measured number
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 0.052 ms | 169.5 GB/s  [27.9% of peak]
+  gdn chain: L0 captured 10 nodes
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 307.3 GB/s
+[TRC] > moe_service
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 232.7 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.019 ms | 47.5 GB/s  [7.8% of peak]
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.031 ms | 28.4 GB/s  [4.7% of peak]
+  rt graph: captured 5 nodes (FNX_RT_GRAPH=0 to disable)
+[TRC] < moe_service
+[TRC] layer 1
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 0.082 ms | 220.3 GB/s  [36.2% of peak]
+gemv R table: kind=0 rows=6144 cols=2560 -> R=2 (cached) | 309.8 GB/s
+  gdn chain: L1 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 0.152 ms | 55.1 GB/s  [9.1% of peak]
+  gdn chain: L2 captured 10 nodes
+[TRC] > moe_service
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 131.2 GB/s
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: block reached layer 3
+  qsa dev: enter Hq=24 Hkv=2 Dh=256 nr=64 eps=1e-06
+  qsa selftest: enter
+  qsa selftest: kernel done
+  qsa head selftest: split_norm BIT-EXACT PASS
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 0.289 ms | 57.8 GB/s  [9.5% of peak]
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 105.0 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  qsa dev: head chain engaged (one sync per QSA layer)
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 58.2 GB/s
+  qsa idx dev: indexer chain active (no H2D, no host pool work)
+  kvq selftest: fwht+Q8 BYTES EXACT PASS
+  kvq dev: device row quant active
+18:04:47.656 [INFO ] [DECODE     ] [t5448] qsa mask: DEVICE row (n_kv=3417), host mask skipped (FNX_QSA_MASKDEV=0 to compare)
+18:04:47.657 [INFO ] [DECODE     ] [t5448] fa2 dec: device KV window live (n_kv=3417 ns=24 devargs=1)
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.055 ms | 159.7 GB/s  [26.3% of peak]
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+  gdn chain: L3 captured 10 nodes
+[TRC] > moe_service
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.019 ms | 60.2 GB/s  [9.9% of peak]
+[TRC] < moe_service
+[TRC] layer 5
+  gdn chain: L4 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+  gdn chain: L5 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 0.030 ms | 23.0 GB/s  [3.8% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+  gdn chain: L6 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+  gdn chain: L7 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+  gdn chain: L8 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=2 rows=12288 cols=2560 R=1 | 0.090 ms | 195.5 GB/s  [32.2% of peak]
+gemv rate: kind=4 rows=512 cols=2560 R=1 | 0.018 ms | 49.0 GB/s  [8.1% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+  gdn chain: L9 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+gemv rate: kind=2 rows=10240 cols=2560 R=1 | 0.078 ms | 189.3 GB/s  [31.1% of peak]
+  gdn chain: L10 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+gemv rate: kind=4 rows=6144 cols=2560 R=1 | 0.060 ms | 181.4 GB/s  [29.8% of peak]
+  gdn chain: L11 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+  gdn chain: L12 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+  gdn chain: L13 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+  gdn chain: L14 captured 10 nodes
+gemv rate: kind=4 rows=2560 cols=6144 R=1 | 0.058 ms | 185.2 GB/s  [30.5% of peak]
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=4 rows=12288 cols=2560 R=1 | 0.094 ms | 230.1 GB/s  [37.8% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+  gdn chain: L15 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+  gdn chain: L16 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+  gdn chain: L17 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+  gdn chain: L18 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+  gdn chain: L19 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+  gdn chain: L20 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+  gdn chain: L21 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+  gdn chain: L22 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+  gdn chain: L23 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 372.4 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+  gdn chain: L24 captured 10 nodes
+[TRC] > moe_service
+pool: slow wake 50.97 ms (nth=11 spin=20000 region=51.33 ms)
+[TRC] < moe_service
+[TRC] layer 33
+gemv rate: kind=3 rows=10240 cols=2560 R=1 | 0.240 ms | 57.9 GB/s  [9.5% of peak]
+  gdn chain: L25 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+  gdn chain: L26 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+  gdn chain: L27 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+  gdn chain: L28 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+  gdn chain: L29 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+  gdn chain: L30 captured 10 nodes
+[TRC] > moe_service
+pool: slow wake 5.05 ms (nth=11 spin=20000 region=5.19 ms)
+[TRC] < moe_service
+[TRC] layer 41
+  gdn chain: L31 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+  gdn chain: L32 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+  gdn chain: L33 captured 10 nodes
+[TRC] > moe_service
+pool: slow wake 2.71 ms (nth=11 spin=20000 region=3.02 ms)
+[TRC] < moe_service
+[TRC] layer 45
+  gdn chain: L34 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+  gdn chain: L35 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:47.851 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.142 kern 0.347 m+d 0.076 tot 0.565 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:47.854 [INFO ] [DECODE     ] [t5448] moe adapt: 0 swaps / 0 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:47.854 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:47.854 [INFO ] [DECODE     ] [t5448] fwd: step dense=39.6 moe=119.7 gdn=18.9 head=1.6 sum=179.7 wall=291.1 gap=111.4 | ok=605 gpu=214 str=144
+18:04:47.854 [INFO ] [DECODE     ] [t5448] fwd: layerloop=282.5 ms of gap 111.4 ms (254%) -- rest is outside the loop
+18:04:47.854 [INFO ] [DECODE     ] [t5448]   greedy step  1: id=  1144 'Ġneed'
+18:04:47.854 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+[TRC] > run_layers L=0..1 mode=0 cap=1
+[TRC] layer 0
+[TRC] < run_layers done L=0..1
+[TRC] > run_layers L=1..48 mode=1 cap=1
+[TRC] layer 1
+[TRC] layer 2
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  qsa idx dev: chain recorded in step graph (device slots)
+fa2_decode: LAUNCH failed operation failed due to a previous error during capture (grid 2,1,24 smem 41056 dev_kv 1)
+18:04:47.868 [WARN ] [DECODE     ] [t5448] fa2 dec: device path REFUSED (n_kv=3418 ns=24)
+18:04:47.868 [WARN ] [DECODE     ] [t5448] graph-step: capture refused (walk aborted; walk: walk: fa2 mask fetch (sync) at L0) -> retry once
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+  qsa mask dev selftest: PASS (8 ranks)
+
+=== greedy continuation (16 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+  graph: GDN layer 0 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+  graph: GDN layer 1 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+  graph: GDN layer 2 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+  graph: GDN layer 3 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+  graph: GDN layer 4 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+  graph: GDN layer 5 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+  graph: GDN layer 6 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+  graph: GDN layer 7 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+  graph: GDN layer 8 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+  graph: GDN layer 9 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+  graph: GDN layer 10 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+  graph: GDN layer 11 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+  graph: GDN layer 12 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+  graph: GDN layer 13 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+  graph: GDN layer 14 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+  graph: GDN layer 15 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+  graph: GDN layer 16 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+  graph: GDN layer 17 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+  graph: GDN layer 18 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+  graph: GDN layer 19 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+  graph: GDN layer 20 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+  graph: GDN layer 21 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+  graph: GDN layer 22 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+  graph: GDN layer 23 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+  graph: GDN layer 24 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+  graph: GDN layer 25 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+  graph: GDN layer 26 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+  graph: GDN layer 27 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+  graph: GDN layer 28 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+  graph: GDN layer 29 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+  graph: GDN layer 30 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+  graph: GDN layer 31 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+  graph: GDN layer 32 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+  graph: GDN layer 33 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+  graph: GDN layer 34 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+  graph: GDN layer 35 whole-body graph, 11 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:47.977 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.149 kern 0.338 m+d 0.020 tot 0.508 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:47.987 [INFO ] [DECODE     ] [t5448] moe adapt: 30 swaps / 30 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:47.987 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:47.987 [INFO ] [DECODE     ] [t5448] fwd: step dense=17.8 moe=44.9 gdn=28.9 head=1.6 sum=93.2 wall=131.8 gap=38.6 | ok=635 gpu=237 str=122
+18:04:47.987 [INFO ] [DECODE     ] [t5448] fwd: layerloop=110.8 ms of gap 38.6 ms (287%) -- rest is outside the loop
+18:04:47.987 [INFO ] [DECODE     ] [t5448]   greedy step  2: id=  4087 'Ġanswer'
+18:04:47.987 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3418
+[TRC] > run_layers L=0..1 mode=0 cap=1
+[TRC] layer 0
+[TRC] < run_layers done L=0..1
+[TRC] > run_layers L=1..48 mode=1 cap=1
+[TRC] layer 1
+[TRC] layer 2
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+fa2_decode: LAUNCH failed operation failed due to a previous error during capture (grid 2,1,24 smem 41056 dev_kv 1)
+18:04:47.987 [WARN ] [DECODE     ] [t5448] graph-step: capture refused (walk aborted; walk: walk: fa2 mask fetch (sync) at L0) -> eager for this run
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.080 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.155 kern 0.344 m+d 0.019 tot 0.519 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.090 [INFO ] [DECODE     ] [t5448] moe adapt: 16 swaps / 16 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.090 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.090 [INFO ] [DECODE     ] [t5448] fwd: step dense=32.7 moe=41.4 gdn=0.7 head=1.6 sum=76.4 wall=103.8 gap=27.5 | ok=635 gpu=243 str=117
+18:04:48.090 [INFO ] [DECODE     ] [t5448] fwd: layerloop=94.4 ms of gap 27.5 ms (344%) -- rest is outside the loop
+18:04:48.090 [INFO ] [DECODE     ] [t5448]   greedy step  3: id=  1156 'Ġuser'
+18:04:48.090 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3419
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+pool: slow wake 5.09 ms (nth=11 spin=20000 region=5.65 ms)
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  gemv dev: 288 calls, gpu us=16811
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.195 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.155 kern 0.374 m+d 0.023 tot 0.553 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.201 [INFO ] [DECODE     ] [t5448] moe adapt: 11 swaps / 11 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: step dense=30.8 moe=49.3 gdn=0.7 head=1.6 sum=82.4 wall=110.9 gap=28.5 | ok=605 gpu=247 str=110
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: layerloop=102.1 ms of gap 28.5 ms (358%) -- rest is outside the loop
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: gap split: in_loop=102.1 (covered=82.4 unacc=19.8) out_of_loop=8.8 | db_wait=21.26 (144 calls, 0 pokes)
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: GPU native: uploads=0 ok=605 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+18:04:48.201 [INFO ] [DECODE     ] [t5448] moe census: slots=1261 routes=480 resident=137 (28.5%) stream=110 (22.9%) cpu=233 (48.5%) stream=224 MB
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: MoE down: uploads=0 gpu=247 fused=233 cpu=0 streamed=110 (224.4 MB)
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: moe split: resident=28.5% streamed=22.9% cpu=48.5% of 480 rows | cpu_now=10.8 GB/s
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: pcie f_eff=0.321 of 343 misses vs f=0.350  <-- coverage-bound
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: pcie tier: f=0.350 (tuned) pcie_bw=25.3 GB/s
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: graph: builds=0 replays=180 direct=1894455 pinned=0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: gemv multi: merged=3516 launches_saved=3516
+launch sites (step): total 7479
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 372.2 ms
+  hc graph: 384 replays, launch 12.1 ms (31.56 us/replay)
+  db: mixA w=192 p=0 | mixF w=192 p=1 | rt w=192 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=3420       45.7%
+  rows=2560    cols=2560   kind=1  n=3420       45.7%
+  rows=512     cols=2560   kind=1  n=192         2.6%
+  rows=640     cols=2560   kind=2  n=120         1.6%
+  rows=640     cols=2560   kind=3  n=112         1.5%
+  rows=640     cols=2560   kind=0  n=104         1.4%
+  rows=640     cols=2560   kind=4  n=48          0.6%
+  rows=2560    cols=6144   kind=0  n=44          0.6%
+  rows=320     cols=10240  kind=5  n=5           0.1%
+  rows=10240   cols=320    kind=5  n=5           0.1%
+  rows=248320  cols=2560   kind=0  n=5           0.1%
+  rows=2560    cols=6144   kind=2  n=4           0.1%
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: sub ms: weights=0.09 hc_norm=0.0 hc_comb=0.0 hc_inj=0.0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: sub ms: moe A=30.5 B=13.9 reduce=0.6 rest=4.4
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: sub ms: moe plan=0.19 submit=1.45 wait=0.33 shexp=0.21 | wall=110.9 gap=28.5
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: sub ms: gdn ab=0.0 conv=0.0 epi=0.0 | qsa att=8.0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: sub ms: router=4.05 embed=0.01 ple=2.88 | NX=512 NU=10 FS=640
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.0 rope=0.0 idxmask=0.7 kvwrite=0.8
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: moe cpu traffic=480.1 MB, A+B=44.4 ms -> 10.8 GB/s effective
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: gemv ms/step: h2d=107.33 launch=26.36 d2h=124.21 sync=113.83 (over 10 passes, n=1894455 groups=6264)
+gemv size/step: calls=6 total=1.27 ms
+  <4M    calls=1       elems=3276800      ms=   0.05    3.8% of time
+  >=4M   calls=5       elems=393347072    ms=   1.22   96.2% of time
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: hc fused calls=0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: hc dev calls=384 graphs=96 (expect 96 prefixes) asub=0
+18:04:48.201 [INFO ] [DECODE     ] [t5448] cpu probe: 210 ns (exit)
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: mem: faults=17072877 (+1935882) ws=13026 MB (+4807) peak=55590 MB availPhys=6.85 GB vramFree=0.00 GB cpu=36359.4 ms
+18:04:48.201 [WARN ] [DECODE     ] [t5448] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+18:04:48.201 [INFO ] [DECODE     ] [t5448]   greedy step  4: id=   579 ''s'
+18:04:48.201 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3420
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.293 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.162 kern 0.334 m+d 0.021 tot 0.518 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.303 [INFO ] [DECODE     ] [t5448] moe adapt: 10 swaps / 10 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.303 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.303 [INFO ] [DECODE     ] [t5448] fwd: step dense=30.3 moe=41.1 gdn=0.6 head=1.6 sum=73.6 wall=100.3 gap=26.7 | ok=605 gpu=248 str=110
+18:04:48.303 [INFO ] [DECODE     ] [t5448] fwd: layerloop=91.8 ms of gap 26.7 ms (344%) -- rest is outside the loop
+18:04:48.303 [INFO ] [DECODE     ] [t5448]   greedy step  5: id=  3296 'Ġquestion'
+18:04:48.303 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3421
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.390 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.140 kern 0.337 m+d 0.019 tot 0.496 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.398 [INFO ] [DECODE     ] [t5448] moe adapt: 19 swaps / 19 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.398 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.398 [INFO ] [DECODE     ] [t5448] fwd: step dense=33.4 moe=33.6 gdn=1.0 head=1.6 sum=69.5 wall=95.8 gap=26.2 | ok=605 gpu=272 str=93
+18:04:48.398 [INFO ] [DECODE     ] [t5448] fwd: layerloop=86.8 ms of gap 26.2 ms (331%) -- rest is outside the loop
+18:04:48.398 [INFO ] [DECODE     ] [t5448]   greedy step  6: id=    13 '.'
+18:04:48.398 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3422
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+pool: slow wake 6.75 ms (nth=11 spin=20000 region=7.13 ms)
+pool: slow wake 3.38 ms (nth=11 spin=20000 region=3.56 ms)
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.501 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.138 kern 0.336 m+d 0.034 tot 0.507 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.506 [INFO ] [DECODE     ] [t5448] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.506 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.506 [INFO ] [DECODE     ] [t5448] fwd: step dense=30.4 moe=48.7 gdn=0.6 head=1.6 sum=81.2 wall=107.5 gap=26.2 | ok=605 gpu=242 str=125
+18:04:48.506 [INFO ] [DECODE     ] [t5448] fwd: layerloop=99.0 ms of gap 26.2 ms (377%) -- rest is outside the loop
+18:04:48.506 [INFO ] [DECODE     ] [t5448]   greedy step  7: id=  2570 'ĠUser'
+18:04:48.506 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3423
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.593 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.142 kern 0.335 m+d 0.056 tot 0.534 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.599 [INFO ] [DECODE     ] [t5448] moe adapt: 13 swaps / 13 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.599 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.599 [INFO ] [DECODE     ] [t5448] fwd: step dense=29.0 moe=33.9 gdn=0.6 head=1.6 sum=65.1 wall=93.1 gap=28.0 | ok=605 gpu=273 str=103
+18:04:48.599 [INFO ] [DECODE     ] [t5448] fwd: layerloop=84.7 ms of gap 28.0 ms (302%) -- rest is outside the loop
+18:04:48.599 [INFO ] [DECODE     ] [t5448]   greedy step  8: id=  3766 'Ġprovided'
+18:04:48.599 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3424
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+  gemv dev: 576 calls, gpu us=25677
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+  gdn body: 288 replays, launch us=2271, gpu us=3190
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.685 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.143 kern 0.331 m+d 0.036 tot 0.511 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.690 [INFO ] [DECODE     ] [t5448] moe adapt: 11 swaps / 11 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.690 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.690 [INFO ] [DECODE     ] [t5448] fwd: step dense=28.9 moe=34.1 gdn=0.6 head=1.6 sum=65.3 wall=91.1 gap=25.9 | ok=605 gpu=288 str=96
+18:04:48.690 [INFO ] [DECODE     ] [t5448] fwd: layerloop=82.9 ms of gap 25.9 ms (320%) -- rest is outside the loop
+18:04:48.690 [INFO ] [DECODE     ] [t5448]   greedy step  9: id= 11173 'Ġrepeated'
+18:04:48.690 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3425
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+pool: slow wake 2.20 ms (nth=11 spin=20000 region=2.59 ms)
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+pool: slow wake 64.39 ms (nth=11 spin=20000 region=64.54 ms)
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.861 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.143 kern 0.350 m+d 0.020 tot 0.514 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.865 [INFO ] [DECODE     ] [t5448] moe adapt: 12 swaps / 12 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.865 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.865 [INFO ] [DECODE     ] [t5448] fwd: step dense=33.3 moe=113.5 gdn=1.1 head=1.6 sum=149.5 wall=176.2 gap=26.7 | ok=605 gpu=264 str=105
+18:04:48.865 [INFO ] [DECODE     ] [t5448] fwd: layerloop=167.4 ms of gap 26.7 ms (626%) -- rest is outside the loop
+18:04:48.865 [INFO ] [DECODE     ] [t5448]   greedy step 10: id= 18922 'Ġidentical'
+18:04:48.865 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3426
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+pool: slow wake 6.45 ms (nth=11 spin=20000 region=6.64 ms)
+pool: slow wake 3.50 ms (nth=11 spin=20000 region=3.57 ms)
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:48.967 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.143 kern 0.332 m+d 0.020 tot 0.495 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:48.974 [INFO ] [DECODE     ] [t5448] moe adapt: 5 swaps / 5 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:48.974 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:48.974 [INFO ] [DECODE     ] [t5448] fwd: step dense=30.3 moe=46.6 gdn=0.6 head=5.5 sum=83.1 wall=109.1 gap=26.1 | ok=605 gpu=254 str=112
+18:04:48.974 [INFO ] [DECODE     ] [t5448] fwd: layerloop=96.7 ms of gap 26.1 ms (371%) -- rest is outside the loop
+18:04:48.974 [INFO ] [DECODE     ] [t5448]   greedy step 11: id= 13753 'Ġsections'
+18:04:48.976 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3427
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:49.065 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.149 kern 0.328 m+d 0.020 tot 0.497 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:49.070 [INFO ] [DECODE     ] [t5448] moe adapt: 14 swaps / 14 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:49.070 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:49.070 [INFO ] [DECODE     ] [t5448] fwd: step dense=32.2 moe=34.2 gdn=0.6 head=1.6 sum=68.6 wall=94.9 gap=26.4 | ok=605 gpu=283 str=100
+18:04:49.070 [INFO ] [DECODE     ] [t5448] fwd: layerloop=86.2 ms of gap 26.4 ms (327%) -- rest is outside the loop
+18:04:49.070 [INFO ] [DECODE     ] [t5448]   greedy step 12: id=    13 '.'
+18:04:49.070 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3428
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+pool: slow wake 2.52 ms (nth=11 spin=20000 region=2.80 ms)
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+pool: slow wake 16.51 ms (nth=11 spin=20000 region=16.75 ms)
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+  gemv dev: 864 calls, gpu us=34548
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:49.183 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.143 kern 0.334 m+d 0.029 tot 0.507 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:49.189 [INFO ] [DECODE     ] [t5448] moe adapt: 25 swaps / 25 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:49.189 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:49.189 [INFO ] [DECODE     ] [t5448] fwd: step dense=37.9 moe=53.3 gdn=0.6 head=1.6 sum=93.4 wall=120.2 gap=26.7 | ok=605 gpu=281 str=97
+18:04:49.189 [INFO ] [DECODE     ] [t5448] fwd: layerloop=111.4 ms of gap 26.7 ms (417%) -- rest is outside the loop
+18:04:49.189 [INFO ] [DECODE     ] [t5448]   greedy step 13: id= 15380 'ĠQuestion'
+18:04:49.189 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3429
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+pool: slow wake 5.20 ms (nth=11 spin=20000 region=5.49 ms)
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:49.283 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.138 kern 0.333 m+d 0.020 tot 0.491 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:49.290 [INFO ] [DECODE     ] [t5448] moe adapt: 9 swaps / 9 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: step dense=33.4 moe=36.6 gdn=1.1 head=1.6 sum=72.6 wall=98.8 gap=26.2 | ok=605 gpu=281 str=90
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: layerloop=90.3 ms of gap 26.2 ms (344%) -- rest is outside the loop
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: gap split: in_loop=90.3 (covered=72.6 unacc=17.7) out_of_loop=8.6 | db_wait=24.93 (144 calls, 2 pokes)
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: GPU native: uploads=0 ok=605 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+18:04:49.290 [INFO ] [DECODE     ] [t5448] moe census: slots=1261 routes=480 resident=191 (39.8%) stream=90 (18.8%) cpu=199 (41.5%) stream=182 MB
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: MoE down: uploads=0 gpu=281 fused=199 cpu=0 streamed=90 (181.7 MB)
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: moe split: resident=39.8% streamed=18.8% cpu=41.5% of 480 rows | cpu_now=13.2 GB/s
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: pcie f_eff=0.311 of 289 misses vs f=0.350  <-- coverage-bound
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: pcie tier: f=0.350 (tuned) pcie_bw=25.3 GB/s
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: graph: builds=0 replays=180 direct=1899425 pinned=0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: gemv multi: merged=3526 launches_saved=3526
+launch sites (step): total 9089
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 372.2 ms
+  hc graph: 1344 replays, launch 41.9 ms (31.21 us/replay)
+  db: mixA w=672 p=0 | mixF w=672 p=9 | rt w=672 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=3430       37.7%
+  rows=2560    cols=2560   kind=1  n=3430       37.7%
+  rows=512     cols=2560   kind=1  n=672         7.4%
+  rows=640     cols=2560   kind=2  n=420         4.6%
+  rows=640     cols=2560   kind=3  n=392         4.3%
+  rows=640     cols=2560   kind=0  n=364         4.0%
+  rows=640     cols=2560   kind=4  n=168         1.8%
+  rows=2560    cols=6144   kind=0  n=154         1.7%
+  rows=320     cols=10240  kind=5  n=15          0.2%
+  rows=10240   cols=320    kind=5  n=15          0.2%
+  rows=248320  cols=2560   kind=0  n=15          0.2%
+  rows=2560    cols=6144   kind=2  n=14          0.2%
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: sub ms: weights=0.08 hc_norm=0.0 hc_comb=0.0 hc_inj=0.0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: sub ms: moe A=23.7 B=7.5 reduce=0.6 rest=4.9
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: sub ms: moe plan=0.19 submit=1.31 wait=1.34 shexp=0.17 | wall=98.8 gap=26.2
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: sub ms: gdn ab=0.0 conv=0.0 epi=0.0 | qsa att=7.2
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: sub ms: router=4.01 embed=0.19 ple=2.62 | NX=512 NU=10 FS=640
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.0 rope=0.0 idxmask=0.7 kvwrite=1.0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: moe cpu traffic=411.5 MB, A+B=31.2 ms -> 13.2 GB/s effective
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: gemv ms/step: h2d=1.22 launch=5.24 d2h=4.97 sync=21.37 (over 10 passes, n=1899425 groups=7714)
+gemv size/step: calls=15 total=2.91 ms
+  <4M    calls=2       elems=6553600      ms=   0.11    3.6% of time
+  >=4M   calls=13      elems=824442880    ms=   2.80   96.4% of time
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: hc fused calls=0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: hc dev calls=1344 graphs=96 (expect 96 prefixes) asub=0
+18:04:49.290 [INFO ] [DECODE     ] [t5448] cpu probe: 210 ns (exit)
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: mem: faults=17427003 (+354126) ws=14476 MB (+1450) peak=55590 MB availPhys=6.88 GB vramFree=0.00 GB cpu=5937.5 ms
+18:04:49.290 [WARN ] [DECODE     ] [t5448] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+18:04:49.290 [INFO ] [DECODE     ] [t5448]   greedy step 14: id=    25 ':'
+18:04:49.290 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3430
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:49.377 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.147 kern 0.336 m+d 0.038 tot 0.521 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:49.389 [INFO ] [DECODE     ] [t5448] moe adapt: 8 swaps / 8 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:49.389 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:49.389 [INFO ] [DECODE     ] [t5448] fwd: step dense=31.1 moe=39.7 gdn=0.6 head=1.6 sum=73.0 wall=98.8 gap=25.8 | ok=605 gpu=260 str=100
+18:04:49.389 [INFO ] [DECODE     ] [t5448] fwd: layerloop=90.4 ms of gap 25.8 ms (350%) -- rest is outside the loop
+18:04:49.389 [INFO ] [DECODE     ] [t5448]   greedy step 15: id=   328 'Ġ"'
+18:04:49.389 [INFO ] [DECODE     ] [t5448] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3431
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 1
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+pool: slow wake 3.86 ms (nth=11 spin=20000 region=4.00 ms)
+[TRC] < moe_service
+[TRC] layer 28
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 40
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+18:04:49.488 [INFO ] [DECODE     ] [t5448] fa2 dec: per-layer up 0.153 kern 0.331 m+d 0.020 tot 0.504 ms (n=12)
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+18:04:49.494 [INFO ] [DECODE     ] [t5448] moe adapt: 16 swaps / 16 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+18:04:49.494 [INFO ] [DECODE     ] [t5448] fwd: logits computed for last position (248320 vocab)
+18:04:49.494 [INFO ] [DECODE     ] [t5448] fwd: step dense=31.2 moe=44.7 gdn=0.6 head=1.6 sum=78.1 wall=105.3 gap=27.2 | ok=605 gpu=244 str=114
+18:04:49.494 [INFO ] [DECODE     ] [t5448] fwd: layerloop=96.7 ms of gap 27.2 ms (356%) -- rest is outside the loop
+18:04:49.498 [INFO ] [DECODE     ] [t5448] greedy ids: 1596 1144 4087 1156 579 3296 13 2570 3766 11173 18922 13753 13 15380 25 328
+  step  2: id=  4087  'Ġanswer'
+  step  3: id=  1156  'Ġuser'
+  step  4: id=   579  ''s'
+  step  5: id=  3296  'Ġquestion'
+  step  6: id=    13  '.'
+  step  7: id=  2570  'ĠUser'
+  step  8: id=  3766  'Ġprovided'
+  step  9: id= 11173  'Ġrepeated'
+  step 10: id= 18922  'Ġidentical'
+  step 11: id= 13753  'Ġsections'
+  step 12: id=    13  '.'
+  step 13: id= 15380  'ĠQuestion'
+  step 14: id=    25  ':'
+  step 15: id=   328  'Ġ"'
+
+ours ids: 1596 1144 4087 1156 579 3296 13 2570 3766 11173 18922 13753 13 15380 25 328

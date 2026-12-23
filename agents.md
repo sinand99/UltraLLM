@@ -150,11 +150,12 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 3. After catching up, complete the remaining project phases with my approval on each one, without any regression.
 4. Find various optimizations compatible for this hardware from the web and our other reference engines: TinyInfer and llamAmpere (you will use their local clone folders to read the code.)
 4. Apply those optimizations until we maximize the performance on this hardware and reach our targets. (When coding and deciding formats, consider the unlocked TFLOPS values of this GPU)
-5. Save your progress in a markdown file. (e.g. Progress.md) Everytime before you start working, read it.
+5. Save your progress, new findings, coding / implementation plans into progress.md file. Save often. Read it at the start of each session and every time a compaction occurs.
+6. New plan has been saved to "docs/MAIN_PLAN_v8.md" Follow it strictly. Do NOT deviate from the plan!
 
 ## Testing:
 
-- You will work phase by phase, apply code changes carefully and build the project (fnx.sln) successfully via existing VS2026 build system (Release mode x64), create a test bat file, then tell me to test. (See test.bat in the root folder)
+- You will work phase by phase, apply code changes carefully and build the project (fnx.sln) successfully via existing VS2026 build system. (Read build.md)
 - You cannot test the engine yourself because you are an LLM too, so you are using all RAM and GPU on the machine while working.
 - So, I will stop you, test the engine and re-start your system, then you will read the latest engine log, your progress file and see if your changes are applied correctly.
 - If everything is ok, apply the git commit with detailed review text (do not push to the repo, I will do that later), then we move to the next phase until the project is complete.
@@ -167,16 +168,20 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 - Gold parity files for comparing with Strata and llama.cpp tokens are also in the root folder.
 - The default test the fnx_fwd tools uses 53 fixed tokens only. Long prompt test files are in probe_long folder.
 
+## Building
+- Read build.md before each build.
+
 ## How to do isolated tests:
 
 - To test CUDA functions or other kernels, there is a small CUDA-enabled project called ktest. You can edit and build this interdependently
 to do self-tests, unit-tests, trials, code comparisons, data dumping etc.
 
-## How to test the engine:
+## Autopilot mode
 
 - NEVER run the engine directly! Use autopilot.bat by feeding it the bat file you want to test.
+- Use/edit test_short.bat for 53 token default test. Use test_long.bat for long prompts.
 - Correct way to invoke autopilot.bat: autopilot invocation from this shell: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
-
+- Read autopilot.md
 
 
 

@@ -1,0 +1,59 @@
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: shard 0 data_off=11024384 (align 32)
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: shard 1 data_off=192 (align 32)
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+09:40:41.287 [INFO ] [MODEL-LOAD ] [t10532] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7422.9 MB  total  8589.4 MB
+09:40:41.307 [INFO ] [RESERVE    ] [t10532] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+09:40:41.321 [INFO ] [RESERVE    ] [t10532] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+09:40:41.351 [INFO ] [RESERVE    ] [t10532] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+09:40:41.351 [INFO ] [RESERVE    ] [t10532] native: requant ... (rest suppressed; total in vram census)
+09:40:44.512 [INFO ] [RESERVE    ] [t10532] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3943.7 MB  total  8589.4 MB
+09:40:44.676 [INFO ] [RESERVE    ] [t10532] head: resident 497 MiB in VRAM (slot 736), 3761 MiB free before upload
+vram: after head_preload           free  3421.5 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3497.0 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+  db: doorbells mixA/mixF/router ready (FNX_DB=0 disables)
+vram: rw: after fixed bufs + mt_buf free  3482.3 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3482.3 MB  total  8589.4 MB
+vram: after gt_buf                 free  3362.8 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3281.0 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3281.0 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3178.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args BIT-EXACT PASS
+vram: rw: after FA2 + decode partials free  3115.3 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+qsa pool dev: reserved 12 layers x 1025 rows (6.4 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  qsa idx chain selftest: PASS (144 tokens x 4 arms)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3104.8 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+gdn ab: weight mirror 35.4 MB (36 layers x 2 x 48x2560)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.28 MB | total 260.9 MB
+vram: after rung reserve           free  2723.2 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free    38.8 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free    38.8 MB  total  8589.4 MB
+09:40:45.066 [INFO ] [RESERVE    ] [t10532] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3422 MB)
+09:40:45.066 [INFO ] [ARENA      ] [t10532] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=56.52 GB faults=1445394
+09:40:45.185 [INFO ] [ARENA      ] [t10532] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+09:40:45.185 [INFO ] [ARENA      ] [t10532] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)

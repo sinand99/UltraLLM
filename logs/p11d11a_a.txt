@@ -1,0 +1,1066 @@
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+19:19:24.048 [INFO ] [MODEL-LOAD ] [t5996] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: shard 0 data_off=11024384 (align 32)
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: shard 1 data_off=192 (align 32)
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+19:19:24.051 [INFO ] [MODEL-LOAD ] [t5996] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7422.9 MB  total  8589.4 MB
+19:19:24.067 [INFO ] [RESERVE    ] [t5996] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+19:19:24.080 [INFO ] [RESERVE    ] [t5996] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+19:19:24.113 [INFO ] [RESERVE    ] [t5996] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+19:19:24.113 [INFO ] [RESERVE    ] [t5996] native: requant ... (rest suppressed; total in vram census)
+19:19:28.327 [INFO ] [RESERVE    ] [t5996] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3943.7 MB  total  8589.4 MB
+19:19:28.644 [INFO ] [RESERVE    ] [t5996] head: resident 497 MiB in VRAM (slot 736), 3761 MiB free before upload
+vram: after head_preload           free  3421.5 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3497.0 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+  db: doorbells mixA/mixF/router ready (FNX_DB=0 disables)
+vram: rw: after fixed bufs + mt_buf free  3482.3 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3482.3 MB  total  8589.4 MB
+vram: after gt_buf                 free  3362.8 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3281.0 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3281.0 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3178.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args BIT-EXACT PASS
+vram: rw: after FA2 + decode partials free  3115.3 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+qsa pool dev: reserved 12 layers x 1025 rows (6.4 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  qsa idx chain selftest: PASS (144 tokens x 4 arms)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3104.8 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+gdn ab: weight mirror 35.4 MB (36 layers x 2 x 48x2560)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.33 MB | total 260.9 MB
+vram: after rung reserve           free  2723.2 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free    38.8 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free    38.8 MB  total  8589.4 MB
+19:19:29.042 [INFO ] [RESERVE    ] [t5996] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3422 MB)
+19:19:29.042 [INFO ] [ARENA      ] [t5996] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.77 GB faults=1445832
+19:19:29.151 [INFO ] [ARENA      ] [t5996] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+19:19:29.151 [INFO ] [ARENA      ] [t5996] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+19:19:32.444 [INFO ] [ARENA      ] [t5996] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+19:19:32.444 [INFO ] [ARENA      ] [t5996] ExpertArena: right after register, before any write: meminfo=no error free=5 MB total=8191 MB
+19:19:45.412 [INFO ] [ARENA      ] [t5996] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+19:19:45.412 [INFO ] [ARENA      ] [t5996] spec: pinned 144 expert tensors (50.29 GB) in 13.0 s (3.88 GB/s, 4 readers)
+19:19:45.694 [INFO ] [ARENA      ] [t5996] spec: 2 views released across registration
+19:19:45.694 [INFO ] [ARENA      ] [t5996] ExpertArena: after the 50 GB write, before tail lock: no error free=0 MB total=8191 MB
+19:19:48.067 [INFO ] [ARENA      ] [t5996] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+19:19:48.067 [INFO ] [ARENA      ] [t5996] ExpertArena: after tail VirtualLock: no error free=0 MB total=8191 MB
+19:19:48.067 [INFO ] [ARENA      ] [t5996] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.51 GB
+19:19:48.067 [INFO ] [ARENA      ] [t5996] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.11 GiB
+19:19:48.067 [INFO ] [ARENA      ] [t5996] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.24 -> 9.51 GB, page faults +744787
+19:19:48.123 [INFO ] [ARENA      ] [t5996] ExpertArena: after cudaFreeHost(soft reserve): no error free=0 MB total=8191 MB
+19:19:48.123 [INFO ] [ARENA      ] [t5996] spec: CUDA error state after registration: no error
+19:19:48.125 [INFO ] [ARENA      ] [t5996] spec: views restored (all)
+19:19:48.212 [INFO ] [TOKENIZER  ] [t5996] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+19:19:48.214 [INFO ] [TOKENIZER  ] [t5996] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+19:19:48.215 [INFO ] [TOKENIZER  ] [t5996] prompt: 3416 ids from probe_long\long_prompt_ids.txt
+19:19:48.215 [WARN ] [TOKENIZER  ] [t5996] reference: COMPILED TABLE — provenance unknown, prompt may not match
+19:19:48.215 [INFO ] [TOKENIZER  ] [t5996] fwd: 3416 tokens, gdn_map=interleaved, max_rms=0.0500
+19:19:48.215 [INFO ] [TOKENIZER  ] [t5996] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+19:19:48.215 [INFO ] [TOKENIZER  ] [t5996] === greedy continuation (16 steps, CACHED) ===
+19:19:48.229 [INFO ] [TOKENIZER  ] [t5996] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996]   GDN state: 36 x 786432 floats (113.2 MB)
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996]   GDN conv:  36 x 30720 floats (4.4 MB)
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996]   PLE conv:  92160 floats (0.4 MB)
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996] cached: prefill 3416 tokens, chunk=0, max_ctx=4096
+19:19:48.237 [INFO ] [TOKENIZER  ] [t5996] fwd: core chunk 3416 tokens into 512-token passes (planned)
+19:19:48.237 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+19:19:48.237 [INFO ] [PREFILL    ] [t5996] cpu probe: 204 ns (entry)
+19:19:48.713 [INFO ] [PREFILL    ] [t5996] gemm_t: warm-up done (rows=320 cols=10240 T=512)
+gemm_t_dev: warm-up done (rows=10240 cols=2560 T=512)
+  gdn chainT: L0 T=512 captured 8 nodes
+19:19:48.840 [INFO ] [PREFILL    ] [t5996] moe x4: bit-exact self-check OK (type=18)
+gemv R table: loaded 14 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 537.1 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 457.1 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+  gdn chainT: L1 T=512 captured 8 nodes
+19:19:49.104 [INFO ] [PREFILL    ] [t5996] moe x4: bit-exact self-check OK (type=22)
+  gdn chainT: L2 T=512 captured 8 nodes
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+19:19:49.366 [INFO ] [PREFILL    ] [t5996] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+gemv peak: probed 608.1 GB/s (memclk 9501000 kHz x bus 256 bit, DDR x2); override with FNX_GEMV_PEAK_GBS for a measured number
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.053 ms | 167.9 GB/s  [27.6% of peak]
+  gdn chainT: L3 T=512 captured 8 nodes
+  gdn chainT: L4 T=512 captured 8 nodes
+  gdn chainT: L5 T=512 captured 8 nodes
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 309.8 GB/s
+  gdn chainT: L6 T=512 captured 8 nodes
+  gdn chainT: L7 T=512 captured 8 nodes
+  gdn chainT: L8 T=512 captured 8 nodes
+  gdn chainT: L9 T=512 captured 8 nodes
+  gdn chainT: L10 T=512 captured 8 nodes
+  gdn chainT: L11 T=512 captured 8 nodes
+  gdn chainT: L12 T=512 captured 8 nodes
+  gdn chainT: L13 T=512 captured 8 nodes
+19:19:50.757 [INFO ] [PREFILL    ] [t5996] moe x4: bit-exact self-check OK (type=21)
+  gdn chainT: L14 T=512 captured 8 nodes
+  gdn chainT: L15 T=512 captured 8 nodes
+  gdn chainT: L16 T=512 captured 8 nodes
+  gdn chainT: L17 T=512 captured 8 nodes
+  gdn chainT: L18 T=512 captured 8 nodes
+  gdn chainT: L19 T=512 captured 8 nodes
+  gdn chainT: L20 T=512 captured 8 nodes
+  gdn chainT: L21 T=512 captured 8 nodes
+  gdn chainT: L22 T=512 captured 8 nodes
+  gdn chainT: L23 T=512 captured 8 nodes
+  gdn chainT: L24 T=512 captured 8 nodes
+  gdn chainT: L25 T=512 captured 8 nodes
+  gdn chainT: L26 T=512 captured 8 nodes
+  gdn chainT: L27 T=512 captured 8 nodes
+  gdn chainT: L28 T=512 captured 8 nodes
+  gdn chainT: L29 T=512 captured 8 nodes
+  gdn chainT: L30 T=512 captured 8 nodes
+  gdn chainT: L31 T=512 captured 8 nodes
+  gdn chainT: L32 T=512 captured 8 nodes
+  gdn chainT: L33 T=512 captured 8 nodes
+  gdn chainT: L34 T=512 captured 8 nodes
+  gdn chainT: L35 T=512 captured 8 nodes
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: step dense=759.2 moe=2483.1 gdn=115.2 head=0.0 sum=3357.5 wall=5647.4 gap=2289.9 | ok=302152 gpu=245760 str=0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=5079.7 ms of gap 2289.9 ms (222%) -- rest is outside the loop
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: gap split: in_loop=5079.7 (covered=3357.5 unacc=1722.2) out_of_loop=567.6 | db_wait=0.00 (0 calls, 0 pokes)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: GPU native: uploads=0 ok=302152 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] moe census: slots=0 routes=16005 resident=0 (0.0%) stream=0 (0.0%) cpu=16005 (100.0%) stream=0 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: MoE down: uploads=0 gpu=245760 fused=245760 cpu=0 streamed=0 (0.0 MB)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 491520 rows | cpu_now=0.0 GB/s (n/a, T>1)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: pcie f_eff=0.000 of 245760 misses vs f=0.350  <-- coverage-bound
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: graph: builds=0 replays=36 direct=283648 pinned=0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: gemv multi: merged=512 launches_saved=512
+launch sites (step): total 1024
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 396 calls, 1320 launches, launch 137.0 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=512        50.0%
+  rows=2560    cols=2560   kind=1  n=512        50.0%
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: sub ms: weights=13.57 hc_norm=261.1 hc_comb=260.9 hc_inj=87.0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=2483.1
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: sub ms: moe plan=12.92 submit=0.00 wait=0.00 shexp=134.91 | wall=5647.4 gap=2289.9
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: grp ms: gather=16.2 copy=725.7 bcopy=54.4 gemm_gu=15.2 swiglu=9.3 gemm_dn=6.5 | rdPin=17.6 rdA=3.2 rdMap=1.3 rdKern=0.8 rdD2H=0.5 | SUBMIT=850.7 SYNC=1547.5
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: sub ms: gdn ab=34.9 conv=0.0 epi=0.0 | qsa att=284.8
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: sub ms: router=72.82 embed=10.30 ple=421.66 | NX=512 NU=10 FS=640
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: gap ms: alloc=140.8 copy=11.6 norm=0.0 rope=46.1 idxmask=0.0 kvwrite=127.1
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: moe staging: 32.80 GB, 16005 experts -> 13.2 GB/s of moe wall
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: gemv ms/step: h2d=184.94 launch=141.80 d2h=217.39 sync=183.53 (over 1 passes, n=283648 groups=836)
+gemv size/step: calls=0 total=0.00 ms
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: hc fused calls=0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] cpu probe: 209 ns (exit)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: mem: faults=15044092 (+275165) ws=8041 MB (+609) peak=55556 MB availPhys=10.47 GB vramFree=0.09 GB cpu=5750.0 ms
+19:19:53.876 [WARN ] [PREFILL    ] [t5996] fwd: VRAM residency risk: 0.09 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+19:19:53.876 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=512
+pool: slow wake 2.33 ms (nth=11 spin=20000 region=2.92 ms)
+19:19:58.598 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:19:58.598 [INFO ] [PREFILL    ] [t5996] fwd: step dense=626.2 moe=2184.3 gdn=109.1 head=0.0 sum=2919.6 wall=4718.8 gap=1799.2 | ok=302152 gpu=245760 str=0
+19:19:58.598 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4530.7 ms of gap 1799.2 ms (252%) -- rest is outside the loop
+19:19:58.598 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1024
+pool: slow wake 2.10 ms (nth=11 spin=20000 region=2.71 ms)
+19:20:03.463 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:20:03.463 [INFO ] [PREFILL    ] [t5996] fwd: step dense=621.3 moe=2280.4 gdn=108.1 head=0.0 sum=3009.8 wall=4862.2 gap=1852.5 | ok=302152 gpu=245760 str=0
+19:20:03.463 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4663.9 ms of gap 1852.5 ms (252%) -- rest is outside the loop
+19:20:03.463 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=1536
+19:20:08.385 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:20:08.385 [INFO ] [PREFILL    ] [t5996] fwd: step dense=623.3 moe=2272.4 gdn=108.5 head=0.0 sum=3004.2 wall=4922.8 gap=1918.6 | ok=302152 gpu=245760 str=0
+19:20:08.385 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4726.3 ms of gap 1918.6 ms (246%) -- rest is outside the loop
+19:20:08.385 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2048
+19:20:08.843 [INFO ] [PREFILL    ] [t5996] qsa topk: DEV-SCALAR arm active (FNX_QSA_DEV=0 to compare)
+19:20:08.843 [INFO ] [PREFILL    ] [t5996] qsa topk: FUSED score+tau+pick dev-scalar, T=512 nv=640 np=512
+19:20:08.843 [WARN ] [PREFILL    ] [t5996] qsa score: GPU path failed, CPU
+19:20:08.879 [INFO ] [PREFILL    ] [t5996] fa2 prefill: SPARSE 1049344 cells, T=512, n_kv=2560
+19:20:13.485 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:20:13.485 [INFO ] [PREFILL    ] [t5996] fwd: step dense=620.7 moe=2330.0 gdn=107.6 head=0.0 sum=3058.3 wall=5103.2 gap=2044.9 | ok=302152 gpu=245760 str=0
+19:20:13.485 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4896.5 ms of gap 2044.9 ms (239%) -- rest is outside the loop
+19:20:13.485 [INFO ] [PREFILL    ] [t5996] fwd: T=512 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=2560
+pool: slow wake 4.62 ms (nth=11 spin=20000 region=5.19 ms)
+pool: slow wake 13.75 ms (nth=11 spin=20000 region=14.34 ms)
+19:20:18.582 [INFO ] [PREFILL    ] [t5996] fwd: head skipped (non-final chunk, 512 tokens)
+19:20:18.582 [INFO ] [PREFILL    ] [t5996] fwd: step dense=623.8 moe=2291.3 gdn=108.5 head=0.0 sum=3023.5 wall=5088.7 gap=2065.2 | ok=302152 gpu=245760 str=0
+19:20:18.582 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4883.2 ms of gap 2065.2 ms (236%) -- rest is outside the loop
+19:20:18.582 [INFO ] [PREFILL    ] [t5996] fwd: T=344 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3072
+  gdn chainT: L0 T=344 captured 8 nodes
+  gdn chainT: L1 T=344 captured 8 nodes
+  gdn chainT: L2 T=344 captured 8 nodes
+  gdn chainT: L3 T=344 captured 8 nodes
+  gdn chainT: L4 T=344 captured 8 nodes
+  gdn chainT: L5 T=344 captured 8 nodes
+  gdn chainT: L6 T=344 captured 8 nodes
+  gdn chainT: L7 T=344 captured 8 nodes
+  gdn chainT: L8 T=344 captured 8 nodes
+  gdn chainT: L9 T=344 captured 8 nodes
+  gdn chainT: L10 T=344 captured 8 nodes
+  gdn chainT: L11 T=344 captured 8 nodes
+  gdn chainT: L12 T=344 captured 8 nodes
+pool: slow wake 2.49 ms (nth=11 spin=20000 region=2.89 ms)
+  gdn chainT: L13 T=344 captured 8 nodes
+  gdn chainT: L14 T=344 captured 8 nodes
+  gdn chainT: L15 T=344 captured 8 nodes
+  gdn chainT: L16 T=344 captured 8 nodes
+  gdn chainT: L17 T=344 captured 8 nodes
+  gdn chainT: L18 T=344 captured 8 nodes
+  gdn chainT: L19 T=344 captured 8 nodes
+  gdn chainT: L20 T=344 captured 8 nodes
+  gdn chainT: L21 T=344 captured 8 nodes
+  gdn chainT: L22 T=344 captured 8 nodes
+  gdn chainT: L23 T=344 captured 8 nodes
+  gdn chainT: L24 T=344 captured 8 nodes
+pool: slow wake 2.91 ms (nth=11 spin=20000 region=3.32 ms)
+  gdn chainT: L25 T=344 captured 8 nodes
+  gdn chainT: L26 T=344 captured 8 nodes
+  gdn chainT: L27 T=344 captured 8 nodes
+  gdn chainT: L28 T=344 captured 8 nodes
+  gdn chainT: L29 T=344 captured 8 nodes
+  gdn chainT: L30 T=344 captured 8 nodes
+  gdn chainT: L31 T=344 captured 8 nodes
+  gdn chainT: L32 T=344 captured 8 nodes
+  gdn chainT: L33 T=344 captured 8 nodes
+  gdn chainT: L34 T=344 captured 8 nodes
+  gdn chainT: L35 T=344 captured 8 nodes
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.08 GB)
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe cache: VRAM free 0.08 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe slab: host availPhys 10.45 -> 10.45 GB (delta 0.00 GB) for 2.68 GB of VRAM
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] kv stage: borrowed, 26.78 MB of slab (12 x 2051 cells x 544 B x 2)
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe cache: expert profile: D:\dev\proj\personal\UltraLLM\bin\..\data\expert-profile.bin
+19:20:22.814 [INFO ] [PREFILL    ] [t5996] moe cache: calibration profile 24576 pairs, 24576 slots
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] moe cache: 1261 experts resident (gate+up+down), 2.60 GB of 2.68 GB (24576 candidates)
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] moe cache fill: skipped 22803 on capacity, 0 on upload error | experts 2597.81 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] moe cache: adaptive admission armed (interval=1, swaps=160, decay=0.97)
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] moe cache: self-check worst_abs=1.637e-11 OK
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] hot arena: ranked by calibration profile (24576 pairs)
+19:20:22.962 [INFO ] [PREFILL    ] [t5996] hot arena: physical available 10.45 GB, reserve 2.50 GB, cap 7.95 GB
+19:20:23.779 [INFO ] [PREFILL    ] [t5996] hot arena: 1038 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.81 s
+19:20:23.779 [INFO ] [PREFILL    ] [t5996] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+19:20:23.779 [INFO ] [PREFILL    ] [t5996] hot arena: route coverage 8.7% of non-resident routes (23677640/271821143)
+19:20:23.889 [INFO ] [PREFILL    ] [t5996] pcie tier: main arena 2MB x32 base 25.64 | reg-tail 25.63 GB/s (hot 25.15)
+19:20:23.889 [INFO ] [PREFILL    ] [t5996] pcie tier: f=0.350 (code default), autotune skipped, H2D 25.15 GB/s
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 200.0 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 291.4 GB/s
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 389.2 GB/s
+19:20:23.905 [INFO ] [PREFILL    ] [t5996] fwd: logits computed for last position (248320 vocab)
+19:20:23.905 [INFO ] [PREFILL    ] [t5996] fwd: step dense=454.8 moe=2282.8 gdn=83.5 head=11.2 sum=2832.3 wall=5317.8 gap=2485.5 | ok=203035 gpu=165120 str=0
+19:20:23.905 [INFO ] [PREFILL    ] [t5996] fwd: layerloop=4027.2 ms of gap 2485.5 ms (162%) -- rest is outside the loop
+launch sites (prefill): total 6835
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 2772 calls, 9240 launches, launch 326.2 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=3416       50.0%
+  rows=2560    cols=2560   kind=1  n=3416       50.0%
+  rows=320     cols=10240  kind=5  n=1           0.0%
+  rows=10240   cols=320    kind=5  n=1           0.0%
+  rows=248320  cols=2560   kind=0  n=1           0.0%
+19:20:23.905 [INFO ] [PREFILL    ] [t5996]   greedy step  0: id=  1596 'We'
+19:20:23.905 [INFO ] [DECODE     ] [t5996] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3416
+19:20:23.905 [INFO ] [DECODE     ] [t5996] fwd: D2 device residual chain active (T=1)
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+gemv R table: kind=5 rows=4 cols=10240 -> R=1 (cached) | 2.6 GB/s
+gemv multi: kind=5 n=2 cols=10240 -> MERGED
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 350.0 GB/s
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 0.049 ms | 180.2 GB/s  [29.6% of peak]
+  gdn chain: L0 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L0: enter
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 202.1 GB/s
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.015 ms | 63.6 GB/s  [10.5% of peak]
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.027 ms | 31.9 GB/s  [5.2% of peak]
+  rt graph: captured 5 nodes (FNX_RT_GRAPH=0 to disable)
+[TRC] moe L0: gemv group done
+[TRC] moe L0: routed
+[TRC] moe L0: pre-submit
+[TRC] moe L0: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L0: phases done
+[TRC] moe L0: gpu collected
+[TRC] moe L0: reduce done
+[TRC] < moe_service
+[TRC] layer 1
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 0.079 ms | 229.3 GB/s  [37.7% of peak]
+gemv R table: kind=0 rows=6144 cols=2560 -> R=2 (cached) | 309.8 GB/s
+  gdn chain: L1 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L1: enter
+[TRC] moe L1: gemv group done
+[TRC] moe L1: routed
+[TRC] moe L1: pre-submit
+[TRC] moe L1: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L1: phases done
+[TRC] moe L1: gpu collected
+[TRC] moe L1: reduce done
+[TRC] < moe_service
+[TRC] layer 2
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 0.148 ms | 56.3 GB/s  [9.3% of peak]
+  gdn chain: L2 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L2: enter
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 64.5 GB/s
+[TRC] moe L2: gemv group done
+[TRC] moe L2: routed
+[TRC] moe L2: pre-submit
+[TRC] moe L2: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L2: phases done
+[TRC] moe L2: gpu collected
+[TRC] moe L2: reduce done
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: block reached layer 3
+  qsa dev: enter Hq=24 Hkv=2 Dh=256 nr=64 eps=1e-06
+  qsa selftest: enter
+  qsa selftest: kernel done
+  qsa head selftest: split_norm BIT-EXACT PASS
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 0.286 ms | 58.5 GB/s  [9.6% of peak]
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 101.6 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  qsa dev: head chain engaged (one sync per QSA layer)
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 49.2 GB/s
+  qsa idx dev: indexer chain active (no H2D, no host pool work)
+  kvq selftest: fwht+Q8 BYTES EXACT PASS
+  kvq dev: device row quant active
+19:20:23.977 [INFO ] [DECODE     ] [t5996] qsa mask: DEVICE row (n_kv=3417), host mask skipped (FNX_QSA_MASKDEV=0 to compare)
+19:20:23.977 [INFO ] [DECODE     ] [t5996] fa2 dec: device KV window live (n_kv=3417 ns=24 devargs=1)
+[TRC] > moe_service
+[TRC] moe L3: enter
+[TRC] moe L3: gemv group done
+[TRC] moe L3: routed
+[TRC] moe L3: pre-submit
+[TRC] moe L3: submitted ngpu=7 ncr=3 ok=1
+pool: slow wake 5.47 ms (nth=11 spin=20000 region=5.67 ms)
+[TRC] moe L3: phases done
+[TRC] moe L3: gpu collected
+[TRC] moe L3: reduce done
+[TRC] < moe_service
+[TRC] layer 4
+  gdn chain: L3 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L4: enter
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.015 ms | 74.1 GB/s  [12.2% of peak]
+[TRC] moe L4: gemv group done
+[TRC] moe L4: routed
+[TRC] moe L4: pre-submit
+[TRC] moe L4: submitted ngpu=7 ncr=3 ok=1
+[TRC] moe L4: phases done
+[TRC] moe L4: gpu collected
+[TRC] moe L4: reduce done
+[TRC] < moe_service
+[TRC] layer 5
+  gdn chain: L4 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L5: enter
+[TRC] moe L5: gemv group done
+[TRC] moe L5: routed
+[TRC] moe L5: pre-submit
+[TRC] moe L5: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L5: phases done
+[TRC] moe L5: gpu collected
+[TRC] moe L5: reduce done
+[TRC] < moe_service
+[TRC] layer 6
+  gdn chain: L5 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L6: enter
+[TRC] moe L6: gemv group done
+[TRC] moe L6: routed
+[TRC] moe L6: pre-submit
+[TRC] moe L6: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L6: phases done
+[TRC] moe L6: gpu collected
+[TRC] moe L6: reduce done
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 0.027 ms | 25.5 GB/s  [4.2% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L7: enter
+[TRC] moe L7: gemv group done
+[TRC] moe L7: routed
+[TRC] moe L7: pre-submit
+[TRC] moe L7: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L7: phases done
+[TRC] moe L7: gpu collected
+[TRC] moe L7: reduce done
+[TRC] < moe_service
+[TRC] layer 8
+  gdn chain: L6 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L8: enter
+[TRC] moe L8: gemv group done
+[TRC] moe L8: routed
+[TRC] moe L8: pre-submit
+[TRC] moe L8: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L8: phases done
+[TRC] moe L8: gpu collected
+[TRC] moe L8: reduce done
+[TRC] < moe_service
+[TRC] layer 9
+  gdn chain: L7 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L9: enter
+[TRC] moe L9: gemv group done
+[TRC] moe L9: routed
+[TRC] moe L9: pre-submit
+[TRC] moe L9: submitted ngpu=6 ncr=4 ok=1
+[TRC] moe L9: phases done
+[TRC] moe L9: gpu collected
+[TRC] moe L9: reduce done
+[TRC] < moe_service
+[TRC] layer 10
+  gdn chain: L8 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L10: enter
+[TRC] moe L10: gemv group done
+[TRC] moe L10: routed
+[TRC] moe L10: pre-submit
+[TRC] moe L10: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L10: phases done
+[TRC] moe L10: gpu collected
+[TRC] moe L10: reduce done
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=2 rows=12288 cols=2560 R=1 | 0.088 ms | 202.0 GB/s  [33.2% of peak]
+gemv rate: kind=4 rows=512 cols=2560 R=1 | 0.015 ms | 58.9 GB/s  [9.7% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L11: enter
+[TRC] moe L11: gemv group done
+[TRC] moe L11: routed
+[TRC] moe L11: pre-submit
+[TRC] moe L11: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L11: phases done
+[TRC] moe L11: gpu collected
+[TRC] moe L11: reduce done
+[TRC] < moe_service
+[TRC] layer 12
+  gdn chain: L9 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L12: enter
+[TRC] moe L12: gemv group done
+[TRC] moe L12: routed
+[TRC] moe L12: pre-submit
+[TRC] moe L12: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L12: phases done
+[TRC] moe L12: gpu collected
+[TRC] moe L12: reduce done
+[TRC] < moe_service
+[TRC] layer 13
+gemv rate: kind=2 rows=10240 cols=2560 R=1 | 0.075 ms | 195.8 GB/s  [32.2% of peak]
+  gdn chain: L10 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L13: enter
+[TRC] moe L13: gemv group done
+[TRC] moe L13: routed
+[TRC] moe L13: pre-submit
+[TRC] moe L13: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L13: phases done
+[TRC] moe L13: gpu collected
+[TRC] moe L13: reduce done
+[TRC] < moe_service
+[TRC] layer 14
+gemv rate: kind=4 rows=6144 cols=2560 R=1 | 0.052 ms | 206.8 GB/s  [34.0% of peak]
+  gdn chain: L11 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L14: enter
+[TRC] moe L14: gemv group done
+[TRC] moe L14: routed
+[TRC] moe L14: pre-submit
+[TRC] moe L14: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L14: phases done
+[TRC] moe L14: gpu collected
+[TRC] moe L14: reduce done
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L15: enter
+[TRC] moe L15: gemv group done
+[TRC] moe L15: routed
+[TRC] moe L15: pre-submit
+[TRC] moe L15: submitted ngpu=8 ncr=2 ok=1
+[TRC] moe L15: phases done
+[TRC] moe L15: gpu collected
+[TRC] moe L15: reduce done
+[TRC] < moe_service
+[TRC] layer 16
+  gdn chain: L12 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L16: enter
+[TRC] moe L16: gemv group done
+[TRC] moe L16: routed
+[TRC] moe L16: pre-submit
+[TRC] moe L16: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L16: phases done
+[TRC] moe L16: gpu collected
+[TRC] moe L16: reduce done
+[TRC] < moe_service
+[TRC] layer 17
+  gdn chain: L13 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L17: enter
+[TRC] moe L17: gemv group done
+[TRC] moe L17: routed
+[TRC] moe L17: pre-submit
+[TRC] moe L17: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L17: phases done
+[TRC] moe L17: gpu collected
+[TRC] moe L17: reduce done
+[TRC] < moe_service
+[TRC] layer 18
+  gdn chain: L14 captured 10 nodes
+gemv rate: kind=4 rows=2560 cols=6144 R=1 | 0.055 ms | 196.3 GB/s  [32.3% of peak]
+[TRC] > moe_service
+[TRC] moe L18: enter
+[TRC] moe L18: gemv group done
+[TRC] moe L18: routed
+[TRC] moe L18: pre-submit
+[TRC] moe L18: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L18: phases done
+[TRC] moe L18: gpu collected
+[TRC] moe L18: reduce done
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=4 rows=12288 cols=2560 R=1 | 0.091 ms | 236.6 GB/s  [38.9% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L19: enter
+[TRC] moe L19: gemv group done
+[TRC] moe L19: routed
+[TRC] moe L19: pre-submit
+[TRC] moe L19: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L19: phases done
+[TRC] moe L19: gpu collected
+[TRC] moe L19: reduce done
+[TRC] < moe_service
+[TRC] layer 20
+  gdn chain: L15 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L20: enter
+[TRC] moe L20: gemv group done
+[TRC] moe L20: routed
+[TRC] moe L20: pre-submit
+[TRC] moe L20: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L20: phases done
+[TRC] moe L20: gpu collected
+[TRC] moe L20: reduce done
+[TRC] < moe_service
+[TRC] layer 21
+  gdn chain: L16 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L21: enter
+[TRC] moe L21: gemv group done
+[TRC] moe L21: routed
+[TRC] moe L21: pre-submit
+[TRC] moe L21: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L21: phases done
+[TRC] moe L21: gpu collected
+[TRC] moe L21: reduce done
+[TRC] < moe_service
+[TRC] layer 22
+  gdn chain: L17 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L22: enter
+[TRC] moe L22: gemv group done
+[TRC] moe L22: routed
+[TRC] moe L22: pre-submit
+[TRC] moe L22: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L22: phases done
+[TRC] moe L22: gpu collected
+[TRC] moe L22: reduce done
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L23: enter
+[TRC] moe L23: gemv group done
+[TRC] moe L23: routed
+[TRC] moe L23: pre-submit
+[TRC] moe L23: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L23: phases done
+[TRC] moe L23: gpu collected
+[TRC] moe L23: reduce done
+[TRC] < moe_service
+[TRC] layer 24
+  gdn chain: L18 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L24: enter
+[TRC] moe L24: gemv group done
+[TRC] moe L24: routed
+[TRC] moe L24: pre-submit
+[TRC] moe L24: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L24: phases done
+[TRC] moe L24: gpu collected
+[TRC] moe L24: reduce done
+[TRC] < moe_service
+[TRC] layer 25
+  gdn chain: L19 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L25: enter
+[TRC] moe L25: gemv group done
+[TRC] moe L25: routed
+[TRC] moe L25: pre-submit
+[TRC] moe L25: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L25: phases done
+[TRC] moe L25: gpu collected
+[TRC] moe L25: reduce done
+[TRC] < moe_service
+[TRC] layer 26
+  gdn chain: L20 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L26: enter
+[TRC] moe L26: gemv group done
+[TRC] moe L26: routed
+[TRC] moe L26: pre-submit
+[TRC] moe L26: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L26: phases done
+[TRC] moe L26: gpu collected
+[TRC] moe L26: reduce done
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L27: enter
+[TRC] moe L27: gemv group done
+[TRC] moe L27: routed
+[TRC] moe L27: pre-submit
+[TRC] moe L27: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L27: phases done
+[TRC] moe L27: gpu collected
+[TRC] moe L27: reduce done
+[TRC] < moe_service
+[TRC] layer 28
+  gdn chain: L21 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L28: enter
+[TRC] moe L28: gemv group done
+[TRC] moe L28: routed
+[TRC] moe L28: pre-submit
+[TRC] moe L28: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L28: phases done
+[TRC] moe L28: gpu collected
+[TRC] moe L28: reduce done
+[TRC] < moe_service
+[TRC] layer 29
+  gdn chain: L22 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L29: enter
+[TRC] moe L29: gemv group done
+[TRC] moe L29: routed
+[TRC] moe L29: pre-submit
+[TRC] moe L29: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L29: phases done
+[TRC] moe L29: gpu collected
+[TRC] moe L29: reduce done
+[TRC] < moe_service
+[TRC] layer 30
+  gdn chain: L23 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L30: enter
+[TRC] moe L30: gemv group done
+[TRC] moe L30: routed
+[TRC] moe L30: pre-submit
+[TRC] moe L30: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L30: phases done
+[TRC] moe L30: gpu collected
+[TRC] moe L30: reduce done
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 367.0 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L31: enter
+[TRC] moe L31: gemv group done
+[TRC] moe L31: routed
+[TRC] moe L31: pre-submit
+[TRC] moe L31: submitted ngpu=7 ncr=3 ok=1
+[TRC] moe L31: phases done
+[TRC] moe L31: gpu collected
+[TRC] moe L31: reduce done
+[TRC] < moe_service
+[TRC] layer 32
+  gdn chain: L24 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L32: enter
+[TRC] moe L32: gemv group done
+[TRC] moe L32: routed
+[TRC] moe L32: pre-submit
+[TRC] moe L32: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L32: phases done
+[TRC] moe L32: gpu collected
+[TRC] moe L32: reduce done
+[TRC] < moe_service
+[TRC] layer 33
+gemv rate: kind=3 rows=10240 cols=2560 R=1 | 0.238 ms | 58.6 GB/s  [9.6% of peak]
+  gdn chain: L25 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L33: enter
+[TRC] moe L33: gemv group done
+[TRC] moe L33: routed
+[TRC] moe L33: pre-submit
+[TRC] moe L33: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L33: phases done
+[TRC] moe L33: gpu collected
+[TRC] moe L33: reduce done
+[TRC] < moe_service
+[TRC] layer 34
+  gdn chain: L26 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L34: enter
+[TRC] moe L34: gemv group done
+[TRC] moe L34: routed
+[TRC] moe L34: pre-submit
+[TRC] moe L34: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L34: phases done
+[TRC] moe L34: gpu collected
+[TRC] moe L34: reduce done
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L35: enter
+[TRC] moe L35: gemv group done
+[TRC] moe L35: routed
+[TRC] moe L35: pre-submit
+[TRC] moe L35: submitted ngpu=4 ncr=6 ok=1
+pool: slow wake 7.01 ms (nth=11 spin=20000 region=7.20 ms)
+[TRC] moe L35: phases done
+[TRC] moe L35: gpu collected
+[TRC] moe L35: reduce done
+[TRC] < moe_service
+[TRC] layer 36
+  gdn chain: L27 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L36: enter
+[TRC] moe L36: gemv group done
+[TRC] moe L36: routed
+[TRC] moe L36: pre-submit
+[TRC] moe L36: submitted ngpu=4 ncr=6 ok=1
+pool: slow wake 2.11 ms (nth=11 spin=20000 region=2.47 ms)
+[TRC] moe L36: phases done
+[TRC] moe L36: gpu collected
+[TRC] moe L36: reduce done
+[TRC] < moe_service
+[TRC] layer 37
+  gdn chain: L28 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L37: enter
+[TRC] moe L37: gemv group done
+[TRC] moe L37: routed
+[TRC] moe L37: pre-submit
+[TRC] moe L37: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L37: phases done
+[TRC] moe L37: gpu collected
+[TRC] moe L37: reduce done
+[TRC] < moe_service
+[TRC] layer 38
+  gdn chain: L29 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L38: enter
+[TRC] moe L38: gemv group done
+[TRC] moe L38: routed
+[TRC] moe L38: pre-submit
+[TRC] moe L38: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L38: phases done
+[TRC] moe L38: gpu collected
+[TRC] moe L38: reduce done
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L39: enter
+[TRC] moe L39: gemv group done
+[TRC] moe L39: routed
+[TRC] moe L39: pre-submit
+[TRC] moe L39: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L39: phases done
+[TRC] moe L39: gpu collected
+[TRC] moe L39: reduce done
+[TRC] < moe_service
+[TRC] layer 40
+  gdn chain: L30 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L40: enter
+[TRC] moe L40: gemv group done
+[TRC] moe L40: routed
+[TRC] moe L40: pre-submit
+[TRC] moe L40: submitted ngpu=5 ncr=5 ok=1
+[TRC] moe L40: phases done
+[TRC] moe L40: gpu collected
+[TRC] moe L40: reduce done
+[TRC] < moe_service
+[TRC] layer 41
+  gdn chain: L31 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L41: enter
+[TRC] moe L41: gemv group done
+[TRC] moe L41: routed
+[TRC] moe L41: pre-submit
+[TRC] moe L41: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L41: phases done
+[TRC] moe L41: gpu collected
+[TRC] moe L41: reduce done
+[TRC] < moe_service
+[TRC] layer 42
+  gdn chain: L32 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L42: enter
+[TRC] moe L42: gemv group done
+[TRC] moe L42: routed
+[TRC] moe L42: pre-submit
+[TRC] moe L42: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L42: phases done
+[TRC] moe L42: gpu collected
+[TRC] moe L42: reduce done
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] moe L43: enter
+[TRC] moe L43: gemv group done
+[TRC] moe L43: routed
+[TRC] moe L43: pre-submit
+[TRC] moe L43: submitted ngpu=6 ncr=4 ok=1
+[TRC] moe L43: phases done
+[TRC] moe L43: gpu collected
+[TRC] moe L43: reduce done
+[TRC] < moe_service
+[TRC] layer 44
+  gdn chain: L33 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L44: enter
+[TRC] moe L44: gemv group done
+[TRC] moe L44: routed
+[TRC] moe L44: pre-submit
+[TRC] moe L44: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L44: phases done
+[TRC] moe L44: gpu collected
+[TRC] moe L44: reduce done
+[TRC] < moe_service
+[TRC] layer 45
+  gdn chain: L34 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L45: enter
+[TRC] moe L45: gemv group done
+[TRC] moe L45: routed
+[TRC] moe L45: pre-submit
+[TRC] moe L45: submitted ngpu=2 ncr=8 ok=1
+[TRC] moe L45: phases done
+[TRC] moe L45: gpu collected
+[TRC] moe L45: reduce done
+[TRC] < moe_service
+[TRC] layer 46
+  gdn chain: L35 captured 10 nodes
+[TRC] > moe_service
+[TRC] moe L46: enter
+[TRC] moe L46: gemv group done
+[TRC] moe L46: routed
+[TRC] moe L46: pre-submit
+[TRC] moe L46: submitted ngpu=2 ncr=8 ok=1
+[TRC] moe L46: phases done
+[TRC] moe L46: gpu collected
+[TRC] moe L46: reduce done
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+19:20:24.112 [INFO ] [DECODE     ] [t5996] fa2 dec: per-layer up 0.124 kern 0.132 m+d 0.021 tot 0.278 ms (n=12)
+[TRC] > moe_service
+[TRC] moe L47: enter
+[TRC] moe L47: gemv group done
+[TRC] moe L47: routed
+[TRC] moe L47: submitted ngpu=0 ncr=10 ok=0
+[TRC] moe L47: phases done
+[TRC] moe L47: gpu collected
+[TRC] moe L47: reduce done
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+19:20:24.112 [INFO ] [DECODE     ] [t5996] moe adapt: 0 swaps / 0 tries, 7 classes, 0 unclassed, cache size 1261 (interval=1)
+19:20:24.112 [INFO ] [DECODE     ] [t5996] fwd: logits computed for last position (248320 vocab)
+19:20:24.112 [INFO ] [DECODE     ] [t5996] fwd: step dense=36.0 moe=72.1 gdn=20.0 head=1.6 sum=129.7 wall=216.0 gap=86.3 | ok=605 gpu=214 str=144
+19:20:24.112 [INFO ] [DECODE     ] [t5996] fwd: layerloop=207.7 ms of gap 86.3 ms (241%) -- rest is outside the loop
+19:20:24.112 [INFO ] [DECODE     ] [t5996]   greedy step  1: id=  1144 'Ġneed'
+19:20:24.112 [INFO ] [DECODE     ] [t5996] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=3417
+[TRC] > run_layers L=0..1 mode=0 cap=1
+[TRC] layer 0
+[TRC] < run_layers done L=0..1
+[TRC] > run_layers L=1..48 mode=1 cap=1
+[TRC] layer 1
+[TRC] layer 2
+[TRC] layer 3
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  qsa idx dev: chain recorded in step graph (device slots)
+[TRC] layer 4
+[TRC] layer 5
+[TRC] layer 6
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 8
+[TRC] layer 9
+[TRC] layer 10
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 12
+[TRC] layer 13
+[TRC] layer 14
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 16
+[TRC] layer 17
+[TRC] layer 18
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 20
+[TRC] layer 21
+[TRC] layer 22
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 24
+[TRC] layer 25
+[TRC] layer 26
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 28
+[TRC] layer 29
+[TRC] layer 30
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 32
+[TRC] layer 33
+[TRC] layer 34
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 36
+[TRC] layer 37
+[TRC] layer 38
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 40
+[TRC] layer 41
+[TRC] layer 42
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] layer 44
+[TRC] layer 45
+[TRC] layer 46
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+19:20:24.128 [INFO ] [DECODE     ] [t5996] fa2 dec: per-layer up 0.000 kern 0.000 m+d 0.007 tot 0.007 ms (n=12)
+[TRC] < run_layers done L=1..48
+19:20:24.128 [INFO ] [DECODE     ] [t5996] graph-step: captured (35 + 1921 nodes, split at PLE layer 1, 48 boundary waits)
+[TRC] > graph launch A
+[TRC] graph service L=0
+[TRC] > moe_service
+[TRC] moe L0: enter
+  gemv svc: enter n=3 kind=1 rows=512 cols=2560
+  gemv svc: h2d enqueued
+  gemv svc: h2d done
+  gemv svc: launched
+  gemv svc: d2h enqueued
+  gemv svc: syncing
+  gemv svc: synced ok
+[TRC] moe L0: gemv group done
+[TRC] moe L0: routed
+[TRC] moe L0: pre-submit
+[TRC] moe L0: submitted ngpu=4 ncr=6 ok=1
+[TRC] moe L0: phases done
+[TRC] moe L0: gpu collected
+[TRC] moe L0: reduce done
+[TRC] < moe_service
+[TRC] > run_layers L=1..2 mode=2 cap=0
+[TRC] layer 1
+  gemv svc: enter n=2 kind=1 rows=10240 cols=2560
+  gemv svc: h2d enqueued
+  gemv svc: h2d done
+  gemv svc: launched
+  gemv svc: d2h enqueued
+  gemv svc: syncing
+  gemv svc: synced ok
+[TRC] > graph launch B
+[TRC] graph service L=1
+[TRC] > moe_service
+[TRC] moe L1: enter
+  gemv svc: enter n=3 kind=1 rows=512 cols=2560
+  gemv svc: h2d enqueued
+  gemv svc: h2d done
+  gemv svc: launched
+  gemv svc: d2h enqueued

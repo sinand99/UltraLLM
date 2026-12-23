@@ -28,10 +28,16 @@ ping -n 6 127.0.0.1 >nul
 rem A hung engine must NEVER stall the loop: run the test bat under a hard
 rem deadline (default 1800 s, override with AP_TO before invoking).
 rem On timeout the engine AND the test cmd tree are killed, then we continue.
-if "%AP_TO%"=="" set AP_TO=1800
+if "%AP_TO%"=="" set AP_TO=180
 echo [autopilot] 3. running %~nx1 (AP_TO=%AP_TO% s) ...
-powershell -NoProfile -Command "$p=Start-Process cmd -ArgumentList '/c','\"%~f1\"' -PassThru -NoNewWindow; if(-not $p.WaitForExit(%AP_TO%*1000)){ Write-Output '[autopilot] TEST TIMEOUT after %AP_TO% s - killing engine + test tree'; Get-Process ultrallm,fnx_fwd,fnx_infer,fnx_bench,fnx_spec,fnx_vtest,fnx_qtest -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; try{ $p.Kill($true) } catch {}; Start-Sleep -Seconds 2; exit 124 }; exit $p.ExitCode"
+powershell -NoProfile -Command "$p=Start-Process cmd -ArgumentList '/c','\"%~f1\"' -PassThru -NoNewWindow; if(-not $p.WaitForExit(%AP_TO%*1000)){ Write-Output '[autopilot] TEST TIMEOUT after %AP_TO% s - killing engine + test tree'; taskkill /F /IM fnx_infer.exe /T 2>nul; taskkill /F /IM fnx_bench.exe /T 2>nul; taskkill /F /IM fnx_spec.exe /T 2>nul; taskkill /F /T /PID $p.Id 2>nul; foreach($exe in 'fnx_fwd.exe','ultrallm.exe'){ for($i=1;$i -le 3;$i++){ Write-Output ('[autopilot]   kill attempt ' + $i + ' for ' + $exe); taskkill /F /IM $exe /T 2>nul; if(-not (Get-Process ($exe -replace '\.exe$','') -ErrorAction SilentlyContinue)){ break }; Start-Sleep -Seconds 3 } }; Start-Sleep -Seconds 2; exit 124 }; exit $p.ExitCode"
 echo [autopilot]    test bat exit code: %ERRORLEVEL%
+
+rem Two engines at once kill this box: NEVER start Strata while the test
+rem engine lives. Block here until fnx_fwd/ultrallm are really gone.
+echo [autopilot] 3b. waiting for the test engine to die ...
+powershell -NoProfile -Command "for($i=1;$i -le 20;$i++){ if(-not (Get-Process fnx_fwd,ultrallm -ErrorAction SilentlyContinue)){ exit 0 }; Write-Output ('[autopilot]   engine still alive (' + $i + '/20) - taskkill again'); taskkill /F /IM fnx_fwd.exe /T 2>nul; taskkill /F /IM ultrallm.exe /T 2>nul; Start-Sleep -Seconds 3 }; exit 1"
+if errorlevel 1 (echo [autopilot] ENGINE STILL ALIVE after 60 s - NOT starting Strata. & exit /b 4)
 
 echo [autopilot] 4. waiting 5 s for RAM/VRAM unload ...
 ping -n 6 127.0.0.1 >nul
