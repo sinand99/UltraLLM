@@ -1,24 +1,6 @@
-=== our top-20 ===
-  [ 0] id=  1596  lp=-0.068475  'We'
-  [ 1] id=  1421  lp=-3.268840  'User'
-  [ 2] id=   760  lp=-3.969634  'The'
-  [ 3] id= 77264  lp=-5.402185  'Hmm'
-  [ 4] id= 90700  lp=-6.191630  'Thinking'
-  [ 5] id= 31248  lp=-6.940843  'Okay'
-  [ 6] id=  8160  lp=-8.681092  'Here'
-  [ 7] id=  9658  lp=-8.692795  'Just'
-  [ 8] id= 15893  lp=-8.843364  'Simple'
-  [ 9] id=  7730  lp=-8.926326  'Our'
-  [10] id= 97237  lp=-9.298648  'çĶ¨æĪ·'
-  [11] id= 22916  lp=-9.314087  'Need'
-  [12] id= 63611  lp=-9.727802  'Nous'
-  [13] id=    40  lp=-9.954740  'I'
-  [14] id= 11245  lp=-10.101873  'Ok'
-  [15] id= 11569  lp=-10.251351  'Oh'
-  [16] id= 31391  lp=-10.264936  'Got'
-  [17] id=  3793  lp=-10.515416  'OK'
-  [18] id= 69060  lp=-10.550363  'Alright'
-  [19] id= 14773  lp=-10.683654  'Good'
+# PREFILL PARITY: 
+- Criteria: Top20 must be at least 18/20 and KL < 0.060. Example verdict below:
+
 === golden comparison (aligned by ID, all 20 entries) ===
 id=  1596  gold=-0.131304  ours=-0.068475  delta=+0.06283  rank=  0      'We'
 id=  1421  gold=-2.236172  ours=-3.268840  delta=-1.03267  rank=  1      'User'
@@ -49,3 +31,10 @@ linear fit      : ours = 0.9483*gold -0.3374   R2=0.9164  resid RMS=0.860738
 KL(gold||ours)  = 0.051190 nats   over 99.9440% of gold mass
 band            : Strata-vs-llama.cpp 0.022 | llama.cpp CPU-vs-GPU 0.058
 PARITY: PASS  (gate: top1 match, mass > 99%, KL < 0.060)
+
+
+# DECODE PARITY:
+- Criteria: All ids must match.
+
+32 greedy ids: 
+1596 1144 4087 1156 579 3296 25 328 623 799 11316 11 1204 1599 5879 10322 1503 279 17593 2426 7285 2302 11173 1788 13901 220 18 15 2942 13 14235 4087

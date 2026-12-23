@@ -6,11 +6,18 @@ This is a custom LLM inference engine project for IQ3_S version of Qwen3.8-Flash
 Project's Github repository: https://github.com/sinand99/UltraLLM
 Project's current local location: D:\dev\proj\personal\UltraLLM
 
-- Read docs/MAIN_PLAN_v8.md file to learn the details. (v8 is the executable plan; v7 is the archive of goals and history.)
-- Read docs/ARCHITECTURE_ANALYSIS.md sections 5-10 for the evidence behind the v8 plan.
-- Read docs/STATUS_*.md files to read the progress and findings.
-- Read docs/Model_README.md file to learn about the model.
-- Read docs/Strata_Engine_DETAILS.md to learn how Strata works.
+In docs folder:
+- Read MAIN_PLAN_v8.md file to learn the details.
+- Read ARCHITECTURE_ANALYSIS.md for architecture comparison of UltraLLM and Strata.
+- Read Strata_Arch_Prefill.md, Strata_Arch_Decode.md, Strata_Arch_Memory.md and Strata_Arch_Ref.md to learn about Strata's architecture.
+- Read Model_README.md file to learn about the model.
+- Read Strata_Engine_DETAILS.md to learn how Strata works.
+
+In the root folder:
+
+- Read Progress.md to learn about the current progress, findings, notes, corrections, next steps etc.
+- Read build.md to learn how to build with VS2026.
+- Read autopilot.md to learn how to run the engine in the autonomous way.
 
 The reference engine we base on is Strata https://github.com/Niko1221/Strata
 (Some of its source code in third-party folder)
@@ -36,7 +43,7 @@ Our main goal is the catch up and then beat Strata. Reaching maximum speed witho
 
 ## Status
 
-- The project is not fully completed yet. Current phase in the plan: P10 (See docs/P10_plan.md)
+- The project is not fully completed yet. Current phase in the plan: P11-D
 - CUDA graph Infrastructure partially done (GDN + HC + Router). Whole-step graph is to be implemented.
 - Main engine exe is ultrallm.exe (in ultrallm folder). It is a OpenAI API compatible http server.
 - There are various tools in apps folder for inference testing, metadata extracting, dump comparing, benchmarking etc.
@@ -45,7 +52,7 @@ Our main goal is the catch up and then beat Strata. Reaching maximum speed witho
 
 ## Current open issues:
 
-Bottleneck report made by Qwen4 LLM:
+Bottleneck report:
 
 The data shows three critical issues:
 
@@ -118,7 +125,7 @@ Total: ~62.7 ms/token → ~7.7 ms/token
 
 Implementation Strategy
 
-Phase 1: CUDA Graph Infrastructure (P10a)
+Phase 1: CUDA Graph Infrastructure
 Goal: Eliminate per-operation host overhead by capturing entire forward pass
 Key Changes:
 Create graph capture/execution infrastructure
@@ -144,14 +151,14 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 
 ## Your tasks:
 
-1. Inspect the current code and compare with Strata and find the root causes of performance gap.
-2. Create a detailed coding plan based on your findings.
-2. Make required edits and architectural changes to catch up with Strata perfomance. (decode: around 30-37tk/s, prefill: around 900-1800 tk/s)
-3. After catching up, complete the remaining project phases with my approval on each one, without any regression.
-4. Find various optimizations compatible for this hardware from the web and our other reference engines: TinyInfer and llamAmpere (you will use their local clone folders to read the code.)
+1. Make required edits and architectural changes to catch up with Strata performance. (decode: around 30-37tk/s, prefill: around 900-1800 tk/s)
+2. After catching up, complete the remaining project phases with my approval on each one, without any regression.
+3. Find various optimizations compatible for this hardware from the web and our other reference engines: TinyInfer and llamAmpere (you will use their local clone folders to read the code.)
 4. Apply those optimizations until we maximize the performance on this hardware and reach our targets. (When coding and deciding formats, consider the unlocked TFLOPS values of this GPU)
-5. Save your progress, new findings, coding / implementation plans into progress.md file. Save often. Read it at the start of each session and every time a compaction occurs.
+5. Save your progress, new findings, coding / implementation plans, notes and corrections into progress.md file. Save often. Read it at the start of each session and every time a compaction occurs.
 6. New plan has been saved to "docs/MAIN_PLAN_v8.md" Follow it strictly. Do NOT deviate from the plan!
+7. If you can't figure out how to implement a feature, scan Strata's code and directly port their code (copy verbatim if compatible).
+8. Never invent new things from your memory. If you are unsure about something, search the web. Do not use shortcuts or workarounds. Always double check your code. Numerical bugs will break token parity, so be extra careful with kernel / math codes.
 
 ## Testing:
 
@@ -159,16 +166,18 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 - You cannot test the engine yourself because you are an LLM too, so you are using all RAM and GPU on the machine while working.
 - So, I will stop you, test the engine and re-start your system, then you will read the latest engine log, your progress file and see if your changes are applied correctly.
 - If everything is ok, apply the git commit with detailed review text (do not push to the repo, I will do that later), then we move to the next phase until the project is complete.
-- When you are unsure about something, you will pause and ask me. You will not proceed without taking my approval, especially about critical architectural changes.
+- When you are unsure about something, you will pause and ask me. You will not proceed without taking my approval, especially about critical architectural changes. (This is only valid if you are not in autopilot mode)
+- Check token parities after each test. Read parity_check.md. Main rule is ids must not be corrupt, they must be meaningful words. For prefill, KL < 0.080 is enough, for decode, this can change depending on GPU code, but it should mostly match.
 
 ## Notes
 
-- Logs from the previous runs are in the logs folder. You can inspect them.
-- There are various bat and ps1 files in the root folder for testing you can use. Do not delete them.
-- Gold parity files for comparing with Strata and llama.cpp tokens are also in the root folder.
-- The default test the fnx_fwd tools uses 53 fixed tokens only. Long prompt test files are in probe_long folder.
+- Logs from the previous runs are in logs folder. You can inspect them.
+- All logs and outputs must go to logs folder.
+- Do not delete any files from the root folder without my approval.
+- Do not litter the root folder. Always delete temp files after usage.
 
 ## Building
+
 - Read build.md before each build.
 
 ## How to do isolated tests:
@@ -179,8 +188,7 @@ to do self-tests, unit-tests, trials, code comparisons, data dumping etc.
 ## Autopilot mode
 
 - NEVER run the engine directly! Use autopilot.bat by feeding it the bat file you want to test.
-- Use/edit test_short.bat for 53 token default test. Use test_long.bat for long prompts.
-- Correct way to invoke autopilot.bat: autopilot invocation from this shell: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
+- Use test_short.bat for fixed 53 token test, use test_prefill.bat for prefill only test, use test_long.bat for long prompts. Do not edit these bat files. Only set necessary env vars. Do not create extra bat files.
 - Read autopilot.md
 
 

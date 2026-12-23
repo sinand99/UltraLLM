@@ -1,0 +1,176 @@
+# llamAmpere engine architecture — extraction for UltraLLM comparison
+
+Root: `G:/AI/Text/Apps/llamAmpere/`. All paths below are relative to that root (`src/…`). Every fork is env-var gated (`LLAMA_*`) and documented in a `fork (NAME)` comment — the tree is upstream llama.cpp plus ~40 numbered forks (fork ids like `#196`, `#247`, `GS9`, `R4`, `H5` appear in comments; they map to an internal issue backlog, not visible in the checkout).
+
+---
+
+## 1. MoE expert cache (VRAM tier for host-resident experts)
+
+**Problem.** Experts of MoE layers live in host memory (`-cmoe`, `-ncmoe`, `-ot …=CPU`); decode/prompt chunks must fetch them. Without a cache, "Inkling 2 Mini on an 8–12 GB card decodes ~10 tok/s instead of 48–99" — `src/llama-context.cpp:2762-2766`.
+
+**Core structure** — `src/llama-moe-cache.h:1-40`, `src/llama-moe-cache.cpp:587-680`:
+- One cache per GPU, sized from its own budget; per-device byte budgets override the total split (`dev_budgets`, `LLAMA_MOE_CACHE_DEV_MIB`, `LLAMA_MOE_CACHE_SLOTS=N` fixed slot count per layer group, wins over DEV_MIB) — `src/llama-moe-cache-policy.h:4-11`, `src/llama-moe-cache.cpp:1180-1200`.
+- Each cached layer group owns **bank** tensors (`g.banks[ip]`, one per expert tensor type: gate/up/down) on the device plus a **host-resident slot map** (`slot_map[il]`, an I32 array indexed by expert id → device slot). The graph does `GET_ROWS` on a *slot-map* tensor; the scheduler's copy of that host tensor into the device copy triggers the upload of missing experts — i.e. the lookup is inside the graph, no host round trip per layer. `src/llama-moe-cache.h:6-9`, `docs/moe-cache.md:1-20`.
+- Layer identity is canonicalized: `canon[il]` = first layer sharing those expert tensors, so a **looped** model (Inkling 2 recurrent-depth) shares one LRU key space and one slot array per physical expert; `LLAMA_MOE_CACHE_LOOP_SHARE=0` reverts to per-visit keys. `src/llama-moe-cache.cpp:616-623`. Cold buckets (B2) get a separate key space via `+n_model_layers` — `src/llama-moe-cache.h` `llama_moe_cache_resolve_layer()`.
+
+**Ranking / eviction** — `src/llama-moe-cache.cpp:42-245` (class `moe_cache_lru`, defined inline in the .cpp):
+- Key = `il*n_expert + e`. Per-key **CRF** (counter with recursive feedback) and `last_use`, plus a per-layer logical `clock` in **tokens**.
+- `crf_half_life = 128.0f` tokens (`:42`); `n_class = log2(1/(1-2^(-1/128))) + 1` ≈ **8 recency classes** (`:87`); `class_of(key) = min(n_class-1, floor(log2(crf)))` (`:147-150`).
+- `decayed_crf = crf * 2^(-(clock-last_use)/128)` (`:152-155`); `use()` re-increments the decayed value (`:157-161`).
+- **Victim = max(age / 2^class)** scanning each class's LRU head, skipping experts selected by this lookup (`is_selected`, generation-stamped `seen[]`) and slots in flight (`busy[]`, `is_busy`) (`:190-217`). `victim_keep()` additionally protects prefetched slots (`:220-245`).
+- `plan()` assigns slots to the distinct selected experts; **zero slots** (`n_zero`) are placeholders so a miss can be *computed on the CPU from the host expert* instead of uploaded; a zero slot is used at most once per token. `few_rows` (`LLAMA_MOE_CACHE_FEWROW_CPU=auto`) instead CPU-computes the misses routed to ≤R tokens, lowest CRF first — `:246-256`.
+
+**Lookup path** — `src/llama-moe-cache.cpp:2602-3013` (`impl::copy`, invoked by the backend copy callback):
+1. Locate the `GET_ROWS` node reading the slot map; `GGML_ABORT` if the expert-selection node lands in the same split as the lookup (`:2622-2638`) — forces the scheduler to split before the lookup.
+2. Read selected expert ids to host: pinned staging buffer `ids_pinned` if the id blob fits, else plain async get + device sync (`:2679-2691`).
+3. Optional cold-SSD route dropping for decode only (`n_tok ≤ 8`, `n_used > ssd_skip_rank_floor`, `ssd_skip_budget`): weights below budget are dropped instead of fetched (`:2657-2670`, `[B2]` skipped routes do not touch slots).
+4. Observers: routing trace file (`LLAMA_MOE_CACHE_TRACE`, feeds the offline simulator), `ramlock->observe`, next-layer prefetch accounting for `rows ≤ 8` (`:2700-2712`).
+5. Windows: a decode "round" starts when a lookup appears at a layer ≤ the previous one (`round_on`); **staged admission** applies only to ubatches ≤ 8 rows (`staged = stage_on && rows ≤ 8`, `:2727-2733`), with a per-window `admit_budget`; larger batches set `admit_budget = -1` (upload everything).
+6. CPU share: `cpu_share_q` in 1/65536 integer so a simulator reproduces the rounding exactly; with round admission the whole decode miss set is share-eligible (`share_full = rows<=8 ? 65536 : 0`) (`:2739-2757`).
+7. Upload with **run coalescing**: consecutive experts assigned to consecutive slots are copied as one `ggml_backend_tensor_set_async` of `n*expert_size`; with the RAM tier, all missing experts of the layer are first pulled with one batched `ram_tier->ensure_many(want)` then uploaded; NVMe tier likewise batches `nvme->ensure_many()` parallel reads first (`:2959-3010`).
+
+**Extra modes** (all in `llama-moe-cache.{h,cpp}`):
+- **ONEGRAPH**: device-side decode lookups — slot table lives in a *device* tensor, a worker thread plans against a pinned mirror, no scheduler split, no compute-stream sync, no per-MoE-layer upload op; `og_slots()`, `og_prefetch()` emit graph ops (`src/llama-moe-cache.cpp:2034-2060`, header comment; `LLAMA_MOE_ONEGRAPH`, off by default).
+- **NEXTPF** (`LLAMA_MOE_CACHE_NEXT_PREFETCH=N`): decode lookups upload up to N experts of the *next* layer ahead of time; effectiveness logged as "experts uploaded ahead …, N of them used (%.1f%%)" (`:1565-1576`, `:2439`).
+- **CPU-share split policy** — `src/llama-moe-cache-policy.h:118-171`: online exponentially-weighted least-squares cost fit (forgetting 0.995) of CPU cost `a + c·n_cpu + d·n_pcie` vs GPU cost `g0 + g·n_pcie`, minimizing the max; `ready()` needs ≥8 samples per branch, routing needs ≥4 *real* samples each; `SCHED` mode keeps one PCIe fraction clamped to `[0.10,0.60]`, ≤3 updates after 48/96/96 decode windows; `SPLITCAL=1` times the CPU expert path and one upload at boot to seed the slopes (`:19-40`).
+- **Heat profile** (`LLAMA_MOE_CACHE_HEAT`): per-key decode use-rate persisted, warm-starts slots, saved at exit or every 60 s, blend `old*(1-w)+session*w`, `w=0.5` (`src/llama-moe-cache-policy.h:13-17, 78-100`).
+- **kvtail**: retire the *tail* slots of expert banks (unmap, no rebuild, graphs stay) to hand VRAM to KV, `kvtail_arm/prearm/drop/grow`; `LLAMA_MOE_KVTAIL_HOT` default 64; re-mapping is empty and re-uploads are ~3.4 MB/expert over PCIe (`src/llama-moe-cache.cpp:673-712`, `:4012`).
+- **PLOAN**: banks in one VMM buffer; `suspend_keep()` keeps the hottest `keep_n[g]` slots mapped and the prompt streamer copies those device-to-device; `resume()` re-maps the rest and uploads only the dropped slots (`:663-668`, `:4249-4260`).
+- Batch gate: cache runs for ubatches ≤ **32** tokens by default, raised to **512** when the bounded RAM tier is active (non-EP2) (`LLAMA_MOE_CACHE_MAX_BATCH`, clamp 1..65536) — `src/llama-moe-cache.cpp:595-606`.
+- Stats: separate counters for small (≤8 tok), large, and copy paths; per-request hit-rate + uploaded MiB under `LLAMA_MOE_CACHE_REQ_STATS=1` (`:591-593, 611-613, 4553, 4904`).
+
+**Auto-sizing policy** — `src/llama-context.cpp:2762-2918` (fork `INKSMALL2`), the most directly reusable piece:
+- Trigger: host-resident experts > 0, one (or more, per-device) GPU, default context, no explicit `--moe-cache-mib`. Kill switches `LLAMA_MOE_CACHE_AUTO=0`, `…_AUTO_MULTI=0`.
+- `reserve = 900 MiB + 256 margin + 2 KiB per ctx cell + 1.9 MiB per ubatch row above 512 + swa_extra + extra` (`:2810-2816`); a tensor-split DeepSeek4.1 variant uses `1 KiB/ctx cell` and `1.45/row`. `swa_extra` = extra f32 attention-score bytes for `-ub > 512` (`(n_ubatch-512)*512*n_head*4`), because 10ink/12ink at `-ub 4096` peaked **12–14 MiB over the fit line** without it (`:2803-2809`).
+- `want = min(free − reserve − kv_tier_extra, host_expert_bytes*(ep2?0.5:1.0) + 64 MiB)`; enabled only if `want ≥ 256 MiB` (`:2884-2905`). Multi-GPU sizes each card independently from its own free VRAM so a tight card never throttles a roomy one (`:2915+`, issue #123). Under `-sm tensor`, budgets use the *smallest* card (`ggml_backend_meta_device_get_memory_min`, `:2869-2899`).
+- `extra` includes a drafter's reserve (`LLAMA_MOE_CACHE_AUTO_RESERVE_MIB`, "common sets 1400 when a draft model is loaded") and an mmproj reserve (`LLAMA_MOE_CACHE_AUTO_MMPROJ_MIB` from `mtmd_get_memory_usage`).
+- Offline tuner: `scripts/moe-cache-tune.py` + `docs/moe-cache.md` — records routing, fits upload/CPU speeds of the box, then *replays routing through a copy of the cache logic* to predict t/s for other sizes/shares and recommends the lowest share within 5 % of fastest.
+
+**Fit-line guard** — `src/llama-smallfit.h:1-20`: `LLAMA_SMALLFIT=1` retargets the 8ink/10ink/12ink presets to `total − 1024 MiB` (headed) / `total − 500 MiB` (headless). Measured on an RTX 3090 Ti: caps 8192/10240/12288 → peaks 7948/9996/12046 MiB; after a streamed prompt `CACHELOAN` grew the MoE cache to `free − 256 MiB`, moving the 8ink cache 2948 → 4102 MiB (~780 MiB over the line); first prompt through the boot cache left only 778/948/894 MiB free. Helpers `llama_smallfit_keep_mib / elastic_keep / elastic_room` feed the cache and elastic-KV paths.
+
+---
+
+## 2. Host expert tiers: RAM tier and NVMe tier
+
+**Bounded hot-expert RAM tier** — `src/llama-moe-ram-tier.h:1-20`, `src/llama-moe-ram-tier.cpp` (fork `MOE-RAM-TIER`, issue #196):
+- For host-resident MoE whose routed experts exceed usable host RAM. `w->data` keeps pointing at the **original file mapping** (zero tensor-pointer churn, bit-identical weights by construction).
+- A strictly bounded pool of **fixed-size slots grouped by expert byte-size class**; sum of pool buffers never exceeds the budget. Optionally **CUDA host-pins the pool once at startup** so GPU cache misses upload by zero-copy PCIe DMA and ONEGRAPH can borrow the pool's device alias *without* pinning the whole multi-tens-of-GiB file mapping.
+- Cold misses: `O_DIRECT` (POSIX `FADV_PAGEOUT` / Windows `FILE_FLAG_NO_BUFFERING`) reads on a fixed reader-thread pool into unpinned per-thread aligned bounce buffers, then `memcpy` into the pool slot — HMM-safe, zero page-cache pollution (`src/llama-moe-ram-tier.h:14-20`).
+- Budget planner `llama_moe_ram_tier_plan_budget()` — `src/llama-moe-ram-tier.cpp:118-168`: explicit `--moe-ram-mib N` → `budget = min(explicit, host_expert_bytes)`; **auto engages only if `host_expert_bytes > available − (headroom + reserve + staging)`** and the remainder ≥ `min_budget_bytes`; otherwise "all host experts fit in usable RAM".
+- Alignments: `ram_tier_align = 4096` (page/O_DIRECT), `ram_tier_slot_align = 64` (cache line) — `:170-172`.
+- Pool bookkeeping: per class `slot_bytes` (aligned stride), hard `n_slots` ceiling, **CLOCK eviction with 2-bit reference bits + epoch**, `clock_hand` scan cursor, `next_free` bump cursor over never-used slots — `:238-258`; reader "drives" with busy timestamps and `cur_epoch = 2` start — `:637-735`, `:686`.
+- `finalize()` budget split — `:1250-1345`: group regions by aligned slot size → classes; proportional split by `host_bytes` share; page-rounded ceilings (`alloc_for_slots` rounds to 4096) with strict `Σ ≤ budget`; pass 2a gives ≥1 slot to every starved class; pass 2b hands rounding slack to the *least-filled* class (`n_slots/max_slots` ratio) without exceeding budget.
+- Consumed by the MoE cache as the upload source: `ram_tier->ensure_many()`, `ram_tier_upload_expert()` (synchronous so the stage buffer is reusable), `ram_tier->epoch()` after device sync — `src/llama-moe-cache.cpp:846-935, 2961-2978`.
+- Related but distinct: `src/llama-moe-ramlock.{h,cpp}` — `LLAMA_MOE_RAM_LOCK_GIB` page-locks hot experts' file pages instead of a pool; observed through the same routing trace (`src/llama-moe-cache.cpp:638-639, 2705`).
+
+**NVMe tier** — `src/llama-moe-nvme.h:1-30` (fork `NVMETIER`, backlog #161): three-tier store (VRAM cache slots / RAM tier / NVMe) for hosts whose RAM can't hold every host expert. `LLAMA_MOE_NVME_TIER=1`, `LLAMA_MOE_NVME_RAM_MIB` default **4096**, `LLAMA_MOE_NVME_THREADS` default **8** (1..64), `LLAMA_MOE_NVME_DROP`. Each registered expert tensor gets a **shadow** (anonymous, lazily populated, same byte layout); needed experts are read `O_DIRECT` straight into their shadow position; LRU shadow pages are released with `MADV_DONTNEED`. Bytes come from the file, so results stay bit-identical to the mmap path.
+
+**Copy coalescing cost model** — `src/llama-moe-copy-dense.h:1-25` (fork `GS12`): used by `llama_context::sched_copy_experts` when a prompt chunk offloads a `MUL_MAT_ID` on host experts with no streamer. Uploads one copy per run of consecutive used experts plus a 512 B pad copy; a gap of unused experts is bridged as **one dense copy** iff `gap_experts * expert_size ≤ table[memory class]`, row 0 = pageable host (also accounts for non-resident pages → smaller entry), row 1 = page-locked host (`LLAMA_INK_HOST_PIN`, resident by construction). Defaults are explicitly labelled *estimates* (one copy call ≈ 20 µs). Pure helper composes runs/dev reads from `peek/dev/up` callbacks (`:60-90`).
+
+**Host arena** — `src/llama-ink-host.{h,cpp}`: `LLAMA_INK_HOST_PIN` (#104) page-locks host experts so the GPU buffer type can DMA them; `LLAMA_INK_HOST_THPOOL` backs the arena with 2 MiB transparent huge pages (default 1 = on if available; fewer page faults on a fragmented host copy). *(exact env spelling/values read from an earlier truncated dump — treat flag names as [UNCERTAIN] except `LLAMA_INK_HOST_PIN`, which is quoted in `llama-moe-copy-dense.h`.)*
+
+---
+
+## 3. KV cache: quantized/paged tiers (SJ-KVaRN) + tier controller
+
+**Config** — `src/llama-memory.h:49-84`, `struct llama_sj_kvarn_config` ("region-aware attention cache"): the single most relevant block for UltraLLM's QSA-KV design.
+- `bits_k`, `bits_v` (0 = off) → sub-8-bit KV; `body_type`/`edge_body_type` codecs (default F32 unless a low-bit codec is chosen).
+- **Region layout**: `sink = 128` staging positions `[0, sink)` kept at `sink_type` (inherit staging, or a separate F16 sink); `group = 128` tokens per **sealed record**; `tail = 1024` minimum positions kept *unsealed* behind the newest token; `tail_max` = delay compression until that limit (else fixed tail); `flush_chunk` = groups sealed per decode-sized ubatch while draining; `n_ubatch = 512` sizes the ring headroom for stores/rollback.
+- **Two-level quality**: `edge_layers` — the first and last N attention layers use `edge_bits_k/v = 4` (tier 1), the interior uses tier 0 bits; `sink_type` may be F16 while the body is low-bit.
+- `resident_cells` = **QSA resident KV cells on device** (`--kv-gpu-tokens`; 0 = keep the whole body resident), `resident_cells_explicit` distinguishes explicit from auto.
+- `shared_pool` for `--kv-unified`: one record pool for all sequences (each sequence keeps its own sink/ring stream) so one sequence can use nearly the whole budget.
+- `transform` (WUSH-KV file; empty = Hadamard), `draft`, `ring_ubatch` (fork `UBLOAN`, shrinks the base cache + iswa window rows at boot, `llama-kv-ubloan.cpp`), `kv_tier_mode` (`--kv-tier`).
+
+**Low-bit block formats** — `ggml/src/ggml-common.h:348-436` (TurboQuant / PolarQuant family):
+- `QK_TURBOQ3 = 128` = one block per rotation group; rotation group size = `head_dim`; `OK_TURBOQ3 = 16` (non-vec FA iterations per block), `NL_TURBOQ3 = 4`; block = `ggml_half` scale + `qs[QK/4]` (32 B, 2-bit indices, 4/byte) + `signs[(QK+8)/4]`; `static_assert(sizeof == sizeof(half)+QK/4+QK/8)` ⇒ **50 B / 128 elems = 3.125 bpw** (`:348-358`).
+- `QK_TURBOQ4 = 128`, `TURBOQ4_USE_4BIT 1` ⇒ `qs[QK/2]` = 64 B of nibble-packed 4-bit PolarQuant indices, **66 B / 128 = 4.125 bpw** ("dropped dead nnorm") (`:361-377`).
+- `block_turbo2` **34 B / 128 = 2.125 bpw**; `block_tq5_0 = sizeof(half)+QK_TQ5_0/2 + QK_TQ5/8` (5 bpw), `tq6_0` = 6 bpw (`:420-436`).
+- Type selection / fallbacks — `src/llama-kv-cache.cpp:159-263`: `llama_sj_kvarn_fused_rot()` (`GGML_SJKVARN_FUSED_ROT`), `LLAMA_SJKVARN_SEAL_ITERS` (default 4 balancing iterations, i.e. a rotating-quantization style search), `LLAMA_INKKW_KUNROOT` (2 = production path where K goes through `ggml_set_rows_tq` with adaptive bits), per-layer `sj_kvarn_model_il` resolution, and guards: symmetric `turbo3` KV needs high GQA ratio, otherwise upgrade K to `q8_0`; unsupported device → error or keep KV in host memory (`-nkvo`). Edge layers get their own types. [the specific macro names in this region came from a truncated dump — verify before citing verbatim]
+- Also present: `LLAMA_LOG_WARN` note that SJ-KVaRN never seals model layers whose KV keep position is in the ring (sink/ring handling), and asymmetric edge-layer bits for few KV heads serving many Q heads (`:540-608`).
+
+**Paged/streaming KV inside the cache** — `src/llama-memory.h:101-103` (`kv_stream_stage_bytes`, `kv_stream_phase_arena`, `kv_stream_maximum_pool_bytes` in `llama_memory_params`) and `src/llama-kv-stream-plan.cpp:1-175`:
+- A fixed page pool per cache is partitioned into `resident_pages_per_layer` + `ring_slots`; the plan adapts that split from feedback with hard constants: `MISS_THRESHOLD = 0.01`, `COPY_SATURATED = 0.80`, `COPY_LIGHT = 0.50`, `RING_LIGHT = 0.50`, `FEEDBACK_GROWTH_EPOCHS = 1` (`:62-69`).
+- Target search: largest resident count such that `ring ≥ target_ring_working_set_ratio * streamed` (`:71-82`); grow when starved (deadline-miss ratio > 1 % and copy engine < 80 % busy), shrink when over-provisioned (miss ≤ 1 %, copy busy < 50 %, ring peak occupancy < 50 %), each gated by `starved_evaluations`/`overprovisioned_evaluations` hysteresis plus a repartition cooldown ("a repartition invalidates compact resident addresses") (`:84-113`).
+- Copy-on-write host-mapped KV pages exist in the cache object: `k_host_mapped` ctor flag (`src/llama-kv-cache.h:238`), `has_cow_pages() → cow_alias != nullptr` (`:585`), `has_host_ref` in the tensor helpers (`:68-70`). [full semantics not read — [UNCERTAIN]]
+
+**Three-stage VRAM/host tier controller** — `src/llama-kv-tier.h`, `src/llama-kv-tier.cpp` (issue #230/#233 referenced in comments):
+- Pure function `llama_kv_tier_step()` with **zero ggml/CUDA/I/O dependencies** so it is unit-testable (`src/llama-kv-tier.h:6`), stages `STAGE1_FULL_VRAM → STAGE2_CUTOVER → STAGE3_HYBRID` (`:1110-1530`).
+- Input knobs (`:509-570`): `reserve_bytes = 1 GiB`, `pressure_span_bytes = 1 GiB`, `hysteresis_bytes = 256 MiB`, `host_floor_bytes = 5 GiB` (hard host-RAM floor for pinned allocations), `record_cells = unit_cells = 128`, `sinks_cells = 128`, `window_cells = 8192`, `keep_floor_cells = 51072`, `quantum_bytes = 32 MiB/step` D2H evacuation, `stage_max_units = 4096`, `vmm_page_bytes = 2 MiB`, per-slot GPU metadata ("tags/stamp/ref/**imp16**/miss" — importance is stored as 16-bit on device), `in_place_codec` (128-cell low-bit seals go straight to `host_dev` in Stage 2), `logical_growth_bytes` (seal growth rate, survives a preallocated hot arena where the VMM delta is 0).
+- Defaults (`src/llama-kv-tier.cpp:155-176`): `LLAMA_KV_TIER_FLOOR_CELLS` = **51072** cells (same default via `LLAMA_LSA_KEEP_MIN_CELLS`), `LLAMA_KV_TIER_HYSTERESIS_MIB = 256`, host floor **5 GiB on ≥48 GiB hosts, scaled to 2 GiB on 32 GiB and 1.5 GiB on 16–24 GiB** so the cold tier coexists with expert page-locking (`:172-176`); `llama_kv_tier_try_reserve_host_ram()` / `release_host_ram()` gate pinned allocations across *all* cards (`:256-290`).
+- Outputs (`:571-600`): `next_stage`, `target_hot_units/cells`, `stage_units` (shared on-card staging), `protect = max(1, n_active_streams)`, `enable_admit_2hit` (auto-on when `S_target < 1.25 × one_step_read_set`), `host_ram_vetoed`, `urgent_evac` (headroom < `eff_reserve/2`), `floor_clamped` (hit the 51,072-cell floor), `budget_infeasible`, `evac_quantum_bytes`, `planned_pinned_bytes`, plus a human-readable `why` (`"Stage 1 -> Stage 2 cutover (%s): free X MiB vs trigger Y MiB; target N hot units (M cells), stage U units"`).
+- Cutover accounting is explicit about the transient peak: `cutover_peak_extra_bytes` = meta_pool + stage_buf + head-VMM growth allocated *before* tail-VMM unmap; a pass-2 admission check trims `stage_units`, and if even the hard floor + metadata cannot fit, `target_hot_units = 0` and the cutover is rejected (`src/llama-kv-tier.h:1260-1530`). Triggers are calibrated against a post-compute free baseline (`llama_kv_tier_calibrate_triggers`, `src/llama-kv-tier.cpp:347`).
+- Coupled to the expert cache: `kv_tier_moe_reserve_mib()` feeds the MoE auto-size reserve (`src/llama-context.cpp:2884`), and `kv_tier_moe_stage3_pinned_bytes()` reserves the host RAM Stage 1 entries will pin on cutover (`src/llama-kv-tier.h:1818-1822`).
+
+**Elastic KV** — `src/llama-kv-elastic.cpp:1-70` (fork `SURGE-cache`): for a single-sequence SJ-KVaRN cache, record groups past the live context are **unmapped** so the MoE expert cache can use that VRAM, and re-mapped before the context reaches them. `LLAMA_ELASTIC_KV=1`, `LLAMA_ELASTIC_KV_STEP` default **16384 positions** rounded to whole record groups, `LLAMA_ELASTIC_KV_KEEP_MIB` (keep line), `LLAMA_ELASTIC_KV_MU_PCT` default **80** (boot-mapped share when a fit published a keep). Exploits the group-major record layout: group g of every head sits at `[g*H*rec_bytes, (g+1)*H*rec_bytes)`, so "groups below a position" is a byte prefix. Page math hard-codes the CUDA VMM granularity 2 MiB (`:64`).
+
+**DeepSeek-V4 compressed KV** — `src/llama-kv-cache-dsv4.{h,cpp}`: `DSV4_CSA_RATIO = 4`, `DSV4_HCA_RATIO = 128` (`llama-kv-cache-dsv4.cpp:19-20`), `dsv4_comp_size = max(1, ceil(kv_size/ratio))` (`:26`), state versioning (`MODE_FULL`/`MODE_PARTIAL`, `DSV4_K_CACHE_STATE_VER = 2`), per-stream plane addressing by `seq_id*size` with a hard error for out-of-range streams (`:60-70`). Design note in the header: "DSV4 uses a normal raw/SWA token cache plus **compressed K-only block caches**. The compressed caches are storage only; visibility and block planning are handled by `llama_kv_cache_dsv4_context` / `llm_graph_input_dsv4`" (`llama-kv-cache-dsv4.h:84-88`). `llama_dsv4_comp_state` keeps per-layer `kv` + `score` tensors with per-stream views and `is_overlap()` = "V4 CSA: state holds 2*ratio rows of 2× width" (`:11-70`). Two coupled caches (`llama_kv_cache_iswa` + comp state) under one `llama_memory_i` (`.h:73-74`).
+
+---
+
+## 4. GDN / recurrent / QSA-indexer memory
+
+**Recurrent state (`llama_memory_recurrent`)** — `src/llama-memory-recurrent.h`, `.cpp`:
+- Per-layer planes `cache_r_l%d` and `cache_s_l%d` (per-sequence state planes, `n_rs_seq` rows), plus `cache_ple_r_l%d` for PLE state and, for Inkling2 conv-span models, a single merged tensor `cache_xu_l%d` whose first row plane is the conv state (`.cpp:123-273`).
+- Type policy is explicit: state `type_r`, conv state `type_s`, and "conv state and replay ingredients stay F32" (`src/llama-memory.h:~108`); short-conv rollback uses a separate wide-span single-plane layout when `LLAMA_INKLING2_CONV_SPAN=1`, else a 2×/N-plane fallback with a `CONVERSATION` log warning (`.cpp:124-160`).
+- **GDN replay lanes**: `LLAMA_GDN_REPLAY_LANES=0` disables them; `keep_base_rows()` is an atomic that returns the widest ubatch which must keep its pre-ubatch plane (`max(n_rs_seq, n_rows)`) — this is the checkpoint-the-pre-state mechanism for recurrent rollback (`llama-memory-recurrent.h`, top-of-class comments). `LLAMA_RS_RING_ROWS` sizes ring rows; `LLAMA_TAG_REQKEEP_BASE`-style knobs control which cells are pinned. [exact macro spellings from a truncated header dump — verify before quoting verbatim]
+- Hyper-connection state: `dcs_pre` / `hc_pre` (e.g. `hc_pre_mix`) appear as graph inputs (`.cpp:198-215`), and `hc_mult` (`dsv4_hc_mult`) multiplies state widths — relevant since UltraLLM runs hc=4: PLE conv state = `(ple_conv_kernel-1) * ple_ngram_size * dsv4_hc_mult * n_embd` (`src/llama-hparams.cpp:369-376`).
+- Hparams for PLE (their "prompt-learning-embedding"/n-gram-embedding path): `ple_ngram_size`, `ple_heads_per_ngram`, `ple_conv_kernel`, `ple_n_heads = (ngram_size-1)*heads_per_ngram`, `ple_head_dim`, `ple_n_modules`, per-layer `ple_layer_multipliers[]`, `ple_head_offsets[]`, `ple_head_vocab_sizes[]`, `is_ple_impl` bitset (`src/llama-hparams.h:436-461`); short-conv state `n_shortconv_l_cache`, `n_sconv_channels` (`:117-118`).
+
+**QSA indexer pools (`llama_memory_hybrid_idx`)** — `src/llama-memory-hybrid-idx.{h,cpp}`: a hybrid memory (base `llama_kv_cache` for attention layers + `llama_memory_recurrent` for recurrent layers, filter `!is_recr(il)` / `is_recr(il)` — see `src/llama-memory-hybrid.cpp:41-63`) **plus a third "indexer" buffer with the same size, padding, streams and slots, plus one extra token in both** (`llama-memory-hybrid-idx.h` top comment). Key logic:
+- Pool sizing: `max_pool = max(n_ctx*2, 2048)`, `GDN_PAD = 1`, `n_pool_real = max_pool − GDN_PAD`, `has_compact()`; index rows are kept as a side buffer the *attention cache can refuse* — i.e. the indexer's KV is a separate, independently-tiered pool (`hybrid-idx.cpp:381-403`, `.h`).
+- Hparams: `indexer_kpool` (k-pool size), `indexer_kpool_row = 3`, `indexer_kpool_select_tail`, `indexer_kpool_by_order` (`src/llama-hparams.h:398-403`); `n_pool = 0` (no pool) vs `0 < n_pool ≤ n_ctx` (pool + raw rows).
+- Compact-vs-raw trade-offs are explicit: `LLAMA_QSA_POOL_COMPACT=1`/`LLAMA_QSA_INDEX_POOL` incremental pool, "Q4ARCH-G4: allow compact indexer pool + raw rows on Qwen4 MTP (**saves 62 MiB VRAM at st=131072**)", `Q4ARCH-G6: LLAMA_QSA_POOL_ROTATING` with `type_k = TURBO2_V`, `LLAMA_GDN_INGR_COMPACT` controls the ingredient ring size (`hparams.h:704`). [these constants come from a truncated grep dump — verify line-exact strings]
+- State I/O is tag-based (`TAG_INDEX_DIV_STATE`): an older reader stops at the tag instead of misparsing, and a half-filled record must leave three aligned ranges → a 50-match cap in the parser (`hybrid-idx.cpp:888`).
+- Per-layer placement: the hybrid constructor forwards `filter_attn`/`filter_recr` plus `kv_stream_*` and `sj_kvarn` into the KV sub-cache and the same types into the recurrent sub-cache, with one `dev_override` — the whole hybrid lives on one device unless overridden (`src/llama-memory-hybrid.cpp:14-63`).
+
+---
+
+## 5. Output head across memory tiers
+
+**HEADTIERS (frequency-tiered head, quantization split)** — `src/llama-head-tiers.h:1-40`, `scripts/head_tiers_split.py:1-60`, `tests/test-head-tiers.cpp`:
+- `LLAMA_HEAD_TIERS=1`: a tiered GGUF has **no `output.weight`**; head rows (real tokens only; padded rows past `vocab_size_unpadded` dropped) are ordered by token frequency and cut into 1–3 tiers, each stored in its own existing ggml type (`output_tier0/1/2` + `output_tier_map` I32 `[vocab_size_unpadded]` giving each token's row in the concatenated layout).
+- Same-type tiers copy bytes byte-for-byte (bit-identical to the single head); other types (`F32/F16/BF16/Q8_0/Q5_1/Q5_0/Q4_1/Q4_0`) requantize via gguf-py. Recipe example: `--tiers Q8_0:0.25,Q4_0` (TYPE[:N], N = row count or vocab fraction; last tier takes the rest). Frequency source: `llama-tokenize -m MODEL -f TEXT --ids`, and "do not count the text the tiers are scored on".
+- Runtime graph: `get_rows(tier_i, rows_i)` → `view(resize(row_size[type_k]))` → `get_rows(tier_map)` → `out_float`, so the per-token gather across tiers is one host-side op and **no new tensor types, map or graph change** are needed (`llama-head-tiers.h:12-30`).
+
+**HEADLOAN (head VRAM → host)** — `src/llama-ink-headloan.h:1-30`, `src/llama-ink-headloan.cpp`:
+- "the output head lends its VRAM to streamed prompts" (issue #247), motivated by Inkling 2 on 8/10/12 GB cards: the head's rows stay in host RAM (host buffer) and the context uploads them into a device buffer of its own; the head is re-uploaded after the MoE cache is refilled.
+- Loader hook `llama_ink_headloan_wanted()` decides at load time (proportional to context size × head size); `llama_ink_headloan_has_host()` returns the host tensor, and the *last row's logits* are computed on the CPU when op-offload is on, so the loan works with the default host copy.
+
+**DRAFTER-KV DYNAMIC LOAN** — `src/llama-context-dloan.cpp:1-128` (fork `WLNLOOP`, #12-04): the MTP/drafter KV window is sized from *idle* device memory. Before each target decode, `dloan_tick()` grows the draft KV into the free device memory above a keep-live limit, after the target's own cache grew from its last allocation; on OOM the window takes memory back and retries the next batch; growth/drop only when the window is at the floor, and only one batch per call. Constants: `LLAMA_DRAFT_LOAN_KEEP_MIB` default **1024** (free memory the loan never takes), `LLAMA_DRAFT_LOAN_STEP` default **16384** (positions of look-ahead per step), `LLAMA_DRAFT_LOAN_CYCLE_N` (every N-th tick exercises shrink+regrow for live cells, gated by `LLAMA_DRAFT_LOAN_STABLE`). Floor math uses `cur_kv_get_size_i` / `dwin_cells_floor` in cells (`:104-128`).
+
+**PROMPT EXPERT STREAMING** — `src/llama-ink-stream.h:1-60` (fork `INKSTREAM`): for large batches with host experts, keep the normal full-model graph but give each layer visit **two VRAM expert slots** instead of ~layer-sized caches: visit *n* reads slot 0 while a copy stream fills slot 1 from host RAM through pinned staging, with several staging workers, so PCIe overlaps compute; the scheduler starts a split at the identity map and its copy callback is where the compute stream waits. The VRAM comes from the MoE expert cache, which the context **suspends** for the prompt and refills (same slots before the next decode, larger prompt amount funded by the same loan); `suspend_keep()` + PLOAN make that loan partial (keep the hottest slots mapped, copy them D2D). `ink_rows_cap` forces a 512-row boot ubatch for Inkling/Qwen4-with-host-experts regardless of `-ub` (`src/llama-context.cpp:2768-2772`).
+
+**HOST-SIDE SUBMIT OVERRUN** — `src/llama-host-pipe.h:1-30` (fork `HOSTOVL`): a graph whose only CPU work is the token-embedding `GET_ROWS` on host-mapped `tok_embd` still enters the CPU backend with the full batch thread count; on a pinned CPU set shared with the CUDA driver, the OpenMP region-end barrier measured **9–14 ms per call in streaks** (DSpark draft decode, Inkling 24ink 100K: **13.1 of 16.5 ms GPU idle per round**). Fix: `LLAMA_HOST_LITE1=1` runs such "lite" CPU parts on one thread; `llama_host_cpu_part_is_lite()` = only light ops (views, copies, GET_ROWS, scale) over ≤ `max_rows` rows and `max_rows*64 KiB`, default **64 rows** (`LLAMA_HOST_LITE1_ROWS`). Alternative: `LLAMA_DSPARK_EMBD_DEV=1` copies the target's embeddings to the draft device once (cost example: Inkling q8_0 `201024 × 2304 = 492 MB`, invisible to the memory fit).
+
+---
+
+## 6. How the pieces connect
+
+```
+llama-context.cpp (fit + auto-size)
+  ├─ MoE cache size  = free − reserve(900+256+ctx+ub terms+kv_tier_extra), cap = host expert bytes   :2762-2918
+  ├─ llama_moe_cache (per-GPU) ── banks (device) + slot maps (host) + uploader
+  │      ├─ llama_moe_ram_tier  (bounded slot pools, O_DIRECT, CLOCK+epoch) → zero-copy H2D
+  │      ├─ llama_moe_nvme_tier (shadow regions, MADV_LRU) → RAM tier
+  │      ├─ llama_moe_prefetch (next-layer), llama_moe_ramlock (page-lock), llama_moe_copy_dense (gap-bridge table)
+  │      └─ llama_ink_stream  (prompt streamer: 2 expert slots/visit, suspends the cache, PLOAN keeps hot slots mapped)
+  ├─ memory = llama_kv_cache (SJ-KVaRN records: sink|sealed groups|ring, per-region bits)   ← llama-memory-hybrid* wraps this + llama_memory_recurrent
+  │      ├─ llama_kv_tier_step() pure 3-stage controller (host-RAM floor, 51,072-cell floor, 32 MiB quanta)
+  │      └─ llama_kv-elastic (unmap/re-map record groups as VMM ranges, 2 MiB pages)
+  ├─ llama_context_dloan (drafter KV window ↔ free VRAM)   llama_head_tiers / llama_ink_headloan (head split/host)
+  └─ llama_host_pipe (single-thread lite submit) / llama_ink_host (pinned host expert arena)
+```
+Shared design rules across forks: (a) budgets derive from live `ggml_backend_dev_memory()` free bytes minus an explicit, logged reserve, never from static caps; (b) every cross-tier movement is batched (`ensure_many`) and coalesced by address runs; (c) weights/state bytes are always the file's bytes (bit-identical) — quantization is opt-in per region; (d) policy code is factored into pure, unit-testable functions (`test-moe-cache*.cpp`, `test-kv-cache.cpp`, `test-head-tiers.cpp`, `test-moe-ram-tier.cpp`).
+
+## 7. Highest-value transferable items for UltraLLM (IQ3_S IQ3_KV/512-expert top-10, 8 GB)
+
+1. **CRF-decay LRU with class buckets + `age/2^class` victim** and a 128-token half-life (`src/llama-moe-cache.cpp:42-217`) — top-10-of-512 routing with 36 GDN layers means expert reuse is the whole game; a device-resident slot map + in-graph `GET_ROWS` lookup removes the per-layer host round trip (`docs/moe-cache.md:10-14`).
+2. **Auto-size reserve formula** with the per-ctx-cell and per-ubatch-row terms and the `host_expert_bytes + 64 MiB` cap (`src/llama-context.cpp:2810-2905`) — directly portable to a 3070 Ti at 8 GB.
+3. **Region-aware KV quality**: F16/hi-bit sink (128 pos) + mid-bit edge layers + low-bit sealed 128-token records + always-unsealed tail, with TurboQuant 2.125/3.125/4.125/5/6 bpw block formats (`src/llama-memory.h:49-84`, `ggml-common.h:348-436`).
+4. **3-stage KV tier controller** with a host-RAM floor veto, 32 MiB evacuation quanta, 2 MiB VMM page rounding and an explicit cutover-peak term (`src/llama-kv-tier.h:509-600, 1260-1530`), plus elastic unmap/re-map of record groups to fund the expert cache (`src/llama-kv-elastic.cpp:1-10`).
+5. **Separate QSA indexer pool** (`max(n_ctx*2, 2048)`, compact vs raw-rows switch, its own rotation/low-bit type) rather than folding indexer KV into the attention cache (`src/llama-memory-hybrid-idx.{h,cpp}`, `src/llama-hparams.h:398-403`).
+6. **Two-slot expert streaming for prompt batches** with the cache suspended and refilled afterwards, plus the copy-dense gap-bridge table (pageable vs pinned host rows) (`src/llama-ink-stream.h:1-60`, `src/llama-moe-copy-dense.h:1-30`).
+7. **Frequency-tiered LM head** (Q8_0 for the top 25 % of vocabulary rows, Q4_0 for the rest, per-token row map, no new ops) and **head loan** (head in host RAM, re-uploaded after the MoE cache refills) (`src/llama-head-tiers.h`, `scripts/head_tiers_split.py:1-30`, `src/llama-ink-headloan.h`).
+8. Recurrent-state details for GDN: pre-ubatch plane retention (`keep_base_rows`), replay lanes, F32 conv/replay ingredients, `hc_mult`-scaled state sizes, and PLE conv state = `(kernel−1)*ngram*hc_mult*n_embd` (`src/llama-memory-recurrent.h`, `src/llama-hparams.cpp:369-376`).
+
+Not found / not applicable: no CUDA-kernel-level expert-compute fusion for the cache (kernels exist at `ggml/src/ggml-cuda/moe-cache.cu` and `kv-tier-buf.cuh`, ABI-shared with `llama_kv_tier_cutover_params` at `src/llama-kv-tier.h:55-91`, but their internals were out of scope), and no published benchmark tables in the source — every measured number is inline in a fork comment (quoted above).
