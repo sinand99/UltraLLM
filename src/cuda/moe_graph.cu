@@ -1,16 +1,29 @@
-// moe_graph.cu - see moe_graph.cuh. Device-side MoE for the captured step
-// graph (non-split Qwen3.8-Flash-Next design, verify.cpp): profile-ranked
-// experts are seeded once into the pre-reserved slab (no allocation after the
-// arena pin), unseeded pairs keep reading their blobs from the pinned host
-// blobs through the device alias of the pinned region ("... or mapped",
-// verify.cpp's MAPPED tier), shared expert inside the same graph, combine =
-// k-ascending weighted sum + shared row last (the engine's own moe_service
-// order, kernels/cuda/native_moe.cu combine).
+// moe_graph.cu - P11-G token-graph MoE (see moe_graph.cuh).
+// Mechanism transcribed from the reference engine, following its code:
+//   * plain-decode driver: Strata src/core/session.cpp session_run_token
+//     (one graph per token; per-layer ring + host flag; the host MUST make
+//     a driver call every ~2 ms while spinning - pinned writes from the
+//     device become host-visible only on driver entry; a graph that ends
+//     without ringing a served layer is a hard, fail-closed error).
+//   * device plan + skip: verify.cpp resident_plan / E-6 all-resident rule.
+//   * flagA/flagB/flagR protocol + plan copy + CPU-row copy: verify.cpp +
+//     verify_kernels.cu (wait_flag_ge, copy_i32_from_mapped,
+//     copy_rows_from_mapped) - staged slots are fixed device buffers, and a
+//     row copy is a KERNEL, never a memcpy node (a copy-engine node splits
+//     WDDM submission in two; Strata says so and our P11-D proof agrees).
+//   * bounded expert GEMVs: moe_step_gu_dn with (ncols,dsts) plan
+//     indirection = native_expert_grouped's p_dst/count pattern.
+//   * combine order: the engine's own moe_service / native_moe.cu order
+//     (k-ascending weighted sum, shared row last).
 #include "moe_graph.cuh"
 #include "gemv_quant.cuh"
 #include <cuda_runtime.h>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <vector>
 
 namespace fnx {
@@ -18,211 +31,589 @@ namespace fnx {
 
 namespace {
 
-    // Passed by value into every kernel: device addresses only.
-    struct MgTables {
-        int NL, NX, NU;
-        const size_t* ep[3];             // [NL*NX] per-pair segment addresses (slab or pinned host)
-        const int* slot_of;              // [NL*NX] resident slot index, -1 = host blob
-        size_t* pairs;                   // [3][NU] this layer's segment addresses (device)
-        const int* topi;                 // [NU] device top-k ids (router graph output)
-        const float* topw;               // [NU] device renormalized weights
-        int* stat;                       // [2] cumulative hits, misses
-    };
+    constexpr uint32_t MG_EBIT_A = 1u,
+                       MG_EBIT_D = 8u;   // doorbell-side faults (unused yet)
 
-    MgTables g_mg;
-    bool g_mg_ready = false;
-    bool g_mg_armed = false;
+    int g_mg_NL = 0, g_mg_NX = 0, g_mg_NU = 0;
     int64_t g_mg_E = 0, g_mg_FE = 0, g_mg_FSH = 0;
-    int g_mg_NU = 0;
-    float* g_mg_logits = nullptr;   // [NX] router logits (device, fixed)
-    float* g_mg_shlogit = nullptr;  // [1] shared gate dot
-    float* g_mg_shg = nullptr;      // [FE]
-    float* g_mg_shu = nullptr;      // [FE]
-    float* g_mg_shh = nullptr;      // [FE]
-    float* g_mg_sho = nullptr;      // [E]
-    float* g_mg_selfx = nullptr;    // [E] one-hot input for the self-check
-    int* g_mg_dts = nullptr;        // [NU] token indices: always 0 (T=1)
+    size_t g_mg_bG = 0, g_mg_bU = 0, g_mg_bD = 0;   // max class sizes
+    bool g_mg_ready = false, g_mg_armed = false;
 
-    // Host-side shadow of the tables, filled while seeding, uploaded once at
-    // mg_seed_flush (device tables are fixed after that: nothing evicts).
-    std::vector<size_t> g_mg_hep[3];
-    std::vector<int> g_mg_hslot;
-    int g_mg_seeded = 0;
+    float* g_mg_logits = nullptr;     // [NX]
+    float* g_mg_shlogit = nullptr;    // [1]
+    float* g_mg_shg = nullptr, * g_mg_shu = nullptr, * g_mg_shh = nullptr;
+    float* g_mg_sho = nullptr;        // [E]
+    int* g_mg_dts = nullptr;          // [MG_MAXK] token idx, always 0 (T=1)
+    float* g_mg_sx = nullptr;         // selftest x row (reserved in mg_init, pre-pin)
+    MgPlan* g_dp = nullptr;           // the DEVICE plan the GEMVs read
 
-    // Turn the router's ids into the layer's blob segment addresses. One warp;
-    // fixed grid; runs before the expert GEMVs inside the graph. The reference
-    // engine's grouped()/resident_plan pattern (verify.cpp) in its T=1 form:
-    // our data plane is per-pair addresses, so no dedup/group scan is needed.
-    __global__ void mg_ptrs_kernel(MgTables t, int L) {
-        if (threadIdx.x >= 32) return;
-        const int lane = threadIdx.x & 31;
-        const int base = L * t.NX;
-        int hits = 0;
-        for (int j = lane; j < t.NU; j += 32) {
-            const int g = base + t.topi[j];
-            t.pairs[0 * (size_t) t.NU + j] = t.ep[0][g];
-            t.pairs[1 * (size_t) t.NU + j] = t.ep[1][g];
-            t.pairs[2 * (size_t) t.NU + j] = t.ep[2][g];
-            if (t.slot_of[g] >= 0) ++hits;
-        }
-        hits += __shfl_down_sync(0xffffffffu, hits, 16);
-        hits += __shfl_down_sync(0xffffffffu, hits, 8);
-        hits += __shfl_down_sync(0xffffffffu, hits, 8);
-        hits += __shfl_down_sync(0xffffffffu, hits, 2);
-        hits += __shfl_down_sync(0xffffffffu, hits, 1);
-        if (lane == 0 && t.stat) { t.stat[0] += hits; t.stat[1] += t.NU - hits; }
+    uint64_t* g_resG = nullptr, * g_resU = nullptr, * g_resD = nullptr;
+
+    MgMail* g_mb = nullptr;           // pinned; host view == device view
+    uint32_t g_mg_seq = 0;            // host token counter (mirrors mb->seq)
+
+    // staging slots: three regions, slot stride = the max class size
+    char* g_stgG = nullptr; char* g_stgU = nullptr; char* g_stgD = nullptr;
+    // PINNED staging mirrors (Strata shape: host writes pinned memory only;
+    // the in-graph mg_stagecopy_kernel moves it into the device slots).
+    char* g_stgHp = nullptr, * g_stgHu = nullptr, * g_stgHd = nullptr;
+
+    uint32_t mg_ring_of(uint32_t seq, int L) {
+        return seq * (uint32_t)g_mg_NL + (uint32_t)L + 1u;
     }
 
-    // Shared expert swiglu: the host path's exact expression
-    // (forward.cpp `h[j] = silu(g[j]) * u[j]`, silu = x*sigmoid(x)).
+    // ---------------- device kernels ----------------
+    // Bounded wait (Strata wait_flag_ge): spin on the pinned flag; if the
+    // wait outlives the budget, mark the mapped error word and RUN ON so no
+    // stream is left hanging; the host fails the token on mg_ok().
+    __device__ __forceinline__ void mg_spin_ge(const volatile uint32_t* p,
+        uint32_t ring, MgMail* mb, uint32_t ebit) {
+        if (*p >= ring) { __threadfence_system(); return; }
+        unsigned long long t0;
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+        for (;;) {
+            if (*p >= ring) { __threadfence_system(); return; }
+            if (mb->flagE) return;
+            asm volatile("nanosleep.u32 256;");
+            unsigned long long t;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+            if (t - t0 > 20000000000ull) {      // 20 s: the reference's cap
+                mb->flagE |= ebit;
+                __threadfence_system();
+                return;
+            }
+        }
+    }
+    __device__ __forceinline__ bool mg_skip_here(const MgMail* mb, uint32_t ring) {
+        return mb->skipw == ring;   // the DEVICE planned this layer (E-6)
+    }
+    // The ring MUST be computed in-kernel from the mailbox seq: kernel args
+    // are FROZEN at capture, so a ring passed from the host would replay
+    // token 1's value forever (measured: doorbell stuck at 49 on token 2).
+    __device__ __forceinline__ uint32_t mg_ring_dev(const MgMail* mb,
+        int NL, int L) {
+        return mb->seq * (uint32_t)NL + (uint32_t)L + 1u;
+    }
+
+    __global__ void mg_wait_kernel(MgMail* mb, const volatile uint32_t* p,
+        int L, int NL, uint32_t ebit) {
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        if (mg_skip_here(mb, ring)) return;   // skipped layer: no host, no wait
+        // flagE encodes WHO timed out: low byte = phase bit, high byte =
+        // layer+1. The host dump then names the exact stuck wait.
+        mg_spin_ge(p, ring, mb, ebit | (uint32_t)((L + 1) << 8));
+    }
+
+    // resident_plan (T=1 form): if EVERY pick is resident, write the plan on
+    // the device and set the skip word to the ring value; otherwise clear it
+    // so the host takes the layer through the mailbox. Reads the router's
+    // device ids (never the mailbox: the doorbell publishes afterwards).
+    __global__ void mg_resplan_kernel(MgMail* mb, MgPlan* dp,
+        const int32_t* __restrict__ ids_dev,
+        const uint64_t* __restrict__ rg, const uint64_t* __restrict__ ru,
+        const uint64_t* __restrict__ rd, int NX, int L, int K, int NL) {
+        if (threadIdx.x >= 32) return;
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        const int lane = (int)threadIdx.x;
+        __shared__ int s_bad;
+        if (lane == 0) s_bad = 0;
+        __syncthreads();
+        if (lane >= K) { if (lane == 31) {} return; }   // K <= MG_MAXK <= 16
+        const int e = ids_dev[lane];
+        bool ok = (e >= 0 && e < NX);
+        uint64_t g = 0, u = 0, d = 0;
+        if (ok) {
+            const int idx = L * NX + e;
+            g = rg[idx]; u = ru[idx]; d = rd[idx];
+            ok = (g != 0 && u != 0 && d != 0);
+        }
+        if (!ok) { atomicOr(&s_bad, 1); return; }
+        dp->pr[lane] = g; dp->pu[lane] = u; dp->pd[lane] = d;
+        dp->dres[lane] = lane; dp->isgpu[lane] = 1;
+        __syncthreads();
+        if (lane != 0) return;
+        if (s_bad) { mb->skipw = 0u; __threadfence_system(); return; }
+        dp->nres = K; dp->nstg = 0;
+        for (int i = 0; i < K; ++i) dp->isgpu[i] = 1;
+        __threadfence();               // the plan lands before the skip word
+        mb->skipw = ring;
+        __threadfence_system();        // the host reads the skip word too
+    }
+
+    // doorbell (doorbell_publish_res): publish ids/weights/x to the mailbox
+    // and ring. FIXED 2026-12-24: ring on EVERY layer, also when the device
+    // took the all-resident shortcut. Without it a token whose layers past
+    // the eager PLE island were all-resident left the host spin waiting for
+    // a ring that never came ("service L1 refused: graph ended before layer
+    // 1 rang", pos 63). The skip path keeps saving the host WORK; the cost
+    // here is a few pinned stores.
+    __global__ void mg_doorbell_kernel(MgMail* mb,
+        const int32_t* __restrict__ ids_dev, const float* __restrict__ w_dev,
+        const float* __restrict__ x_dev, int K, int E, int L, int NL,
+        uint32_t* seqOut) {
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        if (threadIdx.x == 0 && seqOut) *seqOut = mb->seq;   // verify mirror
+        // FIXED 12-24 (root cause #3, the real one): the old bound was
+        // max(K,E), which covers only x[0..E-K-1] - the LAST K floats of the
+        // row were NEVER published and carried the previous replay's tail.
+        // Every consumer downstream (service rows, dbhash) saw a row whose
+        // tail was stale: deterministic per run, tiny but real (~1e-3 rows,
+        // cpu tier only, growing with layer). The bound is K+E.
+        const int n = K + E;
+        for (int i = (int)threadIdx.x; i < n; i += (int)blockDim.x) {
+            if (i < K) { mb->ids[i] = ids_dev[i]; mb->w[i] = w_dev[i]; }
+            else mb->x[i-K] = x_dev[i-K];
+        }
+        // FIXED 12-24 (root cause #3): EVERY writer thread must order its
+        // own payload writes at SYSTEM scope before the doorbell. thread0's
+        // fence alone orders only thread0's writes - the host could read
+        // mb->x while other threads' floats were still in flight (observed:
+        // service x = torn mix of this and the previous token's row, stable
+        // per run, rows off by ~1e-3; in-graph copies read the same buffer
+        // fine - they read DEVICE memory, not the pinned mailbox).
+        __threadfence_system();
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            mb->doorbell = ring;
+            __threadfence_system();
+        }
+    }
+
+    // host-plan ingest (copy_i32_from_mapped): move the host plan into the
+    // device plan after flagA. A kernel node, never a memcpy node.
+    __global__ void mg_plancopy_kernel(MgMail* mb, MgPlan* dp, int L, int NL) {
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        if (mg_skip_here(mb, ring)) return;
+        const int nw = (int)(sizeof(MgPlan) / sizeof(unsigned));
+        const unsigned* s = (const unsigned*)&mb->plan;
+        unsigned* t = (unsigned*)dp;
+        for (int i = (int)threadIdx.x; i < nw; i += (int)blockDim.x) t[i] = s[i];
+    }
+
+    // CPU-row ingest (copy_rows_from_mapped): copy the host rows into the
+    // parts rows the GPU did NOT write (isgpu == 0). One block per row.
+    __global__ void mg_rowcopy_kernel(MgMail* mb, const MgPlan* dp,
+        float* parts, int E, int L, int NL) {
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        if (mg_skip_here(mb, ring)) return;
+        const int k = (int)blockIdx.x;
+        if (k >= MG_MAXK || dp->isgpu[k]) return;
+        const float* src = mb->rows[k];
+        float* dst = parts + (size_t)k * (size_t)E;
+        for (int i = (int)threadIdx.x; i < E; i += (int)blockDim.x)
+            dst[i] = src[i];
+    }
+
+    // staged planes pinned -> device slots: ONE kernel, block k = staged pick
+    // k (plan-bounded). Sizes are per-layer uniform (published by the host
+    // in plan.bG/bU/bD before the flag). copy_from_mapped equivalent.
+    __global__ void mg_stagecopy_kernel(MgMail* mb, const MgPlan* dp,
+        int L, int NL) {
+        const uint32_t ring = mg_ring_dev(mb, NL, L);
+        if (mg_skip_here(mb, ring)) return;
+        const int k = (int)blockIdx.x;
+        if (k >= dp->nstg) return;
+        const uint64_t srcp[3] = { dp->gh[k], dp->uh[k], dp->dh[k] };
+        const uint64_t dstp[3] = { dp->sr[k], dp->su[k], dp->sd[k] };
+        const uint32_t bsz[3] = { dp->bG, dp->bU, dp->bD };
+        for (int r = 0; r < 3; ++r) {
+            if (!srcp[r] || !dstp[r] || (bsz[r] & 15u)) return;   // published wrong
+            const uint4* src = (const uint4*)(uintptr_t)srcp[r];
+            uint4* dst = (uint4*)(uintptr_t)dstp[r];
+            const int n16 = (int)(bsz[r] >> 4);
+            for (int i = (int)threadIdx.x; i < n16; i += (int)blockDim.x) dst[i] = src[i];
+        }
+    }
+
+    // P11-G debug: hash the mailbox payload FROM THE DEVICE right after the
+    // doorbell. If this equals the graph's own x reads, the kernel published
+    // the right bytes and the break is in the HOST read path.
+    __global__ void mg_dbhash_kernel(const MgMail* mb, uint64_t* out, int E) {
+        // single thread, exact sequential FNV-1a: byte-identical to the
+        // host fnv64 used in the verifier, so hashes compare directly.
+        if (threadIdx.x != 0) return;
+        uint64_t h = 1469598103934665603ull;
+        const volatile unsigned char* b = (const volatile unsigned char*)mb->x;
+        for (int i = 0; i < E * 4; ++i) { h ^= (uint64_t)b[i]; h *= 1099511628211ull; }
+        *out = h;
+    }
+
     __global__ void mg_swiglu_sh_kernel(const float* g, const float* u, float* h, int fe) {
-        const int i = (int) blockIdx.x * blockDim.x + threadIdx.x;
+        const int i = (int)blockIdx.x * blockDim.x + threadIdx.x;
         if (i >= fe) return;
         const float gv = g[i];
-        h[i] = gv * (1.0f / (1.0f + expf(-gv))) * u[i];
+        // identical expression to the host path (silu(g) = g * (1/(1+expf(-g))))
+        h[i] = (gv * (1.0f / (1.0f + expf(-gv)))) * u[i];
     }
 
     // combine: acc = k-ascending sum of parts*topw, then + sigmoid(gate_dot)
-    // * shared row (the engine's own order).
+    // * shared row (the engine's own order, native_moe.cu).
     __global__ void mg_combine_kernel(const float* parts, const float* topw,
         const float* shlogit, const float* shared, float* out, int k, int e_n) {
-        const int col = (int) blockIdx.x * blockDim.x + threadIdx.x;
-        const int e_n2 = e_n;
+        const int col = (int)blockIdx.x * blockDim.x + threadIdx.x;
         if (col >= e_n) return;
         float sum = parts[col] * topw[0];
         for (int expert = 1; expert < k; ++expert)
-            sum += parts[(size_t) expert * e_n + col] * topw[expert];
+            sum += parts[(size_t)expert * e_n + col] * topw[expert];
         const float sg = 1.0f / (1.0f + expf(-shlogit[0]));
         out[col] = sum + shared[col] * sg;
     }
 
 }   // anon
 
+// ---------------- init / tables ----------------
+static bool g_vOn = false;
+
+// ---------- FNX_STAGE=1: device-GDN-chain stage fingerprints (diagnostic) ----------
+// Bisect the graph-vs-eager divergence INSIDE a GDN layer: the pinned slots
+// receive, in stream order, the chain's intermediate buffers (mix output,
+// qkv, raw dots, gates, conv, qn, ssm, o, blk). In the capture walk the
+// copies become graph nodes, so after the FIRST replay the staging holds
+// that replay's values (printed by mg_stage_graph_report). In an eager run
+// the same call is a synchronous record at FNX_STAGE_POS and prints with an
+// identical line format ("stage e" vs "stage g") for a direct diff.
+#define MG_ST_NSLOT 13
+#define MG_ST_MAX   16384
+static bool   g_stOn = false;
+static int    g_stPos = -1;              // eager-side trigger pos
+static float* g_stPin = nullptr;         // [MG_ST_NSLOT][MG_ST_MAX] pinned
+static int    g_stN[MG_ST_NSLOT];        // recorded sizes (0 = none)
+static bool   g_stGraphRec = false;      // a captured record awaits report
+static int    g_stGL = -1, g_stGPos = -1;
+    static float* g_vX = nullptr;       // [NL][E]
+    static float* g_vXp = nullptr;      // [NL][E] snapshot at the doorbell node
+    static uint32_t* g_vSeq = nullptr;  // pinned: device writes mb->seq mirror
+    static uint64_t* g_vDbH = nullptr;  // pinned: device FNV of mb->x post-ring
+    static uint32_t g_vRing[128];       // ring host computed at walk time
+static float* g_vParts = nullptr;   // [NL][MG_MAXK][E]
+static float* g_vBlk = nullptr;     // [NL][E]
+static float* g_vSho = nullptr;     // [NL][E]
+static float* g_vRes = nullptr;     // [NL][g_vResW]
+static int32_t* g_vIds = nullptr;   // [NL][MG_MAXK]
+static float* g_vW = nullptr;       // [NL][MG_MAXK]
+static float* g_vSl = nullptr;      // [NL]
+static int g_vResW = 0;
+static std::vector<uint8_t> g_vAct;
+
 bool mg_init(const MgInit& in, std::string& err) {
     if (g_mg_ready) return true;
-    if (in.NL <= 0 || in.NX <= 0 || in.NU <= 0 || in.E <= 0 || in.FE <= 0) {
-        err = "mg: bad geometry"; return false;
+    if (in.NL <= 0 || in.NX <= 0 || in.NU <= 0 || in.NU > MG_MAXK) {
+        err = "mg_init: geometry"; return false;
     }
-    const int64_t FSH = in.FSH > 0 ? in.FSH : in.FE;
-    const size_t NP = (size_t) in.NL * in.NX;
-
-    cudaStream_t s = native_stream();
-    if (!s) { err = "mg: no native stream"; return false; }
-
-    MgTables t;
-    memset(&t, 0, sizeof(t));
-    t.NL = in.NL; t.NX = in.NX; t.NU = in.NU;
-    bool bad = false;
-    auto A = [&](void** p, size_t bytes) {
-        if (!bytes) return;
-        if (cudaMalloc(p, bytes) != cudaSuccess) { cudaGetLastError(); bad = true; }
-    };
-    for (int i = 0; i < 3; ++i) A((void**) &t.ep[i], sizeof(size_t) * NP);
-    A((void**) &t.slot_of, sizeof(int) * NP);
-    A((void**) &t.pairs, sizeof(size_t) * 3 * (size_t) in.NU);
-    A((void**) &t.stat, sizeof(int) * 2);
-    A((void**) &g_mg_logits, sizeof(float) * (size_t) in.NX);
-    A((void**) &g_mg_shlogit, sizeof(float));
-    A((void**) &g_mg_shg, sizeof(float) * (size_t) FSH);
-    A((void**) &g_mg_shu, sizeof(float) * (size_t) FSH);
-    A((void**) &g_mg_shh, sizeof(float) * (size_t) FSH);
-    A((void**) &g_mg_sho, sizeof(float) * (size_t) in.E);
-    A((void**) &g_mg_selfx, sizeof(float) * (size_t) in.E);
-    A((void**) &g_mg_dts, sizeof(int) * (size_t) in.NU);
-    if (bad) { err = "mg: device allocation failed"; return false; }
-    if (!moe_step_ensure(in.E, in.FE, in.NU)) { err = "mg: moe staging ensure failed"; return false; }
-
-    for (int seg = 0; seg < 3; ++seg) g_mg_hep[seg].assign(NP, 0);
-    g_mg_hslot.assign(NP, -2);   // -2 unset, -1 host blob, >=0 resident slot
-    g_mg_seeded = 0;
-
-    std::vector<int> h_dts((size_t) in.NU, 0);
-    cudaMemcpyAsync(g_mg_dts, h_dts.data(), sizeof(int) * in.NU, cudaMemcpyHostToDevice, s);
-    const int z[2] = { 0, 0 };
-    cudaMemcpyAsync(t.stat, z, sizeof(z), cudaMemcpyHostToDevice, s);
-    if (cudaStreamSynchronize(s) != cudaSuccess) { cudaGetLastError(); err = "mg: table upload failed"; return false; }
-    if (cudaGetLastError() != cudaSuccess) { err = "mg: table upload"; return false; }
-
-    g_mg = t;
-    g_mg_E = in.E; g_mg_FE = in.FE; g_mg_NU = in.NU; g_mg_FSH = FSH;
-    g_mg_armed = false;
+    if (in.E > MG_MAXE) { err = "mg_init: E > MG_MAXE"; return false; }
+    const MgInit& c = in;
+    if (!moe_step_ensure(c.E, c.FE, MG_MAXK)) {
+        err = "mg_init: moe_step_ensure failed"; return false;
+    }
+    const size_t nb = (size_t)in.NL * (size_t)in.NX;
+    bool ok = true;
+    ok &= cudaMalloc(&g_mg_logits, sizeof(float) * (size_t)in.NX) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_shlogit, sizeof(float)) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_shg, sizeof(float) * (size_t)in.FE) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_shu, sizeof(float) * (size_t)in.FE) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_shh, sizeof(float) * (size_t)in.FE) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_sho, sizeof(float) * (size_t)in.E) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_dts, sizeof(int) * MG_MAXK) == cudaSuccess;
+    ok &= cudaMalloc(&g_mg_sx, sizeof(float) * (size_t)in.E) == cudaSuccess;
+    ok &= cudaMalloc(&g_dp, sizeof(MgPlan)) == cudaSuccess;
+    ok &= cudaMalloc(&g_resG, sizeof(uint64_t) * nb) == cudaSuccess;
+    ok &= cudaMalloc(&g_resU, sizeof(uint64_t) * nb) == cudaSuccess;
+    ok &= cudaMalloc(&g_resD, sizeof(uint64_t) * nb) == cudaSuccess;
+    // staging: three regions, slot stride = the largest class
+    const size_t bG = (size_t)c.bytesG, bU = (size_t)c.bytesU, bD = (size_t)c.bytesD;
+    if (bG && bU && bD) {
+        ok &= cudaMalloc((void**)&g_stgG, bG * MG_NSTG) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_stgU, bU * MG_NSTG) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_stgD, bD * MG_NSTG) == cudaSuccess;
+    }
+    if (ok) cudaMemset(g_mg_dts, 0, sizeof(int) * MG_MAXK);
+    if (bG) { g_mg_bG = bG; g_mg_bU = bU; g_mg_bD = bD; }
+    MgMail* mb = nullptr;
+    if (ok) ok = cudaHostAlloc((void**)&mb, sizeof(MgMail),
+        cudaHostAllocDefault) == cudaSuccess;
+    if (ok) {
+        std::memset((void*)mb, 0, sizeof(MgMail));
+        g_mb = mb;
+        if (ok) ok = cudaHostAlloc((void**)&g_stgHp, bG * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
+        if (ok) ok = cudaHostAlloc((void**)&g_stgHu, bU * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
+        if (ok) ok = cudaHostAlloc((void**)&g_stgHd, bD * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
+    }
+    if (!ok) {
+        err = "mg_init: allocation failed";
+        cudaGetLastError();
+        return false;
+    }
+    g_mg_NL = in.NL; g_mg_NX = in.NX; g_mg_NU = in.NU;
+    g_mg_E = in.E; g_mg_FE = in.FE; g_mg_FSH = in.FSH;
     g_mg_ready = true;
-    return true;
-}
-
-bool mg_ready() { return g_mg_ready; }
-bool mg_armed() { return g_mg_armed; }
-void mg_disarm() { g_mg_armed = false; }
-
-void mg_set(int L, int e, int64_t g_addr, int64_t u_addr, int64_t d_addr,
-    bool resident) {
-    if (!g_mg_ready || L < 0 || L >= g_mg.NL || e < 0 || e >= g_mg.NX) return;
-    const size_t idx = (size_t) L * g_mg.NX + e;
-    if (g_mg_hslot[idx] >= 0) --g_mg_seeded;   // re-set of a resident pair
-    g_mg_hslot[idx] = resident ? g_mg_seeded++ : -1;
-    g_mg_hep[0][idx] = (size_t) g_addr;
-    g_mg_hep[1][idx] = (size_t) u_addr;
-    g_mg_hep[2][idx] = (size_t) d_addr;
-}
-
-bool mg_seed_flush(std::string& err) {
-    if (!g_mg_ready) { err = "mg: not ready"; return false; }
-    const size_t NP = (size_t) g_mg.NL * g_mg.NX;
-    cudaStream_t s = native_stream();
-    // Fail closed BEFORE the tables go live: the host-blob entries are read
-    // INSIDE the GEMV kernels via the device alias, so every non-resident
-    // address must be host-registered pinned memory. A pageable pointer would
-    // fault at replay, far from the cause.
-    for (size_t i = 0; i < NP; ++i) {
-        if (g_mg_hslot[i] < 0 && g_mg_hslot[i] != -1) { err = "mg: table entry unset"; return false; }
-        if (g_mg_hslot[i] >= 0) continue;
-        if (!g_mg_hep[0][i] || !g_mg_hep[1][i] || !g_mg_hep[2][i]) { err = "mg: table entry null"; return false; }
-        cudaPointerAttributes at{};
-        if (cudaPointerGetAttributes(&at, (const void*) g_mg_hep[0][i]) != cudaSuccess
-            || at.type != cudaMemoryTypeHost) {
+    // (verify latch at the END of this function - buffers declared above)
+    // FNX_MG_VERIFY=1: one-shot verifier buffers (pinned, allocated HERE -
+    // post-pin allocation is forbidden). A refusal only disables the
+    // verifier; the graph MoE itself is unaffected.
+    static const bool verWant = [] {
+        const char* e = getenv("FNX_MG_VERIFY");
+        return e && e[0] == '1';
+    }();
+    if (verWant) {
+        const size_t E = (size_t)in.E;
+        bool vok = true;
+        vok &= cudaHostAlloc((void**)&g_vX, (size_t)in.NL * E * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vXp, (size_t)in.NL * E * 4 * 3, cudaHostAllocDefault) == cudaSuccess;
+        std::memset(g_vRing, 0, sizeof(g_vRing));
+        vok &= cudaHostAlloc((void**)&g_vSeq, 128 * 4, cudaHostAllocDefault) == cudaSuccess;
+        if (vok) std::memset(g_vSeq, 0, 128 * 4);
+        vok &= cudaHostAlloc((void**)&g_vDbH, 128 * 8, cudaHostAllocDefault) == cudaSuccess;
+        if (vok) std::memset(g_vDbH, 0, 128 * 8);
+        vok &= cudaHostAlloc((void**)&g_vParts, (size_t)in.NL * MG_MAXK * E * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vBlk, (size_t)in.NL * E * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vSho, (size_t)in.NL * E * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vIds, (size_t)in.NL * MG_MAXK * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vW, (size_t)in.NL * MG_MAXK * 4, cudaHostAllocDefault) == cudaSuccess;
+        vok &= cudaHostAlloc((void**)&g_vSl, (size_t)in.NL * 4, cudaHostAllocDefault) == cudaSuccess;
+        if (in.HCn > 0)
+            vok &= cudaHostAlloc((void**)&g_vRes,
+                (size_t)in.NL * (size_t)in.HCn * E * 4, cudaHostAllocDefault) == cudaSuccess;
+        if (vok) {
+            g_vOn = true;
+            g_vResW = in.HCn > 0 ? (int)in.HCn * (int)in.E : 0;
+            g_vAct.assign((size_t)in.NL, 0);
+            std::memset(g_vX, 0, (size_t)in.NL * E * 4);
+            std::memset(g_vXp, 0, (size_t)in.NL * E * 4 * 3);
+            fprintf(stderr, "moe-graph: FNX_MG_VERIFY=1 - record nodes will be captured\n");
+        }
+        else {
             cudaGetLastError();
-            err = "mg: host blob not device-accessible (not pinned)";
-            return false;
+            fprintf(stderr, "moe-graph: FNX_MG_VERIFY refused (no pinned room) - verifier off\n");
+            g_vOn = false;
         }
     }
-    for (int seg = 0; seg < 3; ++seg)
-        cudaMemcpyAsync((void*) g_mg.ep[seg], g_mg_hep[seg].data(),
-            sizeof(size_t) * NP, cudaMemcpyHostToDevice, s);
-    cudaMemcpyAsync((void*) g_mg.slot_of, g_mg_hslot.data(), sizeof(int) * NP,
-        cudaMemcpyHostToDevice, s);
-    if (cudaStreamSynchronize(s) != cudaSuccess) { cudaGetLastError(); err = "mg: seed flush failed"; return false; }
-    if (cudaGetLastError() != cudaSuccess) { err = "mg: seed flush"; return false; }
+    return true;
+}
+
+// FNX_STAGE=1: allocate the stage staging (pre-pin rule). The reserve phase
+// calls this in BOTH arms so the eager comparison run has it even when
+// graph MoE (and therefore mg_init) is off.
+bool mg_stage_reserve(std::string& err) {
+    if (g_stOn || !(getenv("FNX_STAGE") && getenv("FNX_STAGE")[0] == '1')) return true;
+    if (cudaHostAlloc((void**)&g_stPin,
+            (size_t)MG_ST_NSLOT * MG_ST_MAX * 4, cudaHostAllocDefault) != cudaSuccess) {
+        cudaGetLastError();
+        err = "stage staging allocation refused";
+        return false;
+    }
+    g_stOn = true;
+    const char* pe = getenv("FNX_STAGE_POS");
+    g_stPos = pe ? atoi(pe) : 54;
+    fprintf(stderr, "moe-graph: FNX_STAGE=1 - stage fingerprints (eager pos %d)\n", g_stPos);
+    return true;
+}
+
+bool mg_armed() { return g_mg_ready && g_mg_armed; }
+void mg_disarm() { g_mg_armed = false; }
+
+bool mg_res_upload(const uint64_t* resG, const uint64_t* resU,
+    const uint64_t* resD, std::string& err) {
+    if (!g_mg_ready) { err = "mg_res_upload: not initialized"; return false; }
+    const size_t nb = (size_t)g_mg_NL * (size_t)g_mg_NX;
+    if (cudaMemcpy(g_resG, resG, sizeof(uint64_t) * nb, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(g_resU, resU, sizeof(uint64_t) * nb, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(g_resD, resD, sizeof(uint64_t) * nb, cudaMemcpyHostToDevice) != cudaSuccess) {
+        err = "mg_res_upload: copy failed"; cudaGetLastError(); return false;
+    }
     g_mg_armed = true;
-    printf("[MEM] moe-graph: %d/%zu pairs resident (device slab), %llu read from pinned host\n",
-        g_mg_seeded, (unsigned long long) NP,
-        (unsigned long long) (NP - (size_t) g_mg_seeded));
     return true;
 }
 
-bool mg_selftest_row(int L, int e, int gu_kind, int dn_kind,
+bool mg_res_set(int L, int e, uint64_t g, uint64_t u, uint64_t d, std::string& err) {
+    if (!g_mg_armed) { err = "mg_res_set: not armed"; return false; }
+    if (L < 0 || L >= g_mg_NL || e < 0 || e >= g_mg_NX) { err = "mg_res_set: range"; return false; }
+    const size_t idx = (size_t)L * (size_t)g_mg_NX + (size_t)e;
+    const uint64_t tri[3] = { g, u, d };
+    bool ok = true;
+    ok &= cudaMemcpy(g_resG + idx, tri, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+    ok &= cudaMemcpy(g_resU + idx, tri + 1, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+    ok &= cudaMemcpy(g_resD + idx, tri + 2, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+    if (!ok) { err = "mg_res_set: copy failed"; cudaGetLastError(); }
+    return ok;
+}
+
+// ---------------- self-check ----------------
+// One-entry DEVICE plan (written H2D exactly as the copy node would), run
+// through the SAME bounded moe_step_gu_dn launch the graph records. The
+// caller byte-compares the row against the proven host path.
+bool mg_selftest_pair(int L, int e, int gu_kind, int dn_kind,
     std::vector<float>& row_out, std::string& err) {
-    if (!g_mg_ready || L < 0 || L >= g_mg.NL || e < 0 || e >= g_mg.NX) {
-        err = "mg: selftest bad pair"; return false;
+    if (!g_mg_armed) { err = "selftest: not armed"; return false; }
+    const int idx = L * g_mg_NX + e;
+    uint64_t g = 0, u = 0, d = 0;
+    if (cudaMemcpy(&g, g_resG + idx, 8, cudaMemcpyDeviceToHost) != cudaSuccess ||
+        cudaMemcpy(&u, g_resU + idx, 8, cudaMemcpyDeviceToHost) != cudaSuccess ||
+        cudaMemcpy(&d, g_resD + idx, 8, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        err = "selftest: table read"; return false;
     }
-    const size_t idx = (size_t) L * g_mg.NX + e;
-    // One-hot input, deterministic and small.
-    std::vector<float> hx((size_t) g_mg_E, 0.f);
-    hx[3] = 1.f;
-    cudaStream_t s = native_stream();
-    if (cudaMemcpyAsync(g_mg_selfx, hx.data(), sizeof(float) * (size_t) g_mg_E,
-        cudaMemcpyHostToDevice, s) != cudaSuccess) { cudaGetLastError(); err = "mg: selftest copy"; return false; }
-    // Run the expert GEMVs reading the TABLE addresses (single pair).
-    if (!moe_step_gu_dn(1, g_mg.ep[0] + idx, g_mg.ep[1] + idx,
-        g_mg.ep[2] + idx,         g_mg_dts, g_mg_selfx, g_mg_E, g_mg_FE, gu_kind, dn_kind)) {
-        err = "mg: selftest moe_step refused"; return false;
+    if (!g || !u || !d) { err = "selftest: pair not resident"; return false; }
+    static std::vector<float> xs;
+    if (xs.size() != (size_t)g_mg_E) xs.assign((size_t)g_mg_E, 0.f);
+    // the x row lives in the pre-pin reserve (mg_init): NO allocation here,
+    // post-pin cudaMallocs are forbidden (docs/Lazy_Allocs.md).
+    if (!g_mg_sx) { err = "selftest: no x buffer"; return false; }
+    float* d_x = g_mg_sx;
+    xs[3] = 1.f;   // one-hot: the cache self-check's input
+    if (cudaMemcpy(d_x, xs.data(), sizeof(float) * (size_t)g_mg_E,
+        cudaMemcpyHostToDevice) != cudaSuccess) {
+        err = "selftest: x copy"; cudaGetLastError(); return false;
     }
-    if (cudaMemcpyAsync(hx.data(), moe_step_o_dev(), sizeof(float) * (size_t) g_mg_E,
-        cudaMemcpyDeviceToHost, s) != cudaSuccess) { cudaGetLastError(); err = "mg: selftest readback"; return false; }
-    if (cudaStreamSynchronize(s) != cudaSuccess) { cudaGetLastError(); err = "mg: selftest sync"; return false; }
-    row_out.swap(hx);
+    MgPlan pl;
+    std::memset(&pl, 0, sizeof(pl));
+    pl.nres = 1; pl.nstg = 0;
+    pl.pr[0] = g; pl.pu[0] = u; pl.pd[0] = d;
+    pl.dres[0] = 0; pl.isgpu[0] = 1;
+    if (cudaMemcpy(g_dp, &pl, sizeof(MgPlan), cudaMemcpyHostToDevice) != cudaSuccess) {
+        err = "selftest: plan copy"; cudaGetLastError(); return false;
+    }
+    // ONE bounded entry through the graph launch: fixed grid (MG_MAXK), the
+    // device plan bounds it (ncols), dsts routes the row.
+    if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->pr, (const size_t*)g_dp->pu,
+        (const size_t*)g_dp->pd, g_mg_dts, d_x, g_mg_E, g_mg_FE,
+        gu_kind, dn_kind, &g_dp->nres, g_dp->dres)) {
+        err = "selftest: moe_step refused"; return false;
+    }
+    row_out.assign((size_t)g_mg_E, 0.f);
+    const bool okc = cudaMemcpy(row_out.data(), moe_step_o_dev(),
+        sizeof(float) * (size_t)g_mg_E, cudaMemcpyDeviceToHost) == cudaSuccess;
+    // g_mg_sx is a permanent pre-pin reservation - never freed here.
+    if (!okc) { err = "selftest: row read"; return false; }
     return true;
 }
 
+// ---------------- host service protocol ----------------
+bool mg_token_begin(std::string& err) {
+    if (!g_mg_armed) { err = "mg_token_begin: not armed"; return false; }
+    ++g_mg_seq;
+    g_mb->seq = g_mg_seq;            // pinned write before the launch
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+}
+
+uint32_t mg_ring(int L) { return mg_ring_of(g_mg_seq, L); }
+
+int mg_svc_arrive(int L, std::string& err) {
+    const uint32_t ring = mg_ring(L);
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
+    auto lastq = t0;
+    for (;;) {
+        if (g_mb->flagE) {
+            const unsigned fe = (unsigned)g_mb->flagE;
+            err = "mg_svc_arrive: wait timeout L" +
+                std::to_string((int)(fe >> 8) - 1) + " phase " +
+                ((fe & 1u) ? "A" : (fe & 2u) ? "B" : (fe & 4u) ? "R" : "?") +
+                " (flagE=0x" + std::to_string(fe) + ")";
+            fprintf(stderr, "mg_mb: L%d ring=%u seq=%u doorbell=%u skipw=%u "
+                "flagA=%u flagB=%u flagR=%u nres=%d nstg=%d\n", L, ring,
+                (unsigned)g_mb->seq, (unsigned)g_mb->doorbell, (unsigned)g_mb->skipw,
+                (unsigned)g_mb->flagA, (unsigned)g_mb->flagB, (unsigned)g_mb->flagR,
+                (int)g_mb->plan.nres, (int)g_mb->plan.nstg);
+            return -1;
+        }
+        if (g_mb->skipw == ring) return 0;
+        if (g_mb->doorbell == ring) return 1;
+        if (g_mb->doorbell > ring) {
+            // A LATER layer's doorbell already rang: this layer's wait nodes
+            // were skipped by the device (all picks resident), so the graph
+            // passed it without host help. The ring sequence is monotonic
+            // within and across tokens, so > ring can only mean "passed".
+            return 0;
+        }
+        const auto now = clk::now();
+        // Strata session_loop rule (its rounds 195/287, graph.cpp note): on
+        // this driver class a device write to mapped pinned memory becomes
+        // host-visible only after a driver call - fence alone is NOT enough,
+        // and throttling the per-poll driver call breaks correctness. So
+        // EVERY spin iteration enters the driver (their cudaEventQuery ==
+        // our cudaStreamQuery).
+        // FIXED 12-24: the "graph ended" stream-idle heuristic was WRONG.
+        // The launch happens on HostGraphLaunch's worker thread; an idle
+        // stream during the first microseconds says nothing (seq3/L1
+        // failures 15:19/15:27/15:33: mailbox showed the segment simply had
+        // not been enqueued yet when we declared the graph dead). The graph
+        // cannot hang unobserved: every wait node inside it is BOUNDED
+        // (flagE on timeout) and every reached layer writes its ring counter
+        // into the same pinned mailbox we are spinning on. So the mailbox
+        // itself is the only completion evidence; the deadline below is the
+        // only failure path. The driver call stays every iteration (Strata
+        // session_run rounds 195/287: mapped pinned writes reach the host
+        // promptly only around driver activity).
+        (void)cudaStreamQuery(native_stream());
+        if (now - t0 >= std::chrono::seconds(25)) {
+            err = "mg_svc_arrive: timeout waiting for layer " + std::to_string(L) +
+                " (never reached by the graph or launch failed)";
+            fprintf(stderr, "mg_mb: L%d ring=%u seq=%u doorbell=%u skipw=%u "
+                "flagA=%u flagB=%u flagR=%u nres=%d nstg=%d\n", L, ring,
+                (unsigned)g_mb->seq, (unsigned)g_mb->doorbell, (unsigned)g_mb->skipw,
+                (unsigned)g_mb->flagA, (unsigned)g_mb->flagB, (unsigned)g_mb->flagR,
+                (int)g_mb->plan.nres, (int)g_mb->plan.nstg);
+            return -1;
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+    }
+}
+
+const int32_t* mg_svc_ids() { return g_mb->ids; }
+const float* mg_svc_w() { return g_mb->w; }
+const float* mg_svc_x() { return g_mb->x; }
+float* mg_svc_row(int pick) {
+    return &g_mb->rows[pick][0];
+}
+MgPlan* mg_plan_host() { return &g_mb->plan; }
+
+bool mg_svc_raise(int L, MgFlag f, std::string& err) {
+    if (!g_mg_armed) { err = "mg_svc_raise: not armed"; return false; }
+    const uint32_t ring = mg_ring(L);
+    std::atomic_thread_fence(std::memory_order_release);   // payload first
+    (void)f;   // MG_A is the only flag (session_run_token raises one per layer)
+    g_mb->flagA = ring;
+    return true;
+}
+
+// ---------------- staged tier ----------------
+int mg_stage_slots() { return (g_stgG && g_stgU && g_stgD) ? MG_NSTG : 0; }
+
+uint64_t mg_stage_addr(int slot, int part) {
+    if (slot < 0 || slot >= MG_NSTG) return 0;
+    switch (part) {
+    case 0: return (uint64_t)(uintptr_t)(g_stgG + (size_t)slot * g_mg_bG);
+    case 1: return (uint64_t)(uintptr_t)(g_stgU + (size_t)slot * g_mg_bU);
+    default: return (uint64_t)(uintptr_t)(g_stgD + (size_t)slot * g_mg_bD);
+    }
+}
+
+// The service writes these pinned mirrors with plain memcpy; the in-graph
+// mg_stagecopy_kernel moves them into the device slots after wait(flagA)
+// (Strata session_run_token shape: the host never issues a copy mid-token).
+int mg_stage_hbuf(int slot, int part, char** out) {
+    if (slot < 0 || slot >= MG_NSTG || part < 0 || part > 2 || !out) return 1;
+    const char* base = (part == 0) ? g_stgHp : (part == 1) ? g_stgHu : g_stgHd;
+    if (!base) return 2;
+    const size_t stride = (part == 0) ? g_mg_bG : (part == 1) ? g_mg_bU : g_mg_bD;
+    *out = (char*)base + (size_t)slot * stride;
+    return 0;
+}
+
+
+
+bool mg_ok(std::string& err) {
+    if (!g_mg_armed) return true;
+    if (g_mb->flagE) {
+        err = "graph-moe: in-graph wait timed out (flagE=" +
+            std::to_string((unsigned)g_mb->flagE) + ")";
+        g_mb->flagE = 0;
+        return false;
+    }
+    return true;
+}
+
+// ---------------- capture-time recorders ----------------
 float* mg_logits() { return g_mg_logits; }
 float* mg_shlogit() { return g_mg_shlogit; }
 float* mg_shg() { return g_mg_shg; }
@@ -230,48 +621,194 @@ float* mg_shu() { return g_mg_shu; }
 float* mg_shh() { return g_mg_shh; }
 float* mg_sho() { return g_mg_sho; }
 
-bool mg_step_layer(int L, const float* d_x, int gu_kind, int dn_kind) {
-    if (!g_mg_ready || L < 0 || L >= g_mg.NL || !d_x) return false;
+bool mg_resplan_pub(int L, const float* d_x) {
+    if (!g_mg_armed || !d_x) return false;
     const int32_t* ids = native_router_dev_ids();
     const float* w = native_router_dev_weights();
     if (!ids || !w) return false;
-    g_mg.topi = (const int*) ids;
-    g_mg.topw = w;
-    cudaStream_t s = native_stream();
-    mg_ptrs_kernel << <1, 32, 0, s >> > (g_mg, L);
+    mg_resplan_kernel << <1, 32, 0, native_stream() >> > (g_mb, g_dp,
+        ids, g_resG, g_resU, g_resD, g_mg_NX, L, g_mg_NU, g_mg_NL);
     if (cudaGetLastError() != cudaSuccess) return false;
-    return moe_step_gu_dn(g_mg.NU, g_mg.pairs, g_mg.pairs + (size_t) g_mg_NU,
-        g_mg.pairs + 2 * (size_t) g_mg_NU, g_mg_dts, d_x, g_mg_E, g_mg_FE,
-        gu_kind, dn_kind);
+    // doorbell: publish ids/weights/x to the mailbox (no-op when skipped).
+    mg_doorbell_kernel << <1, 256, 0, native_stream() >> > (g_mb, ids, w, d_x,
+        g_mg_NU, (int)g_mg_E, L, g_mg_NL, g_vOn ? &g_vSeq[L] : nullptr);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+bool mg_moe_tiers(int L, const float* d_x, int gu_kind, int dn_kind) {
+    if (!g_mg_armed || !d_x) return false;
+    (void)d_x;   // the GEMVs take x via moe_step_gu_dn below; the doorbell
+    // already published this layer's row in mg_resplan_pub.
+    cudaStream_t s = native_stream();
+    float* parts = moe_step_o_dev();
+    // ONE wait per layer (session_run_token shape): the host published the
+    // plan, the staged planes (into pinned mirrors) and the CPU rows BEFORE
+    // raising flagA; everything below is structural ordering, no further
+    // host round-trips.
+    mg_wait_kernel << <1, 1, 0, s >> > (g_mb, &g_mb->flagA, L, g_mg_NL, MG_EBIT_A);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    mg_plancopy_kernel << <1, 128, 0, s >> > (g_mb, g_dp, L, g_mg_NL);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    // staged planes pinned -> device slots (copy_from_mapped equivalent),
+    // then the CPU-row copies. Both read the host payload published pre-flag.
+    mg_stagecopy_kernel << <(unsigned)MG_MAXK, 256, 0, s >> > (g_mb, g_dp, L, g_mg_NL);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    mg_rowcopy_kernel << <(unsigned)MG_MAXK, 256, 0, s >> > (g_mb, g_dp,
+        parts, (int)g_mg_E, L, g_mg_NL);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    // resident expert GEMVs, device-plan bounded.
+    if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->pr, (const size_t*)g_dp->pu,
+        (const size_t*)g_dp->pd, g_mg_dts, d_x, g_mg_E, g_mg_FE,
+        gu_kind, dn_kind, &g_dp->nres, g_dp->dres)) return false;
+    // staged expert GEMVs (slots now hold the host-published blobs).
+    if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->sr, (const size_t*)g_dp->su,
+        (const size_t*)g_dp->sd, g_mg_dts, d_x, g_mg_E, g_mg_FE,
+        gu_kind, dn_kind, &g_dp->nstg, g_dp->dstg)) return false;
+    return true;
 }
 
 bool mg_step_sh_swiglu() {
-    if (!g_mg_ready) return false;
+    if (!g_mg_armed) return false;
     const int blk = 256;
-    mg_swiglu_sh_kernel << <(unsigned) ((g_mg_FSH + blk - 1) / blk), blk, 0,
-        native_stream() >> > (g_mg_shg, g_mg_shu, g_mg_shh, (int) g_mg_FSH);
+    mg_swiglu_sh_kernel << <(unsigned)((g_mg_FSH + blk - 1) / blk), blk, 0,
+        native_stream() >> > (g_mg_shg, g_mg_shu, g_mg_shh, (int)g_mg_FSH);
     return cudaGetLastError() == cudaSuccess;
 }
 
-bool mg_step_combine(float* d_blk) {
-    if (!g_mg_ready || !d_blk || !g_mg.topw) return false;
+bool mg_step_combine(float* d_blk, const float* topw) {
+    if (!g_mg_armed || !d_blk || !topw) return false;
     const int blk = 256;
-    mg_combine_kernel << <(unsigned) ((g_mg_E + blk - 1) / blk), blk, 0,
-        native_stream() >> > (moe_step_o_dev(), g_mg.topw, g_mg_shlogit,
-        g_mg_sho, d_blk, g_mg_NU, (int) g_mg_E);
+    mg_combine_kernel << <(unsigned)((g_mg_E + blk - 1) / blk), blk, 0,
+        native_stream() >> > (moe_step_o_dev(), topw, g_mg_shlogit, g_mg_sho,
+        d_blk, g_mg_NU, (int)g_mg_E);
     return cudaGetLastError() == cudaSuccess;
 }
 
-void mg_stats(long long& hits, long long& misses) {
-    hits = misses = 0;
-    if (!g_mg_ready) return;
-    int h[2] = { 0, 0 };
-    if (cudaMemcpy(h, g_mg.stat, sizeof(h), cudaMemcpyDeviceToHost) != cudaSuccess) {
-        cudaGetLastError();
-        return;
+// FNX_MG_VERIFY: the record copies are issued in stream order right after
+// each layer's combine, so each replay overwrites the buffers with THAT
+// token's values. The host compares the first token only (mg_v_off after
+// the report). Buffers are allocated in mg_init (pre-pin rule).
+bool mg_verify_on() { return g_vOn; }
+void mg_v_off() { g_vOn = false; }
+
+bool mg_record_capture(int L, const float* d_x, const float* d_blk,
+    std::string& err) {
+    if (!g_vOn) return true;
+    if (L < 0 || L >= g_mg_NL || !d_x || !d_blk) { err = "mg_record_capture: range"; return false; }
+    const size_t E = (size_t)g_mg_E;
+    const size_t base = (size_t)L;
+    cudaStream_t s = native_stream();
+    bool ok = true;
+    ok &= cudaMemcpyAsync(g_vX + base * E, d_x, E * 4,
+        cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vParts + base * MG_MAXK * E, moe_step_o_dev(),
+        (size_t)g_mg_NU * E * 4, cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vBlk + base * E, d_blk, E * 4,
+        cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vSho + base * E, g_mg_sho, E * 4,
+        cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vIds + base * MG_MAXK, native_router_dev_ids(),
+        (size_t)g_mg_NU * 4, cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vW + base * MG_MAXK, native_router_dev_weights(),
+        (size_t)g_mg_NU * 4, cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    ok &= cudaMemcpyAsync(g_vSl + L, g_mg_shlogit, 4,
+        cudaMemcpyDeviceToHost, s) == cudaSuccess;
+    if (!ok) { cudaGetLastError(); err = "mg_record_capture: copy refused"; return false; }
+    if ((size_t)L < g_vAct.size()) g_vAct[(size_t)L] = 1;
+    return true;
+}
+
+bool mg_stage_on() { return g_stOn; }
+
+static void stage_print(int L, int pos, int slot, char tag, const float* v, int n) {
+    double s = 0.0, s2 = 0.0;
+    for (int i = 0; i < n; ++i) { s += v[i]; s2 += (double)v[i] * v[i]; }
+    const double rms = s2 > 0.0 ? std::sqrt(s2 / (double)n) : 0.0;
+    fprintf(stderr, "stage %c L%d p%d s%d n=%d sum=%.6e rms=%.6e v0=%.6g v1=%.6g vL=%.6g\n",
+        tag, L, pos, slot, n, s, rms,
+        n > 0 ? (double)v[0] : 0.0, n > 1 ? (double)v[1] : 0.0,
+        n > 0 ? (double)v[n - 1] : 0.0);
+}
+
+bool mg_stage_record(int L, int pos, const float* const* bufs, const int* nsz, int cnt) {
+    if (!g_stOn || cnt > MG_ST_NSLOT) return true;
+    const bool cap = step_capture_active();
+    if (!cap && pos != g_stPos) return true;   // eager: only at the target pos
+    for (int i = 0; i < cnt; ++i) {
+        int n = nsz[i];
+        if (n > MG_ST_MAX) n = MG_ST_MAX;
+        g_stN[i] = n;
+        if (!bufs[i] || n <= 0) return false;
+        if (cudaMemcpyAsync(g_stPin + (size_t)i * MG_ST_MAX, bufs[i],
+                (size_t)n * 4, cudaMemcpyDeviceToHost, native_stream()) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
     }
-    hits = h[0]; misses = h[1];
+    if (cap) { g_stGraphRec = true; g_stGL = L; g_stGPos = pos; return true; }
+    if (cudaStreamSynchronize(native_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
+    for (int i = 0; i < cnt; ++i)
+        stage_print(L, pos, i, 'e', g_stPin + (size_t)i * MG_ST_MAX, g_stN[i]);
+    return true;
 }
 
-}   // namespace cuda
+void mg_stage_graph_report(void) {
+    if (!g_stGraphRec) return;
+    g_stGraphRec = false;
+    for (int i = 0; i < MG_ST_NSLOT; ++i)
+        if (g_stN[i] > 0)
+            stage_print(g_stGL, g_stGPos, i, 'g', g_stPin + (size_t)i * MG_ST_MAX, g_stN[i]);
+}
+
+bool mg_record_res(int L, const float* d_res) {
+    if (!g_vOn || !g_vRes || g_vResW <= 0) return true;
+    if (L < 0 || L >= g_mg_NL || !d_res) return false;
+    if (cudaMemcpyAsync(g_vRes + (size_t)L * (size_t)g_vResW, d_res,
+        (size_t)g_vResW * 4, cudaMemcpyDeviceToHost, native_stream())
+        != cudaSuccess) { cudaGetLastError(); return false; }
+    return true;
+}
+
+int mg_v_active(int L) {
+    return (g_vOn && L >= 0 && (size_t)L < g_vAct.size() && g_vAct[(size_t)L]) ? 1 : 0;
+}
+    const float* mg_v_x(int L) { return g_vX + (size_t)L * (size_t)g_mg_E; }
+    const float* mg_v_xpre(int L, int slot) {
+        return g_vXp + ((size_t)L * 3 + (size_t)slot) * (size_t)g_mg_E;
+    }
+    uint32_t mg_v_seq(int L) { return g_vSeq[L]; }
+    uint32_t mg_v_ring(int L) { return g_vRing[L]; }
+    uint32_t mg_seq_now() { return g_mg_seq; }
+    uint32_t mg_mb_db() { return g_mb ? g_mb->doorbell : 0u; }
+
+    // P11-G debug: same d_x captured at the doorbell position of the graph
+    // (before any tier node). If this differs from the record position the
+    // graph mutates the MoE input mid-layer.
+    void mg_arm_dbhash(int L) {
+        if (!g_vOn || L < 0 || L >= g_mg_NL) return;
+        mg_dbhash_kernel << <1, 1, 0, native_stream() >> > (g_mb, &g_vDbH[L], (int)g_mg_E);
+    }
+    uint64_t mg_v_dbhash(int L) { return g_vDbH[L]; }
+
+    bool mg_record_xpre(int L, const float* d_x, int slot) {
+        if (!g_vOn) return true;
+        if (L < 0 || L >= g_mg_NL || !d_x || slot < 0 || slot > 2) return false;
+        bool ok = cudaMemcpyAsync(g_vXp + ((size_t)L * 3 + (size_t)slot) * (size_t)g_mg_E,
+            d_x, (size_t)g_mg_E * 4, cudaMemcpyDeviceToHost, native_stream()) == cudaSuccess;
+        // the seq mirror is written by the doorbell kernel into g_vSeq[L];
+        // host-side walk-time view for comparison:
+        const uint32_t ring = g_mb->seq * (uint32_t)g_mg_NL + (uint32_t)L + 1u;
+        g_vRing[L] = ring;   // host-side view at WALK time (frozen-arg check)
+        if (!ok) cudaGetLastError();
+        return ok;
+    }
+const int32_t* mg_v_ids(int L) { return g_vIds + (size_t)L * MG_MAXK; }
+const float* mg_v_w(int L) { return g_vW + (size_t)L * MG_MAXK; }
+const float* mg_v_parts(int L) { return g_vParts + (size_t)L * MG_MAXK * (size_t)g_mg_E; }
+const float* mg_v_blk(int L) { return g_vBlk + (size_t)L * (size_t)g_mg_E; }
+float mg_v_shlogit(int L) { return g_vSl ? g_vSl[L] : 0.0f; }
+const float* mg_v_sho(int L) { return g_vSho + (size_t)L * (size_t)g_mg_E; }
+const float* mg_v_res(int L) { return g_vRes + (size_t)L * (size_t)g_vResW; }
+
+    }   // namespace cuda
 }   // namespace fnx

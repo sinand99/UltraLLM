@@ -1,0 +1,960 @@
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+11:02:18.725 [INFO ] [MODEL-LOAD ] [t2748] spec: shard 0  v3  tensors=1223  kv=67  (51.05 GiB)
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: shard 0 data_off=11024384 (align 32)
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: shard 1  v3  tensors=1  kv=3  (50.66 GiB)
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: shard 1 data_off=192 (align 32)
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: QSA kpool=4 top_k=2048 cells -> 512 pools, dense-exact to 2051 tokens
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: 1224 tensors indexed across 2 shards, 101.71 GiB weights
+11:02:18.729 [INFO ] [MODEL-LOAD ] [t2748] spec: derived ple_n_heads=16  ple_width=2560 (n_embd=2560)
+vram: gpu_reserve_all entry        free  7422.9 MB  total  8589.4 MB
+11:02:18.743 [INFO ] [RESERVE    ] [t2748] native: requant output_hc_down.weight BF16->Q8_0 (3.48 MB)
+11:02:18.756 [INFO ] [RESERVE    ] [t2748] native: requant output_hc_up.weight BF16->Q8_0 (3.48 MB)
+11:02:18.795 [INFO ] [RESERVE    ] [t2748] native: requant blk.0.hc_attn_down.weight BF16->Q8_0 (3.48 MB)
+11:02:18.795 [INFO ] [RESERVE    ] [t2748] native: requant ... (rest suppressed; total in vram census)
+11:02:23.000 [INFO ] [RESERVE    ] [t2748] dense_prewarm: 736 tensors, 3.04 GB resident before the pin
+vram: after dense_prewarm          free  3943.7 MB  total  8589.4 MB
+11:02:23.313 [INFO ] [RESERVE    ] [t2748] head: resident 497 MiB in VRAM (slot 736), 3761 MiB free before upload
+vram: after head_preload           free  3421.5 MB  total  8589.4 MB
+vram: rw: after ev_pool_init       free  3497.0 MB  total  8589.4 MB
+fwht256 selftest: T1 2.384e-07 T2 2.384e-07 T4 4.260e-07 PASS
+  db: doorbells mixA/mixF/router ready (FNX_DB=0 disables)
+vram: rw: after fixed bufs + mt_buf free  3482.3 MB  total  8589.4 MB
+gt_buf: maxT=512 elems W=31457280 X=5242880 Y=6291456 H=8388608
+vram: before gt_buf                free  3482.3 MB  total  8589.4 MB
+vram: after gt_buf                 free  3362.8 MB  total  8589.4 MB
+vram: rw: after moe_pin_ensure     free  3281.0 MB  total  8589.4 MB
+vram: rw: after moe batch scratch  free  3281.0 MB  total  8589.4 MB
+fa2: maxT=512 max_kv=4096 nq=6291456 nk8=2228224 nk=4194304 nm=2097152
+vram: rw: after d_cur              free  3178.2 MB  total  8589.4 MB
+fa2_sel selftest: T=8 n_kv=512 nsel=61 max|diff|=1.144e-05 at 20727 PASS
+fa2 dev selftest: T=1 n_kv 513/2562/8540 DEVP vs args BIT-EXACT PASS
+vram: rw: after FA2 + decode partials free  3115.3 MB  total  8589.4 MB
+qsa_tau selftest: nv 513/2562/8540 x T=6 EXACT PASS
+qsa_pick selftest: 3 modes x nv 513/2562/8540 x T=4 EXACT PASS
+qsa_dev selftest: score/tau/pick dev-scalar == arg path BIT-EXACT PASS (nv 513/2562/8540 x T=4)
+qsa pool dev: reserved 12 layers x 1025 rows (6.4 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  idx chain selftest: arm 0 pos 7 pool i 0 host 0xBE50E171 dev 0xBE83B322
+  idx chain selftest: arm 0 pos 7 pool i 1 host 0x3E38E1A6 dev 0xBEC901F8
+  idx chain selftest: arm 0 pos 7 pool i 2 host 0x3F198B05 dev 0xC03F3EA2
+  idx chain selftest: arm 0 pos 7 pool i 3 host 0x3E2C7C30 dev 0xBD7037DE
+  qsa idx chain selftest: FAIL (8 tokens x 4 arms)
+gemv_q6kMC selftest: T=2/4/8 x R=1/2/4 x 5 shapes vs single-column BIT-EXACT PASS
+gemv_q8MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+gemv_q5MC selftest: T=2/4/8 x R=1/2/4 x 5 shapes BIT-EXACT PASS
+vram: rw: after QSA scoring        free  3106.9 MB  total  8589.4 MB
+cuda: workspaces reserved maxT=512 max_kv=4096 (E=2560 FE=640 NU=10)
+gdn ab: weight mirror 35.4 MB (36 layers x 2 x 48x2560)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 36 layers | state 113.2 MB hist 4.4 MB wT 5.9 MB const 0.03 MB scratch 137.33 MB | total 260.9 MB
+vram: after rung reserve           free  2725.2 MB  total  8589.4 MB
+moe slab: 10 segs x 256 MiB = 2684.35 MB (requested 2684.35 MB)
+vram: after moe_down_init          free    40.9 MB  total  8589.4 MB
+vram: after gl_pool_reserve        free    40.9 MB  total  8589.4 MB
+11:02:23.790 [INFO ] [RESERVE    ] [t2748] gpu_reserve_all: hd_norm prearm admitted=97
+11:02:23.790 [INFO ] [RESERVE    ] [t2748] gpu_reserve_all: dense=736 head=OK pool=151 MB slab=2684 MB (free was 3422 MB)
+11:02:23.790 [INFO ] [ARENA      ] [t2748] ExpertArena: VirtualAlloc 51539607552 bytes OK (4 KB pages), working-set raised, lock=OFF after load, availPhys=57.58 GB faults=1453881
+11:02:23.836 [INFO ] [ARENA      ] [t2748] arena pin: headroom holding 800 MiB (soft 640, hard 160)
+11:02:23.836 [INFO ] [ARENA      ] [t2748] ExpertArena: pin target capped to 44.00 GiB (Strata operating point)
+11:02:27.075 [INFO ] [ARENA      ] [t2748] ExpertArena: registered 44.00 GiB in 1 slices of 1024 MiB
+11:02:27.075 [INFO ] [ARENA      ] [t2748] ExpertArena: right after register, before any write: meminfo=no error free=0 MB total=8191 MB
+11:02:40.089 [INFO ] [ARENA      ] [t2748] spec: giant[1223] shard=1 50.66 GiB pinned=NO per_layer_token_embd.weight
+11:02:40.089 [INFO ] [ARENA      ] [t2748] spec: pinned 144 expert tensors (50.29 GB) in 13.0 s (3.86 GB/s, 4 readers)
+11:02:40.386 [INFO ] [ARENA      ] [t2748] spec: 2 views released across registration
+11:02:40.386 [INFO ] [ARENA      ] [t2748] ExpertArena: after the 50 GB write, before tail lock: no error free=0 MB total=8191 MB
+11:02:42.775 [INFO ] [ARENA      ] [t2748] ExpertArena: tail locked 2906 MiB of 2906 MiB unregistered (err=0)
+11:02:42.775 [INFO ] [ARENA      ] [t2748] ExpertArena: after tail VirtualLock: no error free=0 MB total=8191 MB
+11:02:42.775 [INFO ] [ARENA      ] [t2748] ExpertArena: pinned: VirtualLock=2906 MB (0 slices, 0 failed, err=0) cudaHostRegister=45056 MB (1 slices, 0 failed, err=0) availPhys=9.24 GB
+11:02:42.784 [INFO ] [ARENA      ] [t2748] ExpertArena: WDDM after pin: budget 47.16 GiB, used 45.05 GiB, free 2.11 GiB
+11:02:42.784 [INFO ] [ARENA      ] [t2748] ExpertArena: finalize span=47962 MB tensors=144 (blob-aligned), availPhys 9.06 -> 9.23 GB, page faults +743639
+11:02:42.836 [INFO ] [ARENA      ] [t2748] ExpertArena: after cudaFreeHost(soft reserve): no error free=0 MB total=8191 MB
+11:02:42.836 [INFO ] [ARENA      ] [t2748] spec: CUDA error state after registration: no error
+11:02:42.837 [INFO ] [ARENA      ] [t2748] spec: views restored (all)
+11:02:42.926 [INFO ] [TOKENIZER  ] [t2748] tokenizer: 248320 tokens, 247587 merges, model=gpt2 pre=qwen35, 33 special
+11:02:42.926 [INFO ] [TOKENIZER  ] [t2748] greedy stop: 248044 '<|endoftext|>', 248046 '<|im_end|>'
+11:02:42.926 [WARN ] [TOKENIZER  ] [t2748] reference: COMPILED TABLE — provenance unknown, prompt may not match
+11:02:42.926 [INFO ] [TOKENIZER  ] [t2748] fwd: 53 tokens, gdn_map=interleaved, max_rms=0.0500
+11:02:42.926 [INFO ] [TOKENIZER  ] [t2748] ref defaults: ref=0 hc_low=0 hc_rd=0 hc_wr=0 ple_sc=0 ple_sh=0 hmap=1 qsplit=0 gdn_gate=0 qsa_gate=0 rope=0
+11:02:42.926 [INFO ] [TOKENIZER  ] [t2748] === greedy continuation (32 steps, CACHED) ===
+11:02:42.942 [INFO ] [TOKENIZER  ] [t2748] kv_rot: V rotated by FWHT-256 (K and q unrotated)
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748] InferContext: allocated for max_ctx=4096, 36 GDN layers, 12 QSA layers
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748]   GDN state: 36 x 786432 floats (113.2 MB)
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748]   GDN conv:  36 x 30720 floats (4.4 MB)
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748]   QSA KV:    12 x 2 x 4096 rows x 544 B Q8_0 (53.5 MB)
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748]   PLE conv:  92160 floats (0.4 MB)
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748]   QSA index: 12 x (1025 pools + 4 open) x 128 floats (6.3 MB), kpool=4
+11:02:42.958 [INFO ] [TOKENIZER  ] [t2748] cached: prefill 53 tokens, chunk=0, max_ctx=4096
+11:02:42.958 [INFO ] [PREFILL    ] [t2748] fwd: T=53 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=0
+11:02:42.958 [INFO ] [PREFILL    ] [t2748] cpu probe: 210 ns (entry)
+11:02:43.131 [INFO ] [PREFILL    ] [t2748] gemm_t: warm-up done (rows=320 cols=10240 T=53)
+gemm_t_dev: warm-up done (rows=10240 cols=2560 T=53)
+  gdn chainT: L0 T=53 captured 8 nodes
+11:02:43.183 [INFO ] [PREFILL    ] [t2748] moe x4: bit-exact self-check OK (type=18)
+gemv R table: loaded 16 entries from fnx_gemv_r_table.txt
+gemv R table: kind=1 rows=10240 cols=2560 -> R=1 (cached) | 538.9 GB/s
+gemv R table: kind=1 rows=2560 cols=2560 -> R=1 (cached) | 451.8 GB/s
+gemv multi: kind=1 n=2 cols=2560 -> MERGED
+  gdn chainT: L1 T=53 captured 8 nodes
+11:02:43.210 [INFO ] [PREFILL    ] [t2748] moe x4: bit-exact self-check OK (type=22)
+  gdn chainT: L2 T=53 captured 8 nodes
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+11:02:43.369 [INFO ] [PREFILL    ] [t2748] qsa fill_cells: EXACT vs fill_mask over 8192 ranks
+pool: slow wake 3.53 ms (nth=11 spin=20000 region=3.60 ms)
+  gdn chainT: L3 T=53 captured 8 nodes
+  gdn chainT: L4 T=53 captured 8 nodes
+  gdn chainT: L5 T=53 captured 8 nodes
+  gdn chainT: L6 T=53 captured 8 nodes
+  gdn chainT: L7 T=53 captured 8 nodes
+  gdn chainT: L8 T=53 captured 8 nodes
+  gdn chainT: L9 T=53 captured 8 nodes
+  gdn chainT: L10 T=53 captured 8 nodes
+  gdn chainT: L11 T=53 captured 8 nodes
+  gdn chainT: L12 T=53 captured 8 nodes
+  gdn chainT: L13 T=53 captured 8 nodes
+11:02:43.749 [INFO ] [PREFILL    ] [t2748] moe x4: bit-exact self-check OK (type=21)
+  gdn chainT: L14 T=53 captured 8 nodes
+  gdn chainT: L15 T=53 captured 8 nodes
+  gdn chainT: L16 T=53 captured 8 nodes
+  gdn chainT: L17 T=53 captured 8 nodes
+  gdn chainT: L18 T=53 captured 8 nodes
+  gdn chainT: L19 T=53 captured 8 nodes
+  gdn chainT: L20 T=53 captured 8 nodes
+  gdn chainT: L21 T=53 captured 8 nodes
+  gdn chainT: L22 T=53 captured 8 nodes
+  gdn chainT: L23 T=53 captured 8 nodes
+  gdn chainT: L24 T=53 captured 8 nodes
+  gdn chainT: L25 T=53 captured 8 nodes
+  gdn chainT: L26 T=53 captured 8 nodes
+  gdn chainT: L27 T=53 captured 8 nodes
+  gdn chainT: L28 T=53 captured 8 nodes
+  gdn chainT: L29 T=53 captured 8 nodes
+  gdn chainT: L30 T=53 captured 8 nodes
+  gdn chainT: L31 T=53 captured 8 nodes
+  gdn chainT: L32 T=53 captured 8 nodes
+  gdn chainT: L33 T=53 captured 8 nodes
+  gdn chainT: L34 T=53 captured 8 nodes
+pool: slow wake 6.28 ms (nth=11 spin=20000 region=6.36 ms)
+  gdn chainT: L35 T=53 captured 8 nodes
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe cache: using pre-reserved slab 2684.35 MB (free VRAM 0.00 GB)
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe cache: VRAM free 0.00 GB, reserve 0.81 GB, cap 3.22 GB -> budget 2.68 GB (VRAM reserve binds)
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe slab: host availPhys 10.47 -> 10.47 GB (delta 0.00 GB) for 2.68 GB of VRAM
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe ring: ok, 7 classes, 28 slots (28 contiguous), 56.9 MB of slab
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] kv stage: borrowed, 26.78 MB of slab (12 x 2051 cells x 544 B x 2)
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe cache: expert profile: D:\dev\proj\personal\UltraLLM\bin\..\data\expert-profile.bin
+11:02:44.621 [INFO ] [PREFILL    ] [t2748] moe cache: calibration profile 24576 pairs, 24576 slots
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] moe cache: 1253 experts resident (gate+up+down), 2.60 GB of 2.68 GB (24576 candidates)
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] moe cache fill: skipped 23323 on capacity, 0 on upload error | experts 2598.27 MB of 2684.35 MB budget (ring + 256 MiB segment rounding excluded)
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] moe cache: adaptive admission armed (interval=1, swaps=160, decay=0.97)
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] moe cache: self-check worst_abs=1.637e-11 OK
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] hot arena: ranked by calibration profile (24576 pairs)
+11:02:44.778 [INFO ] [PREFILL    ] [t2748] hot arena: physical available 10.47 GB, reserve 2.50 GB, cap 7.97 GB
+11:02:45.603 [INFO ] [PREFILL    ] [t2748] hot arena: 1046 experts, 2.15 GB used of 2.15 GB, 1 chunks, 0.82 s
+11:02:45.603 [INFO ] [PREFILL    ] [t2748] hot arena: registered 2.15 GB of 2.15 GB used, pageable tail 0.0 MB
+11:02:45.603 [INFO ] [PREFILL    ] [t2748] hot arena: route coverage 8.8% of non-resident routes (23849323/271992826)
+11:02:45.714 [INFO ] [PREFILL    ] [t2748] pcie tier: main arena 2MB x32 base 25.33 | reg-tail 25.62 GB/s (hot 25.38)
+11:02:45.714 [INFO ] [PREFILL    ] [t2748] pcie tier: f=0.350 (code default), autotune skipped, H2D 25.38 GB/s
+moe grp: hand-back skipped, cache owns the slab (normal at decode)
+gemv R table: kind=5 rows=320 cols=10240 -> R=1 (cached) | 200.0 GB/s
+gemv R table: kind=5 rows=10240 cols=320 -> R=4 (cached) | 255.0 GB/s
+gemv R table: kind=0 rows=248320 cols=2560 -> R=4 (cached) | 356.9 GB/s
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: logits computed for last position (248320 vocab)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: step dense=182.9 moe=990.4 gdn=18.1 head=11.8 sum=1203.2 wall=2768.9 gap=1565.7 | ok=31345 gpu=25440 str=0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: layerloop=1490.1 ms of gap 1565.7 ms (95%) -- rest is outside the loop
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: gap split: in_loop=1490.1 (covered=1203.2 unacc=286.9) out_of_loop=1278.8 | db_wait=0.00 (0 calls, 0 pokes)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: GPU native: uploads=0 ok=31345 | fp32: uploads=0 ok=0 fallback=0 | resident=3.57 GB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] moe census: slots=1253 routes=6653 resident=0 (0.0%) stream=0 (0.0%) cpu=6653 (100.0%) stream=0 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=Q6_K    tensors= 129 bytes= 1877.84 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=BF16    tensors= 146 bytes=  248.38 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=Q4_K    tensors=  47 bytes=  198.70 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=IQ4_XS  tensors=  42 bytes=  169.90 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=Q5_K    tensors=  35 bytes=  346.93 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=Q8_0    tensors= 291 bytes=  681.35 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram census: kind=IQ4_NL  tensors=  47 bytes=   43.32 MB
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] native: requant total 290 tensors, 679.61 MB uploaded as Q8_0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] vram bf16: total=248.38 MB across 146 tensors (kept BF16 by decision)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: MoE down: uploads=0 gpu=25440 fused=25440 cpu=0 streamed=0 (0.0 MB)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: moe split: resident=50.0% streamed=0.0% cpu=50.0% of 50880 rows | cpu_now=0.0 GB/s (n/a, T>1)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: pcie f_eff=0.000 of 25440 misses vs f=0.350  <-- coverage-bound
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: pcie tier: f=0.350 (tuned) pcie_bw=25.4 GB/s
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: graph: builds=0 replays=36 direct=29365 pinned=0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: gemv multi: merged=53 launches_saved=53
+launch sites (step): total 109
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 396 calls, 1320 launches, launch 78.2 ms
+  hc graph: 0 replays, launch 0.0 ms (0.00 us/replay)
+  db: mixA w=0 p=0 | mixF w=0 p=0 | rt w=0 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=53         48.6%
+  rows=2560    cols=2560   kind=1  n=53         48.6%
+  rows=320     cols=10240  kind=5  n=1           0.9%
+  rows=10240   cols=320    kind=5  n=1           0.9%
+  rows=248320  cols=2560   kind=0  n=1           0.9%
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: sub ms: weights=7.71 hc_norm=19.1 hc_comb=25.8 hc_inj=3.7
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: sub ms: moe A=0.0 B=0.0 reduce=0.0 rest=990.4
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: sub ms: moe plan=1.86 submit=0.00 wait=0.00 shexp=23.81 | wall=2768.9 gap=1565.7
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: grp ms: gather=2.6 copy=262.9 bcopy=4.0 gemm_gu=21.7 swiglu=16.0 gemm_dn=4.6 | rdPin=1.1 rdA=10.3 rdMap=0.8 rdKern=0.5 rdD2H=0.4 | SUBMIT=324.9 SYNC=659.0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: sub ms: gdn ab=16.9 conv=0.0 epi=0.0 | qsa att=30.9
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: sub ms: router=7.59 embed=4.27 ple=124.15 | NX=512 NU=10 FS=640
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: gap ms: alloc=9.3 copy=0.7 norm=0.0 rope=22.2 idxmask=0.0 kvwrite=13.3
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: moe staging: 13.62 GB, 6653 experts -> 13.8 GB/s of moe wall
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: moe cpu traffic=0.0 MB, A+B=0.0 ms -> n/a (no CPU MoE time)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: gemv ms/step: h2d=28.82 launch=79.18 d2h=21.73 sync=47.60 (over 1 passes, n=29365 groups=377)
+gemv size/step: calls=3 total=1.73 ms
+  <4M    calls=2       elems=6553600      ms=   0.09    5.5% of time
+  >=4M   calls=1       elems=635699200    ms=   1.63   94.5% of time
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: hc fused calls=0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: hc dev calls=0 graphs=0 (expect 96 prefixes) asub=0
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] cpu probe: 212 ns (exit)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748] fwd: mem: faults=15827339 (+1051380) ws=11691 MB (+4264) peak=55563 MB availPhys=8.31 GB vramFree=0.00 GB cpu=3312.5 ms
+11:02:45.729 [WARN ] [PREFILL    ] [t2748] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+11:02:45.729 [INFO ] [PREFILL    ] [t2748]   greedy step  0: id=  1596 'We'
+11:02:45.729 [INFO ] [DECODE     ] [t2748] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=53
+11:02:45.729 [INFO ] [DECODE     ] [t2748] fwd: D2 device residual chain active (T=1)
+gemv peak: probed 608.1 GB/s (memclk 9501000 kHz x bus 256 bit, DDR x2); override with FNX_GEMV_PEAK_GBS for a measured number
+gemv rate: kind=2 rows=2560 cols=6144 R=1 | 0.052 ms | 169.8 GB/s  [27.9% of peak]
+gemv prereg: slot 50 kind 2 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv R table: kind=0 rows=2560 cols=6144 -> R=1 (cached) | 309.8 GB/s
+gemv prereg: slot 111 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 172 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 233 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 294 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 355 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 416 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 477 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 538 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 599 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 660 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 721 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv R table: kind=1 rows=512 cols=2560 -> R=1 (cached) | 349.1 GB/s
+gemv prereg: slot 5 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv rate: kind=2 rows=640 cols=2560 R=1 | 0.015 ms | 63.1 GB/s  [10.4% of peak]
+gemv prereg: slot 6 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv rate: kind=3 rows=640 cols=2560 R=1 | 0.028 ms | 31.2 GB/s  [5.1% of peak]
+gemv prereg: slot 7 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv rate: kind=6 rows=2560 cols=640 R=1 | 0.026 ms | 35.4 GB/s  [5.8% of peak]
+gemv prereg: slot 4 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 20 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 21 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 22 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 19 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 37 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 38 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv R table: kind=0 rows=640 cols=2560 -> R=2 (cached) | 115.8 GB/s
+gemv prereg: slot 39 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 36 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 54 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 55 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 56 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 53 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 68 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 69 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv rate: kind=4 rows=640 cols=2560 R=1 | 0.015 ms | 75.1 GB/s  [12.3% of peak]
+gemv prereg: slot 70 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 67 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 83 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 84 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 85 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 82 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 98 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 99 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 100 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 97 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 115 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: post-pin allocation refused (nat_upload dM)
+gemv prereg: slot 116 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 117 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 114 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 129 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+ws: further post-pin refusals suppressed
+gemv prereg: slot 130 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 131 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 128 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 144 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 145 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 146 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 143 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 159 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 160 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 161 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 158 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 176 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 177 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 178 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 175 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 190 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 191 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 192 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 189 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 205 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 206 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 207 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 204 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 220 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 221 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 222 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 219 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 237 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 238 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 239 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 236 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 251 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 252 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 253 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 250 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 266 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 267 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 268 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 265 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 281 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 282 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 283 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 280 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 298 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 299 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 300 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 297 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 312 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 313 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 314 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 311 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 327 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 328 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 329 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 326 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 342 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 343 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 344 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 341 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 359 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 360 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 361 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 358 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 373 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 374 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 375 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 372 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 388 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 389 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 390 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 387 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 403 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 404 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 405 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 402 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 420 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 421 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 422 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 419 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 434 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 435 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 436 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 433 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 449 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 450 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 451 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 448 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 464 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 465 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 466 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 463 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 481 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 482 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 483 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 480 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 495 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 496 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 497 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 494 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 510 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 511 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 512 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 509 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 525 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 526 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 527 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 524 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 542 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 543 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 544 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 541 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 556 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 557 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 558 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 555 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 571 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 572 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 573 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 570 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 586 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 587 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 588 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 585 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 603 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 604 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 605 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 602 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 617 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 618 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 619 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 616 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 632 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 633 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 634 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 631 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 647 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 648 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 649 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 646 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 664 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 665 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 666 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 663 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 678 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 679 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 680 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 677 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 693 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 694 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 695 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 692 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 708 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 709 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 710 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 707 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 725 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 726 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 727 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv R table: kind=5 rows=2560 cols=640 -> R=2 (cached) | 184.2 GB/s
+gemv prereg: slot 724 kind 5 2560x640 -> 1 (valid=1 kind=1 dM=1)
+[TRC] > run_layers L=0..1 mode=0 cap=1
+[TRC] layer 0
+gemv R table: kind=5 rows=4 cols=10240 -> R=1 (cached) | 0.0 GB/s
+gemv multi: kind=5 n=2 cols=10240 -> separate
+11:02:45.746 [WARN ] [DECODE     ] [t2748] graph-step: capture refused (walk aborted; walk: capture sticky at L0 after mix A: cudaErrorStreamCaptureInvalidated (capture state=2)) -> retry once
+[TRC] > run_layers L=0..48 mode=0 cap=0
+[TRC] layer 0
+gemv R table: kind=0 rows=10240 cols=2560 -> R=2 (cached) | 348.1 GB/s
+gemv rate: kind=2 rows=6144 cols=2560 R=1 | 0.049 ms | 179.1 GB/s  [29.5% of peak]
+  gdn chain: L0 captured 10 nodes
+[TRC] > moe_service
+  rt graph: captured 5 nodes (FNX_RT_GRAPH=0 to disable)
+[TRC] < moe_service
+[TRC] layer 1
+gemv rate: kind=4 rows=10240 cols=2560 R=1 | 0.078 ms | 229.9 GB/s  [37.8% of peak]
+gemv R table: kind=0 rows=6144 cols=2560 -> R=2 (cached) | 312.4 GB/s
+  gdn chain: L1 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 2
+gemv rate: kind=3 rows=6144 cols=2560 R=1 | 0.148 ms | 56.4 GB/s  [9.3% of peak]
+  gdn chain: L2 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 3
+  qsa dev: block reached layer 3
+  qsa dev: enter Hq=24 Hkv=2 Dh=256 nr=64 eps=1e-06
+  qsa selftest: enter
+  qsa selftest: kernel done
+  qsa head selftest: split_norm BIT-EXACT PASS
+  rope_dev selftest: pos 0/1/4095/34160 BIT-EXACT PASS
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=12288 cols=2560 R=1 | 0.286 ms | 58.5 GB/s  [9.6% of peak]
+gemv R table: kind=0 rows=512 cols=2560 -> R=2 (cached) | 101.2 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+  qsa dev: head chain engaged (one sync per QSA layer)
+gemv R table: kind=1 rows=128 cols=2560 -> R=1 (cached) | 91.4 GB/s
+  qsa idx dev: indexer chain active (no H2D, no host pool work)
+  kvq selftest: fwht+Q8 BYTES EXACT PASS
+  kvq dev: device row quant active
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 4
+  gdn chain: L3 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 5
+  gdn chain: L4 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 6
+  gdn chain: L5 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 7
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=3 rows=512 cols=2560 R=1 | 0.027 ms | 25.7 GB/s  [4.2% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 8
+  gdn chain: L6 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 9
+  gdn chain: L7 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 10
+  gdn chain: L8 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 11
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=2 rows=12288 cols=2560 R=1 | 0.087 ms | 203.2 GB/s  [33.4% of peak]
+gemv rate: kind=4 rows=512 cols=2560 R=1 | 0.016 ms | 57.8 GB/s  [9.5% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 12
+  gdn chain: L9 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 13
+gemv rate: kind=2 rows=10240 cols=2560 R=1 | 0.075 ms | 196.1 GB/s  [32.2% of peak]
+  gdn chain: L10 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 14
+gemv rate: kind=4 rows=6144 cols=2560 R=1 | 0.051 ms | 212.0 GB/s  [34.9% of peak]
+  gdn chain: L11 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 15
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 16
+  gdn chain: L12 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 17
+  gdn chain: L13 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 18
+  gdn chain: L14 captured 10 nodes
+gemv rate: kind=4 rows=2560 cols=6144 R=1 | 0.055 ms | 197.0 GB/s  [32.4% of peak]
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 19
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv rate: kind=4 rows=12288 cols=2560 R=1 | 0.091 ms | 238.2 GB/s  [39.2% of peak]
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 20
+  gdn chain: L15 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 21
+  gdn chain: L16 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 22
+  gdn chain: L17 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 23
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 24
+  gdn chain: L18 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 25
+  gdn chain: L19 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 26
+  gdn chain: L20 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 27
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 28
+  gdn chain: L21 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 29
+  gdn chain: L22 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 30
+  gdn chain: L23 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 31
+  qsa dev: stage gemv (rows 12288/512/512)
+gemv R table: kind=0 rows=12288 cols=2560 -> R=2 (cached) | 367.0 GB/s
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 32
+  gdn chain: L24 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 33
+gemv rate: kind=3 rows=10240 cols=2560 R=1 | 0.238 ms | 58.6 GB/s  [9.6% of peak]
+  gdn chain: L25 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 34
+  gdn chain: L26 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 35
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 36
+  gdn chain: L27 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 37
+  gdn chain: L28 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 38
+  gdn chain: L29 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 39
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+pool: slow wake 2.08 ms (nth=11 spin=20000 region=2.62 ms)
+[TRC] < moe_service
+[TRC] layer 40
+  gdn chain: L30 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 41
+  gdn chain: L31 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 42
+  gdn chain: L32 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 43
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 44
+  gdn chain: L33 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 45
+  gdn chain: L34 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 46
+  gdn chain: L35 captured 10 nodes
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] layer 47
+  qsa dev: stage gemv (rows 12288/512/512)
+  qsa dev: stage rope
+  qsa dev: stage tail-sync
+[TRC] > moe_service
+[TRC] < moe_service
+[TRC] < run_layers done L=0..48
+11:02:46.461 [INFO ] [DECODE     ] [t2748] moe adapt: 0 swaps / 0 tries, 7 classes, 0 unclassed, cache size 1253 (interval=1)
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: logits computed for last position (248320 vocab)
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: step dense=79.4 moe=65.1 gdn=18.5 head=1.6 sum=164.5 wall=734.0 gap=569.5 | ok=605 gpu=212 str=146
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: layerloop=684.1 ms of gap 569.5 ms (120%) -- rest is outside the loop
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: gap split: in_loop=684.1 (covered=164.5 unacc=519.5) out_of_loop=50.0 | db_wait=7.92 (144 calls, 0 pokes)
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: GPU native: uploads=0 ok=605 | fp32: uploads=0 ok=0 fallback=3 | resident=3.57 GB
+11:02:46.461 [INFO ] [DECODE     ] [t2748] moe census: slots=1253 routes=480 resident=66 (13.8%) stream=146 (30.4%) cpu=268 (55.8%) stream=297 MB
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: MoE down: uploads=0 gpu=212 fused=268 cpu=0 streamed=146 (297.1 MB)
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: moe split: resident=13.8% streamed=30.4% cpu=55.8% of 480 rows | cpu_now=9.2 GB/s
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: pcie f_eff=0.353 of 414 misses vs f=0.350
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: pcie tier: f=0.350 (tuned) pcie_bw=25.4 GB/s
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: graph: builds=0 replays=180 direct=29862 pinned=0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: gemv multi: merged=54 launches_saved=54
+launch sites (step): total 270
+  multi_t : 0 tiles, launch 0.0 ms | kind_t 0 calls, 0 fallback (0 cols) -> 0 batched
+  gemm_t  : 396 calls, 1320 launches, launch 78.2 ms
+  hc graph: 96 replays, launch 3.0 ms (31.52 us/replay)
+  db: mixA w=48 p=0 | mixF w=48 p=0 | rt w=48 p=0 | t/o=0
+  rows=10240   cols=2560   kind=1  n=54         20.0%
+  rows=2560    cols=2560   kind=1  n=54         20.0%
+  rows=512     cols=2560   kind=1  n=48         17.8%
+  rows=640     cols=2560   kind=2  n=30         11.1%
+  rows=640     cols=2560   kind=3  n=28         10.4%
+  rows=640     cols=2560   kind=0  n=26          9.6%
+  rows=640     cols=2560   kind=4  n=12          4.4%
+  rows=2560    cols=6144   kind=0  n=11          4.1%
+  rows=320     cols=10240  kind=5  n=2           0.7%
+  rows=10240   cols=320    kind=5  n=2           0.7%
+  rows=248320  cols=2560   kind=0  n=2           0.7%
+  rows=2560    cols=6144   kind=2  n=1           0.4%
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: sub ms: weights=0.10 hc_norm=0.0 hc_comb=0.0 hc_inj=0.0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: sub ms: moe A=39.3 B=20.4 reduce=0.6 rest=4.7
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: sub ms: moe plan=0.21 submit=1.39 wait=0.26 shexp=0.24 | wall=734.0 gap=569.5
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: grp ms: gather=0.0 copy=0.0 bcopy=0.0 gemm_gu=0.0 swiglu=0.0 gemm_dn=0.0 | rdPin=0.0 rdA=0.0 rdMap=0.0 rdKern=0.0 rdD2H=0.0 | SUBMIT=0.0 SYNC=0.0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: grp GPU: copy=0.0 gemm=0.0 | W2-eligible=0.0 other=0.0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: sub ms: gdn ab=0.0 conv=0.0 epi=0.0 | qsa att=34.2
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: sub ms: router=3.92 embed=1.01 ple=2.50 | NX=512 NU=10 FS=640
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: gap ms: alloc=0.1 copy=0.0 norm=0.0 rope=0.0 idxmask=0.0 kvwrite=466.5
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: moe staging: 0.00 GB, 0 experts -> 0.0 GB/s of moe wall
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: moe cpu traffic=551.2 MB, A+B=59.7 ms -> 9.2 GB/s effective
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: gemv ms/step: h2d=12.42 launch=5.42 d2h=22.41 sync=6.48 (over 1 passes, n=29862 groups=522)
+gemv size/step: calls=15 total=31.92 ms
+  <4M    calls=2       elems=6553600      ms=   0.12    0.4% of time
+  >=4M   calls=13      elems=824442880    ms=  31.80   99.6% of time
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: hc fused calls=0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: hc dev calls=96 graphs=96 (expect 96 prefixes) asub=0
+11:02:46.461 [INFO ] [DECODE     ] [t2748] cpu probe: 216 ns (exit)
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: mem: faults=16204174 (+376835) ws=12476 MB (+785) peak=55563 MB availPhys=7.93 GB vramFree=0.00 GB cpu=1937.5 ms
+11:02:46.461 [WARN ] [DECODE     ] [t2748] fwd: VRAM residency risk: 0.00 GB free -- a desktop client allocating now can evict model pages (WDDM paging)
+11:02:46.461 [INFO ] [DECODE     ] [t2748]   greedy step  1: id=  1144 'Ġneed'
+11:02:46.461 [INFO ] [DECODE     ] [t2748] fwd: T=1 E=2560 hc=4 W=10240 layers=48 threads=11 gdn_bcast=interleaved cache=ON pos_start=54
+gemv prereg: slot 50 kind 2 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 111 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 172 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 233 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 294 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 355 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 416 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 477 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 538 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 599 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 660 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 721 kind 0 2560x6144 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 5 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 6 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 7 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 4 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 20 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 21 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 22 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 19 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 37 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 38 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 39 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 36 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 54 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 55 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 56 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 53 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 68 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 69 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 70 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 67 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 83 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 84 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 85 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 82 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 98 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 99 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 100 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 97 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 115 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 116 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 117 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 114 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 129 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 130 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 131 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 128 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 144 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 145 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 146 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 143 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 159 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 160 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 161 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 158 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 176 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 177 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 178 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 175 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 190 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 191 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 192 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 189 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 205 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 206 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 207 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 204 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 220 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 221 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 222 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 219 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 237 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 238 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 239 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 236 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 251 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 252 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 253 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 250 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 266 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 267 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 268 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 265 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 281 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 282 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 283 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 280 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 298 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 299 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 300 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 297 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 312 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 313 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 314 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 311 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 327 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 328 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 329 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 326 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 342 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 343 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 344 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 341 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 359 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 360 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 361 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 358 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 373 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 374 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 375 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 372 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 388 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 389 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 390 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 387 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 403 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 404 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 405 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 402 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 420 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 421 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 422 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 419 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 434 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 435 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 436 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 433 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 449 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 450 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 451 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 448 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 464 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 465 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 466 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 463 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 481 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 482 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 483 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 480 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 495 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 496 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 497 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 494 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 510 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 511 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 512 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 509 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 525 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 526 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 527 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 524 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 542 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 543 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 544 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 541 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 556 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 557 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 558 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 555 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 571 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 572 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 573 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 570 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 586 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 587 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 588 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 585 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 603 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 604 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 605 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 602 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 617 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 618 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 619 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 616 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 632 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 633 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 634 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 631 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 647 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 648 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 649 kind 3 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 646 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 664 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 665 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 666 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 663 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 678 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 679 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 680 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 677 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 693 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 694 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 695 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 692 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 708 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 709 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 710 kind 0 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 707 kind 6 2560x640 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 725 kind 1 512x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 726 kind 2 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 727 kind 4 640x2560 -> 1 (valid=1 kind=1 dM=1)
+gemv prereg: slot 724 kind 5 2560x640 -> 1 (valid=1 kind=1 dM=1)
+[TRC] > run_layers L=0..1 mode=0 cap=1
+[TRC] layer 0
+11:02:46.470 [WARN ] [DECODE     ] [t2748] graph-step: capture refused (walk aborted; walk: graph-moe: device tables not armed (moe cache not built)) -> eager for this run
+11:02:46.470 [ERROR] [DECODE     ] [t2748] cached decode step 1: graph-step: capture refused - device-graph only, no eager fallback
+11:02:46.470 [INFO ] [DECODE     ] [t2748] greedy ids: 1596 1144
+  qsa mask dev selftest: FAIL (8 ranks)
+
+=== greedy continuation (32 steps, CACHED) ===
+  step  0: id=  1596  'We'
+  step  1: id=  1144  'Ġneed'
+
+ours ids: 1596 1144

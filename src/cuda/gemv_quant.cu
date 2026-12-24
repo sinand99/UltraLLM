@@ -1,5 +1,6 @@
 #include "gemv_quant.cuh"
 #include "graph_step.cuh"   // D3b-2: hc_combine_dev inside the attn-body graph
+#include "moe_graph.cuh"    // P11-G: token-graph reserve lives here too
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
@@ -5557,15 +5558,25 @@ static bool fnx_trc_on() {
         // ================= resident MoE down cache + batched kernel =================
         // One slab, bump-allocated, no eviction: residency is fixed for the session so
         // results are reproducible run-to-run. blockIdx.y = expert, blockIdx.x = rows/8.
+        // P11-G window graph: ncols/dsts are DEVICE plan fields (null = the
+        // proven host-driven path: every row active, identity destinations).
+        // ncols bounds the active entries (fixed grid, blocks beyond it
+        // return); dsts maps entry e to its row in the shared parts buffer
+        // (Strata's p_dst indirection in native_expert_grouped). Reading them
+        // from device memory is capture-legal: the plan is in device memory
+        // before the wait node is passed.
         __global__ void moe_down_kernel(const size_t* __restrict__ boff,
             const float* __restrict__ x,
             float* __restrict__ y,
-            int rows, int cols, int kind) {
+            int rows, int cols, int kind,
+            const int* __restrict__ ncols, const int* __restrict__ dsts) {
             extern __shared__ float s_x[];
             const int e = blockIdx.y;
+            if (ncols && e >= *ncols) return;
+            const int d = dsts ? dsts[e] : e;
             const int tid = threadIdx.y * blockDim.x + threadIdx.x;
             const int nth = blockDim.x * blockDim.y;
-            const float* xe = x + (size_t)e * cols;
+            const float* xe = x + (size_t)d * cols;
             for (int i = tid; i < cols; i += nth) s_x[i] = xe[i];
             __syncthreads();
 
@@ -5610,7 +5621,7 @@ static bool fnx_trc_on() {
                     if (lane == 0) acc += d * t;
                 }
             }
-            if (lane == 0) y[(size_t)e * rows + row] = acc;
+            if (lane == 0) y[(size_t)d * rows + row] = acc;
         }
 
         // ================= P5c: down projection, ONE reduction per row =================
@@ -5983,7 +5994,8 @@ static bool fnx_trc_on() {
             const int wpb = 8;
             dim3 blk(32, wpb), grd((unsigned)((rows + wpb - 1) / wpb), (unsigned)n);
             moe_down_kernel << <grd, blk, (size_t)cols * 4, g_natS >> > (
-                g_moe_boff, g_moe_bx, g_moe_by, (int)rows, (int)cols, kind);
+                g_moe_boff, g_moe_bx, g_moe_by, (int)rows, (int)cols, kind,
+                nullptr, nullptr);
             if (cudaGetLastError() != cudaSuccess) return false;
             if (cudaMemcpyAsync(y, g_moe_by, ny * 4, cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) return false;
@@ -6330,14 +6342,18 @@ static bool fnx_trc_on() {
         // moe_down_kernel already reads per-pair (xe = x + e*cols), so only
         // this kernel needed the change.
         template<int STAGE>
+        // P11-G window graph: same ncols/dsts plan parameters as
+        // moe_down_kernel (null = host-driven path, unchanged behavior).
         __global__ void moe_gu_swiglu_kernel(const size_t* __restrict__ offg,
             const size_t* __restrict__ offu,
             const int* __restrict__ ts,
             const float* __restrict__ x,
             float* __restrict__ h,
-            int rows, int cols, int kind) {
+            int rows, int cols, int kind,
+            const int* __restrict__ ncols, const int* __restrict__ dsts) {
             extern __shared__ float s_x[];
             const int e = blockIdx.y;
+            if (ncols && e >= *ncols) return;
             const int tid = threadIdx.y * blockDim.x + threadIdx.x;
             const int nth = blockDim.x * blockDim.y;
             const float* xe = x + (size_t)ts[e] * (size_t)cols;
@@ -6502,7 +6518,7 @@ static bool fnx_trc_on() {
             if (lane == 0) {
                 // same expression order as the CPU: silu(g) = g * (1/(1+expf(-g)))
                 const float s = 1.0f / (1.0f + expf(-ag));
-                h[(size_t)e * rows + row] = (ag * s) * au;
+                h[(size_t)(dsts ? dsts[e] : e) * rows + row] = (ag * s) * au;
             }
         }
 
@@ -6571,10 +6587,12 @@ static bool fnx_trc_on() {
             }
             if (grid_smem)
                 moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, subm_stream() >> > (
-                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind,
+                    nullptr, nullptr);
             else
                 moe_gu_swiglu_kernel<0> << <ggu, blk, (size_t)E * 4, subm_stream() >> > (
-                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                    doff, doff + cap, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind,
+                    nullptr, nullptr);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
@@ -6597,7 +6615,8 @@ static bool fnx_trc_on() {
                     doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
             else
                 moe_down_kernel << <gdn, blk, (size_t)FE * 4, subm_stream() >> > (
-                    doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind);
+                    doff + 2 * cap, g_mx_h, g_mx_o, (int)E, (int)FE, down_kind,
+                    nullptr, nullptr);
             if (cudaGetLastError() != cudaSuccess) return false;
 
             const size_t ny = (size_t)n * (size_t)E;
@@ -6639,9 +6658,12 @@ static bool fnx_trc_on() {
             // moe_pin_ensure is itself idempotent (no-op when sized up).
             return moe_pin_ensure(E, FE, 1, cap);
         }
+        // P11-G window graph: ncols/dsts are device plan fields (see the
+        // kernels); nullptr = the proven fixed-NU form.
         bool moe_step_gu_dn(int n, const size_t* planeG, const size_t* planeU,
             const size_t* planeD, const int* dts, const float* dx,
-            int64_t E, int64_t FE, int gu_kind, int dn_kind) {
+            int64_t E, int64_t FE, int gu_kind, int dn_kind,
+            const int* ncols, const int* dsts) {
             if (!g_natS || !g_mx_h || !g_mx_o || n <= 0 || n > g_mx_cap) return false;
             const int wpb = 8;
             dim3 blk(32, wpb);
@@ -6652,11 +6674,13 @@ static bool fnx_trc_on() {
             else if (gu_kind == 2) gsmem += 512 * 4;    // IQ3_S
             // kind 3 (IQ4_XS): no grid table.
             moe_gu_swiglu_kernel<1> << <ggu, blk, gsmem, g_natS >> > (
-                planeG, planeU, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind);
+                planeG, planeU, dts, dx, g_mx_h, (int)FE, (int)E, gu_kind,
+                ncols, dsts);
             if (cudaGetLastError() != cudaSuccess) return false;
             dim3 gdn((unsigned)((E + wpb - 1) / wpb), (unsigned)n);
             moe_down_kernel << <gdn, blk, (size_t)FE * 4, g_natS >> > (
-                planeD, g_mx_h, g_mx_o, (int)E, (int)FE, dn_kind);
+                planeD, g_mx_h, g_mx_o, (int)E, (int)FE, dn_kind,
+                ncols, dsts);
             if (cudaGetLastError() != cudaSuccess) return false;
             ++g_moe_calls;
             return true;
@@ -8415,21 +8439,30 @@ static bool rope_dev_selftest() {
                 memcpy(pab, h_gg, (size_t)Hv * 4);
                 memcpy(pab + Hv, h_be, (size_t)Hv * 4);
             }
-            // The combine MUST see the host inj, exactly as the step path's
-            // rc_inj_upload gives it. The mix chain also writes g_rcInj with
-            // its own device-computed inj (line 6454) - NOT bit-identical
-            // to the host one; skipping this upload broke ids at step 9 of
-            // the 3416-token greedy (found 2026-12-20). 32 B H2D, ordered
-            // after the mix chain on the same stream, before the graph.
-            // The host inj is pageable -> stage through pinned memory.
-            float* pinj = rc_inj_pin(gidx);
-            const float* isrc = h_inj;
-            if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
-            // No pinned stage: under the step walk a pageable H2D would
-            // invalidate the capture silently - refuse cleanly instead.
-            else if (g_step_cap) return bdref(12);
-            if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
-                cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return bdref(12); }
+            // The combine MUST see a valid g_rcInj. On the uncaptured path
+            // that is the host inj staged through pinned memory (the host
+            // path's inj is NOT bit-identical to a device-chain one;
+            // skipping this upload broke ids at step 9 of the 3416-token
+            // greedy, found 2026-12-20). In that mode the host inj IS the
+            // chain's value (the chain downloads its mirror), so the H2D is
+            // the bit-exact carrier.
+            // Under the STEP WALK the host array is NEVER valid - capture
+            // records nodes but executes nothing, so the chain's D2H mirror
+            // has not run. memcpy+H2D would freeze walk-time garbage into a
+            // copy node that OVERWRITES the chain's in-graph g_rcInj write
+            // (the D2D from g_hdY, see the chain recorder) at every replay:
+            // that was the L0+ residual corruption in graph decode (found
+            // 2026-12-24, resdump: chain outputs bit-equal eager, combine
+            // not). The step graph uses the chain's device-side g_rcInj in
+            // stream order - exactly what the captured MoE combine already
+            // does (forward.cpp D10b branch: rc_inj_dev(), no upload).
+            if (!g_step_cap) {
+                float* pinj = rc_inj_pin(gidx);
+                const float* isrc = h_inj;
+                if (pinj) { memcpy(pinj, h_inj, (size_t)hc * 4); isrc = pinj; }
+                if (cudaMemcpyAsync(g_rcInj, isrc, (size_t)hc * 4,
+                    cudaMemcpyHostToDevice, g_natS) != cudaSuccess) { cudaGetLastError(); return bdref(12); }
+            }
             if (g_step_cap) {   // step graph: record the body inline, no child graph
                 if (!gdn_body_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, eps, qsc,
                         tiled, gdev, ssmSlot, ssmKind, ssmRows, ssmCols, hc))
@@ -10900,7 +10933,13 @@ static bool rope_dev_selftest() {
             const long long pos = g_step.pos_start;
             if (pos % QPL_KP != QPL_KP - 1) return;
             const int i = threadIdx.x;
-            const float* r0 = ring + (size_t)(pos / QPL_KP * QPL_KP) * QPL_ID;
+            // FIXED 12-24: the ring is a KP-slot CIRCULAR buffer (the ring
+            // kernel writes slot pos%KP); at a block close all KP slots hold
+            // THIS block. The old base (pos/KP*KP)*QPL_ID walked linearly
+            // past the 4 slots for every b>=1 - reading the gamma/pool
+            // regions as if they were ring rows (selftest: pool b=1 wrong,
+            // b=0 only passed because the offset was 0 there).
+            const float* r0 = ring;
             float* out = pool + (size_t)(pos / QPL_KP) * QPL_ID;
             float a = r0[i];
             #pragma unroll
@@ -12881,18 +12920,31 @@ static bool rope_dev_selftest() {
                             fprintf(stderr, "  idx chain selftest: host ring mirror mismatch at pos %lld\n", pos);
                         bad = 1; break;
                     }
-                    // q side: rms of the RAW projection, rope at pos, no f16
+                    // q side: rms of the RAW projection, rope at pos, no f16.
+                    // FIXED 12-24: the cs table is built with qpl_cs_pin -
+                    // the SAME staging the production chain uses - not with
+                    // the local freq[] table. At NR(64) < QPL_ID(128) the
+                    // kernel rotates with entries [32,64) of the STAGED
+                    // table, which hold the pos-table values of i=32..63
+                    // (qpl_cs_pin writes half=nr/2=32 pairs and the rest
+                    // stays zero); the old inline cos(double*freq[i]) used
+                    // those i's own frequencies - different bits wherever
+                    // the real cos/sin != 0 (arm 0 pos 7: pos 0..6 passed
+                    // only because sin was 0 there).
+                    std::vector<float> hCs((size_t)QPL_HALF * 2, 0.f);
+                    qpl_cs_pin(hCs.data(), pos, base, NR);
                     std::vector<float> hQz((size_t)QPL_IH * QPL_ID);
                     for (int h = 0; h < QPL_IH; ++h) {
                         rmsRep(&iq[(size_t)h * QPL_ID],
                             &hQz[(size_t)h * QPL_ID], gq.data());
                         for (int i = 0; i < nhalf; ++i) {
-                            const double thd = (double)pos * freq[i];
-                            const float c = (float)cos(thd), s = (float)sin(thd);
+                            const float c = hCs[i], s = hCs[nhalf + i];
                             const int ia = gj ? 2 * i : i;
                             const int ib = gj ? 2 * i + 1 : i + nhalf;
                             float* pr = &hQz[(size_t)h * QPL_ID];
                             const float a = pr[ia], z = pr[ib];
+                            // plain IEEE float ops: bit-equal to the
+                            // kernel's __fsub_rn/__fmul_rn chain.
                             pr[ia] = a * c - z * s;
                             pr[ib] = a * s + z * c;
                         }
@@ -12937,14 +12989,17 @@ static bool rope_dev_selftest() {
                         const float sc = 1.0f / sqrtf(acc / (float)QPL_ID + eps);
                         for (int i = 0; i < QPL_ID; ++i)
                             pnorm[i] = (psum[i] * sc) * gk[i];
-                        for (int i = 0; i < nhalf; ++i) {
-                            const double thd = (double)(b * QPL_KP) * freq[i];
-                            const float c = (float)cos(thd), s = (float)sin(thd);
+                        {   // rope exactly as the chain stages it (qpl_cs_pin at b*KP)
+                            std::vector<float> hCs((size_t)2 * QPL_HALF, 0.f);
+                            qpl_cs_pin(hCs.data(), b * QPL_KP, base, NR);
+                            for (int i = 0; i < nhalf; ++i) {
+                            const float c = hCs[i], s = hCs[nhalf + i];
                             const int ia = gj ? 2 * i : i;
                             const int ib = gj ? 2 * i + 1 : i + nhalf;
                             const float a = pnorm[ia], z = pnorm[ib];
                             pnorm[ia] = a * c - z * s;
                             pnorm[ib] = a * s + z * c;
+                            }
                         }
                         if (f16)
                             for (int i = 0; i < QPL_ID; ++i)
@@ -12960,6 +13015,17 @@ static bool rope_dev_selftest() {
                         if (bad < 4)
                             fprintf(stderr, "  idx chain selftest: arm %d pos %lld pool i %d host 0x%08X dev 0x%08X\n",
                                 arm, pos, i, *(unsigned*)&pnorm[i], *(unsigned*)&drow[i]);
+                        if (bad == 0) {   // one-shot pool-cs forensics
+                            std::vector<float> dcs((size_t)2 * QPL_HALF, -1.f), hcs((size_t)2 * QPL_HALF, -2.f);
+                            float* rb0 = g_qplDev;
+                            float* dCsP0 = rb0 + (size_t)QPL_KP * QPL_ID + QPL_ID;
+                            if (cudaMemcpy(dcs.data(), dCsP0, (size_t)2 * QPL_HALF * 4,
+                                cudaMemcpyDeviceToHost) != cudaSuccess) cudaGetLastError();
+                            qpl_cs_pin(hcs.data(), b * QPL_KP, base, NR);
+                            for (int t = 0; t < 6; ++t)
+                                fprintf(stderr, "  pool cs dev 0x%08X host 0x%08X | rawpool i=%d dev 0x%08X\n",
+                                    *(unsigned*)&dcs[t], *(unsigned*)&hcs[t], t, *(unsigned*)&drow[t]);
+                        }
                         ++bad;
                     }
                     // the HOST pool mirror must carry the same bytes (the
@@ -13460,7 +13526,7 @@ static bool rope_dev_selftest() {
         }
 
         bool reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
-            int maxT, int64_t max_kv) {
+            int maxT, int64_t max_kv, const MgInit* mg) {
             if (maxT <= 0 || max_kv <= 0) return false;
             if (!nat_init())  return false;   // stream + g_natX/g_natY
             // cudaDeviceSetLimit REALLOCATES the per-thread stack backing store.
@@ -13541,6 +13607,19 @@ static bool rope_dev_selftest() {
             if (!moe_pin_ensure(E, FE, (int64_t)maxT,
                 (int)((size_t)maxT * (size_t)NU))) return false;
             vram_mark("rw: after moe_pin_ensure");
+
+            // P11-G token graph: device plan, residency tables, staging
+            // regions, mailbox and the selftest row - reserved HERE like
+            // everything else. mg_init is idempotent; the MoE cache build
+            // only arms the tables afterwards.
+            if (mg) {
+                std::string mge;
+                if (!mg_init(*mg, mge)) {
+                    fprintf(stderr, "rw: mg_init refused (%s)\n", mge.c_str());
+                    return false;
+                }
+                vram_mark("rw: after mg_init");
+            }
 
             // MoE batch submit scratch (inline alloc in moe_gu_batch_submit).
             {

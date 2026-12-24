@@ -2853,6 +2853,43 @@ Offenders on the QSA decode path (all fixed, capture-only branches):
    tail (fa2 out stays device -> gate+attn_out GEMV dev -> blk dev) is
    the NEXT required D10a-completion item - until it exists, the walk
    stops there by design, with a name, instead of poisoning silently.
+## PINNING LESSONS - READ BEFORE TOUCHING ANY MEMORY CODE (2026-12-24)
+HARD RULES (owner, binding):
+1. The arena registration is ONE MONOLITHIC cudaHostRegister - ALWAYS. Sliced /
+   multi-range pinning is BLOCKED by the NVIDIA driver on this box. Never change
+   it, never "improve" it, never reintroduce slices.
+2. The proven operating point is `registered 44.00 GiB in 1 slice` + tail
+   VirtualLock (2906 MiB) + hot arena 2.15 GB (one allocation, own registration).
+   Re-verified green 2026-12-24 05:28: ids 1596 1144 310 5707 310 1156 25 328...,
+   self-check 1.637e-11. Baseline = b83220e9.
+3. Do NOT touch expert_arena pinning code. If a design needs different memory
+   coverage, change the CONSUMERS (graph tables, tiering), not the pin. Default
+   values change only with owner approval.
+
+WHAT WENT WRONG (Option A, role-based registration) - the mistake to never repeat:
+- Plan: replace the 44 GiB prefix with ~2400-3500 small per-role cudaHostRegister
+  ranges (all pairs except VRAM/hot copies), total ~45.3 GiB < WDDM budget 47.16.
+- Measured (fnx_fwd_20261224_050625.log): scan/merge clean (69891 raw -> 3529
+  merged ranges, 17 ms), then the process DIED mid-registration at 768/3529
+  ranges, 14.01 GiB mapped. Task Manager: "shared GPU memory" climbs to ~13 GB,
+  stalls, process crashes; the OMP harness died too. Same ~13 GB signature as the
+  2026-12-13 pin bug, but CRASH instead of clean refusal.
+- Root lesson: budget arithmetic (total bytes vs WDDM budget) is NOT the
+  constraint that matters here - the driver's handling of MANY separate pinned
+  memobjs is. A single 44.00 GiB registration succeeds where 14 GiB spread over
+  ~750 ranges kills the process. "It fits the budget" is not evidence it works.
+- Process lesson: the owner already spent days (2026-12-13, see
+  docs/STATUS_13-12-2026.md §3.1 + its falsified-hypotheses list) getting pinning
+  right. Pin changes are the highest-risk changes in this project: they need the
+  STATUS_13-12 discipline (env-flag gate, A/B against the known-good, instrument
+  the whole window FIRST) and explicit owner approval. Option A skipped that.
+- Kept as good practice: the checkpoint LOGIs I added (scan done / merged count /
+  progress every 128 ranges) localized the crash position in ONE run - keep that
+  pattern for any risky init code.
+- Consequence for P11-G: full-pin/role-pin is DEAD. Graph MoE must be built to
+   the pinned memory that exists (prefix 44 + hot 2.15), via Strata's own method
+   (see P11-G sections below), NOT by re-plumbing the pin.
+
 ## Owner rules (persisted, never re-ask)
 - ALWAYS record working state/decisions/progress in Progress.md - NEVER in the
   agent's internal context-notes. This file IS the persistent memory. (2026-12-22)
@@ -2864,6 +2901,9 @@ Offenders on the QSA decode path (all fixed, capture-only branches):
 - Autopilot AP_TO default 180 s; do NOT raise it to hundreds of seconds.
 - autopilot.bat now: 3x taskkill retry (3 s apart) for fnx_fwd/ultrallm on
   timeout, and step 3b = NEVER start Strata while the test engine lives.
+- ARENA PINNING IS NEVER TO BE TOUCHED: one monolithic cudaHostRegister only,
+  44.00 GiB operating point; sliced/multi-range registration is blocked by this
+  NVIDIA driver (crashes the process ~13-14 GB). Design around the pin. (2026-12-24)
 
 ## P11-D D10b current state (2026-12-22 15:10)
 Device attn tail (qsa_attn_tail_dev: un-rotate+sigmoid+attn_out GEMV into
@@ -3099,6 +3139,48 @@ B. GRAPH CORRECTNESS per Strata docs (docs/Strata_Arch_Decode.md):
 C. Update this file, then COMMIT working tree (owner pre-approved;
    ignore the deleted D10c section — removal is intentional).
 
+## P11-E: per-token parameter rebuild (supersedes the P11-D item list above)
+
+Root cause class (p11d runs 22:13-22:27): graph nodes FREEZE kernel args and
+memcpy addresses at capture; the walk still baked per-token values (kv cell,
+mask n_kv/rank/nt, pool ring j / close row b) and did pageable H2D inside
+capture (gammas, rope cs tables). Also: fa2 buffers were freed after prefill
+(fa2_free) -> post-pin re-alloc OOM; dense-rank walk passed q via host.
+Fixed: fa2_free skipped when graph decode on; q_dev passed under capture.
+fa2 DEVP kernels already read g_step (verified 10331-10333); GDN/HC/graphs
+pass L0-L2. What remains = make the QSA indexer/mask/KV-append parameters
+device-read, exactly like the rope table already is (Strata: "everything that
+varies per window is read from DEVICE memory, never graph params").
+
+Work items (all in gemv_quant.cu + forward.cpp service loop):
+1. Step record per replay token: before launching A/B, host writes g_stepMapH
+   slots ST_ROPE/ST_IDX/ST_FA2 (pos, n_vis, n_kv, nsplit) via
+   step_mapped_host() - zero CUDA calls; csTok/csPool float tables into a
+   pinned staging pair (host-authority pow/cos preserved). g_qplFill advanced
+   in the service loop (host bookkeeping, keeps future captures valid).
+2. idx chain capture branch (g_step_cap):
+   - gammas: skip H2D, verify host pointer == the pointer uploaded pre-capture
+     (per-qi cache); mismatch = FNX_REJ.
+   - ring write + pool close/rope/f16: dev-arg kernel variants reading
+     g_step.pos_start (j=pos%KP, b=pos/KP, early-return when j!=KP-1); the
+     host j==KP-1 branch no longer decides graph shape.
+   - csTok/csPool: host computes into pinned, in-graph cudaMemcpyAsync from
+     the pinned pair (legal capture node, re-read every replay).
+   - hostRing/hostPool D2H mirrors: skipped under capture.
+3. Mask: dev-arg kernel pair (bitmap + mask) reading pos/n_vis/n_kv from
+   g_step; dense/nt/pre computed IN kernel; fixed grid over the reserved
+   mask capacity, cells past n_kv forced 0.
+4. KV append: dev variant places the row at cell=g_step.pos_start inside a
+   kernel (window layout is linear in cell, base per qidx is fixed); host
+   pool row mirror moved out of graph: service loop D2Hs window -> host
+   pool rows after each replay (12x2x544 B, host code).
+5. Service loop (forward ~6806): per token pre-launch writes from item 1 +
+   post-replay pool-row mirror; walk passes nullptr hostRing/hostPool,
+   cell=-1 dev mode, mask dev variant when step_capture_active().
+Validation: test_short (capture must build A+B, ids meaningful), then
+test_long (graph path at real ctx), parity per AGENTS; then graph timings
+vs eager. Only ONE recapture retry stays (already there).
+
 ### P11-E status (implementation complete, first walk evidence)
 
 Items 1-5 are ALL implemented (chain dev args + gamma/cs cache, mask dev
@@ -3115,6 +3197,9 @@ the eager path never calls the group path for attn_out, and r_pick syncs
 so capture must refuse. Fix applied: forward pre-registers every QSA-layer
 attn_out plan via cuda::gemv_dev_prereg() right before step_graph_capture.
 ## P11-G: graph-native MoE (Strata parity) - OWNER DIRECTIVE 2026-12-23
+(Historical directive. The split/ ExpertCache port described here was NOT the
+decode path - see P11-G CANONICAL PLAN below for what is real and implemented.
+The VRAM load order and "no allocation after pin" rule below REMAIN BINDING.)
 
 Owner: the step graph must have ZERO host-side MoE round-trips. Current
 A/B split + per-layer host moe_service (router on host D2H, host
@@ -3149,22 +3234,8 @@ moe_gu_batch_submit / moe_down_batch), profile counts (g_moe_route,
 g_adapt_cnt). The CPU arithmetic tier and host bucket/dispatch are
 REMOVED from the graph path; eager may keep them until it is retired.
 
-Implementation order (each step compiles; test only at the end):
-G1. Device ExpertCache: port tables + init sizing per the VRAM order;
-    ep tables for our IQ3_S single-size pool; prefill hottest by
-    g_moe_route profile (existing profile build in P6c path).
-G2. k_jobs port: device Job build from sel[] (device sel/sw from the
-    router kernel - extend native_router_top10 to keep outputs on device).
-G3. k_cache_plan + k_cache_copy ports against our slot pools + pinned
-    arena (host pointer table into device memory).
-G4. Device-indexed GEMM entry: moe_gu/down batch variants taking the
-    device Job table instead of host gs/us/ds arrays.
-G5. Capture: QSA+MoE decode step becomes ONE graph (no A/B host split,
-    no go doorbells for MoE); head + sample stay host-side as today.
-G6. VRAM policy in init per the list above; log the slot count.
-Known parity risk: removing the CPU tier changes summation order for
-streamed experts (bit-exact selftests per ported kernel first, then
-full-run KL per parity_check.md).
+(G1-G6 port order from 2026-12-23 SUPERSEDED - replaced by the token-graph
+plan below; kept out to avoid a third competing plan in this file.)
 
 Known follow-up (not a blocker while capture fails): after a REFUSED walk
 the eager fallback hits "chain rejected at pos N (fill)" - the walk
@@ -3198,6 +3269,239 @@ Strata reality check on THIS box (strata-iq3_s.log, current runs, drafts DISABLE
 - ~40 t/s decode without drafts per owner; prefill cold ~1380 tk/s.
 - All-GPU (no CPU tier) on our cache sizes is PCIe-bound: ~40% x 480 picks x 2.06 MB ~ 400 MB/token at ~25 GB/s ~ 16 ms floor. Owner believes all-GPU still wins with the hot tier; we measure once pinning lands.
 
+## P11-G OPTION A: ROLE-BASED PINNING - CANCELLED 2026-12-24 (crashed, see PINNING LESSONS)
+All Option A code REVERTED to b83220e9 (expert_arena.{h,cpp}, forward.cpp,
+test_short.bat clean; baseline re-verified green 05:28). History below kept for
+reference only.
+
+Design (approved): in graph mode, do NOT register an arena prefix at startup. At end of
+first prefill (moe_cache_build), AFTER the hot arena is built, register exactly the
+main-arena bytes of pairs that have no other device-visible copy. Excluded set E =
+VRAM-resident set + hot-arena set (~4.8 GB) -> registration ~42.2 GiB main + 2.15 hot
+= 44.35 total < WDDM budget (47.16, ~1.8 GB headroom left). Physical RAM unchanged
+(span already committed + VirtualLock-ed). Prefill host-copies of E pairs become
+pageable (~5% of streamed bytes, acceptable; noted for the prefill phase).
+
+Safety guards (from owner Q&A, all verified in code):
+- Lend/restore is safe: rebuild ranks from frozen expert-profile.bin + same budget =
+  identical sets (forward.cpp:3563+); prefill never uses graph MoE.
+- CPU tier (P11-C/D plan) stays compatible: host reads need no cudaHostRegister.
+- Admission guard REQUIRED: g_mg_prot flags E pairs; the P3d tick must never evict
+  them (their main copy is host-only). Filter in_cache collection.
+
+APPLIED (uncommitted, on top of checkpoint b83220e9):
+- expert_arena.h: register_late decl. expert_arena.cpp: ExpertArena::register_late()
+  (page-aligned range, WDDM-budgeted, counts stats, returns bytes) + init(): when
+  FNX_GRAPH_DECODE=1 and FNX_ARENA_PIN_GIB UNSET -> prefix target = 0 (role mode).
+  Env vars all KEPT (owner rule): FNX_ARENA_PIN_GIB overrides, FNX_WDDM_HEADROOM_MIB respected.
+- forward.cpp: g_mg_prot static declaration added (near g_moe_route, ~line 1739).
+
+REMAINING (in this order, next actions):
+1. forward.cpp moe_cache_build: move the hot-arena block BEFORE the
+   "// ---- P11-G: graph MoE address tables ----" block (hot must exist first).
+2. Insert role-pin block before the address-table block: build E via
+   moe_lookup||hot_find, g_mg_prot flags, per-pair (g,u,d) byte ranges from
+   m.row + tensor nbytes/NX slice sizes, 4 KiB align, sort+merge, ar->register_late
+   each range, LOGI "moe role-pin: registered ... GiB in N ranges".
+   ONE-SHOT guard s_role_done; failure => address scan refuses (fail-closed stays).
+3. mg table walk: non-resident pair with hot_find -> point at hot_base+he->off
+   (+gb, +gb+ub); else main (registered). Count nhot in armed log.
+4. Admission tick (~line 7540): skip g_mg_prot-set pairs from in_cache.
+5. Skip the "pcie probe main-arena base/tail" probe when g_mg_prot non-empty
+   (it assumes a contiguous registered prefix - would be misleading).
+6. test_short.bat / test_long.bat: remove FNX_ARENA_PIN_GIB=47 line (role mode is
+   now the graph-mode default; keep FNX_WDDM_HEADROOM_MIB=256).
+7. Build (build.md), owner runs test_short: expect "moe role-pin: registered ~42 GiB",
+   "hot arena: registered 2.15 GB of 2.15 GB", "moe-graph: SELF-CHECK exact",
+   "graph-step: captured", 32 greedy ids == baseline, tk/s. Then test_long.
+8. Commit after green test.
+
+Expected log signature of success: registered 44.3 GiB total, SELF-CHECK exact,
+captured graph at token 1 (attempt 2), decode tk/s improvement measurable in
+"step dense=... wall=..." lines vs 531 ms baseline.
+
+## P11-G CANONICAL PLAN — TOKEN-GRAPH MoE, 4 tiers (2026-12-24: THE plan, aligned with the real code)
+This is the ONLY current P11-G plan; every earlier P11-G plan section is marked
+SUPERSEDED. Code names below are actual (src/cuda/moe_graph.cu/.cuh,
+forward.cpp moe_graph_body + graph-svc + replay loop). Audit evidence follows
+in the PORTING AUDIT section; ARCHITECTURE_ANALYSIS.md 4.3 keeps the Strata
+path proof.
+
+DESIGN (source-verified, do not re-litigate):
+- ONE graph per token; our g_sgA/g_sgB pair (PLE island eager between = our
+  constraint). Ring = seq*NL + L + 1 MONOTONIC across tokens, computed
+  IN-KERNEL from mb->seq (never a captured kernel argument value).
+- In-graph, per layer (moe_graph_body -> mg_moe_tiers):
+  router GEMV group (4 tensors, incl. the 1-row ffn_gate_inp_shexp) +
+  top-10 on device + mg_resplan (device residency-table check; ALL-resident
+  layers write the plan and the skip word, host is skipped entirely) +
+  shared-expert chain (sh swiglu + down GEMV) ->
+  wait(flagA >= ring; bounded 20 s; flagE = (L+1)<<8 | ebit) ->
+  plancopy (pinned -> g_dp, host-owned fields) ->
+  mg_stagecopy_kernel (pinned staging mirrors -> device slots, uint4,
+  skip/nstg-gated; a KERNEL, never a copy node) ->
+  mg_rowcopy_kernel (pinned CPU rows -> parts, skip isgpu rows) ->
+  resident GEMV (plan-bounded, moe_step_gu_dn) ->
+  staged GEMV (plan-bounded) -> combine (parts*w + shared*sigmoid).
+- ONE FLAG PER LAYER (flagA) - session_run_token shape. flagB/flagR exist in
+  the mailbox but are unused (the verify-window A/B/R protocol was dropped).
+- Host service (graph-svc): read ids/w/x from the pinned mailbox; classify:
+  resident (moe_lookup) -> plan entries only; misses -> up to pcie-frac 0.35
+  staged: plain memcpy from hot arena (FIRST) or main arena into the PINNED
+  mirrors (mg_stage_hbuf), plan gh/uh/dh + bG/bU/bD; the rest computed on
+  CPU (fused-dot, hot-first) into mb->rows; fence; raise flagA ONCE.
+  No CUDA call runs in the service path.
+- 4 tiers (owner GO): 1 resident VRAM, 2 PCIe-staged (pinned publish +
+  in-graph copy kernel), 3 CPU pool, 4 the graph itself.
+- ALL allocations pre-pin: gpu_reserve_all computes prearm (5 group names,
+  incl. the 1-D sh-gate via n_dims==1) + mg bytes -> reserve_workspaces(...,
+  &mi0) -> mg_init (device buffers, pinned mailbox, pinned staging mirrors,
+  g_mg_sx, moe_step_ensure). moe_cache_build only arms (upload + SELF-CHECK).
+- Self-check fail-closed: top resident pair through proven path vs the
+  graph's bounded launch must be byte-identical; any refusal -> eager path.
+
+PARTS + STATUS:
+- P1 doorbell + plan + resident + CPU pool, single flag: CODE DONE, testing.
+- P2 PCIe staging via pinned mirrors + stagecopy kernel: CODE DONE, testing.
+- P3 all-resident skip: DONE (mg_resplan skip word), exercised implicitly.
+- P4 CPU-pool parallel workers, cache promotion, fusions: PENDING, only
+  after P1/P2 pass ids.
+RULES unchanged: no arena/pin changes; hot arena read-first; pcie-frac 0.35
+and adapt defaults untouched; tests ONLY via autopilot bats (test_short then
+test_long); ids MUST equal the 32 baseline ids.
+
+## P11-G PORTING AUDIT vs STRATA source (2026-12-24, owner: "fix faithful to Strata immediately")
+Source read: Strata src/kernels/cuda/native_moe.cu (combine kernels ONLY),
+src/core/session.cpp (session_capture_token + session_run_token = the REAL plain-decode
+driver), src/kernels/cuda/verify_kernels.cu (wait_flag_ge family).
+MATCHES (keep): combine order/weights/shared-gate expression; host loop shape
+(ring>=want spin, StreamQuery grace flush ~2ms, 20s timeout, fence then raise flag);
+wait kernel *flag >= value; row copy = KERNEL not copy node; bounded GEMV via
+device plan (their p_dst/count pattern).
+DEVIATIONS FOUND (fixing now - owner approved faithful shape):
+1. STRATA PLAIN DECODE HAS ONE FLAG PER LAYER, NOT flagA/flagB/flagR. Their graph:
+   moe_hit_select/quantize/moe_hit_grouped (device-side second tier, Q8 hits cache,
+   BEFORE the wait) -> doorbell_wait -> host pool() writes CPU results + streams
+   weights DIRECTLY into pinned/host buffers -> raise flag -> device does
+   copy_from_mapped(parts) + moe_hit_add + combine as graph nodes. NO cudaMemcpyAsync
+   of any kind inside the token graph (a kernel, never a copy node; their measured
+   reason: copy-engine nodes split the WDDM submission).
+   OUR CURRENT CODE ported the verify-window A/B/R 3-flag protocol instead - this is
+   the mechanism that carries the 20 s host stall (pageable mmap -> H2D mid-graph).
+2. Fix: single flag per layer (flagA). Graph node order per layer:
+   resplan+doorbell -> resident GEMVs -> wait(flagA) -> ONE copy kernel
+   (mailbox plan mirror -> g_dp host-owned fields; pinned staging slots -> staged
+   slots; mailbox rows -> parts) -> staged GEMVs -> combine. flagB/flagR removed.
+   Host service = pure memory writes into the pinned mailbox/slots + raise flagA.
+   (Pinned staging slots: new cudaHostAlloc regions sized like g_stg*, reserved in
+   mg_init = reserve_workspaces = PRE-PIN.)
+3. Strata's 2nd tier = Q8 hits cache streamed to VRAM by overlap_main OUTSIDE the
+   token + device-side hit_select; not per-token full-precision staging. Our PCIe
+   0.35 staged tier stays (owner: "Strata uses PCIe tier, they stream expert caches
+   from RAM") but its data transfer happens as the in-graph copy kernel from pinned,
+   exactly like copy_from_mapped. Promotion/policy untouched (adapt stays).
+4. Strata wait is UNBOUNDED on device + host-side 20 s fault detection; ours keeps
+   bounded 20 s wait + flagE (superset, fail-closed same).
+ALREADY FIXED TODAY (built, uncommitted):
+- ALL token-graph allocations moved PRE-PIN: mg_init called from
+  reserve_workspaces(..., const MgInit* mg) - forward.cpp computes mg geometry +
+  native prearm (5 group names incl. 1-D sh-gate) BEFORE any rung; selftest x row
+  is now g_mg_sx reserved in mg_init (was a post-pin cudaMalloc). Log markers:
+  "gpu_reserve_all: graph-moe native prearm ok=", "rw: after mg_init".
+- LAZY_ALLOC SCAN (whole tree): moe_graph.cu all allocs = mg_init only;
+  graph_step.cu allocs = selftests (ktest) + db_init_all/step_out_init (already in
+  reserve); gdn_ab.cu = selftest only (pair_submit alloc-free); gemm.cu gemv_fp32
+  DEAD; gpu_mat.cu GpuMat = load-time admit path; verify.cpp/bench.cu not on decode
+  path; host_graph_launch.hpp alloc-free; act_pin default OFF. Nothing else post-pin.
+STATUS of last full test before this refactor (09:22 binary, mg_init still post-pin):
+replay L0..L6 clean, L7 host service stalled 20 s in stage-upload (pageable H2D),
+device waitA timed out -> fail-closed. Post-pin allocs now removed; protocol fix (1)
+removes the whole pageable-H2D class. Rebuild + test_short after the protocol edit.
+NEXT (strict order): (a) implement single-flag copy-kernel protocol (moe_graph.cu +
+forward.cpp service), (b) build, (c) autopilot test_short -> ids MUST equal baseline,
+(d) test_long, (e) commit.
+
+## P11-G debug: token-graph verifier + resdump (2026-12-24, built green)
+CONTEXT: graph MOE replays run (2918 nodes) but decode ids CORRUPT from the first
+graph token (248068 loop). Eager ids = baseline exactly. FNX_PCIE_F irrelevant
+(owner, twice). All graph-path MoE code (moe_graph.*) is NEW and never was
+token-parity-tested -> suspect ANY of it; the plan/kernels/combine were audited
+line-by-line against Strata session.cpp/native_moe/moe_hit_*: launch order,
+plan indexing (row=dres/dstg pick-index), skip-word handling, one-flag protocol,
+combine semantics (eager verified: shared IS sigmoid(rsh.cur)-weighted, forward.cpp
+4758 - matches mg_combine_kernel). No bug found statically -> built the tool that
+names it instead of guessing again.
+NEW TOOLS (env-gated, zero cost when off):
+1. FNX_MG_VERIFY=1 - one-shot verifier INSIDE the graph token. moe_graph.cu
+   mg_record_capture/mg_record_res: D2H copy nodes recorded right after each
+   layer's combine capture that layer's actual inputs/outputs into pinned
+   buffers (x, device ids/w, parts rows, blk, shlogit, sho, res-after-layer).
+   After the FIRST replay, forward.cpp recomputes per layer, on the host via
+   the proven fused_dot path (hot-arena-first, same as mg_service), what every
+   expert row and blk MUST be from the RECORDED ids/w/x, and logs
+   "mg-verify L<n> parts max=... combine max=..." + "FIRST MISMATCH at L<n>"
+   or "ALL layers match ... MoE graph math is correct". Buffers allocated in
+   mg_init (PRE-PIN rule kept; MgInit gained HCn for res sizing).
+2. FNX_RESDUMP=1 - eager path appends every decode token's per-layer output
+   residual to logs/resdump_eager.bin (resdump_row in forward.cpp); the graph
+   side writes logs/resdump_graph.bin (token 0, same layout) from the verifier
+   buffers. Diffing the two files on the SAME first token finds the first
+   divergent LAYER regardless of which part of the layer is wrong.
+3. FNX_GRAPH_MOE=0 fix: step_graph_wanted() now declines the whole graph when
+   FNX_GRAPH_MOE=0 (log "graph-step: FNX_GRAPH_MOE=0 -> whole-step graph
+   disabled, eager pipeline") instead of the old armed-error crash. A/B of
+   graph vs eager no longer breaks.
+NEXT (strict order): (a) autopilot test_short with FNX_GRAPH_DECODE=1
+FNX_MG_VERIFY=1 FNX_RESDUMP=1 -> read mg-verify lines: they name the broken
+STAGE (parts-row -> plan/GEMV; combine -> weights/sum; all-clean -> dense
+graph body, then diff resdump_graph vs resdump_eager from an eager
+FNX_RESDUMP=1 run). (b) fix, re-test until ids == baseline
+(1596 1144 310 5707 ... per git logs/test53.txt). (c) test_long. (d) commit.
+## Autopilot mode ON
+## P11-G RESULT: graph decode CORRECT (2026-12-24 16:35)
+
+Token parity achieved on both tests, graph == eager, bit-identical:
+- test_short FNX_GRAPH_DECODE=1: 32/32 ids == eager baseline (16:34 run).
+  Earlier 30/32 drift at token 18 was NOT reproduced after the QSA fix +
+  arrive() rewrite; graph path is deterministic now.
+- test_long (3416-token prompt): graph and eager both complete; answers
+  coherent and grounded ("...archive keeps three LED...").
+- MoE 4-tier verifier (FNX_MG_VERIFY=1): res 0.0, stg <=2e-7 (host-dot
+  noise), cpu 0.0 on ALL 48 layers. The graph MoE math is bit-exact vs
+  the host reference.
+
+Fixes this milestone (all in-tree):
+1. moe_graph.cu mg_doorbell_kernel: loop bound max(K,E) -> K+E. The last
+   K=10 floats of every FFN input row were NEVER published to the mailbox
+   (carried the previous replay tail) -> CPU-tier rows subtly wrong,
+   deterministic. THE root cause of the graph token corruption.
+2. mg_svc_arrive: removed the "graph ended" stream-idle heuristic (the
+   launch lives on HostGraphLaunch's worker thread; an idle stream proves
+   nothing). Completion evidence = mailbox ring/doorbell/skipw only;
+   failure = 25 s deadline. In-graph waits are bounded (flagE) so the
+   graph can never hang unobserved. Per-iteration cudaStreamQuery kept
+   (Strata session_run 195/287 pinned-visibility rule).
+3. gemv_quant.cu fnx_qsa_pool_close_dev_kernel: RING INDEX BUG - ring is
+   a QPL_KP-slot circular buffer but the kernel read
+   ring + (pos/KP*KP)*QPL_ID as if linear: every pool row b>=1 was
+   computed from garbage (gamma/pool regions) since that kernel existed.
+   Only bites above the 2051-token dense-exact boundary - this is why
+   every short test passed and test_long refused ("device arm refused":
+   the qsa_idx_dev_selftest failed -> g_qsMaskOk=0 -> window arm off ->
+   non-keep arm refused at 3416). Selftest replicas now stage rope cs via
+   qpl_cs_pin (production path). Both selftests PASS:
+   "qsa idx chain selftest: PASS (144 tokens x 4 arms)",
+   "qsa mask dev selftest: PASS (8 ranks)".
+
+PERF BASELINE (the open problem, P11-G2):
+- eager decode: wall 90-103 ms/token (sum~65: dense 28 + moe 34 + gdn + head).
+- graph decode: wall 297-350 ms/token, "gap" 295 ms. Measured phases inside
+  mg_service: work=5.1 ms/layer x 46 = ~235 ms. Node order makes it fully
+  serial: doorbell(L) -> wait(flagA L) -> stagecopy/rowcopy/GEMVs(L);
+  the L+1 doorbell cannot ring until flagA(L), so service work never
+  overlaps anything. eager hides the same cost in an async pipeline.
+NEXT: study Strata overlap (overlap_main.cpp, their wait placement) then
+pipeline service work; keep 32/32 parity as the gate.
 ## Autopilot mode ON
 :::
 You are running in autopilot mode. Read autopilot.md and run it after building test bat file.

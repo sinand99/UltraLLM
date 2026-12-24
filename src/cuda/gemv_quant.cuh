@@ -102,9 +102,12 @@ namespace fnx {
         const int32_t* native_router_dev_ids();
         const float* native_router_dev_weights();
         bool moe_step_ensure(int64_t E, int64_t FE, int cap);
+        // P11-G: ncols/dsts = device plan indirection (moe_graph.cu); the
+        // existing mg_selftest/mg_step_layer calls pass them explicitly.
         bool moe_step_gu_dn(int n, const size_t* planeG, const size_t* planeU,
             const size_t* planeD, const int* dts, const float* dx,
-            int64_t E, int64_t FE, int gu_kind, int dn_kind);
+            int64_t E, int64_t FE, int gu_kind, int dn_kind,
+            const int* ncols, const int* dsts);
         float* moe_step_h_dev();
         float* moe_step_o_dev();
         // D10b C2: whole-step capture state. gstep::capture owns the flag;
@@ -397,8 +400,9 @@ namespace fnx {
         // P11-B try-fit: free every T-scaled grow-only buffer so the next
         // chunk rung can be reserved clean. Call only before the arena pin.
         void    release_grown_workspaces();
+        struct  MgInit;   // defined in moe_graph.cuh; opaque here
         bool    reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
-            int maxT, int64_t max_kv);
+            int maxT, int64_t max_kv, const MgInit* mg = nullptr);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d
