@@ -3853,6 +3853,44 @@ kernel (wrong superblock loop bound + dropped 0.25f factor).
   ~1.2 ms/token. Real gain proportional to the cpu-row count. MEASURE on
   the next decode wall.
 
+## P11-G6 DECODE WALL ANATOMY + ORDERED NEXT STEPS (2026-12-24 23:55, evidence-locked)
+
+MEASURED (test_short with graph, correct ids; per-step med wall 137-156ms):
+- graph path itself healthy: capture 55+2873 nodes, refused=0, ids meaningful
+  at 53-tok AND 3416-tok prompts (test_long exit=0, ids ok).
+- decode wall split per token: graph-svc arrive=70-100ms (48 windows,
+  ~1.5ms GPU-before-window each), work=40-75ms (pool rows=63-145ms AGGREGATED
+  over up to 3 worker threads, stage=5-20ms). dense/head/gdn host time ~0.
+- tier mix (matches Strata policy): res 211-319, cpu 164-327, stg 41-90 picks.
+- NEW ktest bench (bench_scattered, full gate/up/down expert triplets at
+  RANDOM offsets = the engine's real access pattern):
+    FP32: 486 us/expert | q8: 287 us/expert (kernel gain holds: 1.7x)
+  The earlier 4.6 GB/s was SEQUENTIAL-stream locality; scattered random 175KB
+  blocks across the 98GB arena run at ~0.6 GB/s (TLB + prefetcher reset).
+  CONCLUSION: the CPU tier's 287us/expert is NOT a kernel bug - it is
+  memory-locality-bound, and it reproduces the engine's rows= counters 1:1.
+
+IMPLICATION: CPU tier arithmetic optimizations (q8 helped 1.7x, is shipped)
+cannot close the gap to 30+ t/s: 200-300 CPU experts/step * ~0.3-0.5ms =
+the wall. Strata's margin comes from computing streamed experts ON THE GPU
+(their census: 36-40% VRAM-hit + 19-22% "read by the GPU over PCIe", CPU is
+a small remainder). We must move the miss tier to the GPU.
+
+ORDERED PLAN (this supersedes any earlier P11-G to-do list):
+1. [P11-D close-out, small] graph_replay census line (gate item, missing);
+   verify-width capture T=2/4/8 + commit graph (P11-F dependency, Strata
+   capture(T) families). Optional: G=2 two-group split later.
+2. [P11-E core, BIG - this is the speed item] device MoE for the MISS tier:
+   graph MoE batch kernels take host-mapped (cudaHostRegistered arena) expert
+   pointers directly for misses (Strata d_ptrs / "read by the GPU over PCIe"),
+   instead of CPU-computing them. pcie-frac becomes the stream budget, CPU
+   tier = fallback only. Keep the existing staged-VRAM path as the pinned
+   variant. Validate against eager on resdump + selftest; then A/B wall.
+3. [P11-F] suffix/ngram drafter + verify widths + accept economics
+   (Strata --spec 4 = suffix draft, weightless; served tk/s x~1.5-2.5).
+Do NOT re-litigate pool/wake/admission tuning - hot-hold (20ms) is in,
+wake lines gone, remaining pool time is real memory work.
+
 ## P11-G4b GPU-side format audit (2026-12-24, superseded by P11-G5 above)
 
 AUDIT answer to "is Strata's GPU side fp32 or q8": traced their decode

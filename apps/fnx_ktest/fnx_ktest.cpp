@@ -178,7 +178,62 @@ int main() {
                 us / (double)(hot_rows * 40), (long long)N,
                 (double)(hot_rows * 40) * (double)ROWB / (us * 1e-6) / 1e9, acc);
     };
+    // Engine-locality check: full gate/up/down expert triplets (like the
+    // graph-svc CPU tier: 2x640 rows IQ3_XXS 2560-col + 2560 rows IQ4_NL
+    // 640-col) at RANDOM offsets in a 768 MB arena. Separates memory
+    // locality (TLB/prefetch over a huge working set) from kernel speed.
+    auto bench_scattered = [&]() {
+        const int64_t NE = 4096;                       // expert slots
+        const size_t GB = 640 * 98, UB = 640 * 98, DB = 2560 * 18;
+        const size_t EB = GB + UB + DB;                // ~175 KB per expert
+        std::vector<uint8_t> buf((size_t)NE * EB);
+        for (size_t i = 0; i < buf.size(); ++i) buf[i] = (uint8_t)(rand() & 0xff);
+        std::vector<float> x(2560), hb(640);
+        for (int64_t i = 0; i < 2560; ++i) x[i] = (float)((rand() & 1023) - 512) / 512.0f;
+        std::vector<int64_t> ord((size_t)NE);
+        for (int64_t i = 0; i < NE; ++i) ord[i] = i;
+        for (int64_t i = NE - 1; i > 0; --i)
+            std::swap(ord[i], ord[rand() % (i + 1)]);
+        std::vector<uint8_t> yq(fnx::vdf_q8_bytes(2560));
+        fnx::vdf_q8_quant(x.data(), 2560, yq.data());
+        auto run = [&](bool q8) {
+            for (int64_t k = 0; k < NE; ++k) {
+                const uint8_t* pg = buf.data() + (size_t)ord[k] * EB;
+                const uint8_t* pu = pg + GB;
+                const uint8_t* pd = pu + UB;
+                for (int64_t r = 0; r < 640; ++r) {
+                    float g = 0.f, u = 0.f;
+                    bool ok = q8
+                        ? fnx::vdf_q8_dot(18, pg + (size_t)r * 98, 2560, yq.data(), g)
+                          && fnx::vdf_q8_dot(18, pu + (size_t)r * 98, 2560, yq.data(), u)
+                        : fnx::vec_dot_fused(18, pg + (size_t)r * 98, x.data(), 2560, g)
+                          && fnx::vec_dot_fused(18, pu + (size_t)r * 98, x.data(), 2560, u);
+                    if (!ok) return false;
+                    hb[(size_t)r] = g * (1.0f / (1.0f + expf(-g))) * u;
+                }
+                for (int64_t r = 0; r < 2560; ++r) {
+                    float s = 0.f;
+                    if (!fnx::vec_dot_fused(20, pd + (size_t)r * 18, hb.data(), 640, s)) return false;
+                }
+            }
+            return true;
+        };
+        if (!run(false)) { printf("vdot scattered: FAIL fp32\n"); ++fails; return; }
+        auto t0 = std::chrono::steady_clock::now();
+        if (!run(false)) { printf("vdot scattered: FAIL fp32\n"); ++fails; return; }
+        auto t1 = std::chrono::steady_clock::now();
+        double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        printf("vdot iq3xxs scattered FP32: %.1f us/expert (%.2f GB/s)\n", us / NE,
+            (double)NE * EB / (us * 1e-6) / 1e9);
+        t0 = std::chrono::steady_clock::now();
+        if (!run(true)) { printf("vdot scattered: FAIL q8\n"); ++fails; return; }
+        t1 = std::chrono::steady_clock::now();
+        us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        printf("vdot iq3xxs scattered q8  : %.1f us/expert (%.2f GB/s)\n", us / NE,
+            (double)NE * EB / (us * 1e-6) / 1e9);
+    };
     srand(1234);
+    bench_scattered();
     bench_fmt(18, 2560, 98, "iq3xxs-gateup");
     bench_fmt(21, 2560, 110, "iq3s-2560");
     bench_fmt(20, 640, 18, "iq4nl-down");

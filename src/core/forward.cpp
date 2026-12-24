@@ -4997,8 +4997,14 @@ struct FnxTrc {
             // P11-G5 (Strata pool.cpp keeps its expert pool hot between
             // layers): re-arm the pool hot-hold every layer so the CPU-row
             // jobs never pay a condvar wake (2-20 ms/layer measured). The
-            // hold expires ~3 ms after the last layer, idle stays power-clean.
-            pool_keep_hot(3000);
+            // hold must exceed the INTER-WINDOW gap, not just the window's
+            // own jobs: a window starts ~1.5 ms (arrive) + its own work
+            // (~1-3 ms) after the previous arm, so a 3 ms deadline expired
+            // just before each next window and workers parked every layer
+            // (measured work=1.6 ms/window vs ~0.4 ms of actual row jobs).
+            // 20 ms covers normal gaps and jitter, continuous decode stays
+            // hot across token boundaries; idle decode parks after 20 ms.
+            pool_keep_hot(20000);
             const int64_t NXl = hp.n_expert;
             const int K = (int)hp.n_expert_used;
             const int64_t FSH = hp.n_ff_shexp;
@@ -5279,8 +5285,10 @@ struct FnxTrc {
             const double workMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tSvc1).count();
             if (waitMs > 50.0 || workMs > 30.0)
-                LOGI("graph-svc: slow L%d arrive=%.1f ms work=%.1f ms",
-                    L, waitMs, workMs);
+                LOGI("graph-svc: slow L%d arrive=%.1f ms work=%.1f ms "
+                    "(res=%d stg=%d cpu=%d jobs=%d pool=%d)",
+                    L, waitMs, workMs, nres, nstg, ncpu - nstg, njob,
+                    njob > 0 ? std::min(nt, njob) : 0);
             return true;
         };
         // D10b segmented capture: PLE is a host island (Strata keeps PLE
