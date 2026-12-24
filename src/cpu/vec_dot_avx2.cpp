@@ -5,6 +5,8 @@
 #include <cstring>
 #include <cmath>
 #include <array>
+#include <cstdio>
+#include <vector>
 
 namespace fnx {
 
@@ -640,6 +642,306 @@ namespace fnx {
         case 42: out = vdot_q2_0(row, x, n); return true;
         default: return false;
         }
+    }
+
+    // ============================================================ P11-G4
+    // Q8_K/Q8_0 activation dots for the MoE CPU tier. The model's expert
+    // weights are IQ3_XXS (gate/up, n=2560) and IQ4_NL (down, n=640); the
+    // kernels below are the VERBATIM llama.cpp ggml_vec_dot_* AVX2 bodies
+    // from Strata's pinned ggml (third_party/strata-ggml
+    // ggml/src/ggml-cpu/arch/x86/quants.c, mirrored in Strata
+    // src/quant/x86/x86_dots.inc), so CPU-tier numbers equal the ones
+    // Strata's CPU expert lane produces for the same bytes.
+    struct q8K_blk { int8_t qs[256]; float d; };              // block_q8_K (prefix)
+    struct q80_blk { uint16_t d; int8_t qs[32]; };            // block_q8_0, vendor layout
+    static inline __m256i q8_sgn_half(const uint8_t* m8, int half) {
+        const __m256i sb = _mm256_shuffle_epi8(
+            _mm256_set1_epi64x((long long)*(const uint64_t*)m8),
+            half ? _mm256_setr_epi8(4,4,4,4,4,4,4,4, 5,5,5,5,5,5,5,5, 6,6,6,6,6,6,6,6, 7,7,7,7,7,7,7,7)
+                 : _mm256_setr_epi8(0,0,0,0,0,0,0,0, 1,1,1,1,1,1,1,1, 2,2,2,2,2,2,2,2, 3,3,3,3,3,3,3,3));
+        const __m256i sel = _mm256_set1_epi64x((long long)0x8040201008040201ull);
+        return _mm256_or_si256(_mm256_cmpeq_epi8(_mm256_and_si256(sb, sel), sel),
+                               _mm256_set1_epi8(1));
+    }
+    // Fmt32<121>: IQ3_S gather decode, one gather per 32-value half.
+    static inline void q8_decode121(const uint8_t* b, int j, int half,
+        __m256i& g, __m256i& sgn, __m256i& sc) {
+        const uint8_t* q = b + 2 + 16 * j + 8 * half;
+        const uint32_t h = b[66 + 2 * j + half];
+        const __m256i lo = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)q));
+        const __m256i hb = _mm256_and_si256(_mm256_sllv_epi32(_mm256_set1_epi32((int)h),
+            _mm256_setr_epi32(8, 7, 6, 5, 4, 3, 2, 1)), _mm256_set1_epi32(0x100));
+        g = _mm256_i32gather_epi32((const int*)iq::iq3s_grid,
+            _mm256_or_si256(lo, hb), 4);
+        sgn = q8_sgn_half(b + 74 + 8 * j, half);
+        const uint8_t s = b[106 + j];
+        sc = _mm256_set1_epi16((short)(half ? 2 * (s >> 4) + 1 : 2 * (s & 15) + 1));
+    }
+    // row_dot_ggml_one (TY=21/121): integer maddubs/madd against the q8_K act.
+    static float q8_row_dot_121(const uint8_t* row, int nblocks, const q8K_blk* y) {
+        __m256 accum = _mm256_setzero_ps();
+        for (int i = 0; i < nblocks; ++i) {
+            const uint8_t* blk = row + (size_t)i * 110;
+            __m256i sums[2] = { _mm256_setzero_si256(), _mm256_setzero_si256() };
+            for (int j = 0; j < 4; ++j)
+                for (int half = 0; half < 2; ++half) {
+                    __m256i g, sgn, sc;
+                    q8_decode121(blk, j, half, g, sgn, sc);
+                    const __m256i act = _mm256_loadu_si256(
+                        (const __m256i*)(y[i].qs + 64 * j + 32 * half));
+                    sums[half] = _mm256_add_epi32(sums[half], _mm256_madd_epi16(
+                        _mm256_maddubs_epi16(g, _mm256_sign_epi8(act, sgn)), sc));
+                }
+            const float d = h2f((uint16_t)blk[0] | ((uint16_t)blk[1] << 8)) * y[i].d;
+            accum = _mm256_fmadd_ps(_mm256_set1_ps(d),
+                _mm256_cvtepi32_ps(_mm256_add_epi32(sums[0], sums[1])), accum);
+        }
+        __m128 s = _mm_add_ps(_mm256_castps256_ps128(accum), _mm256_extractf128_ps(accum, 1));
+        s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+        s = _mm_add_ss(s, _mm_movehdup_ps(s));
+        return _mm_cvtss_f32(s);
+    }
+
+    // The integer row kernel needs no n % 256: each IQ3(x) block decodes to
+    // a fixed number of values per step (16 per 2-bit code for IQ3_XXS,
+    // 32 per half for IQ3_S) and the matching activation slice is always
+    // 32 int8 within one 256-value q8_K block. n must be a whole number of
+    // blocks: IQ3_XXS block=32 (model: 2560 cols), IQ3_S block=256.
+    bool vdf_q8_dot_supported(uint32_t type, int64_t n) {
+        // q8_K activation blocks (QK=256) match IQ3_XXS and IQ3_S blocks.
+        return (type == 18 || type == 21) && n > 0 && (n % 256) == 0;
+    }
+    size_t vdf_q8_bytes(int64_t n) {
+        // q8_K blocks of 256: ceil over IQ3_XXS n % 256 (tail never read)
+        return n > 0 ? (size_t)((n + 255) / 256) * sizeof(q8K_blk) : 0;
+    }
+    // ggml q8_K quantization (256-value blocks, float scale), Strata's ref form.
+    void vdf_q8_quant(const float* x, int64_t n, uint8_t* y) {
+        q8K_blk* out = (q8K_blk*)y;
+        for (int64_t b = 0; b < (n + 255) / 256; ++b) {
+            const int64_t rem = n - b * 256;           // IQ3_XXS tails
+            const int len = rem < 256 ? (int)rem : 256;
+            float amax = 0.f; int mi = 0;
+            for (int k = 0; k < 256; ++k) {
+                float a = fabsf(x[b * 256 + k]);
+                if (a > amax) { amax = a; mi = k; }
+            }
+            if (!amax) { out[b].d = 0.f; memset(out[b].qs, 0, 256); continue; }
+            const float iscale = -127.f / x[b * 256 + mi];
+            for (int k = 0; k < len; ++k) {
+                int v = (int)lrintf(x[b * 256 + k] * iscale);
+                out[b].qs[k] = (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
+            }
+            memset(out[b].qs + len, 0, (size_t)(256 - len));   // never read
+            out[b].d = amax / 127.0f;
+        }
+    }
+    // ggml_vec_dot_iq3_xxs_q8_K, AVX2 body VERBATIM (strata-ggml
+    // ggml/src/ggml-cpu/arch/x86/quants.c:3260): 98 B blocks (2 d + qs[64]
+    // + 32 B scale words), 8 super-blocks of 32 values, q8_K activation.
+    // The only substitution is keven_signs_q2xs as a constexpr table (same
+    // bytes; static_assert pins entries 0/1).
+    struct Q8EvenSigns {
+        uint64_t v[128];
+        constexpr Q8EvenSigns() : v{} {
+            for (int i = 0; i < 128; ++i) {
+                int par = 0;
+                for (int k = 0; k < 7; ++k) par ^= (i >> k) & 1;
+                const int s = i | (par << 7);              // == ksigns_iq2xs[i]
+                uint64_t r = 0;
+                for (int k = 0; k < 8; ++k) r |= (uint64_t)((s >> k) & 1 ? 0xFF : 0x01) << (8 * k);
+                v[i] = r;
+            }
+        }
+    };
+    static constexpr Q8EvenSigns q8_esigns{};
+    static_assert(q8_esigns.v[0] == 0x0101010101010101ull && q8_esigns.v[1] == 0xFF010101010101FFull,
+                  "keven_signs_q2xs: byte k = 0xFF when bit k of ksigns_iq2xs[i] is set");
+
+    static float vdot_iq3_xxs_q8k(const uint8_t* vx, int nb, const q8K_blk* y) {
+        using namespace iq;
+        const uint64_t* signs64 = (const uint64_t*)q8_esigns.v;
+        uint32_t aux32[2];
+        __m256 accumf = _mm256_setzero_ps();
+        for (int i = 0; i < nb; ++i) {
+            const uint8_t* xb = vx + (size_t)i * 98;
+            uint16_t dh; memcpy(&dh, xb, 2);
+            const float d = h2f(dh) * y[i].d;
+            const uint8_t* q3 = xb + 2;                  // qs[64]
+            const uint8_t* gas = xb + 2 + 64;             // 32 B scale words
+            const int8_t* q8 = y[i].qs;
+            __m256i sumi1 = _mm256_setzero_si256();
+            __m256i sumi2 = _mm256_setzero_si256();
+            for (int ib32 = 0; ib32 < 8; ib32 += 2) {     // 8 super-blocks / 2
+                const __m256i q8_1 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
+                const __m256i q8_2 = _mm256_loadu_si256((const __m256i*)q8); q8 += 32;
+                const __m256i q2_1 = _mm256_set_epi32(
+                    (int)iq::iq3xxs_grid[q3[7]], (int)iq::iq3xxs_grid[q3[6]], (int)iq::iq3xxs_grid[q3[5]], (int)iq::iq3xxs_grid[q3[4]],
+                    (int)iq::iq3xxs_grid[q3[3]], (int)iq::iq3xxs_grid[q3[2]], (int)iq::iq3xxs_grid[q3[1]], (int)iq::iq3xxs_grid[q3[0]]);
+                q3 += 8;
+                const __m256i q2_2 = _mm256_set_epi32(
+                    (int)iq3xxs_grid[q3[7]], (int)iq3xxs_grid[q3[6]], (int)iq3xxs_grid[q3[5]], (int)iq3xxs_grid[q3[4]],
+                    (int)iq3xxs_grid[q3[3]], (int)iq3xxs_grid[q3[2]], (int)iq3xxs_grid[q3[1]], (int)iq3xxs_grid[q3[0]]);
+                q3 += 8;
+                memcpy(aux32, gas, 8); gas += 8;
+                const __m256i s2_1 = _mm256_set_epi64x(
+                    (long long)signs64[(aux32[0] >> 21) & 127], (long long)signs64[(aux32[0] >> 14) & 127],
+                    (long long)signs64[(aux32[0] >> 7) & 127], (long long)signs64[(aux32[0] >> 0) & 127]);
+                const __m256i s2_2 = _mm256_set_epi64x(
+                    (long long)signs64[(aux32[1] >> 21) & 127], (long long)signs64[(aux32[1] >> 14) & 127],
+                    (long long)signs64[(aux32[1] >> 7) & 127], (long long)signs64[(aux32[1] >> 0) & 127]);
+                const __m256i q8s_1 = _mm256_sign_epi8(q8_1, s2_1);
+                const __m256i q8s_2 = _mm256_sign_epi8(q8_2, s2_2);
+                const __m256i dot1 = _mm256_maddubs_epi16(q2_1, q8s_1);
+                const __m256i dot2 = _mm256_maddubs_epi16(q2_2, q8s_2);
+                const uint16_t ls1 = (uint16_t)(aux32[0] >> 28);
+                const uint16_t ls2 = (uint16_t)(aux32[1] >> 28);
+                const __m256i p1 = _mm256_madd_epi16(dot1, _mm256_set1_epi16((short)(2 * ls1 + 1)));
+                const __m256i p2 = _mm256_madd_epi16(dot2, _mm256_set1_epi16((short)(2 * ls2 + 1)));
+                sumi1 = _mm256_add_epi32(sumi1, p1);
+                sumi2 = _mm256_add_epi32(sumi2, p2);
+            }
+            accumf = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi1, sumi2)), accumf);
+        }
+        __m128 s = _mm_add_ps(_mm256_castps256_ps128(accumf), _mm256_extractf128_ps(accumf, 1));
+        s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+        s = _mm_add_ss(s, _mm_movehdup_ps(s));
+        return 0.25f * _mm_cvtss_f32(s);
+    }
+    bool vdf_q8_dot(uint32_t type, const uint8_t* row, int64_t n, const uint8_t* y, float& out) {
+        if (!vdf_q8_dot_supported(type, n) || !row || !y) return false;
+        out = type == 18 ? vdot_iq3_xxs_q8k(row, (int)(n / 256), (const q8K_blk*)y)
+                         : q8_row_dot_121(row, (int)(n / 256), (const q8K_blk*)y);
+        return true;
+    }
+
+    // ---- ggml_vec_dot_iq4_nl_q8_0, AVX2 body verbatim (Strata
+    // x86_dots.inc:432 = strata-ggml arch/x86/quants.c), q8_0 layout from
+    // vendor ggml-common.h: { uint16 d(f16); int8 qs[32]; }.
+    static float vdot_iq4_nl_q80(const uint8_t* vx, int nb, const uint8_t* vy) {
+        const q80_blk* y = (const q80_blk*)vy;
+        int ib = 0;
+        float sumf = 0.0f;
+        const __m128i values128 = _mm_loadu_si128((const __m128i*)iq::kvalues_iq4nl);
+        const __m128i m4b = _mm_set1_epi8(0x0f);
+        const __m256i mone = _mm256_set1_epi16(1);
+        __m256 accum1 = _mm256_setzero_ps();
+        __m256 accum2 = _mm256_setzero_ps();
+        for (; ib + 1 < nb; ib += 2) {
+            const __m128i q4bits_1 = _mm_loadu_si128((const __m128i*)(vx + (size_t)(ib + 0) * 18 + 2));
+            const __m128i q4bits_2 = _mm_loadu_si128((const __m128i*)(vx + (size_t)(ib + 1) * 18 + 2));
+            const __m256i q8b_1 = _mm256_loadu_si256((const __m256i*)y[ib + 0].qs);
+            const __m256i q8b_2 = _mm256_loadu_si256((const __m256i*)y[ib + 1].qs);
+            const __m256i q4b_1 = _mm256_set_m128i(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_1, 4), m4b)),
+                                                   _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_1, m4b)));
+            const __m256i q4b_2 = _mm256_set_m128i(_mm_shuffle_epi8(values128, _mm_and_si128(_mm_srli_epi16(q4bits_2, 4), m4b)),
+                                                   _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_2, m4b)));
+            const __m256i p16_1 = _mm256_maddubs_epi16(_mm256_sign_epi8(q4b_1, q4b_1), _mm256_sign_epi8(q8b_1, q4b_1));
+            const __m256i p16_2 = _mm256_maddubs_epi16(_mm256_sign_epi8(q4b_2, q4b_2), _mm256_sign_epi8(q8b_2, q4b_2));
+            const __m256i p_1 = _mm256_madd_epi16(p16_1, mone);
+            const __m256i p_2 = _mm256_madd_epi16(p16_2, mone);
+            uint16_t d1, d2;
+            memcpy(&d1, vx + (size_t)(ib + 0) * 18, 2);
+            memcpy(&d2, vx + (size_t)(ib + 1) * 18, 2);
+            accum1 = _mm256_fmadd_ps(_mm256_set1_ps(h2f(y[ib + 0].d) * h2f(d1)), _mm256_cvtepi32_ps(p_1), accum1);
+            accum2 = _mm256_fmadd_ps(_mm256_set1_ps(h2f(y[ib + 1].d) * h2f(d2)), _mm256_cvtepi32_ps(p_2), accum2);
+        }
+        {
+            const __m256 acc = _mm256_add_ps(accum1, accum2);
+            __m128 s = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
+            s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+            s = _mm_add_ss(s, _mm_movehdup_ps(s));
+            sumf = _mm_cvtss_f32(s);
+        }
+        for (; ib < nb; ++ib) {
+            const uint8_t* xb = vx + (size_t)ib * 18;
+            uint16_t db; memcpy(&db, xb, 2);
+            const float d = h2f(y[ib].d) * h2f(db);
+            int sumi1 = 0, sumi2 = 0;
+            for (int j = 0; j < 16; ++j) {
+                sumi1 += y[ib].qs[j] * iq::kvalues_iq4nl[xb[2 + j] & 0xf];
+                sumi2 += y[ib].qs[j + 16] * iq::kvalues_iq4nl[xb[2 + j] >> 4];
+            }
+            sumf += d * (float)(sumi1 + sumi2);   // unfused: ggml's contract
+        }
+        return sumf;
+    }
+    bool vdf_q80_dot(uint32_t type, const uint8_t* row, int64_t n, const uint8_t* y, float& out) {
+        if (type != 20 || n <= 0 || (n % 32) != 0 || !row || !y) return false;   // IQ4_NL
+        out = vdot_iq4_nl_q80(row, (int)(n / 32), y);
+        return true;
+    }
+    size_t vdf_q80_bytes(int64_t n) { return (n > 0 && n % 32 == 0) ? (size_t)(n / 32) * 34 : 0; }
+    static uint16_t f2h_local(float f) {   // RN f32 -> f16, subnormal-safe
+        uint32_t b; memcpy(&b, &f, 4);
+        uint16_t s = (uint16_t)((b >> 16) & 0x8000u);
+        int e = (int)((b >> 23) & 0xFFu) - 127 + 15;
+        uint32_t m = b & 0x7FFFFFu;
+        if (e >= 31) return s | 0x7C00u;                       // inf/nan range
+        if (e <= 0) {                                          // subnormal
+            m |= 0x800000u;
+            uint32_t r = m >> (14 - e);
+            if ((m >> (13 - e)) & 1u) r++;                     // RN
+            return s | (uint16_t)r;
+        }
+        uint16_t r = (uint16_t)((e << 10) | (m >> 13));
+        if ((m & 0x1000u) && ((m & 0xFFFu) || (r & 1u))) r++;  // RN tie-to-even
+        return s | r;
+    }
+    void vdf_q80_quant(const float* x, int64_t n, uint8_t* y) {   // ggml quantize_row_q8_0
+        q80_blk* out = (q80_blk*)y;
+        for (int64_t b = 0; b < n / 32; ++b) {
+            float amax = 0.f;
+            for (int j = 0; j < 32; ++j) { float a = fabsf(x[b * 32 + j]); if (a > amax) amax = a; }
+            const float amaxd = amax / 127.0f;
+            float rn; { __m128 vv = _mm_set_ss(amaxd); _mm_store_ss(&rn, vv); }  // RN via FPU state
+            out[b].d = f2h_local(rn);
+            const float rd = h2f(out[b].d);
+            const float id = rd ? 1.0f / rd : 0.0f;
+            for (int j = 0; j < 32; ++j) out[b].qs[j] = (int8_t)lrintf(x[b * 32 + j] * id);
+        }
+    }
+
+    // Selftest: the integer paths must match vec_dot_fused fed the
+    // DEQUANTIZED activation (same real-valued products, only float
+    // accumulation order may differ, rel < 1e-5). Catches wrong
+    // grid/shift/sign/scale wiring for every model format: 18/21 q8_K, 20 q8_0.
+    static bool vdf_q8_selftest_fmt(uint32_t type) {
+        const int64_t n = type == 20 ? 640 : 512;
+        const size_t bsize = type == 20 ? 18 : (type == 18 ? 98 : 110);
+        std::vector<float> x((size_t)n), xd((size_t)n);
+        std::vector<uint8_t> row((size_t)(n / (type == 20 ? 32 : 256)) * bsize),
+            y(type == 20 ? vdf_q80_bytes(n) : vdf_q8_bytes(n));
+        uint32_t sd = 20261224u;
+        auto rnd = [&]() { sd = sd * 1664525u + 1013904223u; return sd; };
+        for (int64_t i = 0; i < n; ++i) x[i] = ((float)(rnd() % 2001u) - 1000.0f) / 1000.0f;
+        for (size_t i = 0; i < row.size(); ++i) row[i] = (uint8_t)rnd();
+        // normal (non-subnormal, non-inf) weight scales so both paths decode
+        // identical values: d bits 0x2C00 (~0.0039) per block
+        for (size_t b = 0; b * bsize < row.size(); ++b) { row[b * bsize] = 0x00; row[b * bsize + 1] = 0x2C; }
+        float a = 0.f, r = 0.f;
+        if (type == 20) {
+            vdf_q80_quant(x.data(), n, y.data());
+            const q80_blk* y8 = (const q80_blk*)y.data();
+            for (int64_t i = 0; i < n; ++i) xd[i] = (float)y8[i / 32].qs[i % 32] * h2f(y8[i / 32].d);
+            if (!vdf_q80_dot(20, row.data(), n, y.data(), a)) return false;
+        } else {
+            vdf_q8_quant(x.data(), n, y.data());
+            const q8K_blk* yb = (const q8K_blk*)y.data();
+            for (int64_t i = 0; i < n; ++i) xd[i] = (float)yb[i / 256].qs[i % 256] * yb[i / 256].d;
+            if (!vdf_q8_dot(type, row.data(), n, y.data(), a)) return false;
+        }
+        if (!vec_dot_fused(type, row.data(), xd.data(), n, r)) return false;
+        const float scale = fabsf(r) > 1.0f ? fabsf(r) : 1.0f;
+        if (fabsf(a - r) / scale > 1e-5f) {
+            fprintf(stderr, "vdf_q8 selftest t=%u: int=%.6f ref=%.6f rel=%.3e\n",
+                type, a, r, fabsf(a - r) / scale);
+            return false;
+        }
+        return true;
+    }
+    bool vdf_q8_selftest() {
+        return vdf_q8_selftest_fmt(18) && vdf_q8_selftest_fmt(20) && vdf_q8_selftest_fmt(21);
     }
 
 } // namespace fnx

@@ -12952,6 +12952,11 @@ static bool rope_dev_selftest() {
         // compared bit-exact against a host replica of forward.cpp.
         static bool qsa_idx_dev_selftest() {
             if (!g_qplDev || g_qplNL < 1 || !g_natS) return false;
+            // The chain feeds step_upload; its staging is a pre-pin (reserve)
+            // allocation. Warm it exactly like engine startup does, otherwise
+            // the refused-allocation guard fails the chain (ktest has no
+            // reserve phase).
+            if (!step_mapped_init()) return false;
             const float eps = 1e-6f;
             const double base = 1000000.0;
             const int NB = 9;

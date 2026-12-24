@@ -34,6 +34,21 @@ namespace fnx {
                 start(n);
             }
 
+            // P11-G5: keep workers polling until now+us instead of parking on
+            // the condvar after the fixed PAUSE budget. Strata's expert pool
+            // stays hot across the whole decode loop (pool.cpp spins between
+            // layers); our fixed 20000-pause budget (~150 us) cannot cover the
+            // 1-2 ms inter-layer gap, so every layer paid a 2-20 ms wake
+            // (the "pool: slow wake" log line, 46 ms/token measured).
+            // Callers re-arm it per service call; when the loop stops the
+            // hold expires and workers park normally - idle stays free.
+            void keep_hot(int64_t us) {
+                if (n_ == 0) return;
+                const int64_t t = now_ns() + us * 1000;
+                if (t > hot_ns_.load(std::memory_order_relaxed))
+                    hot_ns_.store(t, std::memory_order_relaxed);
+            }
+
             template <class F>
             void run(int nth, F& f) {
                 if (nth <= 0) return;
@@ -264,6 +279,12 @@ namespace fnx {
                             _mm_pause();
                             g = gen_.load(std::memory_order_acquire);
                         }
+                        else if (now_ns() < hot_ns_.load(std::memory_order_acquire)) {
+                            // Hot hold armed by a client (see keep_hot): poll
+                            // instead of parking. PAUSE only, see above.
+                            _mm_pause();
+                            g = gen_.load(std::memory_order_acquire);
+                        }
                         else {
                             std::unique_lock<std::mutex> lk(m_);
                             cv_work_.wait(lk, [&] {
@@ -300,6 +321,7 @@ namespace fnx {
             std::atomic<int>      remaining_{ 0 };
             std::atomic<bool>     stop_{ false };
             std::atomic<int64_t>  disp_ns_{ 0 };
+            std::atomic<int64_t>  hot_ns_{ 0 };
             // One 64-byte line per worker: plain stores, no CAS, no shared-line storm
             // next to gen_/remaining_/stop_.
             alignas(64) std::atomic<int64_t> wake_[64 * 8]{};
@@ -318,5 +340,8 @@ namespace fnx {
         detail::work_pool().ensure(nth);
         detail::work_pool().run(nth, f);
     }
+
+    // Arm the hot hold for the shared pool (see WorkPool::keep_hot).
+    inline void pool_keep_hot(int64_t us) { detail::work_pool().keep_hot(us); }
 
 } // namespace fnx

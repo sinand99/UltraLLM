@@ -3494,7 +3494,8 @@ struct FnxTrc {
     }
     static bool step_graph_wanted() {
         static int v = -1;
-        if (v < 0) { const char* e = getenv("FNX_GRAPH_DECODE"); v = (e && e[0] == '1') ? 1 : 0; }
+        // P11-G: default ON (graph is correct first-try); =0 opts out.
+        if (v < 0) { const char* e = getenv("FNX_GRAPH_DECODE"); v = (e && e[0] == '0') ? 0 : 1; }
         // P11-G: FNX_GRAPH_MOE=0 means the graph must not run AT ALL - the
         // token graph has no host-MoE path, so "graph without MoE" falls
         // back to the fully eager pipeline (named in the log, not a crash).
@@ -4993,6 +4994,11 @@ struct FnxTrc {
         // rows through the proven fused-dot path, and raise the flags in
         // order. The graph's wait nodes order everything against the GPU.
         auto mg_service = [&](int L, std::string& serr) -> bool {
+            // P11-G5 (Strata pool.cpp keeps its expert pool hot between
+            // layers): re-arm the pool hot-hold every layer so the CPU-row
+            // jobs never pay a condvar wake (2-20 ms/layer measured). The
+            // hold expires ~3 ms after the last layer, idle stays power-clean.
+            pool_keep_hot(3000);
             const int64_t NXl = hp.n_expert;
             const int K = (int)hp.n_expert_used;
             const int64_t FSH = hp.n_ff_shexp;
@@ -5090,9 +5096,24 @@ struct FnxTrc {
             SvcJob jobs[32];
             int njob = 0;
             int nstg = 0;
+            // Strata fetch_on order (expert_source.cpp:5061-5077, the
+            // ADAPT_FETCH=2 path the owner configures): the staged share is
+            // the MOST-ROUTED misses (usage counters, stable-sorted desc),
+            // not the routing-order tail. The same blobs the tick admits, so
+            // PCIe traffic and admission agree.
             const int want_stg = (int)((double)ncpu * g_pcie_f + 0.5);
+            int miss_ord[16];
+            for (int q = 0; q < ncpu; ++q) miss_ord[q] = q;
+            const double* usage = g_adapt_cnt.empty() ? nullptr
+                : g_adapt_cnt.data() + (size_t)L * (size_t)NXl;
+            if (usage) {
+                std::stable_sort(miss_ord, miss_ord + ncpu,
+                    [&](int a, int b) {
+                        return usage[ids[cpu_pick[a]]] > usage[ids[cpu_pick[b]]];
+                    });
+            }
             for (int q = 0; q < ncpu && nstg < want_stg; ++q) {
-                const int32_t j = cpu_pick[q];
+                const int32_t j = cpu_pick[miss_ord[q]];
                 const int32_t e = ids[j];
                 const uint64_t dg = cuda::mg_stage_addr(nstg, 0),
                     du = cuda::mg_stage_addr(nstg, 1), dd = cuda::mg_stage_addr(nstg, 2);
@@ -5161,6 +5182,29 @@ struct FnxTrc {
                 jobs[njob++] = { 1, j, e, hot, pg, pu, pd, nullptr, nullptr, nullptr,
                     (size_t)tg->row_bytes, (size_t)tu->row_bytes, (size_t)td->row_bytes };
             }
+            // P11-G4: ggml_vec_dot_iq3_xxs_q8_K ported VERBATIM from Strata's
+            // pinned ggml (verified vs vec_dot_fused(18) in the ktest
+            // selftest). ktest port-bench on real row shapes: gate/up
+            // IQ3_XXS 2560-col rows 0.38 -> 0.21 us (1.80x), IQ3_S 1.43x;
+            // IQ4_NL down rows show NO gain (both ~5.6 GB/s, memory-bound at
+            // 18 B/32 values), so down stays on the FP32 fused kernel.
+            // xq8 (q8_K activation) is quantized ONCE per layer-token here;
+            // read-only for the workers.
+            const bool q8run = njob > 0 &&
+                vdf_q8_dot_supported(tg->type, (int64_t)hp.n_embd) &&
+                vdf_q8_dot_supported(tu->type, (int64_t)hp.n_embd);
+            static thread_local std::vector<uint8_t> xq8;
+            if (q8run) {
+                static bool q8logged = false;
+                if (!q8logged) {
+                    q8logged = true;
+                    LOGI("graph-svc: q8_K integer gate/up path armed (type %d, n=%lld)",
+                        (int)tg->type, (long long)hp.n_embd);
+                }
+                xq8.resize(vdf_q8_bytes(hp.n_embd));
+                vdf_q8_quant(x, hp.n_embd, xq8.data());
+            }
+            const uint8_t* xq8p = q8run ? xq8.data() : nullptr;
             std::atomic<bool> jbad{ false };
             auto svc_body = [&](int tid, int nth) {
                 static thread_local std::vector<float> hb;   // grow-only, per worker
@@ -5181,8 +5225,11 @@ struct FnxTrc {
                     float g0 = 0.f, u0 = 0.f;
                     for (int64_t r = 0; r < hp.n_ff_exp && ok; ++r) {
                         float g = 0.f, u = 0.f;
-                        ok = fused_dot(tg->type, jb.pg + (size_t)r * jb.bg, x, (int64_t)hp.n_embd, g)
-                            && fused_dot(tu->type, jb.pu + (size_t)r * jb.bu, x, (int64_t)hp.n_embd, u);
+                        ok = q8run
+                            ? vdf_q8_dot(tg->type, jb.pg + (size_t)r * jb.bg, (int64_t)hp.n_embd, xq8p, g)
+                              && vdf_q8_dot(tu->type, jb.pu + (size_t)r * jb.bu, (int64_t)hp.n_embd, xq8p, u)
+                            : fused_dot(tg->type, jb.pg + (size_t)r * jb.bg, x, (int64_t)hp.n_embd, g)
+                              && fused_dot(tu->type, jb.pu + (size_t)r * jb.bu, x, (int64_t)hp.n_embd, u);
                         hb[(size_t)r] = g * (1.0f / (1.0f + expf(-g))) * u;
                         if (r == 0) { g0 = g; u0 = u; }
                     }
@@ -8425,7 +8472,13 @@ struct FnxTrc {
                     for (int32_t e = 0; e < (int32_t)hp.n_expert; ++e) {
                         double c = g_adapt_cnt[(size_t)L * hp.n_expert + e];
                         if (g_moe_res.count(moe_key(L, e)) > 0) in_cache.push_back({ c, L, e });
-                        else if (m.hot_find(L, e))                out_cache.push_back({ c, L, e });
+                        // Strata fetch_admit shape (expert_source.cpp:5141): the
+                        // candidate is ANY non-resident expert the usage counters
+                        // rank, not a hot-arena member. The hot arena is a read
+                        // SOURCE only - restricting candidates to it made the
+                        // list empty (its 1047 calibration entries are already
+                        // resident inside the 1279-slot seed) -> 0 tries.
+                        else if (c > 0.0)                         out_cache.push_back({ c, L, e });
                     }
                 }
                 std::sort(in_cache.begin(), in_cache.end(), [](const Cand& a, const Cand& b) { return a.cnt < b.cnt; });
@@ -8485,13 +8538,24 @@ struct FnxTrc {
                         const Cand cold = cold_c[k][i];
                         const Cand hot = hot_c[k][i];
                         if (hot.cnt < cold.cnt + 0.5 || hot.cnt < 1.0) { done[k] = true; continue; }
+                        // Source order = the tier read order: hot arena first,
+                        // main arena fallback (never a hot-arena precondition).
                         const ModelSpec::HotEntry* he = m.hot_find(hot.L, hot.e);
-                        if (!he) { done[k] = true; continue; }
                         auto it = g_moe_res.find(moe_key(cold.L, cold.e));
                         if (it == g_moe_res.end()) { done[k] = true; continue; }
                         ++j[k]; ++tries; progress = true;
 
-                        const int64_t bg = (int64_t)he->gb, bu = (int64_t)he->ub, bd = (int64_t)he->db;
+                        int64_t bg = 0, bu = 0, bd = 0;
+                        if (he) { bg = he->gb; bu = he->ub; bd = he->db; }
+                        else {
+                            const ModelSpec::Tensor* tg2 = m.find(L_name(hot.L, "ffn_gate_exps.weight").c_str());
+                            const ModelSpec::Tensor* tu2 = m.find(L_name(hot.L, "ffn_up_exps.weight").c_str());
+                            const ModelSpec::Tensor* td2 = m.find(L_name(hot.L, "ffn_down_exps.weight").c_str());
+                            if (!tg2 || !tu2 || !td2) { done[k] = true; continue; }
+                            bg = (int64_t)hp.n_ff_exp * tg2->row_bytes;
+                            bu = (int64_t)hp.n_ff_exp * tu2->row_bytes;
+                            bd = (int64_t)hp.n_embd * td2->row_bytes;
+                        }
                         // cold and hot share class k, so the freed triple is exactly
                         // the triple the admission needs.
                         cuda::moe_down_free(it->second.g, bg);
@@ -8521,11 +8585,27 @@ struct FnxTrc {
                         // queued copies are ordered after this step's kernels and
                         // before any kernel that reads the new slots. A sync per
                         // 2 MB segment cost ~5 ms/step at interval=1 (p11c2:
-                        // wall 82.4 vs 76.8 ms, all of it in the gap). Source is
-                        // the pinned hot arena - alive for the process lifetime.
-                        bool ok = cuda::moe_down_upload_async(sg, m.hot_base() + he->off, bg);
-                        ok = ok && cuda::moe_down_upload_async(su, m.hot_base() + he->off + bg, bu);
-                        ok = ok && cuda::moe_down_upload_async(sd, m.hot_base() + he->off + bg + bu, bd);
+                        // wall 82.4 vs 76.8 ms, all of it in the gap). Source:
+                        // pinned hot arena when present, else the registered
+                        // main arena row (both live for the process lifetime).
+                        bool ok;
+                        if (he) {
+                            ok = cuda::moe_down_upload_async(sg, m.hot_base() + he->off, bg);
+                            ok = ok && cuda::moe_down_upload_async(su, m.hot_base() + he->off + bg, bu);
+                            ok = ok && cuda::moe_down_upload_async(sd, m.hot_base() + he->off + bg + bu, bd);
+                        }
+                        else {
+                            const ModelSpec::Tensor* tg2 = m.find(L_name(hot.L, "ffn_gate_exps.weight").c_str());
+                            const ModelSpec::Tensor* tu2 = m.find(L_name(hot.L, "ffn_up_exps.weight").c_str());
+                            const ModelSpec::Tensor* td2 = m.find(L_name(hot.L, "ffn_down_exps.weight").c_str());
+                            const uint8_t* pg2 = tg2 ? m.row(*tg2, 0, hot.e) : nullptr;
+                            const uint8_t* pu2 = tu2 ? m.row(*tu2, 0, hot.e) : nullptr;
+                            const uint8_t* pd2 = td2 ? m.row(*td2, 0, hot.e) : nullptr;
+                            ok = pg2 && pu2 && pd2
+                                && cuda::moe_down_upload_async(sg, pg2, bg)
+                                && cuda::moe_down_upload_async(su, pu2, bu)
+                                && cuda::moe_down_upload_async(sd, pd2, bd);
+                        }
                         if (ok) {
                             g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
                             ++swaps;

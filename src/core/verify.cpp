@@ -28,8 +28,11 @@ namespace fnx {
 
         bool enabled() {
             static const bool on = [] {
+                // P11-G: graph decode is the default path (capture works
+                // first-try, token parity proven 12-24). FNX_GRAPH_DECODE=0
+                // opts back out to the eager pipeline.
                 const char* e = getenv("FNX_GRAPH_DECODE");
-                return e && e[0] == '1';
+                return !(e && e[0] == '0');
             }();
             return on;
         }

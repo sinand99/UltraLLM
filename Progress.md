@@ -3738,11 +3738,163 @@ Fixes applied (19:41 + 19:47 builds):
  fill=n which only exists after the current token; during capture the
  need is n-1 and passes). No lazy state in keep/mask - reserved.
 
- NEXT: test_long (graph at ~3.4K context = QSA pick/keep/mask path
- past the dense ceiling, NOT yet exercised under graph). Then
- performance: replay works but step wall ~135 ms; layerloop 5.7 ms,
- gap 273 ms = MoE service (68 ms work, 413 CPU rows) - the known MoE
- bottleneck, launch overhead now gone.
+ test_long CONFIRMED (20:19): captured 55+2873 nodes first try, zero
+ refusals; ids coherent ("...how many ledgers does the archive keep?").
+ QSA pick/keep/mask arms under graph: PASS. Committed 24ebd871b3.
+
+ ## P11-G2c: A/B GRAPH vs EAGER (12-24 20:33) - GRAPH IS SLOWER, WHY
+
+ Same binary, defaults only (FNX_POOL_SPIN stays 0 per owner ruling -
+ the earlier spin=200000 numbers are kept below as mechanism probes).
+ test_short, wall = the engine's own "fwd: step ... wall=" diag:
+   eager, defaults:              med 96.3 ms  (min 87)
+   graph,  defaults:             med 151.2 ms (min 137.7)
+   graph,  spin=200k (probe):    med 92.7 ms
+   graph long spin=200k (probe): med 139.9 ms
+ Graph diag per step: "dense=0.3 sum=1.9 wall=149.7 gap=147.8 |
+ layerloop=0.0 ms" - the GPU replay is NEAR-FREE, launch overhead is
+ truly gone. The whole regression is the HOST HANDOFF:
+   "graph-svc arrive=75.99 work=62.87 (stage=47.58 rows=249) tiers
+    res/cpu/stg=54/426/156"
+ 1) arrive=76 ms: the MoE service thread wakes late - the general pool
+    sleeps at spin=0 and every boundary doorbell pays a wake;
+ 2) work=63 ms is SERIALIZED between graph segments (48 waits): eager
+    pipelined the same 60 ms of MoE CPU rows UNDER the GPU dense work;
+ 3) 76 + 63 ~= 139 = wall. Proof of mechanism: hot workers (spin probe)
+    restore parity (92.7 vs 96.3).
+ CONCLUSION: graph decode pays only when the MoE host handoff is gone.
+ Fixes (in order, NO env workarounds):
+  a) dedicated always-hot MoE service executor (Strata keeps its
+    overlap threads hot - overlap_main.cpp; copy that model);
+  b) EARLY service start: the router row for layer L exists in the
+    graph before the wait; the boundary wait must be a JOIN of work
+    already started in parallel, not a START;
+  c) P11-G3 device-resident MoE: removes the handoff entirely - the
+    actual payoff of the whole-step graph.
+
+## P11-G4: STRATA GRAPH/MISS AUDIT + ADMISSION REPAIR (12-24 21:30)
+
+Traced Strata's decode to the end, per owner instruction. Findings,
+each with file:line:
+1) Strata decode for a NATIVE (IQ3_S) pack never computes experts on
+   the single-token path: expert_pool_dispatch REFUSES native packs
+   (expert_source.cpp:4804 "the single-token expert path does not take
+   a native (IQ) pack"). Their decode runs verify WINDOWS with a suffix
+   draft (verify.cpp + expert_pool_dispatch_multi); the single-token
+   session_loop is the non-native path.
+2) The tier split is EXACTLY what we already do: kind per entry
+   "-1 CPU, 0 VRAM, 1 PCIe" (expert_source.cpp:4994); PCIe share =
+   (nmiss * pcie_num)>>8 = 35% OF THE MISSES (not of all picks); the
+   rest of the misses is CPU work, run beside the GPU ("the copy
+   engine, beside the CPU's work"). So the CPU tier is Strata-faithful;
+   do NOT move all miss compute to GPU (their own measurement:
+   expert_source.cpp:3961 the GPU PCIe share was NOT faster than CPU
+   on the RTX 5070).
+3) With STRATA_ADAPT_FETCH=2 (owner config; same as our FNX_ADAPT_FETCH)
+   the PCIe share = the MOST-ROUTED misses (usage-ranked), and each
+   fetched expert is ADMITTED on the fly (fetch_admit, :5141-5170):
+   swap the most-routed miss against the least-routed resident the
+   window does not route, DMA the blob into the freed slot, update the
+   residency tables (res_dirty). Admission rides the PCIe traffic.
+4) packs/iq3_s (owner find): native_experts.txt = per-expert contiguous
+   blobs (offset blob_bytes + internal g/u/d offsets, 512/layer,
+   50.29 GB) read in place - no per-token repack; dense.bin = pre-packed
+   dense weights (native_dense.cpp), one load. Their GGUF *is* the arena.
+   No per-token cost for us today (we read GGUF-layout rows), but the
+   blob-contiguous layout is the right format when the graph-MoE streams
+   more; note for P11-G3.
+
+ROOT CAUSE of "0 swaps / 0 tries" (why hit rate never moved): our
+adaptive tick's swap-in candidates were restricted to hot-arena members
+(m.hot_find). The hot arena (1047 calibration-ranked experts) is
+already inside the 1279-slot resident seed -> candidate list always
+empty -> tries=0 every tick. Strata's candidates are the usage counters
+themselves (any non-resident expert with count>0, most-routed first);
+hot arena is only a READ SOURCE.
+
+FIX APPLIED (forward.cpp tick, ~8426/8492/8501/8543):
+- candidates: any non-resident (L,e) with count>0 (class-matched as
+  before); hot.cnt >= 1.0 and hot.cnt >= cold.cnt+0.5 gates kept;
+- upload source: hot arena when present, else the registered main-arena
+  rows (3 plane uploads) - read order unchanged (VRAM -> hot -> main).
+Expected: real swaps from token 2 on, tier res/ hits rise, graph-svc
+work= + arrive= shrink as misses shrink. VERIFY NEXT RUN: "moe adapt:
+N swaps" N>0, tiers res/cpu/stg shift, no KL blowup (parity: ids).
+
+Not done (deliberate): CPU->GPU for all misses (Strata says no, and
+bandwidth math says no: 636 rows x ~2 MB/token = 1.27 GB/token > PCIe
+budget); grouped native CPU kernel (their native_grouped_parity -
+candidate P11-G6 for the 63 ms rows); suffix-draft windowing
+(P11-F, amortizes doorbells + dedups rows).
+
+## P11-G5 IQ3_XXS q8_K port - CORRECTED (2026-12-24, applied)
+Claim "our IQ3_XXS is the 98 B variant Strata's kernel cannot decode" was
+WRONG (misread from the FP32 TQ path). Facts: gguf type 18 = 98 B blocks
+(2 d + qs[64] + 32 B sign words) = standard llama.cpp IQ3_XXS layout;
+our FP32 vdot_iq3_xxs already decodes it with the same
+llamaquant/iq3_grid + per-32-values (0.5+ls)*0.5 semantics as ggml. The
+first hand-written port failed selftest ONLY because I hand-modified the
+kernel (wrong superblock loop bound + dropped 0.25f factor).
+- Re-ported VERBATIM from Strata's pinned ggml-cpu
+  ggml_vec_dot_iq3_xxs_q8k (quants.c:3260, AVX2): 8 superblocks of 32,
+  sign from q8_esigns[(aux>>7k)&127] via _mm256_set_epi64x, scale
+  (2*(aux>>28)+1), accum + final 0.25f.
+- vdf_q8_selftest now covers t=18 (98 B rows, n=512): PASS.
+- ktest bench, real row shapes (2560 cols, 64 MB):
+  IQ3_XXS 0.38 -> 0.21 us/row = 1.80x; IQ3_S 0.43 -> 0.30 = 1.43x;
+  IQ4_NL q8_0 5.7 vs 5.6-6.0 GB/s = NO gain -> down rows stay FP32
+  fused kernel (vdf_q80_* kept as measured-and-rejected reference only).
+- Engine (forward.cpp mg_service): q8_K gate/up path RE-ENABLED for any
+  supported weight type (18/21) with n%256==0; activation quantized once
+  per layer-token (~9 us, amortized over 1280 rows); down rows stay on
+  fused_dot FP32. Log line "q8_K integer gate/up path armed" on first use.
+- Expected: gate/up dots on CPU-resident rows 1.8x; per layer
+  (0.38-0.21) us * 2 dots * ncpu_rows~86 - 9 us quant ~ +25 us/layer,
+  ~1.2 ms/token. Real gain proportional to the cpu-row count. MEASURE on
+  the next decode wall.
+
+## P11-G4b GPU-side format audit (2026-12-24, superseded by P11-G5 above)
+
+AUDIT answer to "is Strata's GPU side fp32 or q8": traced their decode
+kernels (native_mmvq.cu = the real graph decode GEMV path):
+- Dense weights: Q8_0 packed (native_dense.cpp STRATA_HC_Q8=1) - we ALREADY
+  match this (P3e quantize_bf16_to_q8_0 + gemv_q8_0_{T,R,MC}).
+- Activations on GPU: fp16 half2 (llama.cpp-style). NOT worth porting for
+  us: our GEMVs are weight-bandwidth-bound, the x-vector is L2-resident;
+  fp32->fp16 activations change nothing measurable.
+- CPU expert path: integer q8_K activation + vpdpbusd/maddubs
+  (their s2_gemv_q8.cu header states this outright). THAT was the gap.
+
+PORT-BENCH MEASURED (fnx_ktest, Strata iq_avx2 Fmt32<121> +
+row_dot_ggml_one NT=1 vs our vdot_iq3_s, same 64 MB IQ3_S stream):
+- ours fp32-act: 0.43 us/2560-col row, 2.5 GB/s
+- Strata q8-act: 0.30 us/row, 3.8 GB/s = 1.43x
+- q8_K quant of x: ~14 us ONCE per layer-token, shared by all rows
+- expected: svc rows 150 -> ~105 ms/token (work= down ~30%)
+
+APPLIED (this build):
+1. src/cpu/vec_dot_avx2.{h,cpp}: vdf_q8_{dot_supported,bytes,quant,dot} -
+   verbatim port (Fmt32<121> gather decode + maddubs/madd row_dot_121,
+   iq::iq3s_grid). vdf_q8_selftest(): integer dot vs vec_dot_fused fed
+   the DEQUANTIZED activation, rel<1e-5 - proves gather/shift/sign/scale
+   wiring against the bit-exact reference. Wired into fnx_ktest: PASS.
+2. forward.cpp mg_service: q8_K path for all IQ3_S expert rows (gate/up
+   vs xq8 quantized once per layer; down vs per-expert hbq of the
+   SwiGLU intermediate). Other types keep the old fused_dot path.
+3. thread_pool.h P11-G5 hot-hold: WorkPool::keep_hot(us) - workers poll
+   until the armed deadline instead of parking after the fixed
+   20000-pause budget; mg_service re-arms 3 ms per layer (Strata
+   pool.cpp keeps its expert pool hot between layers). Kills the
+   2-20 ms/layer condvar wakes (46 ms/token, the "pool: slow wake"
+   lines + the spin=200000 A/B). FNX_POOL_SPIN default untouched.
+4. fnx_ktest qsa idx chain selftest: pre-warm step_mapped_init(). The
+   chain feeds step_upload which REFUSES post-pin allocation (correct per
+   the lazy-alloc rule); the test never armed it. Now PASS 144 tokens.
+
+VERIFY NEXT TEST (test_short then test_long):
+- ids meaningful (q8 changes numerics at their level; parity rule applies)
+- graph-svc work= phase must DROP (rows ~105 vs 150 ms); "pool: slow
+  wake" lines gone; wall target 139 -> ~100 ms/token median.
 
 ## Autopilot mode ON
 :::
