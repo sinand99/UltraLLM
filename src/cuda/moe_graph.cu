@@ -48,6 +48,14 @@ namespace {
     MgPlan* g_dp = nullptr;           // the DEVICE plan the GEMVs read
 
     uint64_t* g_resG = nullptr, * g_resU = nullptr, * g_resD = nullptr;
+    // P11-G2b: mapped pair list for mg_res_patch (port of Strata's
+    // res_pairs_alloc + res_patch_kernel, verify_kernels.cu:662,
+    // generate.cpp:2330). Records are {tableIdx, g, u, d} quads the host
+    // writes between tokens; the kernel reads them straight from MAPPED
+    // host memory - a synchronous upload would wait on the copy engine
+    // the swap's own uploads still hold (Strata: ~4 ms for 33 swaps).
+    // Cap constant: cuda::kMgResPatchCap (moe_graph.cuh).
+    uint64_t* g_resPairH = nullptr;         // host view (mapped)
 
     MgMail* g_mb = nullptr;           // pinned; host view == device view
     uint32_t g_mg_seq = 0;            // host token counter (mirrors mb->seq)
@@ -104,10 +112,13 @@ namespace {
         mg_spin_ge(p, ring, mb, ebit | (uint32_t)((L + 1) << 8));
     }
 
-    // resident_plan (T=1 form): if EVERY pick is resident, write the plan on
-    // the device and set the skip word to the ring value; otherwise clear it
-    // so the host takes the layer through the mailbox. Reads the router's
-    // device ids (never the mailbox: the doorbell publishes afterwards).
+    // resident_plan (T=1 form): build the resident segment of the DEVICE
+    // plan for EVERY layer, compacted by ballot exactly like the host's
+    // tier-1 classification, so the resident GEMVs can run BEFORE the
+    // flagA wait (Strata session_loop: "the GPU's half goes first, so it
+    // runs while the CPU does its half"). If EVERY pick is resident the
+    // skip word also silences the host. Reads the router's device ids
+    // (never the mailbox: the doorbell publishes afterwards).
     __global__ void mg_resplan_kernel(MgMail* mb, MgPlan* dp,
         const int32_t* __restrict__ ids_dev,
         const uint64_t* __restrict__ rg, const uint64_t* __restrict__ ru,
@@ -115,25 +126,29 @@ namespace {
         if (threadIdx.x >= 32) return;
         const uint32_t ring = mg_ring_dev(mb, NL, L);
         const int lane = (int)threadIdx.x;
-        __shared__ int s_bad;
-        if (lane == 0) s_bad = 0;
-        __syncthreads();
-        if (lane >= K) { if (lane == 31) {} return; }   // K <= MG_MAXK <= 16
-        const int e = ids_dev[lane];
-        bool ok = (e >= 0 && e < NX);
+        bool ok = false;
         uint64_t g = 0, u = 0, d = 0;
-        if (ok) {
-            const int idx = L * NX + e;
-            g = rg[idx]; u = ru[idx]; d = rd[idx];
-            ok = (g != 0 && u != 0 && d != 0);
+        if (lane < K) {                       // K <= MG_MAXK <= 16
+            const int e = ids_dev[lane];
+            ok = (e >= 0 && e < NX);
+            if (ok) {
+                const int idx = L * NX + e;
+                g = rg[idx]; u = ru[idx]; d = rd[idx];
+                ok = (g != 0 && u != 0 && d != 0);
+            }
         }
-        if (!ok) { atomicOr(&s_bad, 1); return; }
-        dp->pr[lane] = g; dp->pu[lane] = u; dp->pd[lane] = d;
-        dp->dres[lane] = lane; dp->isgpu[lane] = 1;
-        __syncthreads();
+        const unsigned m = __ballot_sync(0xffffffffu, ok);
+        if (ok) {
+            const int c = __popc(m & ((1u << lane) - 1u));   // compact slot
+            dp->pr[c] = g; dp->pu[c] = u; dp->pd[c] = d;
+            dp->dres[c] = lane;
+        }
+        if (lane == 0) dp->nres = __popc(m);   // valid in BOTH cases
+        if (lane >= K || !ok) return;
+        dp->isgpu[lane] = 1;
         if (lane != 0) return;
-        if (s_bad) { mb->skipw = 0u; __threadfence_system(); return; }
-        dp->nres = K; dp->nstg = 0;
+        if (__popc(m) != K) { mb->skipw = 0u; __threadfence_system(); return; }
+        dp->nstg = 0;
         for (int i = 0; i < K; ++i) dp->isgpu[i] = 1;
         __threadfence();               // the plan lands before the skip word
         mb->skipw = ring;
@@ -319,6 +334,9 @@ bool mg_init(const MgInit& in, std::string& err) {
     ok &= cudaMalloc(&g_resG, sizeof(uint64_t) * nb) == cudaSuccess;
     ok &= cudaMalloc(&g_resU, sizeof(uint64_t) * nb) == cudaSuccess;
     ok &= cudaMalloc(&g_resD, sizeof(uint64_t) * nb) == cudaSuccess;
+    ok &= cudaHostAlloc((void**)&g_resPairH,
+        sizeof(uint64_t) * 4 * (size_t)kMgResPatchCap,
+        cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess;
     // staging: three regions, slot stride = the largest class
     const size_t bG = (size_t)c.bytesG, bU = (size_t)c.bytesU, bD = (size_t)c.bytesD;
     if (bG && bU && bD) {
@@ -411,6 +429,34 @@ bool mg_stage_reserve(std::string& err) {
 bool mg_armed() { return g_mg_ready && g_mg_armed; }
 void mg_disarm() { g_mg_armed = false; }
 
+// P11-G2b: patch changed residency cells from the MAPPED pair list, on the
+// stream the graph replays on. Faithful port of Strata's res_patch_kernel
+// (verify_kernels.cu:662) and its launch shape (verify_kernels.cu:771),
+// adapted to our THREE uint64 tables: one record writes one cell triple.
+__global__ void mg_res_patch_kernel(uint64_t* __restrict__ G,
+    uint64_t* __restrict__ U, uint64_t* __restrict__ D,
+    const volatile uint64_t* quads, int n) {
+    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < n;
+        k += gridDim.x * blockDim.x) {
+        const int64_t idx = (int64_t)quads[4 * k];
+        G[idx] = quads[4 * k + 1];
+        U[idx] = quads[4 * k + 2];
+        D[idx] = quads[4 * k + 3];
+    }
+}
+
+uint64_t* mg_res_pairs() { return g_resPairH; }   // room for kMgResPatchCap
+
+bool mg_res_patch(int n, std::string& err) {
+    if (!g_mg_armed) { err = "mg_res_patch: not armed"; return false; }
+    if (!g_resPairH) { err = "mg_res_patch: no pair buffer"; return false; }
+    if (n <= 0) return true;
+    mg_res_patch_kernel << <(n + 255) / 256 < 64 ? (n + 255) / 256 : 64,
+        256, 0, native_stream() >> > (g_resG, g_resU, g_resD, g_resPairH, n);
+    if (cudaGetLastError() != cudaSuccess) { err = "mg_res_patch: launch"; return false; }
+    return true;
+}
+
 bool mg_res_upload(const uint64_t* resG, const uint64_t* resU,
     const uint64_t* resD, std::string& err) {
     if (!g_mg_ready) { err = "mg_res_upload: not initialized"; return false; }
@@ -422,19 +468,6 @@ bool mg_res_upload(const uint64_t* resG, const uint64_t* resU,
     }
     g_mg_armed = true;
     return true;
-}
-
-bool mg_res_set(int L, int e, uint64_t g, uint64_t u, uint64_t d, std::string& err) {
-    if (!g_mg_armed) { err = "mg_res_set: not armed"; return false; }
-    if (L < 0 || L >= g_mg_NL || e < 0 || e >= g_mg_NX) { err = "mg_res_set: range"; return false; }
-    const size_t idx = (size_t)L * (size_t)g_mg_NX + (size_t)e;
-    const uint64_t tri[3] = { g, u, d };
-    bool ok = true;
-    ok &= cudaMemcpy(g_resG + idx, tri, 8, cudaMemcpyHostToDevice) == cudaSuccess;
-    ok &= cudaMemcpy(g_resU + idx, tri + 1, 8, cudaMemcpyHostToDevice) == cudaSuccess;
-    ok &= cudaMemcpy(g_resD + idx, tri + 2, 8, cudaMemcpyHostToDevice) == cudaSuccess;
-    if (!ok) { err = "mg_res_set: copy failed"; cudaGetLastError(); }
-    return ok;
 }
 
 // ---------------- self-check ----------------
@@ -641,8 +674,17 @@ bool mg_moe_tiers(int L, const float* d_x, int gu_kind, int dn_kind) {
     // already published this layer's row in mg_resplan_pub.
     cudaStream_t s = native_stream();
     float* parts = moe_step_o_dev();
+    // Strata session_loop order ("the GPU's half goes FIRST, so it runs
+    // while the CPU does its half"): the resident GEMVs read the device
+    // plan mg_resplan_kernel just wrote (compacted; the skip path already
+    // proved these values match the host plan), so they need no flagA.
+    // The service thread is doing this layer's staged memcpys + fused_dot
+    // rows ON THE CPU right now, overlapping these kernels.
+    if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->pr, (const size_t*)g_dp->pu,
+        (const size_t*)g_dp->pd, g_mg_dts, d_x, g_mg_E, g_mg_FE,
+        gu_kind, dn_kind, &g_dp->nres, g_dp->dres)) return false;
     // ONE wait per layer (session_run_token shape): the host published the
-    // plan, the staged planes (into pinned mirrors) and the CPU rows BEFORE
+    // plan, the staged planes (into pinned mirrors) and the CPU rows before
     // raising flagA; everything below is structural ordering, no further
     // host round-trips.
     mg_wait_kernel << <1, 1, 0, s >> > (g_mb, &g_mb->flagA, L, g_mg_NL, MG_EBIT_A);
@@ -656,10 +698,6 @@ bool mg_moe_tiers(int L, const float* d_x, int gu_kind, int dn_kind) {
     mg_rowcopy_kernel << <(unsigned)MG_MAXK, 256, 0, s >> > (g_mb, g_dp,
         parts, (int)g_mg_E, L, g_mg_NL);
     if (cudaGetLastError() != cudaSuccess) return false;
-    // resident expert GEMVs, device-plan bounded.
-    if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->pr, (const size_t*)g_dp->pu,
-        (const size_t*)g_dp->pd, g_mg_dts, d_x, g_mg_E, g_mg_FE,
-        gu_kind, dn_kind, &g_dp->nres, g_dp->dres)) return false;
     // staged expert GEMVs (slots now hold the host-published blobs).
     if (!moe_step_gu_dn(MG_MAXK, (const size_t*)g_dp->sr, (const size_t*)g_dp->su,
         (const size_t*)g_dp->sd, g_mg_dts, d_x, g_mg_E, g_mg_FE,

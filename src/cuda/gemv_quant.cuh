@@ -384,6 +384,13 @@ namespace fnx {
             const float* x, float* out, float* inj,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
             float eps, float inv_hc, bool use_graph);
+        // P11-G2b: pre-warm the first-call branch of the device (chain) mix
+        // OUTSIDE the token capture: hd_ensure allocs, r_pick autotune, the
+        // multi probe and the subgraph build all sync. Enqueues nothing.
+        bool native_hc_mix_dev_warm(int sg, int kg, int si, int ki, int su, int ku,
+            const char* key, const float* nw_host,
+            int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+            float eps, float inv_hc, bool use_graph);
 
         void native_shutdown();
 
@@ -551,6 +558,7 @@ namespace fnx {
         uint32_t native_mixf_seq();
         bool     step_wait_node(uint32_t j1, cudaStream_t s);
         bool     qsa_mask_dev_ok();
+        bool     qsa_kv_gate();   // P11-G2b: run lazy kvq selftest pre-capture
         bool     qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
             uint32_t np, uint32_t nv, uint32_t nt);
         bool     qsa_mask_dev_fetch(uint8_t* out, int n_kv);

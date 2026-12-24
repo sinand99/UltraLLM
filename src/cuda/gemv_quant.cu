@@ -1320,6 +1320,9 @@ static bool fnx_trc_on() {
         static float* g_gdConst = nullptr;  static size_t g_gdConstPer = 0;
         static float* g_gdBuf[9] = { nullptr };
         static int g_gdLayers = 0, g_gdHv = 0, g_gdHk = 0, g_gdSk = 0;
+        // P11-G2b: forward-declared for the r_pick capture guard below
+        // (the real definition near subm_stream() keeps its initializer).
+        static cudaStream_t g_subm;
         static bool g_gdReady = false;
 
         bool gdn_dev_reserve(int n_layers, int Hv, int Hk, int Sk, int qkvD, int inner) {
@@ -3046,6 +3049,31 @@ static bool fnx_trc_on() {
             auto it = pick.find(k);
             if (it != pick.end()) return it->second;
 
+            // P11-G2b (Strata rule: never measure during a capture). Every
+            // branch below launches probe kernels and event/stream SYNCs on
+            // g_natS, which invalidates a capture on g_natS. While it is
+            // capturing, answer from the persisted table alone (values it
+            // holds were verified when written) or the bit-exact default
+            // R=1, and do NOT cache, so a later eager call still measures.
+            // The L0 HC-mix R-table probe inside the token capture was the
+            // invalidator in the 18:09 / 18:24 / 18:32 refusals.
+            // g_subm (the graph submission stream) is the one a step
+            // capture runs on when the graph service is active; g_natS
+            // otherwise. Check both.
+            const cudaStream_t probe_st[2] = { g_subm, g_natS };
+            for (const cudaStream_t ps : probe_st) {
+                if (!ps) continue;
+                cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+                if (cudaStreamIsCapturing(ps, &cs) == cudaSuccess &&
+                    cs != cudaStreamCaptureStatusNone) {
+                    r_table_load();
+                    auto tit = g_r_table.find(k);
+                    return (tit != g_r_table.end() &&
+                            tit->second >= 1 && tit->second <= 4 &&
+                            rows <= (int64_t)NAT_PREALLOC) ? tit->second : 1;
+                }
+            }
+
             if (!tune_buf() || rows > (int64_t)NAT_PREALLOC) { pick[k] = 1; return 1; }
 
             r_seed_x(cols);
@@ -3381,6 +3409,20 @@ static bool fnx_trc_on() {
         static bool multi_decide(int kind, int n, const void* const* Ms,
             const int64_t* rows, const int64_t* yoffs, int cols,
             const float* dX, const int* Rs, cudaStream_t st) {
+            // P11-G2b (2026-12-24, measured twice): this one-time verify
+            // must NEVER run while the calling stream is capturing: its
+            // sync + D2H invalidate the capture ("capture sticky at L0
+            // after mix A: cudaErrorStreamCaptureInvalidated"). A side
+            // stream is not a way out either - ThreadLocal capture treats
+            // the capturing thread's other-stream work as illegal too
+            // (measured). Under capture take the bit-exact safe SEPARATE
+            // path and do NOT cache the decision, so the same call
+            // outside a capture still measures normally. This shape (the
+            // L0 HC mix group, kind=5 cols=10240) exists only inside the
+            // token walk, so pre-warming it at prepare time is impossible.
+            cudaStreamCaptureStatus cst = cudaStreamCaptureStatusNone;
+            if (cudaStreamIsCapturing(st, &cst) == cudaSuccess &&
+                cst != cudaStreamCaptureStatusNone) return false;
             char kb[160];
             int off = snprintf(kb, sizeof kb, "%d|%d|%d", kind, cols, n);
             for (int i = 0; i < n && off < (int)sizeof kb - 16; ++i)
@@ -3473,7 +3515,7 @@ static bool fnx_trc_on() {
         // must submit host-side MoE GEMVs on the expert stream, exactly
         // Strata's split. The override is process-wide and set ONLY around
         // moe_service calls in graph mode; every other user keeps g_natS.
-        static cudaStream_t g_subm = nullptr;
+        // (g_subm is declared forward near the GDN buffers, P11-G2b.)
         static cudaStream_t subm_stream() { return g_subm ? g_subm : g_natS; }
         void native_subm_set(cudaStream_t s) { g_subm = s; }
         // D10b round-5: declared up here because native_mixf_wait below needs
@@ -4964,6 +5006,17 @@ static bool fnx_trc_on() {
             auto it = pick.find(k);
             if (it != pick.end()) return it->second;
             mc_r_table_load();
+            // P11-G2b: same no-probe-under-capture rule as r_pick.
+            const cudaStream_t probe_st[2] = { g_subm, g_natS };
+            for (const cudaStream_t ps : probe_st) {
+                if (!ps) continue;
+                cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+                if (cudaStreamIsCapturing(ps, &cs) == cudaSuccess &&
+                    cs != cudaStreamCaptureStatusNone) {
+                    auto tit = g_mc_r_table.find(k);
+                    return (tit != g_mc_r_table.end()) ? tit->second : 1;
+                }
+            }
             auto tit = g_mc_r_table.find(k);
             int R;
             if (tit != g_mc_r_table.end()) {
@@ -7006,10 +7059,12 @@ static bool fnx_trc_on() {
             const char* key, const float* nw_host,
             const float* x, float* out, float* inj,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-            float eps, float inv_hc, bool use_graph, bool chain) {
+            float eps, float inv_hc, bool use_graph, bool chain,
+            bool warm_only = false) {
             if (g_agPend && !native_gemv_group_finish()) return false;
             if (g_asPend && !native_gemv_finish()) return false;
-            if (!key || !nw_host || !x || !out || !inj) return false;
+            if (!key || !nw_host) return false;
+            if (!warm_only && (!x || !out || !inj)) return false;
             if (lr <= 0 || Wr <= 0 || E <= 0 || hc <= 0 || hc > 8) return false;
             if (Wr != hc * E) return false;
             if (lr + hc > HD_UP) return false;
@@ -7042,18 +7097,24 @@ static bool fnx_trc_on() {
                 G.Rg = r_pick(kg, lr, Wr, G.Mg);
                 G.Ri = r_pick(ki, hc, Wr, G.Mi);
                 G.Ru = r_pick(ku, Wr, lr, G.Mu);
-                hd_seed_xn(Wr);
                 const int mk[2] = { kg, ki };
                 const int64_t mr[2] = { lr, hc };
                 const int64_t mc[2] = { Wr, Wr };
                 const int64_t mo[2] = { 0, lr };
                 const int mR[2] = { G.Rg, G.Ri };
                 const void* mM[2] = { G.Mg, G.Mi };
-                if (multi_eligible(2, mk, mr, mc))
-                    G.multi = multi_decide(kg, 2, mM, mr, mo, (int)Wr, g_hdX + Wr, mR, g_natS);
-                if (G.multi) { ++g_multi_calls; g_multi_saved += 1; }
-
-                if (use_graph) {
+                // P11-G2b: the seed/multi probe and the subgraph build SYNC
+                // g_natS; none may run inside a capture. The token walk
+                // pre-warms every chain mix BEFORE BeginCapture
+                // (native_hc_mix_dev_warm); the guard keeps a missed key
+                // fail-safe instead of poisoning the capture.
+                if (!g_step_cap) {
+                    hd_seed_xn(Wr);
+                    if (multi_eligible(2, mk, mr, mc))
+                        G.multi = multi_decide(kg, 2, mM, mr, mo, (int)Wr, g_hdX + Wr, mR, g_natS);
+                    if (G.multi) { ++g_multi_calls; g_multi_saved += 1; }
+                }
+                if (use_graph && !g_step_cap) {
                     if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
                     cudaGraph_t gr = nullptr;
                     if (cudaStreamBeginCapture(g_natS, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
@@ -7078,6 +7139,7 @@ static bool fnx_trc_on() {
                     ++g_hd_graphs;
                 }
                 it = g_hcg.emplace(k, G).first;
+                if (warm_only) return true;   // P11-G2b: first-call warm, no enqueue
             }
             const HcDevG& G = it->second;
             // A captured graph bakes in the kind-specific kernel choice as well as
@@ -7169,6 +7231,20 @@ static bool fnx_trc_on() {
                 return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
                     x, out, inj, lr, Wr, E, hc, eps, inv_hc, use_graph,
                     rc_chain_ok());
+            }
+
+            // P11-G2b: warm the first-call branch of the DEVICE (chain) mix OUTSIDE
+            // the token capture - hd_ensure allocs, r_pick autotune, the multi
+            // probe and the subgraph build all sync. Same discipline as
+            // gemv_dev_prereg. Does not enqueue anything.
+            bool native_hc_mix_dev_warm(int sg, int kg, int si, int ki, int su, int ku,
+                const char* key, const float* nw_host,
+                int64_t lr, int64_t Wr, int64_t E, int64_t hc,
+                float eps, float inv_hc, bool use_graph) {
+                if (!rc_chain_ok()) return false;
+                return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
+                    nullptr, nullptr, nullptr, lr, Wr, E, hc, eps, inv_hc,
+                    use_graph, true, true);
             }
 
             int64_t native_hc_dev_calls() { return g_hd_calls; }
@@ -7981,7 +8057,10 @@ static bool rope_dev_selftest() {
             // consumer's pos (off-by-one from the last decode token).
             StepParams p; p.pos_start = pos_start;
             p.n_vis = p.n_kv = p.nsplit = p.pad = 0;
-            if (!step_upload(p)) { ++g_qsn_refus; return false; }
+            if (!step_upload(p)) {
+                FNX_REJ("qsa head: step_upload refused cap=%d", (int)g_step_cap);
+                ++g_qsn_refus; return false;
+            }
             float* cs = g_gd.scr + g_gd.ort;
             fnx_rope_table_dev_kernel<<<(half + 127) / 128, 128, 0, g_natS>>>(cs, half, nr, 1, rope_base);
             if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
@@ -8200,6 +8279,15 @@ static bool rope_dev_selftest() {
             if (!run_case("ties", 2)) return false;
             fprintf(stderr, "  kvq selftest: fwht+Q8 BYTES EXACT PASS\n");
             return true;
+        }
+        // P11-G2b: run the lazy g_kvq_ok gate BEFORE the first capture.
+        // qsa_kv_selftest SYNCs g_natS; qsa_kv_row_dev's first call is the
+        // captured walk, and that sync INVALIDATED the capture (12-24 19:57,
+        // "INVALIDATED at L3 before fa2"). Same rule as every other gate:
+        // first call is always uncaptured.
+        bool qsa_kv_gate() {
+            if (g_kvq_ok < 0) g_kvq_ok = qsa_kv_selftest() ? 1 : 0;
+            return g_kvq_ok == 1;
         }
 
         // Runs the whole chain. h_gg/h_be in, h_o out. Caller has already queued
@@ -11602,7 +11690,10 @@ static bool rope_dev_selftest() {
             if (dev_args) {
                 StepParams p; memset(&p, 0, sizeof(p));
                 p.pos_start = pos_start; p.n_kv = n_kv; p.nsplit = nsplit;
-                if (!step_upload(p, ST_FA2)) return false;
+                if (!step_upload(p, ST_FA2)) {
+                    FNX_REJ("fa2: step_upload ST_FA2 refused cap=%d", (int)g_step_cap);
+                    return false;
+                }
             }
             mark(0);
             if (dev_args)
@@ -11635,7 +11726,11 @@ static bool rope_dev_selftest() {
             else
                 fa2_merge_kernel<256, GRP> <<<dim3((unsigned)Hq, (unsigned)T), 256, 0, g_natS>>>
                 (g_fdPO, g_fdPM, g_fdPL, nsplit, Hq, g_faO);
-            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaGetLastError() != cudaSuccess) {
+                FNX_REJ("fa2: merge launch %s cap=%d", cudaGetErrorString(cudaGetLastError()),
+                    (int)g_step_cap);
+                cudaGetLastError(); return false;
+            }
             // D10b: under capture the output STAYS on device (g_faO). The
             // D2H + sync are host-side completion; recording them would be
             // the same invalidation as above.
@@ -13525,6 +13620,8 @@ static bool rope_dev_selftest() {
             cudaGetLastError();
         }
 
+        // P11-G2b: reserved below; real definition near the router itself.
+        static bool router_ensure();
         bool reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
             int maxT, int64_t max_kv, const MgInit* mg) {
             if (maxT <= 0 || max_kv <= 0) return false;
@@ -13569,6 +13666,14 @@ static bool rope_dev_selftest() {
             // sampler's top-1 pin. Pre-create them like everything else.
             rc_inj_pin_ensure();
             top1_ready();
+            // P11-G2b: these two were dropped from the reserve list while the
+            // Lazy_Allocs inventory drifted. Both do pinned/host allocs on FIRST USE:
+            // pin_xy = g_pinX/g_pinY (1 MB pinned pair), router_ensure =
+            // 3 cudaMalloc + 2 cudaHostAlloc for the device router. The
+            // token capture at the first decode token hit the router one
+            // ("graph-moe: device router refused L0"). Pre-size both HERE.
+            if (!pin_xy(NAT_PREALLOC, NAT_PREALLOC)) return false;
+            if (!router_ensure()) return false;
 
             // multi-column scratch: mt_buf(TILE*C, TILE*sumrows), TILE <= 64.
             // Sized for the P10e 2-deep pipeline (2 * per-tile buffers) plus

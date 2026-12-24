@@ -3502,6 +3502,248 @@ PERF BASELINE (the open problem, P11-G2):
   overlaps anything. eager hides the same cost in an async pipeline.
 NEXT: study Strata overlap (overlap_main.cpp, their wait placement) then
 pipeline service work; keep 32/32 parity as the gate.
+
+## P11-G2: STRATA OVERLAP IMPLEMENTED (2026-12-24 17:06, built green)
+
+Strata study (session.cpp session_loop 590-840, graph.cpp CapturedGraph):
+their decode graphs are PER LAYER: pre[l] = dense+router+doorbell-ring,
+post[l] = MoE combine + rest of layer. There is NO in-graph wait. The host
+loop: launch pre[0]; per L: spin the mailbox until pre[l] RINGS (returns
+MID-GRAPH - "the overlap"), enqueue hit-tier (VRAM-resident) expert
+kernels dynamically (HitPhase::Launch), run pool() for the non-resident
+experts ON THE CPU WHILE THE GPU RUNS THE RESIDENT GEMVs, copy y_miss
+H2D, launch post[l], immediately launch pre[l+1]. Overlap = max(CPU pool,
+GPU resident GEMV); everything else is a genuine serial chain (FFN output
+feeds L+1). pool() itself is a parallel worker pool. Their own
+rings_mid_graph/ms_host counters measure exactly these two intervals.
+
+Our port keeps the whole-segment graphs + flags (bit-exact P11-G path) but
+changes the ORDER exactly once per layer, same semantics:
+1. moe_graph.cu mg_resplan_kernel: now builds the COMPACTED resident
+   segment of the DEVICE plan for EVERY layer (ballot+popc compaction,
+   dres[c]=lane, nres always valid) - not only the all-resident skip case.
+   Values identical to the host tier-1 classification (verifier already
+   proved res tier parity), and the skip path already used these fields.
+2. mg_moe_tiers: resident GEMVs moved BEFORE the wait(flagA) node.
+   Graph order per layer: router -> resplan+doorbell(RING) -> resident
+   GEMVs -> wait(flagA L) -> plancopy -> stagecopy -> rowcopy -> staged
+   GEMVs -> combine. The service thread arrives at the ring and does its
+   ~5 ms of CPU work WHILE the resident GEMVs execute on the GPU.
+3. forward.cpp mg_service: Strata pool() shape - staged-plane memcpys and
+   fused_dot CPU rows are collected as jobs (single-threaded pointer
+   resolution), then run on the engine's WorkPool (parallel_for,
+   <= nt workers, one flagA after the join). Per-job targets are disjoint
+   (own pinned mirror slot / own mailbox row); dot order per row is
+   untouched -> bit-exactness must hold: test gate is 32/32 short parity.
+Expected effect: per-layer cost becomes max(CPU service, resident GEMV)
+instead of their SUM, and the ~5 ms service itself shrinks by the pool
+fan-out (~6 rows x fused_dot).
+RESULT (measured 17:09/17:14 runs, 32/32 parity both): wall 297-350 ->
+130-205 ms/token. The overlap is real but the chain
+doorbell(L) -> rows/stage(L) -> flagA(L) -> GPU stays the critical
+path: host service ~45-55 ms/token (400+ CPU fused_dot rows + 16-32 ms
+stage copies) + GPU 75-96 ms, only partially overlapped. STILL SLOWER
+than eager (87-103). The infrastructure (compact device plan, GEMVs
+before the wait, pooled service) is correct and is the base P11-H
+needs; see P11-G2b below for the dead-admission bug this exposed.
+
+## P11-G2b: ADAPTIVE ADMISSION WAS DEAD IN GRAPH MODE (fixed 12-24 17:42)
+
+Graph runs logged "moe adapt: 0 swaps / 0 tries, 0 classes, 2326
+unclassed" since P11-G: the P3d admission silently did nothing.
+Three independent causes, all fixed:
+1. Counting: g_adapt_cnt was only accumulated inside the eager MoE
+   walk (forward.cpp ~3993), which never runs in a graph step. Fix:
+   mg_service accumulates every pick with identical semantics
+   (use_cache, per-pick, per-layer).
+2. Classes: g_ring_cls is the size-triple pairing table the tick's
+   cls_of uses; it was only registered when ring_wanted, and
+   ring_wanted = pcie_tier && !graph_moe -> empty in graph mode ->
+   "0 classes, 2326 unclassed". Fix: class registration is now
+   unconditional in moe_cache_build; only the 4-per-class ring SLOT
+   allocation stays behind ring_wanted. All ring consumers are gated
+   on g_ring_ok (still false in graph mode) -> no other behavior.
+3. Latent: cuda::mg_res_set had ZERO callers - cache swaps never
+   updated the DEVICE residency tables resplan/mg_service classify
+   with. Fix: the swap path zeroes the evicted cell and publishes the
+   admitted cell when graph is armed (tick runs after logits, before
+   the next forward_run -> the next replay sees both tables updated).
+Post-fix measurements (same build, exe 17:42):
+- test_short graph: ids 32/32 == baseline; adapt 1->8 swaps/token;
+  resident hits 33 -> 121/480 within 32 tokens; wall 126-148 ms.
+- test_long graph (3416-tok ctx): hits 97 -> 151 -> 201/480 (42%,
+  Strata-level steady state); ids coherent, match the old eager long
+  ids to step 7 then normal decode drift; wall 144-199 ms (GPU chain
+  grows with QSA/GDN at long ctx).
+- eager regression (graph OFF = default): wall 87-93, ids 32/32 ==
+  baseline, adapt live (4 swaps/token) - unchanged vs baseline.
+KEY STRATA GAP -> P11-H: our tier-2 pays TWO moves per pick
+(arena -> pinned-mirror host memcpy, then H2D into a VRAM stage slot).
+Strata's PCIe tier is ZERO-COPY: "further 16268 read by GPU via PCIe"
+- their GEMV kernels read pinned host experts directly over PCIe, no
+staging (their whole arena is pinned, pinned.cu). Ours: hot arena
+(pinned, 2326 experts) + main arena (unpinned). P11-H: device GEMV
+path over hot-arena pointers for tier-2 picks; keep the staged path
+only for main-arena misses; evaluate the same for eager mode.
+
+## STRATA GRAPH/ADAPT RULES (read from their code 2026-12-24 - follow these, no invention)
+
+Sources traced: src/core/session.cpp:843-905 (session_capture_token),
+src/program/generate.cpp:10262-10346 (d_res/host_res), :14100-14160
+(res_sync), src/kernels/cuda/verify_kernels.cu:662/771 (res_patch),
+include/strata/core/adapt_async_default.hpp, src/program/adapt_decay_test.cpp.
+
+1. CAPTURE NEVER HAPPENS DURING DECODE. The whole token graph (all 48
+   layers: block_layer_pre[l] -> moe_hit_select+resident GEMV ->
+   doorbell_wait -> copy_from_mapped -> block_layer_post[l]) is captured
+   ONCE, after prefill and BEFORE the decode loop starts (generate.cpp
+   10339-10347), on a dedicated freshly created stream. `if (tg.captured)
+   return true;` - one capture per process. We do NOT do this yet: our
+   token graph captures inside the FIRST decode forward. Consequence:
+   every one-time probe (autotune, verify, R table, lazy buffers) must
+   already be warm before capture - Strata's are, because PREFILL runs the
+   SAME block_layer code first and warms them. Our decode-only shapes
+   (T=1 GEMV groups like the L0 HC mix kind=5 cols=10240) have NO prefill
+   counterpart - they must be pre-warmed explicitly or never probed
+   inside a capture.
+2. CAPTURE FAILURE IS FATAL, NO RETRY. generate.cpp returns 1 on capture
+   error. (Our old "retry once" was our invention - REMOVED 12-24: any
+   refusal marks refused + fails the graph path; fix the lazy side
+   effect instead.)
+3. NO SYNC / D2H / OTHER-STREAM WORK INSIDE A CAPTURE. Empirical (our
+   engine, twice): multi_verify's stream-sync + D2H on the capturing
+   stream AND a side-stream launch from the capturing thread both give
+   cudaErrorStreamCaptureInvalidated. Rule: cudaStreamIsCapturing ->
+   take the bit-exact safe path, do not probe, do not cache.
+4. DEVICE RESIDENCY TABLE SYNC = BATCHED PATCH KERNEL FROM MAPPED MEMORY.
+   host_res (int32 slots, NL*NX) -> d_res on device. Swaps mark
+   res_dirty_idx; at window end res_patch_kernel reads {idx,value} pairs
+   from cudaHostAlloc(MAPPED|Portable) and writes the device table, on
+   the stream the graph replays on. >16384 pairs or no mapped memory:
+   full-table re-upload. NEVER a per-cell sync memcpy.
+   (Ported as mg_res_patch/kMgResPatchCap in moe_graph.cu - 12-24.)
+5. ADAPT PARAMS (owner's Strata config, keep identical): --adapt-every 1,
+   --adapt-swaps 160, --adapt-decay 0.97 (clamped 0..1, invalid -> default),
+   STRATA_ADAPT_FETCH=2: admit when routed-count >= 1.00 AND >=
+   victim.count+0.5, matched by size CLASS (exact gate|up|down triple) so
+   freed slots always fit; counters decay *0.97 per window, candidates
+   class-ordered, round-robin across classes, tries capped per window.
+   Ticks/patches run BETWEEN decode windows, never mid-graph.
+6. PCIe TIER IS ZERO-COPY: their expert arena is fully PINNED (pinned.cu)
+   and the GPU reads non-resident experts DIRECTLY over PCIe inside the
+   kernels ("further 16268 read by GPU via PCIe") - no staging copies.
+   P11-H target for us (hot arena is pinned; main arena is not).
+7. copy_from_mapped is a KERNEL, not cudaMemcpy: "a copy-engine node
+   splits the WDDM flush" (their measured 67 flushes/token). Keep copy
+   work on the compute stream via kernels.
+ 8. ADAPT_ASYNC (their self-measuring async-swap tier, adapt_async_default
+    .hpp): only worth it when the swap wait is >=5% of a window; measure
+    64 windows blocking, trial 64 async, revert if >2% slower. Our swap
+    uploads are already stream-async - revisit only if graph-svc work=
+    shows the tick blocking windows.
+ 9. CAPTURE-SAFE IS A HARD RULE for every function reachable from the
+    captured walk (the walk IS the decode path in graph mode). Forbidden
+    inside a capture: cudaMalloc/cudaHostAlloc, stream/event sync,
+    blocking cudaMemcpy, autotune/rate/verify probes, nested BeginCapture,
+    any first-call setup. Required pattern:
+    (a) one-time init must be MEMOIZED and PRE-WARMED before capture -
+    the warm list now: gemv R tables + group slots via gemv_dev_prereg
+    (attn_out, attn_qkv/attn_gate/ssm_out, the 5 MoE names) and
+    native_hc_mix_dev_warm for all 96 chain mixes (hd buffers, norm dev
+    upload, R/multi decisions, subgraph build - all eager), plus the GDN
+    device one-time inits (gdn_dev_acquire/load/load_gate/ab_bind per
+    layer);
+    (b) if a probe still hits a capturing stream, answer from the
+    persisted table / safe default WITHOUT caching (r_pick, mc_r_pick,
+    multi_decide do this now);
+    (c) graph builders (gdn chain/body, hc chain) must INLINE enqueue
+    when g_step_cap (never BeginCapture under a capture);
+    (d) when adding anything to the walk ask: "does this allocate, sync,
+    or probe on first use?" - if yes, add it to the warm list.
+    gemv_quant.cu's comment "the first call is always uncaptured" is the
+    invariant the engine must enforce; graph decode had broken it (the
+    "capture INVALIDATED ... state=2" refusals, 12-24).
+
+## P11-G2b: L3 fa2 REFUSED - QSA head chain never engaged under capture (12-24 19:47)
+Progress ladder (each fix exposes the next stage): L0 mix/GDN fixed,
+device router fixed (router_ensure+pin_xy back in reserve), walk now
+reaches L3 (first full-attention layer) and dies with
+"qsa attention host body, no fa2 dev arm L3" + "fa2 dec: device path
+REFUSED (n_kv=54 ns=1)".
+
+Root cause: the QSA head device arm (native_qsa_head_dev) was NEVER
+reachable: attn_q/attn_k/attn_v slots were not pre-registered (same
+class as the GDN qkv/gate bug), so the walk silently fell back to the
+host/CPU path and fa2 got q_dev=null (FNX_REJ "fa2 graph args ...
+qdev=0"). Also latent first-call state in that function: qsa_split_norm
+selftest + rope_dev_selftest SYNC, qsn_w_row lazily H2Ds the q/k norm
+rows, and g_qsn_ok/rope_dev_ok start at -1 (selftests run at first
+call, INSIDE the capture would poison it).
+
+Fixes applied (19:41 + 19:47 builds):
+1. forward.cpp reserve region: pre-register attn_q/attn_k/attn_v slots
+   AND run native_qsa_head_dev ONCE eager for every QSA layer (warm
+   norm rows + selftests + r_pick plans). Verified: log shows
+   "qsa head warm: 12/12 layers" (12 = all full-attention layers).
+2. fa2's silent refuse sites now name themselves (step_upload ST_FA2,
+   merge launch) - fa2_decode had three bare "return false" exits.
+3. Walk instrumented: capchk("after QSA head"), capchk("before fa2"),
+   fatal capchk("after fa2") - next refusal names the exact stage.
+ STATUS (19:48 run): "after QSA head" PASSED (head warm worked); the
+ invalidation is between head and fa2 = the SCORER region: with the
+ indexer chain rejected (indexer.q_proj/k_proj slots not preregistered)
+ the walk falls to qsa_score_pick_dev_POOL, which D2Hs the pick and
+ cudaStreamSynchronize - a bare sync = capture poison.
+ FIX (19:56 build): extended the QSA warm - pre-register indexer.q_proj
+ / indexer.k_proj, run qsa_idx_dev_chain once (arms gamma + pool
+ mirror), then qsa_score_pick_dev_qdev_keep + qsa_mask_from_pick_dev
+ exactly as the walk's window_ok arm. Audit result: chain, keep and
+ mask are capture-safe BY DESIGN (host mirrors guarded by g_step_cap,
+ slack bufs, fixed grids); only the non-keep score arms sync.
+ 19:57 run: "idx chain 12/12" but keep+mask 0/12 - expected: warm is
+ EAGER so kv_dev_ready needs fill=n (54) but only 53 rows exist before
+ the current token; during CAPTURE it needs n-1 and passes. No lazy
+ state in keep/mask (all buffers reserved), so warm skipping them is
+ harmless. The REAL 19:57 poison: qsa_kv_row_dev lazily runs
+ qsa_kv_selftest() on FIRST call (statics g_kvq_ok<0) - kernel +
+ cudaStreamSynchronize INSIDE the capture = "INVALIDATED at L3
+ before fa2". Same pattern audit: rope_dev_ok/qsn_ok (warmed by the
+ QSA head warm), fa2_dev_ok (set at reserve) - only kvq was missing.
+ FIX (20:11 build): cuda::qsa_kv_gate() runs the selftest in the
+ pre-capture warm right after the GDN warm (g_gd must be live).
+  Added capchk("after kv append") to name any residual case.
+
+ ## P11-G2b MILESTONE: FIRST-TRY GRAPH CAPTURE WORKS (12-24 20:12)
+
+ test_short with FNX_GRAPH_DECODE=1: NO refusals, NO retry, NO eager
+ fallback. "graph-step: captured (55 + 2789 nodes, split at PLE layer 1,
+ 48 boundary waits)" at the first decode token; every following step
+ replays ("graph launch A/B", mode=2). kvq selftest PASS pre-capture,
+ "kvq dev: device row quant active" inside the graph.
+ ids (28 steps to EoS): 1596 1144 5707 310 1156 328 5834 3158 14235
+ 1534 4087 13 8722 40719 13 198 248069 271 12675 0 2500 628 353 1438
+ 488 3242 30 248046 = "We need respond to the user "hi". Need final
+ answer. Simple greeting. Hi! How can I help you today?" - fully
+ meaningful, semantically correct (parity rule: ids not corrupt).
+ Diverges from the old eager baseline at step 2 (both continuations
+ valid; GPU numeric path differs - acceptable for decode per parity.md).
+
+ ROOT CAUSE CHAIN (all the same bug class, all fixed): every function
+ on the walk armed lazy first-call state INSIDE the capture (alloc /
+ SYNC / probe): mix chain, GDN acquire/load/gate/ab, router_ensure,
+ pin_xy, qsa head (+selftests+norm rows), indexer chain (+gamma),
+ qsa_kv_selftest (the LAST poison: qsa_kv_row_dev's lazy gate SYNCed
+ inside the capture = "INVALIDATED at L3 before fa2").
+ NOTE: warm keep+mask 0/12 is EXPECTED (kv_dev_ready eager needs
+ fill=n which only exists after the current token; during capture the
+ need is n-1 and passes). No lazy state in keep/mask - reserved.
+
+ NEXT: test_long (graph at ~3.4K context = QSA pick/keep/mask path
+ past the dense ceiling, NOT yet exercised under graph). Then
+ performance: replay works but step wall ~135 ms; layerloop 5.7 ms,
+ gap 273 ms = MoE service (68 ms work, 413 CPU rows) - the known MoE
+ bottleneck, launch overhead now gone.
+
 ## Autopilot mode ON
 :::
 You are running in autopilot mode. Read autopilot.md and run it after building test bat file.

@@ -104,12 +104,15 @@ namespace fnx {
 
         // Residency address tables [3][NL*NX]: ABSOLUTE device addresses of
         // the resident blobs (moe_down_offset values), 0 = not resident.
-        // Uploaded once after the cache builds; mg_res_set keeps one cell in
-        // sync when an adaptive swap moves an expert (token boundary only).
+        // Uploaded once after the cache builds. Adaptive swaps record the
+        // changed cells into the MAPPED pair buffer between tokens (Strata
+        // res_sync/res_patch shape) and flush them with one stream-ordered
+        // kernel; more than kMgResPatchCap cells: full mg_res_upload.
         bool mg_res_upload(const uint64_t* resG, const uint64_t* resU,
             const uint64_t* resD, std::string& err);
-        bool mg_res_set(int L, int e, uint64_t g, uint64_t u, uint64_t d,
-            std::string& err);
+        constexpr int kMgResPatchCap = 16384;
+        uint64_t* mg_res_pairs();   // kMgResPatchCap records of {idx,g,u,d}
+        bool mg_res_patch(int n, std::string& err);
 
         // Byte-identity self-check of the PLAN path: one entry written into
         // the DEVICE plan by the device plan kernel, run through exactly the

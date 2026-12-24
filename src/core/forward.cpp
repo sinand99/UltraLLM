@@ -60,6 +60,14 @@ static uint64_t fnv64(const void* p, size_t n) {
     return h;
 }
 static std::atomic<bool> g_mgSvcDbg{ false };
+// P11-G2 measured-only graph-service stats (cumulative; log_diag prints the
+// per-step delta on its own line): arrive wait, total service work, the
+// split staged-memcpy vs fused_dot rows, and tier composition counts.
+static std::atomic<int64_t> g_mgSvcArrNS{ 0 };
+static std::atomic<int64_t> g_mgSvcWorkNS{ 0 };
+static std::atomic<int64_t> g_mgSvcStgNS{ 0 };
+static std::atomic<int64_t> g_mgSvcRowsNS{ 0 };
+static std::atomic<int64_t> g_mgSvcRes{ 0 }, g_mgSvcStg{ 0 }, g_mgSvcCpu{ 0 };
 // ---- FNX_TRACE=1: enter/exit markers on the graph/service/QSA path.
 // A hang then shows up as a "> name" line with no matching "< name" line.
 // (User rule 2026-12-21: instrument suspects; the CUDA API alone cannot
@@ -2018,22 +2026,28 @@ struct FnxTrc {
         // Ring first, so the resident cache fills what remains. One class per
         // distinct (gate,up,down) byte triple; 4 slots each. ~1.9 experts stream
         // per layer, so 4 per class is ample; overflow stays on CPU.
+        //
+        // P11-G fix (2026-12-24): the class table is ALSO the pairing table of
+        // the P3d adaptive-admission tick (cls_of). Graph mode skips the ring
+        // slots but must keep the classes, or the tick silently admits nothing
+        // ("0 classes, 2326 unclassed"). Registration is therefore unconditional;
+        // only the ring slot allocation stays behind ring_wanted.
+        for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
+            const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+            const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+            const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+            if (!tg || !tu || !td) continue;
+            const int64_t gb = (int64_t)tg->ne[1] * tg->row_bytes;
+            const int64_t ub = (int64_t)tu->ne[1] * tu->row_bytes;
+            const int64_t db = (int64_t)td->ne[1] * td->row_bytes;
+            bool found = false;
+            for (const auto& c : g_ring_cls)
+                if (c.gb == gb && c.ub == ub && c.db == db) { found = true; break; }
+            if (found) continue;
+            RingClass c; c.gb = gb; c.ub = ub; c.db = db;
+            g_ring_cls.push_back(c);
+        }
         if (ring_wanted) {
-            for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
-                const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
-                const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
-                const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
-                if (!tg || !tu || !td) continue;
-                const int64_t gb = (int64_t)tg->ne[1] * tg->row_bytes;
-                const int64_t ub = (int64_t)tu->ne[1] * tu->row_bytes;
-                const int64_t db = (int64_t)td->ne[1] * td->row_bytes;
-                bool found = false;
-                for (const auto& c : g_ring_cls)
-                    if (c.gb == gb && c.ub == ub && c.db == db) { found = true; break; }
-                if (found) continue;
-                RingClass c; c.gb = gb; c.ub = ub; c.db = db;
-                g_ring_cls.push_back(c);
-            }
             size_t ring_bytes = 0; int nslot = 0, ncontig = 0;
             g_ring_ok = !g_ring_cls.empty();
             for (auto& c : g_ring_cls) {
@@ -4995,6 +5009,9 @@ struct FnxTrc {
             const auto tSvc0 = std::chrono::steady_clock::now();
             const int rc = cuda::mg_svc_arrive(L, serr);
             const auto tSvc1 = std::chrono::steady_clock::now();
+            g_mgSvcArrNS.fetch_add(
+                (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    tSvc1 - tSvc0).count(), std::memory_order_relaxed);
             if (rc < 0) return false;
             if (cuda::mg_verify_on()) g_mgSvcDbg.store(true, std::memory_order_relaxed);
             if (rc == 0) {
@@ -5020,6 +5037,18 @@ struct FnxTrc {
             ids = idsL;
             if (xL.size() < (size_t)hp.n_embd) xL.resize((size_t)hp.n_embd);
             memcpy(xL.data(), cuda::mg_svc_x(), sizeof(float) * (size_t)hp.n_embd);
+            // P3d counting (graph path): the eager MoE walk never runs in a
+            // graph decode step, so the service is the one that sees every
+            // pick. Count them with the same semantics as the eager walk
+            // (per pick, per layer); the adaptive-admission tick at the end
+            // of forward_run consumes these counts.
+            if (use_cache && !g_adapt_cnt.empty()) {
+                for (int j = 0; j < K; ++j) {
+                    const int32_t e = ids[j];
+                    if (e >= 0 && e < NXl)
+                        g_adapt_cnt[(size_t)L * (size_t)NXl + (size_t)e] += 1.0;
+                }
+            }
             cuda::MgPlan* pl = cuda::mg_plan_host();
             memset(pl, 0, sizeof(*pl));
             // tier 1: resident. tier 3 candidates first, then the pcie share
@@ -5045,6 +5074,21 @@ struct FnxTrc {
             // slots with plain memcpy (Strata shape: no cudaMemcpyAsync in
             // the service; the graph's mg_stagecopy_kernel moves them after
             // the single flag). Hot arena first, main arena fallback.
+            // Strata pool() shape: EVERY per-pick job (staged-plane memcpy,
+            // fused_dot row) is an independent unit, resolved single-threaded
+            // here and run on the engine's worker pool below. The graph still
+            // gets ONE flagA, raised only after the pool join. Bit-exactness:
+            // each job writes only its own pinned mirror slot or mailbox row;
+            // per-row dot order is untouched.
+            struct SvcJob {
+                int kind;                          // 0 = stage memcpy, 1 = row
+                int j; int32_t e; int hot;
+                const uint8_t* pg; const uint8_t* pu; const uint8_t* pd;
+                char* hg; char* hu; char* hd;      // kind 0 dst (pinned mirrors)
+                size_t bg, bu, bd;
+            };
+            SvcJob jobs[32];
+            int njob = 0;
             int nstg = 0;
             const int want_stg = (int)((double)ncpu * g_pcie_f + 0.5);
             for (int q = 0; q < ncpu && nstg < want_stg; ++q) {
@@ -5057,22 +5101,25 @@ struct FnxTrc {
                 if (cuda::mg_stage_hbuf(nstg, 0, &hg) || cuda::mg_stage_hbuf(nstg, 1, &hu)
                     || cuda::mg_stage_hbuf(nstg, 2, &hd)) break;
                 size_t gb = 0, ub = 0, db = 0;
+                const uint8_t* sg = nullptr; const uint8_t* su = nullptr; const uint8_t* sd = nullptr;
                 const ModelSpec::HotEntry* he = m.hot_find((uint32_t)L, e);
+                int hot = 0;
                 if (he) {   // tier 2a: HOT arena (packed), one walk
                     const uint8_t* src = m.hot_base() + he->off;
                     gb = (size_t)he->gb; ub = (size_t)he->ub; db = (size_t)he->db;
-                    memcpy(hg, src, gb); memcpy(hu, src + gb, ub); memcpy(hd, src + gb + ub, db);
+                    sg = src; su = src + gb; sd = src + gb + ub;
+                    hot = 1;
                 }
                 else {   // tier 2b: registered main arena, three reads
-                    const uint8_t* pg = m.row(*tg, 0, e);
-                    const uint8_t* pu = m.row(*tu, 0, e);
-                    const uint8_t* pd = m.row(*td, 0, e);
-                    if (!pg || !pu || !pd) break;
+                    sg = m.row(*tg, 0, e);
+                    su = m.row(*tu, 0, e);
+                    sd = m.row(*td, 0, e);
+                    if (!sg || !su || !sd) break;
                     gb = (size_t)tg->row_bytes * (size_t)tu->ne[1];
                     ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
                     db = (size_t)td->row_bytes * (size_t)td->ne[1];
-                    memcpy(hg, pg, gb); memcpy(hu, pu, ub); memcpy(hd, pd, db);
                 }
+                jobs[njob++] = { 0, j, e, hot, sg, su, sd, hg, hu, hd, gb, ub, db };
                 pl->sr[nstg] = dg; pl->su[nstg] = du; pl->sd[nstg] = dd;
                 pl->gh[nstg] = (uint64_t)(uintptr_t)hg;
                 pl->uh[nstg] = (uint64_t)(uintptr_t)hu;
@@ -5083,6 +5130,9 @@ struct FnxTrc {
                 ++nstg;
             }
             pl->nstg = nstg;
+            g_mgSvcRes.fetch_add(nres, std::memory_order_relaxed);
+            g_mgSvcStg.fetch_add(nstg, std::memory_order_relaxed);
+            g_mgSvcCpu.fetch_add(ncpu, std::memory_order_relaxed);
             const auto tStg = std::chrono::steady_clock::now();
             // tier 3: CPU rows for the rest (proven fused-dot path,
             // hot arena read FIRST). x = the arrival snapshot above.
@@ -5097,48 +5147,76 @@ struct FnxTrc {
                 const int32_t j = cpu_pick[q];
                 const int32_t e = ids[j];
                 const uint8_t *pg = nullptr, *pu = nullptr, *pd = nullptr;
-                size_t rowb_g = (size_t)tg->row_bytes, rowb_u = (size_t)tu->row_bytes,
-                    rowb_d = (size_t)td->row_bytes;
                 const ModelSpec::HotEntry* he = m.hot_find((uint32_t)L, e);
+                int hot = 0;
                 if (he) {
                     const uint8_t* base = m.hot_base() + he->off;
                     pg = base; pu = base + he->gb; pd = pu + he->ub;
+                    hot = 1;
                 }
                 else {
                     pg = m.row(*tg, 0, e); pu = m.row(*tu, 0, e); pd = m.row(*td, 0, e);
                 }
                 if (!pg || !pu || !pd) { serr = "graph-svc: no row L" + std::to_string(L); return false; }
-                if (hbuf.size() < (size_t)hp.n_ff_exp) hbuf.resize((size_t)hp.n_ff_exp);
-                bool ok = true;
-                float g0 = 0.f, u0 = 0.f;
-                for (int64_t r = 0; r < hp.n_ff_exp && ok; ++r) {
-                    float g = 0.f, u = 0.f;
-                    ok = fused_dot(tg->type, pg + (size_t)r * rowb_g, x, (int64_t)hp.n_embd, g)
-                        && fused_dot(tu->type, pu + (size_t)r * rowb_u, x, (int64_t)hp.n_embd, u);
-                    hbuf[(size_t)r] = g * (1.0f / (1.0f + expf(-g))) * u;
-                    if (r == 0) { g0 = g; u0 = u; }
-                }
-                if (dbg) {
-                    uint64_t hx = fnv64(x, sizeof(float) * (size_t)hp.n_embd);
-                    uint64_t hg = fnv64(pg, rowb_g * 4), hu = fnv64(pu, rowb_u * 4);
-                    LOGI("mg-svcdbg L%d j%d e%d src=%s x=%016llx g=%016llx u=%016llx g0=%.6f u0=%.6f "
-                        "seq=%u ring=%u db=%u vseq=%u vring=%u vx=%016llx",
-                        (int)L, j, e, he ? "hot" : "arena", (unsigned long long)hx,
-                        (unsigned long long)hg, (unsigned long long)hu, g0, u0,
-                        cuda::mg_seq_now(), cuda::mg_ring((int)L), cuda::mg_mb_db(),
-                        cuda::mg_v_seq((int)L), cuda::mg_v_ring((int)L),
-                        (unsigned long long)fnv64(cuda::mg_v_x((int)L),
-                            sizeof(float) * (size_t)hp.n_embd));
-                }
-            float* out = cuda::mg_svc_row(j);
-            for (int64_t r = 0; r < hp.n_embd && ok; ++r) {
-                float s = 0.f;
-                ok = fused_dot(td->type, pd + (size_t)r * rowb_d, hbuf.data(), (int64_t)hp.n_ff_exp, s);
-                out[r] = s;
+                jobs[njob++] = { 1, j, e, hot, pg, pu, pd, nullptr, nullptr, nullptr,
+                    (size_t)tg->row_bytes, (size_t)tu->row_bytes, (size_t)td->row_bytes };
             }
-            if (!ok) { serr = "graph-svc: fused_dot refused L" + std::to_string(L); return false; }
-            }
+            std::atomic<bool> jbad{ false };
+            auto svc_body = [&](int tid, int nth) {
+                static thread_local std::vector<float> hb;   // grow-only, per worker
+                int64_t accS = 0, accR = 0;
+                for (int i = tid; i < njob && !jbad.load(std::memory_order_relaxed); i += nth) {
+                    const SvcJob& jb = jobs[i];
+                    const auto j0 = std::chrono::steady_clock::now();
+                    if (jb.kind == 0) {
+                        memcpy(jb.hg, jb.pg, jb.bg);
+                        memcpy(jb.hu, jb.pu, jb.bu);
+                        memcpy(jb.hd, jb.pd, jb.bd);
+                        accS += (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - j0).count();
+                        continue;
+                    }
+                    if (hb.size() < (size_t)hp.n_ff_exp) hb.resize((size_t)hp.n_ff_exp);
+                    bool ok = true;
+                    float g0 = 0.f, u0 = 0.f;
+                    for (int64_t r = 0; r < hp.n_ff_exp && ok; ++r) {
+                        float g = 0.f, u = 0.f;
+                        ok = fused_dot(tg->type, jb.pg + (size_t)r * jb.bg, x, (int64_t)hp.n_embd, g)
+                            && fused_dot(tu->type, jb.pu + (size_t)r * jb.bu, x, (int64_t)hp.n_embd, u);
+                        hb[(size_t)r] = g * (1.0f / (1.0f + expf(-g))) * u;
+                        if (r == 0) { g0 = g; u0 = u; }
+                    }
+                    if (dbg) {
+                        uint64_t hx = fnv64(x, sizeof(float) * (size_t)hp.n_embd);
+                        uint64_t hg = fnv64(jb.pg, jb.bg * 4), hu = fnv64(jb.pu, jb.bu * 4);
+                        LOGI("mg-svcdbg L%d j%d e%d src=%s x=%016llx g=%016llx u=%016llx g0=%.6f u0=%.6f "
+                            "seq=%u ring=%u db=%u vseq=%u vring=%u vx=%016llx",
+                            (int)L, jb.j, jb.e, jb.hot ? "hot" : "arena", (unsigned long long)hx,
+                            (unsigned long long)hg, (unsigned long long)hu, g0, u0,
+                            cuda::mg_seq_now(), cuda::mg_ring((int)L), cuda::mg_mb_db(),
+                            cuda::mg_v_seq((int)L), cuda::mg_v_ring((int)L),
+                            (unsigned long long)fnv64(cuda::mg_v_x((int)L),
+                                sizeof(float) * (size_t)hp.n_embd));
+                    }
+                    float* out = cuda::mg_svc_row(jb.j);
+                    for (int64_t r = 0; r < hp.n_embd && ok; ++r) {
+                        float s = 0.f;
+                        ok = fused_dot(td->type, jb.pd + (size_t)r * jb.bd, hb.data(), (int64_t)hp.n_ff_exp, s);
+                        out[r] = s;
+                    }
+                    if (!ok) jbad.store(true, std::memory_order_relaxed);
+                    accR += (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - j0).count();
+                }
+                if (accS) g_mgSvcStgNS.fetch_add(accS, std::memory_order_relaxed);
+                if (accR) g_mgSvcRowsNS.fetch_add(accR, std::memory_order_relaxed);
+            };
+            if (njob > 0) parallel_for(std::min(nt, njob), svc_body);
+            if (jbad.load()) { serr = "graph-svc: fused_dot refused L" + std::to_string(L); return false; }
             const auto tCpu = std::chrono::steady_clock::now();
+            g_mgSvcWorkNS.fetch_add(
+                (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    tCpu - tSvc1).count(), std::memory_order_relaxed);
             {
                 const double stgMs = std::chrono::duration<double, std::milli>(tStg - tSvc1).count();
                 const double cpuMs = std::chrono::duration<double, std::milli>(tCpu - tStg).count();
@@ -5978,6 +6056,7 @@ struct FnxTrc {
                         if (!qsaDev) cudaGetLastError();
                     }
                 }
+                if (!capchk("after QSA head", L)) return false;
                 if (!qsaDev) {
                     const std::string qn[3] = { L_name(L, "attn_q.weight"), L_name(L, "attn_k.weight"),
                                                 L_name(L, "attn_v.weight") };
@@ -6321,6 +6400,7 @@ struct FnxTrc {
                     }
                 }
 
+                if (!capchk("after kv append", L)) return false;
                 // ---- P6a: selection mask, built ONLY past the dense ceiling ----
                 // n_vis <= top_pool  =>  every visible pool survives top-k, so the
                 // kept set is exactly [0,rank] and the causal bound already does
@@ -7058,6 +7138,7 @@ struct FnxTrc {
                             const bool dva = attn_dev && cuda::fa2_dev_ready();
                             // maskdev: mk is null and g_faM already holds the
                             // row; fa2 must NOT re-upload a mask (D10b).
+                            if (!capchk("before fa2", L)) return false;
                             fa2_done = cuda::fa2_decode(q.at(0), nullptr, nullptr,
                                 nullptr, nullptr, (int)ctx->kv_row_bytes(), mk,
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
@@ -7085,6 +7166,7 @@ struct FnxTrc {
                             static int n_ok = 0, n_bad = 0;
                             if (fa2_done) { if (++n_ok == 1) LOGI("fa2 dec: device KV window live (n_kv=%lld ns=%d devargs=%d)", (long long)n_kv_total, ns, (int)dva); }
                             else if (++n_bad == 1) LOGW("fa2 dec: device path REFUSED (n_kv=%lld ns=%d)", (long long)n_kv_total, ns);
+                            if (!fa2_done && !capchk("after fa2", (uint32_t)L)) return false;
                             // P11-D D10b recovery: the window declined after
                             // the device mask was built. Pull the same row
                             // back so the CPU/staged fallbacks see a mask.
@@ -7395,6 +7477,187 @@ struct FnxTrc {
                                 && et.cols == hp.n_head * hp.head_dim && et.rows == E)
                                 cuda::gemv_dev_prereg(et.slot, et.kind, et.rows, et.cols);
                         }
+                    // P11-G2b: the GDN arm's qkv/gate group GEMVs (T=1
+                    // device path) are reachable ONLY from the captured
+                    // walk. Without this pre-registration the group path
+                    // refuses in capture, the walk silently falls back to
+                    // the CPU dots (no GEMV nodes in the graph - a hidden
+                    // host-tier surprise) and the first host group call's
+                    // r_pick probe SYNCs g_subm -> capture invalidated.
+                    // Pre-register both so the walk emits the GPU nodes.
+                    for (int64_t L2 = 0; L2 < NL; ++L2)
+                        for (const char* nm2 : { "attn_qkv.weight", "attn_gate.weight",
+                            "ssm_out.weight" }) {
+                            NativeEntry en3;
+                            if (native_resolve(m, L_name((uint32_t)L2, nm2), en3))
+                                cuda::gemv_dev_prereg(en3.slot, en3.kind, en3.rows, en3.cols);
+                        }
+                    // P11-G2b: one-time GDN device inits. gemv_quant.cu's
+                    // own comment states the invariant these rely on: "the
+                    // first call is always uncaptured". With FNX_GRAPH_DECODE
+                    // the first decode step IS the capture, so the walk hits
+                    // acquire (state/history H2D + SYNC), gdn_dev_load (conv
+                    // + gate tables + SYNC), load_gate (SYNC) and ab_bind
+                    // (BLOCKING cudaMemcpy) inside the capture -> the capture
+                    // is INVALIDATED ("state=2" refusals). Run the exact
+                    // walk calls once here; every one is memoized per layer,
+                    // so the walk reaps pure no-ops afterwards.
+                    if (ctx && use_cache) {
+                        const int64_t qkvD2 = hp.gdn_qkv();
+                        int gdnWarm = 0;
+                        for (uint32_t L2 = 0; L2 < (uint32_t)NL; ++L2) {
+                            const int gi2 = ctx->gdn_layer_idx[L2];
+                            if (gi2 < 0) continue;
+                            const std::vector<float>* pdt2 =
+                                cached_vec(m, L_name(L2, "ssm_dt.bias"), gerr);
+                            const std::vector<float>* psa2 =
+                                cached_vec(m, L_name(L2, "ssm_a"), gerr);
+                            const std::vector<float>* psn2 =
+                                cached_vec(m, L_name(L2, "ssm_norm.weight"), gerr);
+                            const std::vector<float>* pwT2 =
+                                cached_convT(m, L_name(L2, "ssm_conv1d.weight"),
+                                    qkvD2, hp.ssm_conv, gerr);
+                            if (!pdt2 || !psa2 || !psn2 || !pwT2) continue;
+                            bool okw = cuda::gdn_dev_acquire(gi2,
+                                ctx->gdn_state[gi2].data(), ctx->gdn_conv[gi2].data());
+                            if (okw) okw = cuda::gdn_dev_load(gi2, pwT2->data(),
+                                pwT2->size(), psn2->data(), pdt2->data(), psa2->data());
+                            if (okw) okw = cuda::gdn_dev_load_gate(gi2,
+                                pdt2->data(), psa2->data());
+                            if (okw && gdn_ab_dev_wanted()) {
+                                const Mat* Wa2 = small_mat(m,
+                                    L_name(L2, "ssm_alpha.weight"), gerr);
+                                const Mat* Wb2 = small_mat(m,
+                                    L_name(L2, "ssm_beta.weight"), gerr);
+                                okw = Wa2 && Wb2 && (cuda::gdn_dev_ab_bound(gi2) ||
+                                    cuda::gdn_dev_ab_bind(gi2, Wa2->row(0), Wb2->row(0)));
+                            }
+                            if (okw) ++gdnWarm;
+                        }
+                        LOGI("graph-step: gdn device warm: %d/%d layers",
+                            gdnWarm, (int)NL);
+                    }
+                // P11-G2b: the qsa_kv_row_dev selftest gate is LAZY ("first
+                // call is always uncaptured" - broken by graph decode). It
+                // SYNCs g_natS; at 19:57 that was the "INVALIDATED at L3
+                // before fa2" poison. Run it here (g_gd is live after the
+                // GDN warm above).
+                if (!cuda::qsa_kv_gate())
+                    LOGW("graph-step: kvq selftest gate FAILED (device KV row off)");
+                // P11-G2b: QSA head chain warm. Same bug class as the GDN
+                // arm above: the attn_q/attn_k/attn_v group GEMVs are ONLY
+                // reachable from the captured walk, and native_qsa_head_dev
+                // carries first-call state that breaks the "first call is
+                // always uncaptured" invariant (split-norm selftest +
+                // rope selftest both SYNC, qsn_w_row lazily H2Ds the norm
+                // weights). Missing pre-registration made the walk silently
+                // take the CPU dots (fa2 then refused: qdev=0). Pre-register
+                // the three slots and run the exact walk call once eager.
+                {
+                    const int64_t Hq2 = hp.n_head, Hkv2 = hp.n_head_kv, Dh2 = hp.head_dim;
+                    std::vector<float> wq((size_t)Hq2 * Dh2), wk((size_t)Hkv2 * Dh2),
+                        wv((size_t)Hkv2 * Dh2), wg((size_t)Hq2 * Dh2);
+                    int qsaWarm = 0, qsaTot = 0, qsaIdxWarm = 0, qsaScWarm = 0;
+                    for (uint32_t L2 = 0; L2 < (uint32_t)NL; ++L2) {
+                        if (!(ctx && use_cache && ctx->qsa_layer_idx.size() > (size_t)L2
+                            && ctx->qsa_layer_idx[(size_t)L2] >= 0)) continue;
+                        ++qsaTot;
+                        NativeEntry e0, e1, e2;
+                        if (!(native_resolve(m, L_name(L2, "attn_q.weight"), e0) &&
+                              native_resolve(m, L_name(L2, "attn_k.weight"), e1) &&
+                              native_resolve(m, L_name(L2, "attn_v.weight"), e2) &&
+                              e0.cols == E && e1.cols == E && e2.cols == E &&
+                              e0.rows == 2 * Hq2 * Dh2 && e1.rows == Hkv2 * Dh2 &&
+                              e2.rows == Hkv2 * Dh2)) continue;
+                        cuda::gemv_dev_prereg(e0.slot, e0.kind, e0.rows, e0.cols);
+                        cuda::gemv_dev_prereg(e1.slot, e1.kind, e1.rows, e1.cols);
+                        cuda::gemv_dev_prereg(e2.slot, e2.kind, e2.rows, e2.cols);
+                        const std::vector<float>* pnq2 =
+                            cached_vec(m, L_name(L2, "attn_q_norm.weight"), gerr);
+                        const std::vector<float>* pnk2 =
+                            cached_vec(m, L_name(L2, "attn_k_norm.weight"), gerr);
+                        if (!pnq2 || !pnk2) continue;
+                        const int sl[3] = { e0.slot, e1.slot, e2.slot };
+                        const int kd[3] = { e0.kind, e1.kind, e2.kind };
+                        const int64_t rr[3] = { e0.rows, e1.rows, e2.rows };
+                        const int64_t cc[3] = { e0.cols, e1.cols, e2.cols };
+                        float* dx = cuda::rc_cur_dev();
+                        if (!dx) continue;   // chain not live: walk has no device x
+                        float *dQn = nullptr, *dKn = nullptr, *dVn = nullptr;
+                        if (!cuda::native_qsa_head_dev(sl, kd, rr, cc, dx,
+                                pnq2->data(), pnk2->data(), hp.rms_eps,
+                                (int)Hq2, (int)Hkv2, (int)Dh2, (int)hp.rope_dims,
+                                hp.rope_base, rope_gptj_wanted() ? 1 : 0,
+                                (long long)pos_start,
+                                wq.data(), wk.data(), wv.data(), wg.data(),
+                                &dQn, &dKn, &dVn)) {
+                            cudaGetLastError();
+                            continue;
+                        }
+                        ++qsaWarm;
+                        // The walk's scorer chain must take the KEEP arm
+                        // (qsa_score_pick_dev_qdev_keep) too: the fallback
+                        // arms D2H the pick + SYNC (invalidates the capture,
+                        // "before fa2" stage). That needs the indexer chain
+                        // on device: pre-register its slots, arm gamma, and
+                        // warm chain + keep + mask row exactly as the walk
+                        // calls them.
+                        const int64_t ID2 = hp.idx_head_dim, IH2 = hp.idx_heads,
+                            KP2 = hp.idx_kpool;
+                        NativeEntry eq, ek;
+                        if (ID2 < 1 || IH2 < 1 || KP2 < 1 ||
+                            !cuda::qsa_idx_dev_fits(pos_start) ||
+                            !native_resolve(m, L_name(L2, "indexer.q_proj.weight"), eq) ||
+                            !native_resolve(m, L_name(L2, "indexer.k_proj.weight"), ek) ||
+                            eq.cols != E || ek.cols != E ||
+                            eq.rows != IH2 * ID2 || ek.rows != ID2)
+                            continue;
+                        cuda::gemv_dev_prereg(eq.slot, eq.kind, eq.rows, eq.cols);
+                        cuda::gemv_dev_prereg(ek.slot, ek.kind, ek.rows, ek.cols);
+                        const std::vector<float>* pq2 =
+                            cached_vec(m, L_name(L2, "indexer.q_norm.weight"), gerr);
+                        const std::vector<float>* pk2 =
+                            cached_vec(m, L_name(L2, "indexer.k_norm.weight"), gerr);
+                        if (!pq2 || !pk2) continue;
+                        const int iq2[2] = { eq.slot, ek.slot };
+                        const int ik2[2] = { eq.kind, ek.kind };
+                        const int64_t ir2[2] = { eq.rows, ek.rows };
+                        const int64_t ic2[2] = { eq.cols, ek.cols };
+                        const int qi2 = ctx->qsa_layer_idx[(size_t)L2];
+                        float* ring2 = ctx->idx_raw[(size_t)qi2].data();
+                        float* pool2 = ctx->idx_pooled[(size_t)qi2].data();
+                        if (!cuda::qsa_idx_dev_chain(qi2, iq2, ik2, ir2, ic2, dx,
+                                pq2->data(), pk2->data(), hp.rms_eps, 0,
+                                (double)hp.rope_base, (int)hp.rope_dims,
+                                rope_gptj_wanted() ? 1 : 0, pos_start, ring2, pool2)) {
+                            cudaGetLastError();
+                            continue;
+                        }
+                        qsaIdxWarm++;
+                        // keep + mask: same gates and arguments as the walk's
+                        // window_ok arm (idx_f16 off in warm: the chain's f16
+                        // flag is a runtime input, gamma/arm state is shared).
+                        const int nkv2 = (int)pos_start + 1;
+                        qsa::Grouping igrp2{ (uint32_t)KP2, (uint32_t)hp.idx_top_k };
+                        const uint32_t np2 = igrp2.top_pool();
+                        const uint32_t nv2 = igrp2.n_visible(pos_start);
+                        if (nv2 < 1 || np2 < 1) continue;
+                        if (cuda::qsa_mask_dev_ok() && cuda::fa2_dev_ready() &&
+                            cuda::kv_dev_ready(qi2, nkv2) &&
+                            cuda::qsa_score_pick_dev_qdev_keep(
+                                cuda::qsa_idx_dev_q(qi2), qi2, 1, (int64_t)nv2,
+                                (int64_t)nv2, (uint32_t)IH2, (uint32_t)ID2,
+                                1.0f / std::sqrt((float)ID2), (int64_t)pos_start,
+                                (uint32_t)KP2, (int)np2) &&
+                            cuda::qsa_mask_from_pick_dev(nkv2, (int64_t)pos_start,
+                                (uint32_t)KP2, np2, nv2,
+                                (uint32_t)(((int64_t)pos_start + 1) % KP2)))
+                            qsaScWarm++;
+                        else cudaGetLastError();
+                    }
+                    LOGI("graph-step: qsa head warm: %d/%d layers, idx chain %d, keep+mask %d",
+                        qsaWarm, qsaTot, qsaIdxWarm, qsaScWarm);
+                }
                 // P11-G: same pre-registration for the MoE group GEMVs (the
                 // autotune pick must exist BEFORE capture).
                 for (int64_t L2 = 0; L2 < NL; ++L2)
@@ -7404,6 +7667,37 @@ struct FnxTrc {
                         if (native_resolve(m, L_name((uint32_t)L2, nm2), en2))
                             cuda::gemv_dev_prereg(en2.slot, en2.kind, en2.rows, en2.cols);
                     }
+                // P11-G2b: the chain mixes (hc_attn/hc_ffn) are ONLY reachable
+                // from the captured walk - no prefill counterpart - and their
+                // first call does synchronous work (hd_ensure allocs, r_pick
+                // autotune, the multi probe, the subgraph build). The r_pick
+                // probe inside the capture was the "capture sticky at L0
+                // after mix A" invalidator. Pre-warm every layer's first-call
+                // branch BEFORE BeginCapture. Same discipline as the
+                // gemv_dev_prereg loops above; enqueues nothing.
+                {
+                    std::string werr;
+                    int warmed = 0, total = 0;
+                    for (uint32_t L2 = 0; L2 < hp.n_layers; ++L2)
+                        for (const char* sfx : { "hc_attn", "hc_ffn" }) {
+                            ++total;
+                            const std::string pfx = L_name(L2, sfx);
+                            const std::vector<float>* nrm =
+                                cached_vec(m, pfx + "_norm.weight", werr);
+                            NativeEntry a, b, c;
+                            if (!nrm ||
+                                !native_resolve(m, pfx + "_down.weight", a) ||
+                                !native_resolve(m, pfx + "_inject.weight", b) ||
+                                !native_resolve(m, pfx + "_up.weight", c)) continue;
+                            if (cuda::native_hc_mix_dev_warm(a.slot, a.kind,
+                                b.slot, b.kind, c.slot, c.kind, pfx.c_str(),
+                                nrm->data(), (int64_t)a.rows, (int64_t)b.cols,
+                                E, HC, eps, 1.0f / (float)HC,
+                                hc_dev_graph_wanted())) ++warmed;
+                        }
+                    LOGI("graph-step: chain-mix warm %d/%d (pre-capture)",
+                        warmed, total);
+                }
                     bool capOk = true;
                     if (!noA)
                         capOk = step_graph_capture(
@@ -7416,15 +7710,16 @@ struct FnxTrc {
                             g_sgA.nodes, g_sgB.nodes, sgP, (unsigned)NL);
                     else {
                         // the walk's own err names the exact fail-closed site.
-                        // Plan D10.6: at most ONE retry. Lazy one-time inits
-                        // (pinned staging allocs, lazy builders) run during the
-                        // first walk even when it is abandoned; a walk that
-                        // only tripped on such an init succeeds on the retry.
-                        static int s_captries = 0;
-                        LOGW("graph-step: capture refused (%s; walk: %s)%s",
-                            gerr.c_str(), err.c_str(),
-                            (++s_captries <= 1) ? " -> retry once" : " -> eager for this run");
-                        if (s_captries > 1) { g_sgA.refused = g_sgB.refused = true; }
+                        // P11-G2b (owner 2026-12-24): NO retry, NO eager
+                        // fallback - the graph path must work. A refused
+                        // capture is a bug: the walk's error names it, the
+                        // LAZY SIDE EFFECT gets fixed at its source (the
+                        // multi_verify sync inside the capture was exactly
+                        // such a bug - its probe now runs on a side
+                        // stream), and the run fails closed until then.
+                        g_sgA.refused = g_sgB.refused = true;
+                        LOGW("graph-step: capture refused (%s; walk: %s)",
+                            gerr.c_str(), err.c_str());
                         // A's walk may have succeeded while B's failed below:
                         // both halves or none. Clear the partial (round-5 fix:
                         // run F replayed A alone and hung in moe_service L0).
@@ -7791,6 +8086,22 @@ struct FnxTrc {
             LOGI("fwd: layerloop=%.1f ms of gap %.1f ms (%.0f%%) -- rest is outside the loop",
                 (double)g_ns_layerloop.load() / 1e6, wall - psum,
                 (wall - psum) > 0.0 ? 100.0 * ((double)g_ns_layerloop.load() / 1e6) / (wall - psum) : 0.0);
+            {
+                // P11-G2 graph-service per-step delta (zeros in eager mode).
+                static int64_t sA = 0, sW = 0, sS = 0, sR = 0, s0 = 0, s1 = 0, s2 = 0;
+                const int64_t a = g_mgSvcArrNS.load(std::memory_order_relaxed);
+                const int64_t w = g_mgSvcWorkNS.load(std::memory_order_relaxed);
+                const int64_t s = g_mgSvcStgNS.load(std::memory_order_relaxed);
+                const int64_t r = g_mgSvcRowsNS.load(std::memory_order_relaxed);
+                const int64_t t0 = g_mgSvcRes.load(std::memory_order_relaxed);
+                const int64_t t1 = g_mgSvcCpu.load(std::memory_order_relaxed);
+                const int64_t t2 = g_mgSvcStg.load(std::memory_order_relaxed);
+                LOGI("fwd: graph-svc arrive=%.2f work=%.2f ms (stage=%.2f rows=%.2f) tiers res/cpu/stg=%lld/%lld/%lld",
+                    (double)(a - sA) / 1e6, (double)(w - sW) / 1e6,
+                    (double)(s - sS) / 1e6, (double)(r - sR) / 1e6,
+                    (long long)(t0 - s0), (long long)(t1 - s1), (long long)(t2 - s2));
+                sA = a; sW = w; sS = s; sR = r; s0 = t0; s1 = t1; s2 = t2;
+            }
             if (!deep) return;
             // P11-D gap split (the Verifier target budget). covered = outer-
             // most phase windows only; the in-loop remainder is host code
@@ -8144,6 +8455,22 @@ struct FnxTrc {
                 for (const auto& c : in_cache) { int k = cls_of(c.L, c.e); if (k >= 0) cold_c[k].push_back(c); else ++unclassed; }
                 for (const auto& c : out_cache) { int k = cls_of(c.L, c.e); if (k >= 0) hot_c[k].push_back(c);  else ++unclassed; }
 
+                // res-sync pair collection (Strata res_sync/res_patch): every
+                // cell an swap changes is recorded into the MAPPED pair buffer
+                // and flushed with ONE stream-ordered kernel at the end of the
+                // tick (never a per-cell synchronous upload). Overflow of the
+                // buffer: full-table mg_res_upload fallback, exactly like
+                // Strata's "too many changes, or no mapped memory" path.
+                uint64_t* rq = cuda::mg_armed() ? cuda::mg_res_pairs() : nullptr;
+                int nq = 0; bool qovf = false;
+                auto res_dirty = [&](uint32_t L, int32_t e,
+                    uint64_t g, uint64_t u, uint64_t d) {
+                    if (!rq) return;
+                    if (nq >= cuda::kMgResPatchCap) { qovf = true; return; }
+                    uint64_t* q = rq + 4 * (size_t)nq++;
+                    q[0] = (uint64_t)((size_t)L * (size_t)hp.n_expert + (size_t)e);
+                    q[1] = g; q[2] = u; q[3] = d;
+                };
                 int swaps = 0, tries = 0;
                 const int max_tries = adapt_swaps();
                 std::vector<size_t> j(NC, 0);
@@ -8171,6 +8498,10 @@ struct FnxTrc {
                         cuda::moe_down_free(it->second.u, bu);
                         cuda::moe_down_free(it->second.d, bd);
                         g_moe_res.erase(it);
+                        // The token graph decides tiers from the DEVICE
+                        // residency tables - zero the evicted cell too
+                        // (the slots are gone even if the admit below fails).
+                        res_dirty(cold.L, cold.e, 0, 0, 0);
 
                         const int sg = cuda::moe_down_alloc(bg);
                         const int su = cuda::moe_down_alloc(bu);
@@ -8198,6 +8529,15 @@ struct FnxTrc {
                         if (ok) {
                             g_moe_res[moe_key(hot.L, hot.e)] = MoeRes{ sg, su, sd };
                             ++swaps;
+                            // Publish the admitted cell so resplan and the
+                            // service classify it like the host does.
+                            const int64_t hg = cuda::moe_down_offset(sg),
+                                        hu = cuda::moe_down_offset(su),
+                                        hd = cuda::moe_down_offset(sd);
+                            if (hg >= 0 && hu >= 0 && hd >= 0)
+                                res_dirty(hot.L, hot.e,
+                                    (uint64_t)hg, (uint64_t)hu, (uint64_t)hd);
+                            else qovf = true;   // unexpected: full upload
                         }
                         else {
                             cuda::moe_down_free(sg, bg);
@@ -8206,6 +8546,29 @@ struct FnxTrc {
                             LOGW("moe adapt: upload failed, cache size %zu", g_moe_res.size());
                         }
                     }
+                }
+                // Flush the changed cells (Strata res_sync): one stream-ordered
+                // patch kernel on the native stream = before any later launch
+                // that reads the table. Overflow: rebuild + full upload.
+                if (rq && (nq > 0 || qovf)) {
+                    std::string rerr;
+                    bool okf = !qovf && cuda::mg_res_patch(nq, rerr);
+                    if (!okf) {
+                        std::vector<uint64_t> hG((size_t)hp.n_layers * hp.n_expert, 0),
+                            hU((size_t)hp.n_layers * hp.n_expert, 0),
+                            hD((size_t)hp.n_layers * hp.n_expert, 0);
+                        for (uint32_t L = 0; L < hp.n_layers; ++L)
+                            for (int32_t e = 0; e < (int32_t)hp.n_expert; ++e) {
+                                const MoeRes* r = moe_lookup(L, e);
+                                if (!r) continue;
+                                const size_t i = (size_t)L * hp.n_expert + (size_t)e;
+                                hG[i] = (uint64_t)cuda::moe_down_offset(r->g);
+                                hU[i] = (uint64_t)cuda::moe_down_offset(r->u);
+                                hD[i] = (uint64_t)cuda::moe_down_offset(r->d);
+                            }
+                        okf = cuda::mg_res_upload(hG.data(), hU.data(), hD.data(), rerr);
+                    }
+                    if (!okf) LOGW("moe adapt: res-sync failed: %s", rerr.c_str());
                 }
                 LOGI("moe adapt: %d swaps / %d tries, %zu classes, %d unclassed, cache size %zu (interval=%d)",
                     swaps, tries, NC, unclassed, g_moe_res.size(), adapt_interval());
