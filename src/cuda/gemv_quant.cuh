@@ -97,6 +97,16 @@ namespace fnx {
         // D10b C2: device-fed router for the step-graph walk (records the same
         // body, logits from a DEVICE buffer; publish node included).
         bool native_router_top10_dev(const float* d_logits);
+        // P11-G graph MoE: device router outputs (valid after rt graph exists)
+        // and the device expert data plane driven from device tables.
+        const int32_t* native_router_dev_ids();
+        const float* native_router_dev_weights();
+        bool moe_step_ensure(int64_t E, int64_t FE, int cap);
+        bool moe_step_gu_dn(int n, const size_t* planeG, const size_t* planeU,
+            const size_t* planeD, const int* dts, const float* dx,
+            int64_t E, int64_t FE, int gu_kind, int dn_kind);
+        float* moe_step_h_dev();
+        float* moe_step_o_dev();
         // D10b C2: whole-step capture state. gstep::capture owns the flag;
         // every CUDA wrapper records its body inline while it is set.
         void step_capture_begin();
@@ -490,8 +500,23 @@ namespace fnx {
         // P11-D D10b: graph-safe g_step refresh (see gemv_quant.cu). The
         // mapped host block is 4 int32 slots: [0..1]=pos_start, [2]=n_vis,
         // [3]=n_kv, then nsplit/pad - layout mirrors StepParams.
+        // P11-D (docs/Lazy_Allocs.md): pre-admit HC norm weights into the
+        // hd_norm_dev device cache, then close all post-reserve growth in
+        // this translation unit. After ws_mark_pinned every grow branch
+        // REFUSES instead of cudaMalloc/cudaHostAlloc.
+        bool     hc_norm_admit(const char* key, const float* host, int64_t n);
+        void     ws_mark_pinned();
         bool     step_mapped_init();
         int32_t* step_mapped_host();
+        // P11-E: per-token staging for the graph service loop (see
+        // gemv_quant.cu). step_slot_write writes the StepParams image into
+        // all mapped slots (no CUDA call); qsa_token_stage(pos) advances
+        // the pool/window bookkeeping and mirrors the window rows into the
+        // host pool cache (call AFTER the step's stream retired).
+        bool     gemv_dev_prereg(int slot, int kind, int64_t rows, int64_t cols);
+        void     step_slot_write(long long pos);
+        int      kv_window_cap();
+        bool     qsa_token_stage(long long pos);
         // Consumers use the ST_* slots (see gemv_quant.cu): 0=rope/chain,
         // 1=indexer (n_vis), 2=fa2 (n_kv/nsplit). step_copy_node records the
         // copy node for one mapped slot; step_upload writes a slot and

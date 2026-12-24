@@ -3036,8 +3036,171 @@ NEXT suspects (named refuse will pinpoint): MoE/router device GEMVs at
 first MoE layer, hc device chain internals, anything after L3 attn tail.
 ORDER: run p11d10j (built 18:34, exit=0) -> fix named refuses iteratively.
 
+## P11-D REBUILD (2026-12-23) — CURRENT TREE ONLY (owner directive)
+OLD PARALLEL GRAPH WORK IS OBSOLETE: g_stepCap/g_stepPin/g_capRec
+(graphs.cpp/gemv) do NOT exist in this tree; do not restore old
+sections. Work strictly from the current code + logs.
+
+WORKING PLAN (todo mirror, in order):
+A. URGENT FIRST — fix ALL lazy allocations (docs/Lazy_Allocs.md §B/§C).
+   RULE (owner): nothing may allocate after the arena pin
+   (forward.cpp:6573 -> cuda::host_register). In src/cuda/gemv_quant.cu:
+   1. Add static bool g_ws_pinned latch; set it in host_register (1959).
+      Add ws_grow_refused() once-log helper.
+   2. Refuse grow branches (return false):
+      iq4_nl_upload (715), nat_xy/pin_xy/nat_upload (1985-2036),
+      probe_buf (2603), land_pin cudaHostRegister (3620),
+      d_cur_reserve (3648), mt_stage/mt_buf (4469-92), gt_buf (5277+),
+      moe_pin_ensure (6234), fa_buf/fa_host (9690-9705), qs_buf/qs_host
+      (11413), fd_buf/fd_pin/fd_pin_src (11005-11050), rd_buf/rd_host
+      (9287), ht_dev/ht_host (12895), hd_norm_dev (6808), step_upload
+      lazy g_stepPin (7471) -> allocate in step_mapped_init (7450) instead.
+   3. Pre-reserve what is missing at reserve_workspaces (13050):
+      - hd_norm: new cuda::hc_norm_admit(key,host,n) wrapper + forward
+        prearm of every L_name(L,"hc_attn")/"hc_ffn"/"output_hc" norm
+        (keys used by native_hc_mix/_T at 4714/6609/7168 path).
+      - qsa_pool_reserve(12,1025) rows -> max_kv/KP-bounded (cap 9216
+        rows = 36864 ctx; graph refuses beyond, P4b/L4b later); add
+        pinned cs staging sized from pool rows.
+      - qs_buf g_qsS ns -> pool-rows scale (was 2048-fixed: grew
+        post-pin when n_vis>2048 — one of the real corruptions).
+      - g_qsBM (lazy in qsa_mask_from_pick_dev 12308) -> reserve at
+        qplRows+64 once; make the runtime request constant so it never
+        grows.
+   4. Build; then B.
+B. GRAPH CORRECTNESS per Strata docs (docs/Strata_Arch_Decode.md):
+   - fa2_decode mark() must not streamSync while the walk captures
+     (guard); FNX_FA2_DEC_MIN gate (forward 6403) must not skip the dev
+     arm while the walk walks for capture (capture gate: force dev+rep
+     during walks).
+   - qsa idx chain (10637-10707): capture branch = skip gammas H2D
+     (already device-resident after eager tokens), cs tables from NEW
+     pinned staging, hostRing/hostPool D2H forbidden -> read g_step
+     ring/close in-kernel (new g_step dev-arg variants like rope's),
+     remove j==KP-1 special case (always read dev ring tail).
+   - score/tau/pick kernels already take n_vis/pos from g_step device
+     (11959+); replace baked np/npad args with per-row np_eff =
+     min(nvb,np) inside tau/pick/bm kernels; qdev_keep arm: nvmax from
+     host must stay < pool rows else REFUSE (walk gate ctx<=pool);
+     score grid nb baked from T*n_vis -> fixed capacity under capture.
+   - qsa_mask_from_pick_dev bakes n_kv/rank/pre/nt/dense (12330): add
+     g_step dev-arg kernel variant for graph use.
+   - qsa_kv_row_dev window cell (10624): replace with a fnx_kv_place
+     device read of g_step.pos_start (mirror host kv_place chain after
+     graph steps).
+   - fa2 dev arm baked window base (kv_dev 4096) -> graph arm valid only
+     for ctx<=4096 today (kv_dev_reserve(12,4096,544)); keep, gate.
+   - per-token: step_upload(ST_ROPE/ST_IDX/ST_FA2) + cs staging writes
+     at graph launch time for EVERY token (not just capture).
+   - iteratively run FNX_GRAPH_DECODE=1 test_short (bash env prefix:
+     `FNX_GRAPH_DECODE=1 AP_TO=180 cmd /c autopilot.bat test_short.bat`),
+     read logs for capture/refusals, fix, until capture passes L48,
+     then parity gate per AGENTS (ids meaningful, decode KL ~0).
+C. Update this file, then COMMIT working tree (owner pre-approved;
+   ignore the deleted D10c section — removal is intentional).
+
+### P11-E status (implementation complete, first walk evidence)
+
+Items 1-5 are ALL implemented (chain dev args + gamma/cs cache, mask dev
+pair with fixed window-cap grid, KV place-row kernel + post-replay host
+mirror via qsa_token_stage, service loop step_slot_write/gemv pre-reg/
+window-cap gate). Exported API: step_slot_write(pos), qsa_token_stage(pos),
+kv_window_cap(), gemv_dev_prereg().
+p11d walk 23:19 (test_short, capture token 2): L0-L2 pass; at L3 the
+device chain, score/pick-keep, device mask, KV place-row and fa2 dev ALL
+executed under capture ("fa2 dec: device KV window live (n_kv=55 ns=1
+devargs=1)") - the P11-E device-parameter rework works. Only the attn_out
+TAIL group-GEMV refused: its autotune plan (g_gdR) never existed because
+the eager path never calls the group path for attn_out, and r_pick syncs
+so capture must refuse. Fix applied: forward pre-registers every QSA-layer
+attn_out plan via cuda::gemv_dev_prereg() right before step_graph_capture.
+## P11-G: graph-native MoE (Strata parity) - OWNER DIRECTIVE 2026-12-23
+
+Owner: the step graph must have ZERO host-side MoE round-trips. Current
+A/B split + per-layer host moe_service (router on host D2H, host
+bucket/dispatch, host-issued DMA, CPU expert tier) is NOT acceptable for
+the graph path. Port Strata's design (verified in
+G:/AI/Text/Apps/Strata/src/split/src: engine.cu 929-975, kernels.cu
+1241/1837/2114, moe.cuh cache_plan, model.hpp ExpertCache):
+ - ONE device kernel chain per layer: k_router_route (router GEMV +
+   topk + Job list build on device), k_cache_plan (1 warp CLOCK slot
+   plan for window's non-resident experts), k_cache_copy (160x256 kernel
+   copies planned experts pinned-host -> VRAM slot, reading host via
+   UVA), then the gate/up + down GEMV kernels index the DEVICE pointer
+   tables ep_gu/ep_dn ([NL*NEXP] entries pointing at slot memory OR at
+   the pinned host copy - reading RAM directly is legal and used as the
+   miss fallback). No host touches anything per token.
+ - ExpertCache tables (device): slot_of, owner, ref, hand, ep_gu/ep_dn,
+   host_gu/host_dn; pools per expert-size; CLOCK eviction; slots
+   pre-filled with the HOTTEST experts by routing profile.
+
+VRAM load order (owner, FIXED):
+ 1. dense weights (fixed), 2. decode head 521 MB (fixed),
+ 3. MAX possible MoE expert slots, hottest-first (from g_moe_route /
+    FNX_QSA profile data), 4. KV window (shrink to fit),
+ 5. decode scratch (shrink to fit), 6. everything else (shrink to fit).
+ "No allocation after pin" rule stands - all of this is sized at init.
+
+Existing assets to reuse (do NOT duplicate): device router top10
+(native_router_top10), GPU expert slot pools (moe_down_init/resident),
+pinned MAIN arena (44 GiB registered) + packed HOT arena, ring-class
+streaming (g_ring_cls), device grouped GEMM (moe_grouped_gemm /
+moe_gu_batch_submit / moe_down_batch), profile counts (g_moe_route,
+g_adapt_cnt). The CPU arithmetic tier and host bucket/dispatch are
+REMOVED from the graph path; eager may keep them until it is retired.
+
+Implementation order (each step compiles; test only at the end):
+G1. Device ExpertCache: port tables + init sizing per the VRAM order;
+    ep tables for our IQ3_S single-size pool; prefill hottest by
+    g_moe_route profile (existing profile build in P6c path).
+G2. k_jobs port: device Job build from sel[] (device sel/sw from the
+    router kernel - extend native_router_top10 to keep outputs on device).
+G3. k_cache_plan + k_cache_copy ports against our slot pools + pinned
+    arena (host pointer table into device memory).
+G4. Device-indexed GEMM entry: moe_gu/down batch variants taking the
+    device Job table instead of host gs/us/ds arrays.
+G5. Capture: QSA+MoE decode step becomes ONE graph (no A/B host split,
+    no go doorbells for MoE); head + sample stay host-side as today.
+G6. VRAM policy in init per the list above; log the slot count.
+Known parity risk: removing the CPU tier changes summation order for
+streamed experts (bit-exact selftests per ported kernel first, then
+full-run KL per parity_check.md).
+
+Known follow-up (not a blocker while capture fails): after a REFUSED walk
+the eager fallback hits "chain rejected at pos N (fill)" - the walk
+tokens' host ring/pool mirrors were skipped by design, so host pool state
+is stale for those blocks. Only matters if the walk still fails; the
+prereg should remove that failure mode.
+Next: build, test_short (expect "graph-step: captured" + meaningful ids),
+then test_long (window-cap gate logs if ctx > 4096), parity, timings.
+
+## P11-G FULL-PIN EXPERIMENT + PIN BUDGET WALL (2026-12-24 02:43)
+
+Code changes (all built green, 0 errors):
+- IQ4_XS (type 23) added as gu kind 3: moe_gu_swiglu_kernel IQ4_XS branch (block_iq4_xs, c_iq4nl_values; nibble/scale mapping copied VERBATIM from the proven gt_deq kind=3 path at gemv_quant.cu:5244). Needed because the RCO allocation uses IQ4_XS gate/up for blk.47 (docs allocation table: L47 = IQ4_XS; all other layers use IQ3_XXS/IQ2_S/IQ3_S which were already supported). forward.cpp moe_gu_kind maps 23->3.
+- moe-graph scan now reports the exact (L,e,reason) when a pair is not addressable.
+- Fail-closed graph arm: no eager fallback when FNX_GRAPH_DECODE=1 (owner principle: device graph or fail). Token-1 now CAPTURES immediately (Strata parity, no eager first token; a capture walk runs no kernels, the one retry pays only host-side lazy inits).
+- Ring classes NOT reserved in the graph arm (their consumers do not exist); 12-segment slab cap KEPT (owner: revisit after graph works).
+- expert_arena.cpp: removed the hard 44.00 GiB "Strata operating point" cap; added FNX_WDDM_HEADROOM_MIB env. test_short.bat now sets FNX_ARENA_PIN_GIB=47 FNX_WDDM_HEADROOM_MIB=256.
+
+Measured (fnx_fwd_20261224_024331.log):
+- cudaHostRegister 45.86 GiB OK (was 44.00): the WDDM guard (budget - used - headroom) binds, NOT our cap. "WDDM after pin: budget 47.16 GiB, used 46.91, free 0.25".
+- Consequence: arena tail 998 MB stays VirtualLock-only (NOT device-readable) and the hot arena register DIES at chunk 18 (938 MB -> pageable). Budget arithmetic: main span 46.96 + hot copy 2.15 = 49.1 > 47.16 budget. Total pinning budget is the wall; prefix-order pinning cannot cover main+hot.
+- moe-graph still declines ("host blob not device-accessible") => graph arm fail-closed error on decode. Test is a controlled failure (exit 0, ids not produced).
+
+PENDING OWNER DECISION (not yet approved - do NOT implement without it):
+- Option A (recommended): ROLE-BASED PINNING. At arena pin, skip cudaHostRegister ONLY on the main-arena copies of pairs that are deterministically duplicated elsewhere (top profile ranks covering slab 2684 MB = exactly the VRAM-resident set moe_cache_build picks; plus top remaining ranks within the hot cap = exactly the hot set; these two sets are one prefix of the global profile ranking). Register everything else as per-tensor-slice ranges (registration cost measured ~70 ms/GiB regardless of range count). Graph tables then read: resident -> VRAM slot, hot -> hot-arena pinned copy (mg must be built AFTER hot arena - reorder in moe_cache_build), other -> main (registered). Budget: 42.2 main + 2.15 hot = 44.35 <= 46.1 available, ~1.8 GB margin. APIs confirmed: ModelSpec::build_hot_arena/hot_base (model_spec.cpp:1024+), arena pin logic (expert_arena.cpp:179/580+).
+- Option B: keep prefix pinning => ~1 GB of main stays unreadable => graph MoE stays off. Dead end.
+- Pagefile change REJECTED by owner (Windows-managed, would break other apps).
+
+Strata reality check on THIS box (strata-iq3_s.log, current runs, drafts DISABLED):
+- Their VRAM expert cache is only ~491 slots / 0.95 GiB (auto), hit rate 24-44%; misses: ~35% of them DMA'd to GPU (--pcie-frac 0.35, verify.cpp:2431) + the rest on the CPU pool (layer.cpp:426, expert_source.cpp:3957) - NOT fully GPU-resident.
+- ~40 t/s decode without drafts per owner; prefill cold ~1380 tk/s.
+- All-GPU (no CPU tier) on our cache sizes is PCIe-bound: ~40% x 480 picks x 2.06 MB ~ 400 MB/token at ~25 GB/s ~ 16 ms floor. Owner believes all-GPU still wins with the hot tier; we measure once pinning lands.
+
 ## Autopilot mode ON
 :::
 You are running in autopilot mode. Read autopilot.md and run it after building test bat file.
 You will NEVER pause or stop working in the autopilot mode. Work until all items in the
 docs/MAIN_PLAN_v8.md are finished. Keep this section ALWAYS at the tail of progress.md
+:::

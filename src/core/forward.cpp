@@ -8,6 +8,7 @@
 #include "../cuda/gpu_mat.cuh"
 #include "../cuda/gemv_quant.cuh"
 #include "../cuda/graph_step.cuh"   // D2 combine kernel (hc_combine_dev, D1)
+#include "../cuda/moe_graph.cuh"    // P11-G graph-resident MoE (device tables)
 #include "../cuda/gdn_ab.cuh"       // P11-D D9 device alpha/beta dots
 #include "qsa_pool.h"
 
@@ -1388,6 +1389,13 @@ struct FnxTrc {
     // workspaces from live free VRAM mid-run.
     static int g_planned_chunk = 512;
     static int planned_chunk() { return g_planned_chunk; }
+    // Defined with the HC helpers below; admits every _norm.weight the run
+    // will touch into the device norm cache before the ws window closes.
+    static bool hc_norm_prearm(const ModelSpec& m, int& ok, int& fail);
+
+    // P11-G prototypes (defined with the graph/MoE sections below).
+    static bool step_graph_wanted();
+    static bool graph_moe_wanted();
 
     bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
         int64_t max_ctx_for_reserve, std::string& err) {
@@ -1559,7 +1567,19 @@ struct FnxTrc {
         cuda::vram_mark("after moe_down_init");
         if (!cuda::gl_pool_reserve(pool)) { err = "gpu_reserve_all: gl_pool"; return false; }
         cuda::vram_mark("after gl_pool_reserve");
-        
+
+        // P11-D (docs/Lazy_Allocs.md): lazy device allocations that used to
+        // happen inside the FIRST decode step (hd_norm_dev per layer, and any
+        // T/n_kv-scaled grow branch) would page-fault the pinned arena and
+        // dangle graph-captured pointers. Pre-admit the norm weights, then
+        // CLOSE the window: every grow branch in gemv refuses from here on.
+        int hc_ok = 0, hc_bad = 0;
+        if (!hc_norm_prearm(m, hc_ok, hc_bad))
+            LOGW("gpu_reserve_all: hd_norm prearm admitted=%d failed=%d", hc_ok, hc_bad);
+        else
+            LOGI("gpu_reserve_all: hd_norm prearm admitted=%d", hc_ok);
+        cuda::ws_mark_pinned();
+
         LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
             nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
         return true;
@@ -1756,8 +1776,11 @@ struct FnxTrc {
     static inline uint64_t moe_key(uint32_t L, int32_t e) {
         return ((uint64_t)L << 32) | (uint32_t)e;
     }
+    // gu kinds: 0 IQ3_XXS(18), 1 IQ2_S(22), 2 IQ3_S(21), 3 IQ4_XS(23).
+    // kind 3 exists because the RCO allocation puts IQ4_XS on blk.47's
+    // gate/up experts; the decode MoE kernels grew an IQ4_XS branch for it.
     static inline int moe_gu_kind(uint32_t t) {
-        return t == 18 ? 0 : (t == 22 ? 1 : (t == 21 ? 2 : -1));
+        return t == 18 ? 0 : (t == 22 ? 1 : (t == 21 ? 2 : (t == 23 ? 3 : -1)));
     }
     static inline int moe_dn_kind(uint32_t t) {
         return t == 20 ? 0 : (t == 42 ? 1 : -1);
@@ -1833,6 +1856,18 @@ struct FnxTrc {
         return true;
     }
 
+    // P11-G: graph-resident MoE. The expert GEMVs of a decoded token run
+    // INSIDE the step graph from device address tables (moe_graph.cu); no
+    // host service loop, no wait nodes. Meaningful only with the step graph;
+    // FNX_GRAPH_MOE=0 restores the host-served walk (eager path unchanged
+    // either way).
+    static bool step_graph_wanted();    // defined with the step-graph block
+    static bool graph_moe_wanted() {
+        static int v = -1;
+        if (v < 0) { const char* e = getenv("FNX_GRAPH_MOE"); v = (e && e[0] == '0') ? 0 : 1; }
+        return v == 1 && step_graph_wanted();
+    }
+
     static void moe_cache_build(const ModelSpec& m) {
         if (g_moe_built) return;
         g_moe_built = true;
@@ -1870,6 +1905,9 @@ struct FnxTrc {
             LOGW("moe cache: REFUSED, prefill borrow still live -- hand back first");
             return;
         }
+        // P11-G: the ring classes are NOT reserved in the graph arm (their
+        // consumers do not exist there). The 12-segment cap itself stays --
+        // owner 2026-12-24: revisit only after the graph system is complete.
         const size_t pre = cuda::moe_down_valid() ? cuda::moe_down_capacity() : 0;
         if (!pre && fb <= reserve + (size_t)64 * 1024 * 1024) {
             LOGI("moe cache: skipped, free VRAM %.2f GB too low", (double)fb / 1e9); return;
@@ -1882,6 +1920,11 @@ struct FnxTrc {
         // (9.8 -> 435 ms) and fallback=2 appeared. budget feeds more than nseg,
         // and which consumer changed the outcome is not yet known.
         size_t budget = pre ? pre : fb - reserve;
+        // P11-G: with the graph MoE the streaming ring has no consumer (its
+        // slots feed the host path's misses only), and the user's budget
+        // order is explicit: experts get as much of the slab as possible.
+        // Skip the ring reservation so those MB go to resident experts.
+        const bool ring_wanted = pcie_tier_wanted() && !graph_moe_wanted();
         // P3e: raised from 2200 to 2800 MiB to absorb the ~600 MB freed by
         // HC Q8_0 requantization. 2800 MiB / 2.05 MB per expert ≈ 1400 experts.
         // 3072 MiB = exactly 12 x 256 MiB segments, so allocation == budget with
@@ -1915,7 +1958,7 @@ struct FnxTrc {
         // Ring first, so the resident cache fills what remains. One class per
         // distinct (gate,up,down) byte triple; 4 slots each. ~1.9 experts stream
         // per layer, so 4 per class is ample; overflow stays on CPU.
-        if (pcie_tier_wanted()) {
+        if (ring_wanted) {
             for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
                 const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
                 const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
@@ -1955,7 +1998,8 @@ struct FnxTrc {
                 (double)ring_bytes / 1e6);
         }
         else {
-            LOGI("moe ring: disabled (FNX_PCIE_TIER=0)");
+            LOGI("moe ring: disabled (%s) - all slab for experts",
+                graph_moe_wanted() ? "graph MoE" : "FNX_PCIE_TIER=0");
         }
         // P9c: KV selected-cell stage, borrowed from the slab BEFORE the
         // resident cache fills it -- same point and discipline as the ring.
@@ -2124,6 +2168,110 @@ struct FnxTrc {
         }
         else {
             LOGI("moe cache: self-check worst_abs=%.3e OK", worst);
+        }
+
+        // ---- P11-G: graph MoE address tables ----------------------------------
+        // Point EVERY (L,e) pair at its blob: resident pairs at their slab
+        // slots, all others at the pinned-host blob (the expert GEMVs read it
+        // through the device alias inside the graph). Fail-closed at every
+        // step: an unaddressable pair, an unregistered host blob
+        // (mg_seed_flush), or an address-path self-check that is not
+        // byte-identical to the proven host path leaves graph MoE off;
+        // capture then declines and the run stays eager.
+        if (g_moe_on && graph_moe_wanted()) {
+            std::string mgerr;
+            cuda::MgInit mi;
+            mi.NL = (int)m.hp.n_layers; mi.NX = (int)NX;
+            mi.NU = (int)m.hp.n_expert_used;
+            mi.E = E; mi.FE = FE; mi.FSH = (int64_t)m.hp.n_ff_shexp;
+            if (!cuda::mg_init(mi, mgerr)) {
+                LOGI("moe-graph: init refused (%s) - graph MoE off", mgerr.c_str());
+            }
+            else {
+                bool addr_ok = true; int nres = 0;
+                uint32_t addr_L = 0; int32_t addr_e = 0; std::string addr_why;
+                auto afin = [&](const char* w, uint32_t L, int32_t e) {
+                    addr_why = w; addr_L = L; addr_e = e; addr_ok = false;
+                };
+                for (uint32_t L = 0; L < m.hp.n_layers && addr_ok; ++L)
+                for (int32_t e = 0; e < NX && addr_ok; ++e) {
+                    const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                    const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                    const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                    if (!tg || !tu || !td) { afin("missing tensor", L, e); break; }
+                    if (tg->n_dims < 3 || tu->n_dims < 3 || td->n_dims < 3) { afin("n_dims<3", L, e); break; }
+                    if (tg->ne[0] != E || tg->ne[1] != FE) { afin("gate ne", L, e); break; }
+                    if (tu->ne[0] != E || tu->ne[1] != FE) { afin("up ne", L, e); break; }
+                    if (td->ne[0] != FE || td->ne[1] != E) { afin("down ne", L, e); break; }
+                    if (tg->type != tu->type) { afin("gate/up type differ", L, e); break; }
+                    const int guk2 = moe_gu_kind(tg->type), dk2 = moe_dn_kind(td->type);
+                    if (guk2 < 0 || dk2 < 0) { afin("kind unsupported", L, e); break; }
+                    if (cuda::moe_down_slice_bytes(dk2, E, FE) != (int64_t)td->row_bytes * E) { afin("down slice bytes", L, e); break; }
+                    const MoeRes* r = moe_lookup(L, e);
+                    if (r) {
+                        cuda::mg_set((int)L, e,
+                            cuda::moe_down_offset(r->g), cuda::moe_down_offset(r->u),
+                            cuda::moe_down_offset(r->d), true);
+                        ++nres;
+                    }
+                    else {
+                        const uint8_t* pg = m.row(*tg, 0, e);
+                        const uint8_t* pu = m.row(*tu, 0, e);
+                        const uint8_t* pd = m.row(*td, 0, e);
+                        if (!pg || !pu || !pd) { afin("m.row null", L, e); break; }
+                        cuda::mg_set((int)L, e, (int64_t)(uintptr_t)pg,
+                            (int64_t)(uintptr_t)pu, (int64_t)(uintptr_t)pd, false);
+                    }
+                }
+                if (!addr_ok) {
+                    LOGI("moe-graph: pair L%u e%d not addressable (%s) - graph MoE off",
+                        (unsigned)addr_L, (int)addr_e, addr_why.c_str());
+                }
+                else if (!cuda::mg_seed_flush(mgerr)) {
+                    LOGI("moe-graph: table flush refused (%s) - graph MoE off", mgerr.c_str());
+                }
+                else {
+                    // Address-path self-check: the top-ranked resident pair,
+                    // once through the proven host-address path
+                    // (moe_gu_batch_submit) and once through the device table
+                    // (mg_selftest_row). Identical kernels and grids, so the
+                    // rows MUST be byte-identical - any table error breaks it.
+                    bool self_tried = false, self_ok = false;
+                    int self_L = -1, self_e = -1;
+                    for (const auto& x2 : c) {
+                        const MoeRes* r = moe_lookup(x2.L, x2.e);
+                        if (!r) continue;
+                        const ModelSpec::Tensor* tg = m.find(L_name(x2.L, "ffn_gate_exps.weight").c_str());
+                        const ModelSpec::Tensor* td = m.find(L_name(x2.L, "ffn_down_exps.weight").c_str());
+                        if (!tg || !td) continue;
+                        const int guk2 = moe_gu_kind(tg->type), dk2 = moe_dn_kind(td->type);
+                        if (guk2 < 0 || dk2 < 0) continue;
+                        self_tried = true;
+                        std::vector<float> hx((size_t)E, 0.f), hy((size_t)E, 0.f), gy;
+                        hx[3] = 1.f;   // same one-hot input as the cache self-check
+                        std::string serr;
+                        if (!cuda::moe_gu_batch_submit(guk2, dk2, &r->g, &r->u, &r->d,
+                            1, E, FE, hx.data(), hy.data()) || !cuda::moe_gu_batch_finish()) {
+                            LOGI("moe-graph: self-check host path failed - graph MoE off");
+                            break;
+                        }
+                        if (!cuda::mg_selftest_row((int)x2.L, x2.e, guk2, dk2, gy, serr)
+                            || gy.size() != (size_t)E
+                            || memcmp(hy.data(), gy.data(), (size_t)E * 4) != 0) {
+                            LOGI("moe-graph: SELF-CHECK MISMATCH (%s) - graph MoE off", serr.c_str());
+                            break;
+                        }
+                        self_ok = true; self_L = (int)x2.L; self_e = (int)x2.e;
+                        break;   // one verified pair proves the addressing
+                    }
+                    if (!self_tried) LOGI("moe-graph: no resident pair to self-check - graph MoE off");
+                    else if (self_ok) {
+                        LOGI("moe-graph: SELF-CHECK exact (L%d e%d) - graph MoE armed (%d resident pairs)",
+                            self_L, self_e, nres);
+                    }
+                    else cuda::mg_disarm();
+                }
+            }
         }
 
         // Ranked hot-miss arena. Everything VRAM-resident is excluded; the rest
@@ -2767,6 +2915,33 @@ struct FnxTrc {
         W.have_inject = inj;
         return true;
     }
+    // Every native_hc_mix/_T call admits pfx+"_norm" into hd_norm_dev on
+    // first use (a device cudaMalloc + pageable H2D mid-decode). Keys here
+    // must match the pfx.c_str() the mix call sites pass, exactly.
+    static bool hc_norm_prearm(const ModelSpec& m, int& ok, int& fail) {
+        ok = 0; fail = 0;
+        std::string lerr;
+        for (uint32_t L = 0; L < m.hp.n_layers; ++L) {
+            const char* sfxs[2] = { "hc_attn", "hc_ffn" };
+            for (const char* sfx : sfxs) {
+                const std::string pfx = L_name(L, sfx);
+                HcW w;
+                if (!hc_load(m, pfx, w, false, lerr) || !w.norm) { ++fail; continue; }
+                if (cuda::hc_norm_admit(pfx.c_str(), w.norm->data(),
+                    (int64_t)w.norm->size())) ++ok;
+                else ++fail;
+            }
+        }
+        {
+            const std::string pfx = "output_hc";
+            HcW w;
+            if (hc_load(m, pfx, w, false, lerr) && w.norm &&
+                cuda::hc_norm_admit(pfx.c_str(), w.norm->data(),
+                    (int64_t)w.norm->size())) ++ok;
+            else ++fail;
+        }
+        return fail == 0;
+    }
 
     // VERIFIED 2026-11-25 vs the matched 53-token Strata capture. gpt-j
     // interleaved beats neox split-half on six metrics: greedy 8/8 vs divergence
@@ -3216,11 +3391,11 @@ struct FnxTrc {
     // ---------- P11-D D10b (C3b): whole-step decode graph ---------------------
     // v8 plan SS.2d D10b/D10.2/D10.6: one graph per (Decode,T=1) shape. The layer
     // loop is walked once under stream capture; every later decode token replays
-    // it while the host serves the MoE regions on the service stream between the
-    // in-graph boundary wait nodes (Strata's window service loop, ARCHITECTURE_
-    // ANALYSIS sec.7). Boundary protocol exactly D3a's doorbell: the mix chain
-    // body's publish node is the progress signal; the host raises the go flag
-    // only after the expert rows are uploaded (gemv rc_uploads_finish).
+    // it. P11-G: the graph carries the FULL token, MoE included - the walk records
+    // the device-table expert GEMVs (src/cuda/moe_graph.cu); there is NO host
+    // service loop and NO wait node. The reference engine's window design
+    // (verify.cpp / ARCHITECTURE_ANALYSIS sec.7) with the CPU-pool tier
+    // replaced by pinned-host reads inside the GEMVs.
     // Capture failure is STICKY (one retry at most, none here): the run falls
     // back to the eager arm and the reason is logged (v8 D10.6).
     struct SgState {
@@ -4573,6 +4748,99 @@ struct FnxTrc {
                     + " state=" + std::to_string((int)cst);
                 return false;
             }
+            return true;
+        };
+        // P11-G: the MoE half INSIDE the graph. Router + shared-expert
+        // projections come from the same batched group GEMV the host path uses
+        // (ffn_gate_inp_shexp's host dot(rsh,cur) becomes a 1-row GEMV), the
+        // expert GEMVs read the DEVICE address tables (src/cuda/moe_graph.cu),
+        // and combine writes rc_blk_dev for the captured combine node below.
+        // No host round-trips, no wait nodes: a decoded token's MoE completes
+        // inside the captured graph - the reference engine's window design
+        // (verify.cpp) with its CPU-pool tier replaced by pinned-host reads.
+        auto moe_graph_body = [&](uint32_t L) -> bool {
+            const int64_t E = hp.n_embd;
+            if (!cuda::mg_armed()) {
+                err = "graph-moe: device tables not armed (moe cache not built)";
+                return false;
+            }
+            const float* d_cur = cuda::rc_cur_dev();
+            if (!d_cur) {
+                err = "graph-moe: no device cur row L" + std::to_string((int)L);
+                return false;
+            }
+            const int64_t NX = hp.n_expert, FSH = hp.n_ff_shexp;
+            int sl[4], kd[4]; int64_t rr[4], cc[4];
+            const int64_t want_rows[4] = { NX, 1, FSH, FSH };
+            const char* nm[4] = { "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight",
+                "ffn_gate_shexp.weight", "ffn_up_shexp.weight" };
+            float* dys[4] = { cuda::mg_logits(), cuda::mg_shlogit(),
+                cuda::mg_shg(), cuda::mg_shu() };
+            for (int i = 0; i < 4; ++i) {
+                NativeEntry ne;
+                if (!native_resolve(m, L_name(L, nm[i]), ne)) {
+                    err = std::string("graph-moe: cannot resolve ") + nm[i]
+                        + " L" + std::to_string((int)L);
+                    return false;
+                }
+                sl[i] = ne.slot; kd[i] = ne.kind; rr[i] = ne.rows; cc[i] = ne.cols;
+                if (rr[i] != want_rows[i] || cc[i] != hp.n_embd) {
+                    err = std::string("graph-moe: shape mismatch on ") + nm[i]
+                        + " L" + std::to_string((int)L);
+                    return false;
+                }
+            }
+            if (!cuda::native_gemv_group_dev(4, sl, kd, rr, cc, d_cur, dys)) {
+                err = "graph-moe: router/shared group GEMV refused L" + std::to_string((int)L);
+                return false;
+            }
+            if (!cuda::native_router_top10_dev(cuda::mg_logits())) {
+                err = "graph-moe: device router refused L" + std::to_string((int)L);
+                return false;
+            }
+            const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+            const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+            const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+            if (!tg || !tu || !td || tg->type != tu->type) {
+                err = "graph-moe: expert tensors unresolved L" + std::to_string((int)L);
+                return false;
+            }
+            const int guk = moe_gu_kind(tg->type), mok = moe_dn_kind(td->type);
+            if (guk < 0 || mok < 0) {
+                err = "graph-moe: expert type not graph-capable L" + std::to_string((int)L);
+                return false;
+            }
+            if (!cuda::mg_step_layer((int)L, d_cur, guk, mok)) {
+                err = "graph-moe: expert GEMV refused L" + std::to_string((int)L);
+                return false;
+            }
+            if (!cuda::mg_step_sh_swiglu()) {
+                err = "graph-moe: shared swiglu refused L" + std::to_string((int)L);
+                return false;
+            }
+            NativeEntry ne2;
+            if (!native_resolve(m, L_name(L, "ffn_down_shexp.weight"), ne2)) {
+                err = "graph-moe: cannot resolve ffn_down_shexp L" + std::to_string((int)L);
+                return false;
+            }
+            if (ne2.rows != E || ne2.cols != FSH) {
+                err = "graph-moe: ffn_down_shexp shape L" + std::to_string((int)L);
+                return false;
+            }
+            {
+                int sl1[1] = { ne2.slot }; int kd1[1] = { ne2.kind };
+                int64_t rr1[1] = { ne2.rows }, cc1[1] = { ne2.cols };
+                float* dys1[1] = { cuda::mg_sho() };
+                if (!cuda::native_gemv_group_dev(1, sl1, kd1, rr1, cc1, cuda::mg_shh(), dys1)) {
+                    err = "graph-moe: down_shexp GEMV refused L" + std::to_string((int)L);
+                    return false;
+                }
+            }
+            if (!cuda::mg_step_combine(cuda::rc_blk_dev())) {
+                err = "graph-moe: combine write refused L" + std::to_string((int)L);
+                return false;
+            }
+            if (!capchk("after moe-graph", L)) return false;
             return true;
         };
         // D10b segmented capture: PLE is a host island (Strata keeps PLE
@@ -6403,7 +6671,11 @@ struct FnxTrc {
                     // row: the current row is a graph node ordered before this
                     // reader at replay, but a recorded node has not run yet.
                     const bool kvok = cuda::kv_dev_ready(qi, (int)n_kv_total);
-                    if (n_kv_total >= dmin && kvok) {
+                    // P11-D: during a step walk the device arm is not a
+                    // performance choice - the host body leaves no device ao
+                    // for the tail and the walk refuses (6550). The dmin
+                    // crossover only applies to non-graph decode.
+                    if ((n_kv_total >= dmin || cuda::step_capture_active()) && kvok) {
                         const uint8_t* dK = cuda::kv_dev_ptr(qi, false, 0);
                         const uint8_t* dV = cuda::kv_dev_ptr(qi, true, 0);
                         if (dK && dV) {
@@ -6427,7 +6699,13 @@ struct FnxTrc {
                                 (int)T, (int)n_kv_total, (int)Hq, (int)Hkv, (int)Dh,
                                 pos_start, kqsc, ns > 0 ? ns : 1, ao.at(0),
                                     rp, dK, dV, dva, maskdev,
-                                maskdev ? qsaDevQ : nullptr);
+                                // P11-D: under capture q must stay on device
+                                // (an H2D of q would invalidate the capture).
+                                // Dense ranks carry no mask, so maskdev is
+                                // false there -- qsaDevQ is still the right
+                                // q bytes (same values the host upload had).
+                                (maskdev || cuda::step_capture_active())
+                                    ? qsaDevQ : nullptr);
                             const bool rp_ok = true;
                             static double acc[4] = { 0,0,0,0 };
                             static int nacc = 0;
@@ -6615,13 +6893,11 @@ struct FnxTrc {
             // ---------- MoE ----------
             if (!capchk("after mixer", L)) return false;
             if (cuda::step_capture_active()) {
-                // D10b: the walk records only the boundary here. The mix chain
-                // body published the layer's rows (its graph carries its own
-                // publish node); the graph waits on the host go flag before the
-                // combine node consumes the expert rows (Strata's window).
-                if (!cuda::step_wait_node(L + 1u, cuda::native_stream())) {
-                    err = "graph-step: wait node failed"; return false;
-                }
+                // P11-G: the walk records the FULL MoE here - device address
+                // tables, device router ids, expert GEMVs from table pointers,
+                // combine into rc_blk_dev for the captured node below. No
+                // boundary, no go flag, no host service (see moe_graph_body).
+                if (!moe_graph_body(L)) return false;
             }
             else if (!moe_service(L)) return false;
 
@@ -6678,12 +6954,10 @@ struct FnxTrc {
         // ---------- P11-D D10b: whole-step decode graph (C3b) ----------
         // Shape: Decode, T=1, full layer count, no layer dump. Token 1 of the
         // shape runs eager (arms every lazy builder); token 2 captures; the rest
-        // replay. At each boundary the graph waits for go; the host mirrors
-        // cur/inj (hc_mix_mirror), runs the MoE on the service stream
-        // (moe_service, unchanged code), uploads the expert rows on the service
-        // stream, waits for them to land (rc_uploads_finish), raises go.
+        // P11-G: no boundaries and no host service loop - the replay is one
+        // launch per segment plus the eager PLE island between them.
         bool stepped = false;
-        static unsigned long s_gtok = 0;
+        static unsigned long s_gtok = 0;   // graph-eligible decode tokens seen
         // PLE layer in this range (or NL when there is none): the split point.
         int sgP = (int)NL;
         if (have_ple) for (int32_t v : hp.ple_layers)
@@ -6692,13 +6966,36 @@ struct FnxTrc {
         // with more, decline capture instead of silently dropping islands.
         if (hp.ple_layers.size() > 1) sgP = -1;
         const bool noA = (sgP == 0), noB = (sgP == (int)NL);
-        const bool graph_shape = step_graph_wanted()
+        bool graph_shape = step_graph_wanted()
             && !(g_sgA.refused || g_sgB.refused) && sgP >= 0
+            // P11-E: the step graph's fa2/KV nodes address the device KV
+            // window by CELL == position; past the window cap the replay
+            // would read rows the graph never wrote. Fall back to eager.
             && ph == FwdPhase::Decode && T == 1 && cfg.dump_layer < 0
             && NL == (int64_t)hp.n_layers;
+        static bool winGateLogged = false;
+        if (graph_shape) {
+            bool hasQ = false;
+            for (int64_t L2 = 0; L2 < NL; ++L2)
+                if (ctx && ctx->qsa_layer_idx.size() > (size_t)L2
+                    && ctx->qsa_layer_idx[(size_t)L2] >= 0) { hasQ = true; break; }
+            if (hasQ && pos_start >= (int64_t)cuda::kv_window_cap()) {
+                if (!winGateLogged) {
+                    winGateLogged = true;
+                    LOGI("graph-step: pos %lld beyond KV window cap %d -> eager from here",
+                        (long long)pos_start, cuda::kv_window_cap());
+                }
+                graph_shape = false;
+            }
+        }
         if (graph_shape) {
             ++s_gtok;
-            if (!g_sgA.exec && !g_sgB.exec && s_gtok >= 2) {
+            // P11-G (Strata parity, owner 2026-12-24): the FIRST token of a
+            // graph shape builds the graph and replays it immediately - no
+            // eager first token. A capture walk runs no kernels (a discarded
+            // walk is free), so the allowed one retry only pays for the
+            // one-time inits that the first walk triggers host-side.
+            if (!g_sgA.exec && !g_sgB.exec && s_gtok >= 1) {
                 // step_wait_node in the walk reads g_goMap: the control plane
                 // must exist BEFORE the capture, not only at replay time.
                 std::string gerr;
@@ -6707,6 +7004,28 @@ struct FnxTrc {
                     LOGW("graph-step: go/service init failed -> eager for this run");
                 }
                 else {
+                    // P11-E: the walk's attn_out tail GEMV is only reachable
+                    // from a captured step, so its autotune plan must exist
+                    // BEFORE capture (r_pick syncs; inside capture the group
+                    // path must refuse). Pre-register every tail weight now.
+                    if (ctx && ctx->kv_rot)
+                        for (int64_t L2 = 0; L2 < NL; ++L2) {
+                            NativeEntry et;
+                            if (ctx->qsa_layer_idx.size() > (size_t)L2
+                                && ctx->qsa_layer_idx[(size_t)L2] >= 0
+                                && native_resolve(m, L_name((uint32_t)L2, "attn_out.weight"), et)
+                                && et.cols == hp.n_head * hp.head_dim && et.rows == E)
+                                cuda::gemv_dev_prereg(et.slot, et.kind, et.rows, et.cols);
+                        }
+                // P11-G: same pre-registration for the MoE group GEMVs (the
+                // autotune pick must exist BEFORE capture).
+                for (int64_t L2 = 0; L2 < NL; ++L2)
+                    for (const char* nm2 : { "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight",
+                        "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight" }) {
+                        NativeEntry en2;
+                        if (native_resolve(m, L_name((uint32_t)L2, nm2), en2))
+                            cuda::gemv_dev_prereg(en2.slot, en2.kind, en2.rows, en2.cols);
+                    }
                     bool capOk = true;
                     if (!noA)
                         capOk = step_graph_capture(
@@ -6736,45 +7055,32 @@ struct FnxTrc {
                     }
                 }
             }
+                // P11-E (Strata stage_inputs): write this token's scalars
+                // into the mapped step slots. Pure host stores - the in-graph
+                // copy nodes re-read them at every replay.
+                // P11-G (owner rule): the graph path has NO eager fallback -
+                // work with the device graph or the request fails. (FNX_-
+                // GRAPH_DECODE=0 remains the explicit host-served arm.)
+                if (g_sgA.refused) {
+                    err = "graph-step: capture refused - device-graph only, no eager fallback";
+                    return false;
+                }
+                cuda::step_slot_write(pos_start);
             if ((noA || g_sgA.exec) && (noB || g_sgB.exec)) {
-                const uint32_t base = cuda::native_mixf_seq();
-                cuda::step_go_reset();
                 cuda::step_service_mode(true);
                 bool ok = true;
-                // Strata host_graph_launch.hpp rule (their WDDM proof is the
-                // graph_step_selftest): an instrumented cudaGraphLaunch can
-                // BLOCK until the device work completes. A graph that waits
-                // on host doorbells must NEVER be launched on the thread that
-                // services those doorbells -> launch on a worker, service,
-                // join before synchronizing. release_all() guarantees the
-                // worker's graph can retire even when service failed.
-                auto release_all = [&] {
-                    for (uint32_t j = 1u; j <= (uint32_t)NL; ++j) cuda::step_go_raise(j);
-                };
+                // Reference-engine host_graph_launch rule (their WDDM proof is
+                // the graph_step_selftest): an instrumented graph launch can
+                // BLOCK the launching thread until the device work completes,
+                // so it stays on a worker with the join. P11-G: the graph has
+                // no wait nodes - release_all has nothing to raise.
+                auto release_all = [] {};
                 std::unique_ptr<fnx::HostGraphLaunch> hA, hB;
                 if (g_sgA.exec) {
                     fnx_trc("> graph launch A");
                     hA = std::make_unique<fnx::HostGraphLaunch>(
                         g_sgA.exec, cuda::native_stream(), 0, true, release_all);
                 }
-                auto service = [&](uint32_t L0, uint32_t L1) {
-                    for (uint32_t L2 = L0; ok && L2 < L1; ++L2) {
-                        if (fnx_trc_on()) fprintf(stderr, "[TRC] graph service L=%u\n", (unsigned)L2);
-                        const char* bad = nullptr;
-                        if (!cuda::native_mixf_wait(base + L2 + 1u)) bad = "mixf_wait";
-                        else if (!cuda::hc_mix_mirror(cur.at(0), inj.at(0), E, HC)) bad = "hc_mix_mirror";
-                        else if (!moe_service(L2)) bad = "moe_service";
-                        else if (!cuda::rc_blk_upload(blk.at(0), E)) bad = "rc_blk_upload";
-                        else if (!cuda::rc_inj_upload(inj.at(0), HC)) bad = "rc_inj_upload";
-                        else if (!cuda::rc_uploads_finish()) bad = "rc_uploads_finish";
-                        if (bad) {
-                            LOGE("graph-step: service L=%u failed at %s", (unsigned)L2, bad);
-                            ok = false; break;
-                        }
-                        cuda::step_go_raise(L2 + 1u);
-                    }
-                };
-                service(0, (uint32_t)sgP);
                 if (hA) {
                     const cudaError_t le = hA->finish();
                     if (le != cudaSuccess) {
@@ -6793,10 +7099,6 @@ struct FnxTrc {
                             g_sgB.exec, cuda::native_stream(), 0, true, release_all);
                     }
                 }
-                service((uint32_t)sgP, (uint32_t)NL);
-                // Raise any gos the service loop never reached: the graph must
-                // be able to retire its pending wait nodes before we drain it.
-                if (!ok) release_all();
                 if (hB) {
                     const cudaError_t le = hB->finish();
                     if (le != cudaSuccess) {
@@ -6810,6 +7112,13 @@ struct FnxTrc {
                     cudaGetLastError(); ok = false;
                 }
                 cuda::step_service_mode(false);
+                // P11-E: the step retired - mirror the window rows into the
+                // host pool cache and advance pool/window bookkeeping
+                // (host code; the graph itself has no D2H for these).
+                if (ok && !cuda::qsa_token_stage(pos_start)) {
+                    LOGE("graph-step: token row mirror failed");
+                    ok = false;
+                }
                 if (!ok) {
                     g_sgA.refused = g_sgB.refused = true;
                     // The graph already advanced KV/GDN state for this token;
@@ -6845,7 +7154,11 @@ struct FnxTrc {
         // The grouped pool is ~151 MB. Free it BEFORE the one-shot cache
         // build so fb is unchanged and residents stay 1565; and after the
         // LAST chunk so decode gets it back. Chunks 1..5 keep it (no churn).
-        if (!g_moe_built) { cuda::moe_grouped_free(); cuda::fa2_free(); }
+        // P11-D: the step-graph decode arm runs fa2_decode every token, and
+        // after the expert cache fills VRAM a re-alloc fails (p11d 22:20:
+        // "fa_buf refused, free=0.0 MB"). Keep the FA2 buffers resident when
+        // graph decode is on; the grouped pool is still not needed by decode.
+        if (!g_moe_built) { cuda::moe_grouped_free(); if (!step_graph_wanted()) cuda::fa2_free(); }
         if (use_cache && NL == (int64_t)hp.n_layers &&
             (!profile_full || cfg.need_logits))
             moe_cache_build(m);
@@ -6854,7 +7167,8 @@ struct FnxTrc {
         // forced a post-pin reallocation on the next. The last prefill chunk
         // already freed them, so skipping at Decode/Verify is a no-op.
         if (cfg.need_logits && ph == FwdPhase::Prefill) {
-            cuda::moe_grouped_free(); cuda::fa2_free();
+            cuda::moe_grouped_free();
+            if (!step_graph_wanted()) cuda::fa2_free();
         }
         if (use_cache) ctx->n_ctx += T;
 
