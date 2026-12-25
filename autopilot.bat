@@ -26,7 +26,7 @@ echo [autopilot] 2. waiting 5 s for RAM/VRAM unload ...
 ping -n 6 127.0.0.1 >nul
 
 rem A hung engine must NEVER stall the loop: run the test bat under a hard
-rem deadline (default 1800 s, override with AP_TO before invoking).
+rem deadline (default 180 s, override with AP_TO before invoking).
 rem On timeout the engine AND the test cmd tree are killed, then we continue.
 if "%AP_TO%"=="" set AP_TO=180
 echo [autopilot] 3. running %~nx1 (AP_TO=%AP_TO% s) ...

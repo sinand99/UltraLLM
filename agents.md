@@ -174,7 +174,8 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 
 - Do not run subagents for your own code. They take hours to complete. Because they read files slow and it slows you down because it spends same PC resources. You can grep files yourself
 - Use subagents sparingly and ONLY if it is absolutely necessary. They are slow and inefficient.
-- Do not blindly copy code from Strata. Confirm if it is actually used by the engine by tracing and scanning the code files. Read the docs\strata_files.txt
+- Do not blindly copy code from Strata. Confirm if it is actually used by the engine by tracing and scanning the code files. Strata support multiple models. We only work with Qwen3.8 Flash Next. (internal name is qwen4exp. Other names like qwen35 and q36 are NOT our engine) So only take the code that runs that model. Read the docs\strata_files.txt
+- For technical and coding rules, read coding_rules.md in the root folder.
 - All logs and outputs must go to logs folder.
 - Do not delete any files from the root folder without my approval.
 - Do not litter the root folder. Always delete temp files after usage..
