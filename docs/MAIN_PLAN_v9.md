@@ -768,3 +768,61 @@ tokens silently.
 - V9-7: conversation cache = prefix-chain checkpoints (conv_cache/reply_branch design), turn-token 248045.
 - Cross: quant-arithmetic-contract discipline for any CPU/GPU mixed path (one flavour, exact-row selfcheck);
   PLE issue/collect overlap shape; gpu_report-style allocation-failure report.
+
+## 14. `third_party/strata-ggml` — the format ground truth (read 2026-12-26)
+
+Content: ggml frozen at pin `3cf03257f219…` (llama.cpp, 20 Sep 2026): ggml-base + ggml-cpu (x86/Arm) + ONLY the
+ggml-cuda MMQ subset (`mmq*.cuh`, `vecdotq.cuh`, `quantize.cu`, `template-instances/*`) — CUDA fattn etc. not
+present. `strata-quant-common.h` is byte-identical to pristine `ggml-common.h` except ONE guard extension
+(iq1s_grid visibility for a Metal kernel). Everything format-related below is PRISTINE ggml data — the same
+bytes our GGUFs are written in, so these are the definitions our kernels must reproduce exactly.
+
+### 14.1 Formats that matter to us — exact data (from ggml-common.h at the pin)
+All i-quants/Q2_0 use QK_K=256 blocks; activation partner for tensor-core dots = **q8_1** (32×int8 +
+fp16 `d` + fp16 `s = d*Σqs` — the sum is part of the block and our activation quantizer MUST write it);
+dp4a fallback uses q8_0. Verified per-format facts:
+- **IQ3_S** (our experts): 110 B/256 (3.4375 bpw) = `d` + qs(64 B, low 2 bits) + qh(8 B, 3rd bit) +
+  signs(32 B, per value) + scales(4 B: two 4-bit nibbles per 64 values). Dequant:
+  `w = d*(1+2*nib) * grid[qs | qh_bit<<8] * sign` — the 9-bit index selects one of **512 uint8×4 magnitude
+  entries `iq3s_grid`** (static data in ggml-common.h); signs applied by XOR. CUDA scalar path
+  (`vec_dot_iq3_s_q8_1`, vecdotq.cuh:1211): 8× dp4a per 32 values with the grid bytes XOR-masked by
+  `__vsub4(grid ^ s, s)`; per-32 scale folded with `d`. This is the spec for our IQ3_S GEMV/grouped kernels.
+- **IQ2_S / IQ2_XS / IQ2_XXS, IQ3_XXS**: same structure with grid tables iq2s_grid(1024×8B),
+  iq2xs_grid(512), iq2xxs_grid(256), iq3xxs_grid(256) (paired sign codes inside the grid).
+- **IQ4_NL** (PLE rows path): 32-value blocks, `kvalues_iq4nl[16]` codebook; **IQ4_XS**: its grid
+  (`iq4xs_offsets`) is COMPUTED at init (`iq4xs_init_tensor`) — not static — one of the few runtime-built tables.
+- **Q2_0** (their S2 pack canonical): 2 bits LSB-first + fp scale per 64; `code_bias = -1` folded into
+  activation sums (the identity s2_expert_grouped uses).
+- **Q8_0/Q8_1/Q8_K**: activation & HC formats (Q8_0 per 32; Q8_1 per 32 with sum; Q8_K per 256 for
+  K-quant dots). fp16 scale = GGML's `GGML_FP32_TO_FP16` — same rounding rule everywhere.
+- Grid/codebook arrays are static data; embedding them in our kernels/loader must be taken from THIS pin
+  (a different llama.cpp revision can regenerate different grid data → different tokens).
+- K-quants structs present + MMQ instances compiled (Q4_K/Q5_K/Q5_1/Q6_K — used only for the UD-Q4_K_XL sets;
+  not for our model).
+
+### 14.2 MMQ (batched int8 tensor-core) support at our arch — proof of feasibility
+`mmq-config-ampere.cuh` (sm_80/86 configs) carries full tile tables for **GGML_TYPE_IQ3_S: tile 256×1, K=128,
+sram layout Q8_0, batched + dp4a vec-dot (`VDR_IQ3_S_Q8_1_MMQ`)**, and instances exist for Q2_0, IQ2_XXS/XS/S,
+IQ3_XXS/S, IQ4_NL/XS, Q8_0, Q4_K/Q5_K/Q5_1/Q6_K. Device activation quantizer = `quantize_mmq_q8_1<D4>`
+(quantize.cu). Our V9-1 grouped-kernel design matches this shape (int8 weights staged in shared memory,
+q8_1 activations, mma s8×s8→s32); the scale-folding differs only in where `d_w*d_x` lands.
+
+### 14.2b Strata-only addition: the trellis (Gyro) types — research, not in our phases
+`ggml/src/ggml-cuda-tq/` + enumerators TQ2_T=144, TQK6=145, TQK7=146, TQP5..7=147-149 (outside ggml's type
+table; known only to the TQ build). Format (tq.cuh): 128-weight block = 34 B (TQ2_T): 32 trellis steps ×
+4 weights, chained state, 2048-entry codebook (int8 LUT form in tq_lut_i8.cuh: 0.002 relative RMS vs codebook std),
+MMQ lane packing = 16 int8/lane with one scale — i.e. weights read with NO dequant in the dot. They have
+Ampere MMQ instances for these too. [INFERENCE] This is Strata's accuracy-per-byte research track
+(2-bit trellis ≈ better than IQ2 at similar bpw); if we ever chase model-size/perplexity, the format and
+their int8-LUT decode are the reference. Not a v9 phase.
+
+### 14.3 Actions for us
+- Loader: read block sizes/type ids from ggml.h enum + ggml-common.h structs AT THIS PIN; hard-embed
+  `iq3s_grid`/`kvalues_iq4nl` verbatim in our kernel headers (copy bytes, don't regenerate).
+- Parity: `dequantize_row_iq3_s` (ggml-quants.c:2607) and `vec_dot_iq3_s_q8_1` are our scalar/dot references
+  — same role as §13.5's selfcheck pattern.
+- Our grouped/int8 kernels must add a q8_1 activation writer (`s = d*Σqs` fp16 in the block); our current
+  paths use FP16 activations (f16 WMMA probe), which is exactly the inconsistency §13.5/§12 flag — pick ONE
+  activation contract per weight type before V9-1 coding starts.
+- Nothing in Strata's copy is a fork of ggml's numbers; their engine adds types only out-of-tree (TQ ids
+  above 143). Our GGUFs stay plain-GGUF compatible.
