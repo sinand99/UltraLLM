@@ -4149,3 +4149,21 @@ implementation after MMQ works. FNX_MG_DIRECT default=off until then.
 - ktest probe (apps/fnx_ktest/mmq_probe.cu): explicit instantiations for all 6 formats; tab1 = same args as plain path, all 16 table entries = same weight buffer -> memcmp dst == 0 (BIT-EXACT) for IQ3_XXS/IQ2_S/IQ3_S/IQ4_XS/IQ4_NL/Q2_0. tab2 = 2-expert pointer table (p[0]=w, p[1]=w2, nchannels_y=2, nchannels_x=2->ratio 1, stride_channel_dst=NR): each half matches its own q8_1-decoded CPU ref (max abs 9.5e-7..4.4e-3, same band as E.2). PASS.
 - Probe bug found+fixed: kernel writes args.dst DIRECTLY (device) - host-pointer dst faults illegal-access. Engine integration must pass device dst (graph-reserved), never host buffers.
 - NEXT (E.3 engine integration, unchanged): new src/cuda moe_mmq TU for fnx engine; engine shim pool pre-reserved in reserve_workspaces (same ~16MB tmp_fixup budget as ktest); device q8_1 quant of x per token (gu K=2560, down K=640, pad 512) into reserved buffers; replace GPU expert GEMV (moe_step_gu_dn in gemv_quant.cu) with tab launches behind FNX_MMQ default-off; ids=nullptr shared-x decode; graph-capturable fixed grids.
+
+### P11-E.3b RESULT (2026-12-26 00:30): bounds/ids scatter + pad-skip verified; DEVTAB idea removed (not in Strata)
+- ktest probe extended (all 6 formats): tab3 = ids scatter (dst-row permutation via ids_dst) with identity
+  expert_bounds windows -> each row matches its own q8_1-decoded CPU ref (max abs 9.5e-7..4.4e-3, same band).
+  tab4 = padded channels (bounds tail -> col_diff == 0) write NOTHING: untouched dst stays 0, active row exact. PASS.
+- KEY LAYOUT FACTS confirmed vs real code (mul_mat_q_process_tile by0 + quantize_mmq_q8_1 in Strata):
+  y-plane is k-block-major interleaved: block idx = k_block*ncols_y + col (144 B blocks); args.ncols_y MUST be the
+  column count. ids/bounds tables need margin = roundup(rows,128)+128 entries (512 used in probe).
+- DEVTAB variant (device array of 16 pointers, graph-friendly): implemented in the port, kernel failed at sync
+  (why=2, device-table indirection). DECISION: removed - Strata's real design is the host table passed as 16 kernel
+  params with a compile-time select chain (their comment: dynamically indexed table lands in local memory, 1.2-2.5x
+  slower; measured). Strata's prefill MoE runs EAGER (host launches per chunk), not graph-captured. Engine
+  integration will follow Strata exactly: host mmq_x_tab per launch, no device table.
+- Probe now PASS full suite (plain, tab1 bit-exact, tab2 two-expert, tab3 scatter, tab4 pad-skip x 6 formats).
+- NEXT (E.3 engine integration): new engine TU wrapping the port; pre-reserve q8_1 y-buffers (K=2560 gu, K=640 down,
+  144B/128-vals layout, k-block-major) + ids/bounds tables in reserve_workspaces; quant via quantize_mmq_q8_1 port;
+  replace GPU expert GEMV inside moe_step_gu_dn behind FNX_MMQ default-off; gu = ids=nullptr shared-x (tab2-proven),
+  down = bounds/ids scatter into g_mx_o parts rows (combine weights unchanged).

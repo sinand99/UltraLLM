@@ -255,6 +255,95 @@ bool run_one(ggml_backend_cuda_context & ctx, int64_t NR, int64_t K,
         cudaFree(d_w2);
         cudaFree(d_dtab2);
     }
+    // ---- E.3b: bounds/ids mode (the engine down-step shape): channel z = pair z,
+    // bounds = per-channel column window (identity), ids = dst-row scatter,
+    // padded channels (col_diff == 0) must write nothing. Strata prefill path. ----
+    {
+        const int64_t ybytes = (size_t)KP / 128 * 144;
+        const int MARG = 512;   // Strata: ids table needs roundup(rows,128)+128 entries
+        char * d_y3 = nullptr; int32_t * d_ids = nullptr, * d_bnd = nullptr;
+        float * d_dst3 = nullptr; char * d_w2c = nullptr;
+        std::vector<uint8_t> hr2 = hrow;   // pair 1 weights, same build as tab2
+        for (size_t b = 0; b * ts < hr2.size(); ++b)
+            for (size_t o = 2; o < ts; ++o) hr2[b * ts + o] ^= 0xA5;
+        fnx_mmq::mmq_x_tab tabT{};
+        bool alloc = cudaMalloc((void **)&d_y3, 2 * ybytes) == cudaSuccess
+            && cudaMalloc((void **)&d_ids, MARG * 4) == cudaSuccess
+            && cudaMalloc((void **)&d_bnd, MARG * 4) == cudaSuccess
+            && cudaMalloc((void **)&d_dst3, (size_t)2 * NR * sizeof(float)) == cudaSuccess
+            && cudaMalloc((void **)&d_w2c, hr2.size()) == cudaSuccess;
+        if (!alloc) { tab_ok = false; printf("mmq-probe: %s tab3/tab4: ALLOC FAIL\n", name); }
+        else {
+            for (int i = 0; i < 16; ++i) tabT.p[i] = (i == 0) ? (const char *)d_w : (const char *)d_w2c;
+            cudaMemcpy(d_w2c, hr2.data(), hr2.size(), cudaMemcpyHostToDevice);
+            // mmq y layout is k-block-major interleaved: y + (ncols_y*kb + col)*sz
+            // (see mul_mat_q_process_tile by0). Build 2 columns interleaved per 144B block.
+            std::vector<char> hy3((size_t)2 * ybytes);
+            for (int64_t b = 0; b * 144 < ybytes; ++b) {
+                cudaMemcpy(hy3.data() + (size_t)b * 2 * 144, d_y + b * 144, 144, cudaMemcpyDeviceToHost);
+                memcpy(hy3.data() + (size_t)b * 2 * 144 + 144, hy3.data() + (size_t)b * 2 * 144, 144);
+            }
+            cudaMemcpy(d_y3, hy3.data(), hy3.size(), cudaMemcpyHostToDevice);
+            std::vector<int32_t> ids(MARG, 0), bnd(MARG, 2);
+            ids[0] = 1; ids[1] = 0;               // pair 0 -> row 1, pair 1 -> row 0
+            bnd[0] = 0; bnd[1] = 1; bnd[2] = 2;   // identity windows
+            cudaMemcpy(d_ids, ids.data(), MARG * 4, cudaMemcpyHostToDevice);
+            cudaMemcpy(d_bnd, bnd.data(), MARG * 4, cudaMemcpyHostToDevice);
+
+            mmq_args a3 = args;
+            a3.y = (const int *)d_y3;
+            a3.ids_dst = d_ids; a3.expert_bounds = d_bnd; a3.dst = d_dst3;
+            a3.nchannels_x = 2; a3.nchannels_y = 2;   // ratio 1: channel z = pair z
+            a3.ncols_y = 2;                           // y column stride = column count
+            cudaMemset(d_dst3, 0, (size_t)2 * NR * sizeof(float));
+            double s0 = 0.0, s1 = 0.0;
+            if (!fnx_mmq::mul_mat_q_tab_case<T>(ctx, a3, tabT, 0)) tab_ok = false;
+            else if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); tab_ok = false; }
+            else {
+                std::vector<float> got((size_t)2 * NR);
+                cudaMemcpy(got.data(), d_dst3, (size_t)2 * NR * sizeof(float), cudaMemcpyDeviceToHost);
+                for (int64_t r = 0; r < NR; ++r) {
+                    float ref0 = 0.0f, ref1 = 0.0f;
+                    fnx::vec_dot_fused((uint32_t)dot_kind, &hrow[(size_t)r * nb_per_row * ts], xq.data(), K, ref0);
+                    fnx::vec_dot_fused((uint32_t)dot_kind, &hr2[(size_t)r * nb_per_row * ts], xq.data(), K, ref1);
+                    const double e0 = fabs((double)got[(size_t)1 * NR + r] - ref0);  // pair 0 -> row 1
+                    const double e1 = fabs((double)got[(size_t)0 * NR + r] - ref1);  // pair 1 -> row 0
+                    if (e0 > s0) s0 = e0;
+                    if (e1 > s1) s1 = e1;
+                }
+                if (s0 >= 0.1 || s1 >= 0.1) tab_ok = false;
+            }
+            printf("mmq-probe: %s tab3 scatter: max abs s0=%.3e s1=%.3e -> %s\n",
+                name, s0, s1, (s0 < 0.1 && s1 < 0.1) ? "OK" : "BAD");
+            fflush(stdout);
+
+            // tab4: padded channel: bounds = {0,1,1,...} -> pair 1 has no column;
+            // row for ids[1] (=0) must stay zero, row for ids[0] (=1) must be pair 0.
+            bnd[1] = 1; bnd[2] = 1;   // was {0,1,2}
+            std::fill(bnd.begin() + 2, bnd.end(), 1);
+            cudaMemcpy(d_bnd, bnd.data(), MARG * 4, cudaMemcpyHostToDevice);
+            cudaMemset(d_dst3, 0, (size_t)2 * NR * sizeof(float));
+            double p0 = 0.0; double z1 = 0.0;
+            if (!fnx_mmq::mul_mat_q_tab_case<T>(ctx, a3, tabT, 0)) tab_ok = false;
+            else if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); tab_ok = false; }
+            else {
+                std::vector<float> got((size_t)2 * NR);
+                cudaMemcpy(got.data(), d_dst3, (size_t)2 * NR * sizeof(float), cudaMemcpyDeviceToHost);
+                for (int64_t r = 0; r < NR; ++r) {
+                    float ref0 = 0.0f;
+                    fnx::vec_dot_fused((uint32_t)dot_kind, &hrow[(size_t)r * nb_per_row * ts], xq.data(), K, ref0);
+                    const double e0 = fabs((double)got[(size_t)1 * NR + r] - ref0);
+                    if (e0 > p0) p0 = e0;
+                    z1 = fmax(z1, fabs((double)got[(size_t)0 * NR + r]));   // untouched row
+                }
+                if (p0 >= 0.1 || z1 != 0.0) tab_ok = false;
+            }
+            printf("mmq-probe: %s tab4 pad-skip: max abs p0=%.3e untouched-max=%g -> %s\n",
+                name, p0, z1, (p0 < 0.1 && z1 == 0.0) ? "OK" : "BAD");
+            fflush(stdout);
+            cudaFree(d_y3); cudaFree(d_ids); cudaFree(d_bnd); cudaFree(d_dst3); cudaFree(d_w2c);
+        }
+    }
     if (!tab_ok) {
         cudaFree(d_w); cudaFree(d_dst); cudaFree(d_x); cudaFree(d_y);
         return false;

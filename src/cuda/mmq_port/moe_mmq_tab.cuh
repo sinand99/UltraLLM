@@ -88,7 +88,6 @@ __device__ void (*mmq_tab_tripwire_stream_k_fixup)(const int32_t*, const int32_t
 #define FNX_MMQ_TAB_ARGS(t)                                                                                        \
     (t).p[0], (t).p[1], (t).p[2], (t).p[3], (t).p[4], (t).p[5], (t).p[6], (t).p[7], (t).p[8], (t).p[9],        \
     (t).p[10], (t).p[11], (t).p[12], (t).p[13], (t).p[14], (t).p[15]
-
 // ---- mirrored: mul_mat_q (fallback = false, per-expert base from the table) ----
 template <ggml_type type, int J>
 __launch_bounds__(ggml_cuda_mmq_get_nthreads(type, J, false), ggml_cuda_mmq_get_occupancy(type, J, false))
@@ -384,7 +383,8 @@ static __global__ void mul_mat_q_tab(
 
 // ---- mirrored: launch_mul_mat_q (fallback = false) ----
 template <ggml_type type, int J>
-static void launch_mul_mat_q_tab(ggml_backend_cuda_context & ctx, const mmq_args & args, const mmq_x_tab & tab, cudaStream_t stream) {
+static void launch_mul_mat_q_tab(ggml_backend_cuda_context & ctx, const mmq_args & args, const mmq_x_tab & tab,
+                                 cudaStream_t stream) {
     constexpr bool fallback = false;
     const int id = ggml_cuda_get_device();
     const int cc = ggml_cuda_info().devices[id].cc;
@@ -468,7 +468,8 @@ static void launch_mul_mat_q_tab(ggml_backend_cuda_context & ctx, const mmq_args
 
 // ---- mirrored: mul_mat_q_switch_J (fallback = false) ----
 template <ggml_type type>
-static void mul_mat_q_tab_switch_J(ggml_backend_cuda_context & ctx, const mmq_args & args, const mmq_x_tab & tab, cudaStream_t stream) {
+static void mul_mat_q_tab_switch_J(ggml_backend_cuda_context & ctx, const mmq_args & args, const mmq_x_tab & tab,
+                                   cudaStream_t stream) {
     constexpr bool fallback = false;
     const int    id    = ggml_cuda_get_device();
     const int    cc    = ggml_cuda_info().devices[id].cc;
