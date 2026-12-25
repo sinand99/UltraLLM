@@ -43,7 +43,7 @@ Our main goal is the catch up and then beat Strata. Reaching maximum speed witho
 
 ## Status
 
-- The project is not fully completed yet. Current phase in the plan: P11-D
+- The project is not fully completed yet. Current phase in the plan: V9-1 (docs/MAIN_PLAN_v9.md)
 - CUDA graph Infrastructure partially done (GDN + HC + Router). Whole-step graph is to be implemented.
 - Main engine exe is ultrallm.exe (in ultrallm folder). It is a OpenAI API compatible http server.
 - There are various tools in apps folder for inference testing, metadata extracting, dump comparing, benchmarking etc.
@@ -156,7 +156,7 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 3. Find various optimizations compatible for this hardware from the web and our other reference engines: TinyInfer and llamAmpere (you will use their local clone folders to read the code.)
 4. Apply those optimizations until we maximize the performance on this hardware and reach our targets. (When coding and deciding formats, consider the unlocked TFLOPS values of this GPU)
 5. Save your progress, new findings, coding / implementation plans, notes and corrections into progress.md file. Save often. Read it at the start of each session and every time a compaction occurs.
-6. New plan has been saved to "docs/MAIN_PLAN_v8.md" Follow it strictly. Do NOT deviate from the plan!
+6. New plan has been saved to "docs/MAIN_PLAN_v9.md" (faithful Strata port, speed first; supersedes v8) Follow it strictly. Do NOT deviate from the plan!
 7. If you can't figure out how to implement a feature, scan Strata's code and directly port their code (copy verbatim if compatible).
 8. Never invent new things from your memory. If you are unsure about something, search the web. Do not use shortcuts or workarounds. Always double check your code. Numerical bugs will break token parity, so be extra careful with kernel / math codes.
 

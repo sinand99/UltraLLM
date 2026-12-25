@@ -134,6 +134,47 @@ MTP head (+~0.9 GB — paid from L4 negotiation), DFlash2 taps (needs prefill-lo
 
 P13-KV4 region-tiered QSA KV (opt-in, KL-gated; ~1.4 GiB back to cache at 262K [R]) — **off by default, Q8 stays the product setting (L4)**; KV↔cache elastic funding extended to 262K; PLE DirectIO store hardening (exists: FNX_PLE_*); Windows large-page (2 MiB) arena pages for the arena to attack page-table churn (§9.1 THP analogue); session/conversation management parity (Strata §4.5).
 
+## 2i. Phase P14 — MATCH STRATA: MoE transport re-architecture (owner revision 2026-12-26)
+
+Why v8's P11 sequence does not reach Strata, measured (this box, 2026-12-25):
+- Strata right now: prefill 922–934 t/s (chunks auto-cut 1765–2035 tok), served decode with
+  `--spec 4`; decode cache hits 36–48%, only 16–20% of picks read by the GPU over PCIe, rest served
+  from the resident set + CPU tail (`strata-iq3_s.log`, Progress 127/135).
+- Ours (53-tok): prefill 18.6 t/s, MoE section 982 ms of 2849 ms — `copy=267.5` (issue) + `SYNC=669.5`
+  + `gemm=9.5`: gather and compute SERIAL, CPU tier splits rows. Decode 6.9 t/s: `arrive=81.0 ms/tok =
+  stage 60.7 + work 23.3`, tiers res/stg/cpu = 303/177/177 picks — every miss is STAGED (uploaded)
+  before compute. Graphs (P11-D/G/H) cut host overhead but the MoE transport stayed copy-bound → net regression.
+- Strata's design (source, to port/match): prefill = MMQ q8_1 over gathered/direct experts with
+  gather-ahead overlap (`prefill.cpp` group callback, `STRATA_PREFILL_STREAM_AHEAD` default on,
+  `moe_mmq.cu` run_tab; direct mode = zero-copy through the pointer table when the expert is in the
+  cache `m.cache`); decode = GPU reads miss experts host-resident over PCIe (`expert_source.cpp`,
+  `pcie-frac 0.35`, `i8_expert.cuh`/`native_mmvq.cu`), no per-pick staging.
+
+P14-A — Prefill MoE = Strata's streaming pipeline (absorbs P11-E.3/E.4 as its kernel layer):
+  1. MMQ q8_1 launches replace `moe_grouped_gemm` (port verified P11-E.2/E.3a/E.3b); q8_1 activation
+     planes via `quantize_mmq_q8_1` (ids = row→token), fused-then-plain swiglu path per Strata.
+  2. Gather-ahead double buffer: H2D of expert-group g+1 overlaps compute of group g; the section
+     becomes max(copy, compute), not copy+compute+sync.
+  3. NO CPU-tier split for prefill rows (all GPU; CPU tier remains decode-only).
+  4. Expert-cache sharing: direct pointer-table launches against cached device experts (`g_moe_off`),
+     zero gather; LRU admission of hot misses (their expert-profile policy is already ours: STRP load).
+  Acceptance: `grp ms` census — `gemm_gu+gemm_dn < 5 ms` (the 2× proof) AND `copy` hidden (SUBMIT ≈
+  compute time); parity gates of §4; prefill ≥ 56 t/s @53-tok (pre-graph baseline), then ≥ 400 t/s on
+  long form; target band 900+ (link-bound ceiling: ~19 MB expert traffic/tok ÷ 25–30 GB/s ≈ 1.3–1.5k).
+
+P14-B — Prefill chunk policy: `g_planned_chunk` 512 → Strata-like auto (1.7k–2k at 262K ctx);
+  verify KV/QSA residency and PLE behavior at that width; fewer chunk boundaries amortize the fixed
+  per-chunk costs. Acceptance: no correctness drift at 2K chunks; per-chunk census clean.
+
+P14-C — Decode GPU-first (port `i8_expert.cuh`/`native_mmvq.cu`): q8_1-activation expert GEMV kernels
+  read cached weights from VRAM and the miss fraction host-resident directly over PCIe at the tuned
+  `f=0.35`; the 60.7 ms/tok staging path is deleted; CPU tier becomes the small tail.
+  Acceptance: decode `arrive` ≈ `work` (no stage term); ≥ 20 t/s unspec'd; with P11-F suffix spec
+  ×1.5–2.5 → 45–70 t/s served.
+
+Order: P14-A → P14-B → P14-C; P11-F (suffix spec) executes after P14-C as the multiplier; P11-E is
+closed into P14-A; P11-D close-out remains as the eager-parity condition for dense (unchanged).
+
 ## 3. What v8 replaces (nothing disappears silently)
 
 | v7/P10 item | v8 disposition |
@@ -146,6 +187,7 @@ P13-KV4 region-tiered QSA KV (opt-in, KL-gated; ~1.4 GiB back to cache at 262K [
 | v7 P8/P9 KV stream, KVA, QSA design | kept as built; kv-stream reuse idea parked into P13 (P9 note: not built) |
 | P10 §0 ceiling model | falsified (ARCH §10) — do not price from it |
 | FNX_GEMV_R autotune tables, MC row-guard etc. | keep; C's R-autotune (P11-Q.2) supersedes the fixed FNX_MC_R default |
+| P11-E.3/E.4 (MMQ engine integration + gates) | → P14-A (same work, re-gated on the streaming pipeline) |
 
 ## 4. Gates & method (standing rules, restated so no phase skips them)
 
