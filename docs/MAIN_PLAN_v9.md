@@ -884,3 +884,6 @@ their int8-LUT decode are the reference. Not a v9 phase.
    is a sane shape for our loader when V9-5+ lands.
 4. Packs: no action (GGUF-direct stays), but native_experts.txt confirms the [gate|up|down] contiguous
    blob layout our grouped kernels should target.
+4. HC-Q8 (§11) cross-check vs §15: the RCO map shows all `hc_*/hyper_connection` weights are BF16 in our
+   GGUF (Q8_0 count = 1, not HC) — so adopting HC-Q8 means Strata's OTHER branch: "a Q8_0 copy quantized at
+   load" (native_dense.cpp:46). VRAM/BW win applies to the 48×(2×6.55 MB up/down + injects) HC set.
