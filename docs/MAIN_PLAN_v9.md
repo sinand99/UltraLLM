@@ -826,3 +826,60 @@ their int8-LUT decode are the reference. Not a v9 phase.
   activation contract per weight type before V9-1 coding starts.
 - Nothing in Strata's copy is a fork of ggml's numbers; their engine adds types only out-of-tree (TQ ids
   above 143). Our GGUFs stay plain-GGUF compatible.
+
+## 15. Asset inventory — `G:\AI\Text\Apps\Strata-data` (scanned 2026-12-26; big GGUFs NOT opened — owner: they are in use by Strata; properties from their sidecar files)
+
+### models/ — the model + vision projectors
+- `IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf` — 54,817,524,224 B. Transformer weights:
+  dense projections + 48×512 experts (50,292,326,400 B of expert blobs live in this shard per
+  native_experts.txt). NOT uniform IQ3_S — the RCO mix (see sidecar below).
+- `models/IQ3_S/IQ3_S.rco-allocation.txt` — the full per-tensor type map (authoritative properties without
+  reading the GGUF): target 3.50 bpw, GGUF v3, 67 KV, 1223 tensors. Type counts: BF16=484, F32=292,
+  Q6_K=129, IQ4_NL=86, IQ4_XS=45, Q4_K=47, Q5_K=35, IQ2_S=40, IQ3_S=20, IQ3_XXS=34, Q2_0=9, Q8_0=1, F16=1.
+  Concretely: attn qkv Q6_K/Q4_K, attn_gate Q4_K; ffn gate/up experts = MIXED PER LAYER IQ3_XXS / IQ3_S /
+  IQ2_S; down experts = IQ4_NL or Q2_0; shared experts Q4_K/IQ4_XS/IQ4_NL; token_embd IQ4_XS; output Q6_K;
+  all HC/router-inp weights BF16, all norms F32. → our kernels MUST cover all five expert formats
+  (IQ3_XXS, IQ3_S, IQ2_S + IQ4_NL/Q2_0 down) — exactly the moe_fused_iq/MMQ instance set in §12/§14.
+- `models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf` — 54,400,261,312 B = the n-gram
+  table shard (`per_layer_token_embd`, 51.2B params). **CORRECTION (owner, 2026-12-26): the original
+  IQ4_NL table (90 B/row, 26.8 GiB) was REPLACED here by the Q8-grade table (FP8 E4M3, 160 B/row,
+  51.2 GB) — much better accuracy; the 54.4 GB on disk IS the Q8 one.** Any PLE/n-gram code of ours must
+  read the 160 B/row FP8 format, not 90 B IQ4_NL (§13.4's ple_reader header lists both row formats —
+  we use the 160 B one). A deleted `…Q8_0-PLE…` download stub remains in .cache (earlier experiment).
+- `models/mmproj-Qwen3.8-Flash-Next-BF16.gguf` — 907,548,800 B vision encoder+projector (BF16, shared by
+  all quant builds). `models/Qwen3.8-Flash-Next-Uncensored.mmproj-Q8_0.gguf` — 616,703,616 B, uncensored
+  variant's vision projector. Vision is not part of our phases (note only). `.done` files = download markers.
+
+### packs/iq3_s/ — Strata's pack form (we do NOT use it, see §11; kept for reference)
+- `dense.bin` — 1,538,035,200 B, "pack index v3" (index.txt: 1079 tensors, 64-align): all DENSE weights
+  re-laid-out (Q6_K/IQ4_XS/output kept, HC mixers + router inps as BF16/F32 planes). Purpose: contiguous
+  arena loads + no GGUF block parsing at runtime.
+- `native_experts.txt` — v3 per-layer expert map: `layer gu_type d_type offset blob_bytes gate_off up_off
+  down_off [shard]`; 512 experts/layer, blobs = contiguous [gate|up|down] slices of the GGUF, total
+  50,292,326,400 B in shard 1. gu types per layer ∈ {IQ3_XXS(18), IQ3_S(21), IQ2_S(22)}, down = IQ4_NL(20)
+  or Q2_0(42). This is exactly the `NativeExpertLayout` our loader derives from GGUF metadata instead.
+- `tokenizer/` — vocab.json 5.7 MB, merges.txt 3.6 MB, token_type.json, chat_template.jinja 9.9 KB,
+  tokenizer config. (Our tokenizer path already equivalent.)
+
+### mtp/ — the MTP drafter block (V9-X material)
+- `tensors/` — 31 raw BF16 tensors (5.21 GB) lifted from the BF16 checkpoint's `model-00xxxx-of-000131
+  .safetensors` (manifest: exact shard/offset/sha256 per tensor; verified.json = hash+time checks).
+  Shapes: 1 full transformer-block-equivalent drafter — 512 experts (gate_up 3355 MB, down 1678 MB BF16),
+  attention w/ indexer + QSA pieces, HC mixers, fc_embedding/fc_hidden 2560×2560, pre-Fc norms.
+- `mtp-q2_0.gguf` — 889,017,216 B: the MTP block with experts quantized to **Q2_0** (down 235.9 MB,
+  gate_up 471.9 MB; report notes rel RMS err ~0.42 on the first experts, 76.7+159.5 s quant time),
+  everything else BF16/F32. Purpose: the MTP draft model at acceptable drafter accuracy.
+- `rt/` — runtime-ready preprocessed form (what the engine actually loads): `dense.bin` 116 MB (Q8_0/BF16/F32
+  planes per dense.txt) + `experts.bin` 707 MB (Q2_0 expert blobs) + `draft_vocab.bin` 163 KB (draft-vocab
+  shortlist, §11 `draft_vocab "en"`) + layout txts.
+
+### What this changes for us
+1. PLE/n-gram reader: table = 320,001,536 rows × **160 B FP8 E4M3** (owner-replaced Q8 version). Update
+   any 90 B/IQ4_NL assumption in our PLE store; row format per ple_reader (FP8 E4M3 variant).
+2. Expert kernels must handle the RCO mix formats (IQ2_S/IQ3_XXS/IQ3_S gate/up; IQ4_NL/Q2_0 down),
+   per-layer from GGUF metadata — the type tables in §14 cover exactly these.
+3. MTP: the drafter is a full extra block (512 experts Q2_0, 888 MB GGUF / 815 MB rt form) with its own
+   QSA/HC — confirms V9-X's integration scope; `rt/` layout (dense planes + expert blobs + vocab shortlist)
+   is a sane shape for our loader when V9-5+ lands.
+4. Packs: no action (GGUF-direct stays), but native_experts.txt confirms the [gate|up|down] contiguous
+   blob layout our grouped kernels should target.
