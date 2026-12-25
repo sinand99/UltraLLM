@@ -473,3 +473,89 @@ implementation never re-guesses.
 - `src/ngram` + `kernels/ngram.cpp` — drafter from PLE n-gram state; `toolformat.py` (chat-template
   tool spelling); `plan/plan_main.cpp` = the sizing planner tool (chunk/cache feasibility queries —
   same math our V9-2 budget rule needs).
+
+## 11. Settings baseline — `strata-iq3_s.json` decoded (each value = our default)
+
+Every flag/env in `G:/AI/Text/Apps/Strata/strata-iq3_s.json`, with its verified code effect. This is
+the configuration that produced the 922–934 t/s prefill / 30–37 t/s decode bars in §0. Adopting it is
+a phase-zero task that runs inside V9-1/V9-3 (the values that matter are the MoE/KV/cache ones).
+
+### Model & assets
+- `--native <GGUF>` — native model path (all native kernels, required by prefill/cache/verify);
+  `gguf_split_paths()` finds the 2nd shard automatically (generate.cpp:4793).
+- `--pack packs/iq3_s` — dense.bin pre-repacked dense tensors + `native_experts.txt` expert index
+  (per-layer quant types + GGUF offsets). **We stay GGUF-direct** (no pack); only the expert index
+  info matters and our loader already reads GGUF metadata.
+- `--ple-gguf shard2.gguf` — PLE n-gram table lives in the 2nd shard; DirectIO + row LRU (our PLE
+  store already equivalent).
+- `--expert-profile data/expert-profile.bin` — pre-load the static residency table (learned profile,
+  `make_profile.py` format) so the cache starts hot; `--expert-profile-save` (serve) rewrites it
+  between requests/at QUIT. We already load STRP profiles (P11-C) — keep, and start from ours.
+- `--control-vector-scaled FILE:1.0` + `--control-vector-layer-range 4 44` + `--cvec-mode project`
+  + `--cvec-dir per-layer` — experimental **speed-projection**: after each layer's FFN write
+  `h -= s_l(h·v_l)v_l` per residual stream (unit v from GGUF `direction.<l>`, layers 4..44).
+  Flag off → bit-identical (device switch, same graphs). NOT default for us (no direction file);
+  note only — it changes content, not engine speed.
+
+### MoE cache & transport (the speed core)
+- `--expert-cache auto` — VMM slot tier sized to free VRAM (§10 expert_cache numbers: ~4,105 slots
+  fit on their box; ours will be smaller on 8 GB). Gate: our log prints chosen slot count.
+- `--pcie-frac 0.35` — hand-pinned link share (their PcieAuto would compute
+  `25/(25+k·R)`; they clamp with `--pcie-frac`; 0.35 here matches what PcieAuto tuned for our box
+  before). V9-3 ports `pcie_share_rule.hpp` and keeps a manual override knob.
+- env `STRATA_ADAPT_FETCH=2` — adaptive admission rule (route ≥1.00 and >0.50 over least-routed
+  window-miss). Their hit-rate driver (0.50→0.72).
+- `--adapt-every 1 --adapt-swaps 160 --adapt-decay 0.97` — adapt every window, ≤160 swaps/window,
+  usage decay 0.97 (default 0.7 — they run slow-decay because our profile is hot). Matches their
+  Figure-3 settings; our default must be exactly these when V9-6 lands.
+- env `STRATA_RESIDENT_HEADROOM_GIB=2.5` — RAM-copy sizing: resident complement = as much of the
+  expert set as fits with 2.5 GiB free-RAM headroom (defaults 8/4 GiB otherwise — 2.5 uses more RAM
+  and gets more of the 50 GB pinned). On our 64 GB box: keep 2.5.
+- env `STRATA_ROUTE_TAIL_SKIP=0`, `STRATA_ROUTE_PRIOR=0`, `STRATA_KVA=0` — the three accuracy
+  shortcuts kept OFF (v7 §16 hard-rejects confirmed in their own config).
+- env `STRATA_PREFILL_CPU_SHARE=0` — prefill CPU-tier split OFF even for small chunks (their default
+  auto hands <1024-token chunks to the CPU pool for −20..−35%; they force 0 — with 1765–2035-token
+  chunks it's off anyway, and `=0` pins bit-stable prefill bytes). V9-1 item 5 matches this exactly.
+
+### KV / attention
+- `--kv int8` — KV = int8 codes + fp16 scale per 64 (half of fp16, their shipped product setting).
+  Ours: Q8 KV built — keep.
+- `--kv-resident 4096` — KV streaming: only 4096 cells (=floor `qsa_kv_resident_min` 20480, raised
+  to page multiple in the walk at generate.cpp:7084) resident per QSA layer; full K/V in pinned RAM;
+  freed VRAM → expert slots. **This is the VRAM lever that buys their cache size.** V9-3/V9-6 task:
+  same residency floor + slot count re-derived from freed KV VRAM.
+- `--max-context 200704` — KV/state capacity (≈ their VRAM+KV-stream budget at int8; our 262K
+  preset differs — keep ours, this number is *their* budget, not a magic constant).
+
+### Prefill
+- `--prefill auto` — chunk = largest the expert cache can lend (§3.4 rule; yields 1765–2035 here).
+  V9-2 adopts the rule verbatim.
+- env `STRATA_PF_GROUP_SCRATCH=1` — MMQ group-scratch bounded pipeline (GU/H/Hq bounded; groups run
+  as sub-ranges). V9-1 item 2 = exactly this.
+- env `STRATA_PF_HC_REGION=1` — HC read scratch (xn16/lo/lo16/gated + BF16 low halves) taken inside
+  the borrowed region, not top of VRAM (prefill VRAM borrowing, v7 7a.11). Mirror in our prefill.
+
+### Decode / speculation
+- `--spec 4` — spec controller max window 4 (suffix/lookup drafter + MTP path exists; base-speed
+  §0 bar was run WITHOUT it; with it the served rate is the AGENTS goal 45+).
+- `--spec-min-p 0.50` — verify window extends while draft per-token prob ≥ 0.50
+  (`window_rule.cpp` loop `while (T < cap && dprob[T-1] >= spec_min_p) ++T`). Port with V9-5.
+- `--short-read 0` — read ≤N fresh tokens via decode windows instead of prefill path (default 64);
+  0 = OFF here. Keep OFF (short reads via prefill are correct-by-construction).
+- `draft_vocab "en"` — draft-vocab shortlist (v7 7c.3, −160 MB); applies to MTP/DFlash2 drafters
+  (V9-X).
+
+### Serve / process
+- `--serve` protocol = stdin BGEN/GENI/STOP/QUIT; `port 8080`, `gpu 0`, `idle_unload_s 0` (never
+  unload), `fit_max_tokens true` (max_tokens clamped to context room, prompt-too-long = 400),
+  sampling defaults (temp 1.0, top_p 0.95, top_k 20, min_p 0). Our ultrallm.exe already serves;
+  fit_max_tokens + sampling defaults = V9-7 checklist items.
+- env `STRATA_HC_Q8=1` — HC projections run as **Q8_0 bytes** (from the GGUF's own Q8_0 or a Q8_0
+  copy made at load for bf16 packs) for the verify/decode reads (native_dense.cpp:46) → VRAM +
+  bandwidth (v7 7a.4 +593 MB VRAM). V9-6 adopts: first check whether our GSQ-RCO GGUF carries Q8_0
+  HC tensors (Strata's does); then make our HC path consume them directly.
+
+**Defaults policy:** V9-1 inherits {PF_GROUP_SCRATCH on, PREFILL_CPU_SHARE off, prefill auto};
+V9-3 inherits {pcie rule + 0.35 floor, kv-resident floor 20480-pages, HC Q8, RESIDENT_HEADROOM 2.5};
+V9-5 inherits {spec 4, spec-min-p 0.50}; V9-6 inherits {ADAPT_FETCH=2, adapt every/160/0.97}.
+Nothing else in the json changes engine speed for us; `--control-vector-*` stays off (no file).
