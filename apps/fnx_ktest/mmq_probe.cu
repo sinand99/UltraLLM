@@ -8,6 +8,7 @@
 #include "mmq_probe.cuh"
 
 #include "../../src/cuda/mmq_port/mmq.cuh"
+#include "../../src/cuda/mmq_port/moe_mmq_tab.cuh"
 #include "../../src/cuda/mmq_port/quantize_mmq.cuh"
 #include "../../src/cpu/vec_dot_avx2.h"
 
@@ -31,6 +32,22 @@ template void mul_mat_q_case<GGML_TYPE_IQ4_NL>(
     ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream);
 template void mul_mat_q_case<GGML_TYPE_Q2_0>(
     ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream);
+
+// Table variant (Strata moe_mmq_tab port): same instantiation policy.
+namespace fnx_mmq {
+template bool mul_mat_q_tab_case<GGML_TYPE_IQ3_XXS>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+template bool mul_mat_q_tab_case<GGML_TYPE_IQ2_S>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+template bool mul_mat_q_tab_case<GGML_TYPE_IQ3_S>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+template bool mul_mat_q_tab_case<GGML_TYPE_IQ4_XS>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+template bool mul_mat_q_tab_case<GGML_TYPE_IQ4_NL>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+template bool mul_mat_q_tab_case<GGML_TYPE_Q2_0>(
+    ggml_backend_cuda_context &, const mmq_args &, const mmq_x_tab &, cudaStream_t);
+}
 
 namespace {
 
@@ -179,6 +196,70 @@ bool run_one(ggml_backend_cuda_context & ctx, int64_t NR, int64_t K,
         cudaFree(d_w); cudaFree(d_dst); cudaFree(d_x); cudaFree(d_y);
         return false;
     }
+
+    // ---- table variant (Strata moe_mmq_tab port). The engine's grouped decode
+    // launches use the pointer table; single-expert tab must be bit-identical
+    // to the direct path, two-expert tab must match per-expert CPU refs. ----
+    bool tab_ok = true;
+    {
+        fnx_mmq::mmq_x_tab tab1{};
+        for (int i = 0; i < 16; ++i) tab1.p[i] = (const char *)d_w;
+        mmq_args a1 = args;                    // args.dst == d_dst (device); reuse it
+        if (!fnx_mmq::mul_mat_q_tab_case<T>(ctx, a1, tab1, 0)) tab_ok = false;
+        else if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); tab_ok = false; }
+        else {
+            std::vector<float> dtab((size_t)NR);
+            cudaMemcpy(dtab.data(), d_dst, (size_t)NR * sizeof(float), cudaMemcpyDeviceToHost);
+            if (memcmp(dtab.data(), dst.data(), (size_t)NR * sizeof(float)) != 0) tab_ok = false;
+        }
+        printf("mmq-probe: %s tab1 vs plain: %s\n", name, tab_ok ? "bit-exact" : "MISMATCH");
+        fflush(stdout);
+    }
+    {
+        std::vector<uint8_t> hrow2 = hrow;   // second expert: same block scales, different payload
+        for (size_t b = 0; b * ts < hrow2.size(); ++b)
+            for (size_t o = 2; o < ts; ++o) hrow2[b * ts + o] ^= 0xA5;
+        char * d_w2 = nullptr;
+        if (cudaMalloc((void **)&d_w2, hrow2.size()) != cudaSuccess) tab_ok = false;
+        cudaMemcpy(d_w2, hrow2.data(), hrow2.size(), cudaMemcpyHostToDevice);
+        fnx_mmq::mmq_x_tab tab2{};
+        for (int i = 0; i < 16; ++i) tab2.p[i] = (i == 0) ? (const char *)d_w : (const char *)d_w2;
+        float * d_dtab2 = nullptr;
+        if (cudaMalloc((void **)&d_dtab2, (size_t)2 * NR * sizeof(float)) != cudaSuccess) tab_ok = false;
+        mmq_args a2 = args;
+        a2.dst = d_dtab2;
+        a2.nchannels_x = 2;                    // ratio 1: expert z -> tab.p[z]
+        a2.nchannels_y = 2;
+        a2.stride_channel_dst = (int64_t)NR;   // xq column shared (stride_channel_y stays 0)
+        double m0 = 0.0, m1 = 0.0;
+        if (!d_dtab2) tab_ok = false;
+        else if (!fnx_mmq::mul_mat_q_tab_case<T>(ctx, a2, tab2, 0)) tab_ok = false;
+        else if (cudaDeviceSynchronize() != cudaSuccess) { cudaGetLastError(); tab_ok = false; }
+        else {
+            std::vector<float> dtab2((size_t)2 * NR);
+            cudaMemcpy(dtab2.data(), d_dtab2, (size_t)2 * NR * sizeof(float), cudaMemcpyDeviceToHost);
+            for (int64_t r = 0; r < NR; ++r) {
+                float ref0 = 0.0f, ref1 = 0.0f;
+                fnx::vec_dot_fused((uint32_t)dot_kind, &hrow[(size_t)r * nb_per_row * ts], xq.data(), K, ref0);
+                fnx::vec_dot_fused((uint32_t)dot_kind, &hrow2[(size_t)r * nb_per_row * ts], xq.data(), K, ref1);
+                const double e0 = fabs((double)dtab2[r] - ref0);
+                const double e1 = fabs((double)dtab2[NR + r] - ref1);
+                if (e0 > m0) m0 = e0;
+                if (e1 > m1) m1 = e1;
+            }
+            if (m0 >= 0.1 || m1 >= 0.1) tab_ok = false;
+        }
+        printf("mmq-probe: %s tab2 two-expert: max abs e0=%.3e e1=%.3e -> %s\n",
+            name, m0, m1, tab_ok ? "OK" : "BAD");
+        fflush(stdout);
+        cudaFree(d_w2);
+        cudaFree(d_dtab2);
+    }
+    if (!tab_ok) {
+        cudaFree(d_w); cudaFree(d_dst); cudaFree(d_x); cudaFree(d_y);
+        return false;
+    }
+
     // Informational timing (Strata may share the GPU: treat as an upper bound).
     for (int i = 0; i < 50; ++i) mul_mat_q_case<T>(ctx, args, 0);
     cudaDeviceSynchronize();
