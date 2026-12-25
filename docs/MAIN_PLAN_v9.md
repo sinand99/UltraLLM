@@ -353,7 +353,8 @@ policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
 | V9-5 | Spec: suffix drafter + Controller + verify rows + **conv-state rollback slots** (qwen4exp §1d) | §5 | served ×1.5–2.5 | synthetic acceptance + parity |
 | V9-6 | Cache policy: adaptive admission, F10, HC Q8_0 | §4.5 | +2–5 t/s + VRAM | hit-rate log 36–48% |
 | V9-7 | Conversation/prefix cache + async checkpoint (OMP TTFT) | §6 | TTFT 0.8–2.5 s cached | cold-run parity, warm-run TTFT |
-| V9-X | Parked: MTP/DFlash2, vision, pack format, VMM KV, ngram drafter beyond cap policy | — | — | revisit only when a measurement asks |
+| V9-8 | **Vision encoder (final, owner 2026-12-26)**: ultrallm-vision helper + engine hooks | §16 | image Q&A works | identical-answer gate vs Strata arms; encode ≤ mtmd; zero text-stream effect |
+| V9-X | Parked: MTP/DFlash2, pack format, VMM KV, ngram drafter beyond cap policy, Qwen-Image generation pipeline | — | — | revisit only when a measurement asks |
 
 Rules of execution (unchanged): build via VS2026 (read build.md each time); no lazy allocations —
 reserve in `reserve_workspaces()`/`mg_init` only; no new bat files; AP_TO default 180; commit each
@@ -368,7 +369,7 @@ BUILT and keep: GGUF loader, pinned arena, expert cache (P11-C), QSA (design+ker
 GEMV, HTTP server, service threads, MMQ kernel layer (src/cuda/mmq_port/, probe PASS).
 PARTIAL → this plan: prefill MoE pipeline (V9-1/2), decode expert transport (V9-3), graph shape
 (V9-4), spec stack (V9-5), cache admission (V9-6).
-NOT STARTED: conversation/prefix cache (V9-7), MTP/DFlash2, vision, VMM KV, HC Q8 (V9-6).
+NOT STARTED: conversation/prefix cache (V9-7), vision encoder (V9-8, final), MTP/DFlash2, VMM KV, HC Q8 (V9-6).
 SHELVED by owner verdict: whole-step-graph investment beyond P11-D; P11-H as-is (gated off, commit
 kept); any phase not in this file needs owner approval first.
 
