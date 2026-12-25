@@ -4056,3 +4056,89 @@ ANALYSIS: wall now = GPU body ~3.0 ms/boundary (all 10 picks on GPU with fp32-ac
 IQ3_S GEMVs) - exactly why the plan's item 2 (P11-E device MMQ, ~2x on expert
 GEMVs) is the speed item; the "1.25-1.65 ms/boundary" target assumes it.
 NEXT: P11-E proper (llama.cpp mmq.cuh/mma.cuh verbatim + q8_1 + grouped launches).
+
+## CLARIFICATION (2026-12-25 19:35, owner): "GPU reads over PCIe" = DMA PULL, not direct GEMV
+Strata expert_source.cpp:3957 exact wording: the registered-arena misses are
+"read by the GPU over PCIe (... copied by DMA)" - i.e. the GPU issues the copy
+sysmem->VRAM slot itself (their d_ptrs at generate.cpp:3059 is unrelated: pointer
+table for the transcoder). NO Strata kernel computes experts with GEMV reads
+straight out of host memory. The G6 line "take host-mapped pointers" means the
+COPY's SOURCE pointer is the host-mapped arena (GPU-issued DMA), not the GEMV's.
+Applied: staged tier = in-graph stage copy reads the arena pointer directly
+(gh/uh/dh = arena rows, zero host memcpys) into device slots; GEMVs read slots.
+GEMV-from-sysmem kept only as FNX_MG_DIRECT=gemv experiment (faults here:
+cudaErrorIllegalAddress on this driver/WDDM).
+
+## P11-E STATUS (2026-12-25 20:00): MG_DIRECT gated OFF; MMQ port is P11-E proper
+- FNX_MG_DIRECT default = off. Our direct-read attempts (GEMV-from-sysmem,
+  in-graph GPU DMA pull from registered arena) fault cudaErrorIllegalAddress -
+  our code is buggy, NOT a driver limitation (Strata does exactly this and it
+  works). FNX_MG_DIRECT=off shape verified working (same as 8.2 t/s stagecopy
+  baseline). Root cause not chased yet (owner: cost too much; re-approach by
+  reading Strata's real implementation first, not the comments).
+- Plan item 2 (P11-E proper) = verbatim llama.cpp mmq.cuh/mma.cuh port + q8_1
+  x-quantize + grouped 16-expert launches + q8_1 contract on CPU tier.
+  Files copied verbatim into src/cuda/mmq_port/: mma.cuh mmq.cuh
+  mmq-config-ampere.cuh mmq-load-tiles.cuh mmq-vec-dot.cuh vecdotq.cuh.
+  ggml_cuda_mmq_config + get_config are INSIDE mmq.cuh (165/230) - good.
+  Shim (mmq_common_shim.cuh) must supply: GGML_ABORT/ASSERT/PAD/UNUSED,
+  GGML_CUDA_CC_* constants, ggml_cuda_info()/get_device()/get_physical_warp_size
+  (cc, smpbo), ggml_type enum + block structs + iq grids (vendor ggml-common.h
+  has them), enum ggml_cuda_mmq_sram_layout is inside mmq.cuh:122.
+  First target: ktest unit (q8_1 quantize + mmq IQ3_S dot vs CPU reference).
+
+## P11-E PLAN REFRESH (2026-12-25 20:20, re-read MAIN_PLAN_v8 §2e verbatim items)
+Decision E = device MMQ for experts (ARCH §7.5). Full item list, none forgotten:
+1. q8_1 activations quantized ONCE per token ON THE DEVICE (port llama
+   quantize_q8_1 kernel verbatim from Strata llama ggml-cuda/quantize.cu:54).
+2. Expert weights consumed IN GGUF BLOCK FORM by MMQ-style INT8 TC kernels
+   (mma.sync m16n8k32, cp.async tile staging, redux warp reduce - ARCH §9.4
+   llamAmpere q8pf shape; Strata PF_FUSED). Port verbatim: mmq.cuh mma.cuh
+   vecdotq.cuh mmq-load-tiles.cuh mmq-vec-dot.cuh + ALL mmq-config-*.cuh
+   (10 files - only ampere copied so far, copy the other 9; mmq.cuh #includes
+   them so verbatim requires all).
+3. SAME q8_1 contract on the CPU tier (CPU/GPU experts interchangeable;
+   ARCH §10: port both sides or accept asymmetric KL). = port ggml_vec_dot_
+   iq3_xxs_q8_K / iq3_s_q8_K / iq2_s_q8_K / iq4_xs_q8_K from ggml-cpu.c into
+   our CPU expert path (expert quants in this model: kinds 0 IQ3_XXS(18),
+   1 IQ2_S(22), 2 IQ3_S(21), 3 IQ4_XS(23) - forward.cpp:1846).
+4. REPLACES: WMMA fp16 grouped prefill expert path AND GPU-resident decode
+   expert GEMV path. Grouped launch per expert-run like Strata (one launch per
+   run of experts; mmq_args.ids_dst/expert_bounds do the per-row expert id).
+5. cuBLAS grouped-GEMM alt: plan pre-answered - llama MMQ + Strata PF_FUSED
+   prove hand-written fine on Ampere; do NOT chase cuBLASLt grouped.
+6. GATES: KL band both tiers (KL<0.060 @53 + long probe, top-20 >=18/20),
+   grouped-identical selftest REUSING QTEST INFRA (apps/fnx_qtest), 34K decode
+   + prefill re-measure (three-session rule, >=34K context), FNX_* env gate
+   default OFF until its gate passes, keep OFF arm until phase closes.
+7. Expectation from plan: prefill is DMA-bound by then - MMQ buys last ~30%
+   of prefill + decode-resident expert rate. Owner speed note: 68->~136 TOPS
+   int8 on this unlocked card.
+Port status: 6 verbatim files in src/cuda/mmq_port/ (need 9 more config .cuh);
+mmq.cuh first include = mmq_common_shim.cuh (NOT YET WRITTEN - this is the
+next step). ggml_cuda_mmq_config/get_config/get_stream_k + sram_layout enum +
+mul_mat_q kernel + launch_mul_mat_q + mul_mat_q_case + explicit template
+instantiations are ALL inside mmq.cuh (1378-1605) - verified. ctx only used
+via ctx.pool(id) for stream-k fixup workspace -> shim provides a minimal
+ggml_backend_cuda_context::pool returning a PRE-ALLOCATED fixed buffer (no
+lazy allocs). Shim must also supply (extracted from llama common.cuh, verbatim
+where possible): GGML_ABORT/ASSERT/UNUSED/PAD, GGML_CUDA_CC_* (50-63),
+GGML_CUDA_CC_IS_NVIDIA, CUDA_SET_SHARED_MEMORY_LIMIT, init_fastdiv_values,
+fastdiv_modulo, ggml_cuda_type_traits<>::qk, ggml_cuda_info()/get_device()/
+warp_size/smpbo, CUDA_CHECK, and vendor ggml-common.h types + iq grids
+(our src/vendor/ggml/ has all blocks + grids; ggml-quants.c defines them).
+ktest integration: apps/fnx_ktest already has CudaCompile pattern (probe.cu);
+add mmq_port .cuh files + one mmq_probe.cu there; then E.2 benchmark MMQ
+IQ3_XXS/IQ3_S vs current moe_gu_swiglu GEMV timings (2x premise check).
+Also still open P11-E.a (d_ptrs direct reads): our buggy code, not driver
+(Strata does it); re-approach ONLY by porting Strata's real staged-copy
+implementation after MMQ works. FNX_MG_DIRECT default=off until then.
+
+## P11-E.2 RESULT (2026-12-25 23:55): MMQ port CORRECT for all 6 model formats
+- Port audit: src/cuda/mmq_port/{mmq.cuh,mmq-vec-dot.cuh,mmq-load-tiles.cuh,quantize_mmq.cuh,vecdotq.cuh,mma.cuh} = byte-identical to Strata's copies (diffs empty; 1605 lines mmq.cuh both sides).
+- PROBE ROOT CAUSE (garbage rows at K=640): NOT the kernel - my mmq_probe.cu filled mmq_args WRONG. This mmq.cuh version's semantics (authoritative fill = Strata src/prefill/moe_mmq.cu:371): {x=W, y=xq(q8_1_mmq D4), ids_dst, expert_bounds, dst, ncols_x=K, nrows_x=W_rows, ncols_dst=TOKEN_COLUMNS (drives tile_y_max_j masking!), stride_row_x=K/qk, ncols_y=TOKEN_COLUMNS, nrows_dst=stride_col_dst=W_rows, ..., ncols_max=ncols_opt=TOKEN_COLUMNS}. Old probe passed ncols_dst=NR(W_rows) -> J-tile y-column garbage never masked -> overwrote neighbours' outputs (gu shapes survived only because valid data sat exactly at j=0 and garbage went past the dst allocation).
+- Correctness gate (final): kernel output vs CPU vec_dot_fused over the EXACT dequantized q8_1 activations (D4: 144 B/128 vals = float d4[4]+qs[128], confirmed byte-level): max abs 9.5e-7..4.4e-3 for IQ3_XXS/IQ2_S/IQ3_S/IQ4_XS (640x2560) and IQ4_NL/Q2_0 (2560x640) = fp32 roundoff. Deviation vs exact float x = accepted q8_1 activation-quant noise (0.02..40 abs on random probes).
+- y-buffer facts: quantize_mmq_q8_1 masks x over-reads itself (i0<ne00 -> 0), ne0 = pad128(K) (Strata uses pad512); ids/bounds NULL = plain path, works; Strata's MoE always uses ids+bounds+ptr-table (mul_mat_q_tab_case, moe_mmq_tab.cuh) - kernels upstream-identical.
+- Timings (upper bounds, Strata co-running): single 640x2560 GEMV 15-30 us typical; not final.
+- STRATA FACTS recorded: prefill MoE MMQ = ptr-table tab variant (<=kGatherGroupMax experts/launch, ids row-table needs margin = roundup(max_rows,128)+128 entries because mul_mat_q(_stream_k_fixup) reads ids past last row - Xid31 lesson, mmq_ids_margin.hpp). Strata DECODE MoE = i8_expert.cuh/native_mmvq.cu, NOT mmq. quantize_scatter_mmq_q8_1_cuda = token-scatter quant (ids inverse map).
+- NEXT: E.3 engine integration (see plan refresh): engine shim pool = pre-reserved fixed tmp_fixup; per-token device quant into per-K padded q8_1 buffer reserved in reserve_workspaces; MMQ replaces GPU expert GEMV (gu K=2560 + down K=640) behind FNX_MMQ default-off; graph-capturable (fixed grids at T=1/4/8); then CPU-tier q8_K contract item; then E.4 parity gates.
