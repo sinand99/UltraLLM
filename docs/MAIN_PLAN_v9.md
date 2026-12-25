@@ -887,3 +887,63 @@ their int8-LUT decode are the reference. Not a v9 phase.
 4. HC-Q8 (§11) cross-check vs §15: the RCO map shows all `hc_*/hyper_connection` weights are BF16 in our
    GGUF (Q8_0 count = 1, not HC) — so adopting HC-Q8 means Strata's OTHER branch: "a Q8_0 copy quantized at
    load" (native_dense.cpp:46). VRAM/BW win applies to the 48×(2×6.55 MB up/down + injects) HC set.
+
+## 16. Vision encoder — `tools/vision/` (scan 2026-12-26) → Phase V9-8 (final)
+
+Note: `src/image/` is the Qwen-Image **generation** pipeline (DiT + Wan VAE + flow sampler + Qwen3-VL text
+encoder) — owner: NOT what we want, skip. The vision ENCODER for our multimodal model is the standalone
+**`strata-vision`** helper in `tools/vision/`, plus small engine-side hooks in generate.cpp.
+
+### 16.1 The split of work (their architecture — keep it)
+- `strata_vision.cpp` (21 KB) = standalone RESIDENT image reader: prints `READY <n_embd> <reader>`; stdin
+  `ENC <image> <out>` → `OK <n_tokens> <nx> <ny> <ms>` / `ERR msg`; `QUIT`. Output = **SVE1 record**:
+  int32 {magic 'SVE1', n_tokens, nx, ny, n_embd} + float32 [n][n_embd], row i at grid (i%nx, i/nx).
+  A separate PROCESS: owns its own GPU memory, never blocks the token loop, restartable.
+- Two interchangeable towers behind one protocol: llama.cpp **mtmd** (default/fallback) and **`--tower own`**
+  (Strata's in-house tower; `auto` = own when `supported()`, else mtmd; env STRATA_VIT_TOWER).
+- Engine side (`generate.cpp`, few hundred lines): `--vision` starts it → allocates the per-cell **(t,h,w)
+  position table** (int32 table `mrope` on each device) that EVERY rope kernel reads (kernels/mrope.hpp);
+  `--serve GENI <max_new> <sve file> <ids…>` = image request: embeddings spliced at `<|image_pad|>` tokens;
+  SVE1 width validated vs model n_embd; `reader_room_reserve_mib` keeps VRAM free for the reader; images
+  participate in conversation-cache validation (image identity). This is the whole engine-side surface.
+
+### 16.2 `own/` — the in-house tower (what we port), ~15 files, no ggml
+- `gguf_lite` — tiny GGUF v2/v3 reader for mmproj: tensor dir + F32/F16/BF16/Q8_0 → f32; shapes as stored.
+- `vit_geometry` — tower shape 100% from the mmproj file (layers, dims, heads, patch/merge, pos-grid resize,
+  output dim, image limits). The only known op-set = **Qwen3-VL family ("qwen3vl_merger")**: LayerNorm, fused
+  QKV, 2D rotary, GLOBAL attention, tanh-GELU MLP, 2×2 merger. "A tower of that family with other numbers is
+  a new file, not new code" — exactly the data-driven rule we follow.
+- `image_prep` — decode (stb_image → RGB8) → HF `smart_resize` (sides aligned to patch*merge, token limits
+  → pixel limits) → **Pillow-compatible fixed-point bicubic (a=−0.5, 22-bit fixed point)** ported from mtmd
+  `resize_pillow` → centred on black padded canvas (ceil rounding, mtmd `resize_pillow`+`pad_black`) →
+  normalize (v−mean)/std planar CHW f32. Step-for-step mtmd so pixels are bit-same.
+- `vit_ref` — float32 CPU REFERENCE (double sums for norms/softmax): patchify (patch×patch, 2 temporal
+  frames summed) + pos-table bilinear resize → N×{x += attn(LN x); x += down(gelu_up(LN x))} with 2D RoPE
+  on q,k + global attn → post-LN → merger (4 patch rows → linear → gelu → linear) → 1 row per 2×2 block.
+  The parity oracle for every backend (and itself checked against mtmd first).
+- `vit_gpu.cu` (CUDA+HIP one source) — product path: weights stay BF16/F16 on device (F32→BF16, Q8_0→F16 at
+  load), activations f32, every product cuBLAS/hipBLASLt GemmEx 16-in/f32-acc (same as ggml-cuda), attention
+  = own tiled online-softmax kernel in f32 (head_size 72 → no tensor-core shape fits; score matrix would be
+  1 GB at 4096 tokens). Knobs: STRATA_VIT_ROWS/SCORES; `vit_f16.h` = exact rule when a BF16 mmproj may be
+  re-stored as F16 (per-matrix scan: any value outside F16 range keeps it BF16; STRATA_VIT_BF16_AS_F16).
+  `prefer_mtmd()` = measured list where mtmd GPU wins (Pascal…) — ours wins elsewhere incl. default
+  accuracy-first policy ("our code is the default where its accuracy gates pass, even where somewhat slower").
+- CPU path: `vit_cpu` + `cpu_kernels_impl.h` + three ISA tiers (avx512/avx2/portable) with strict tier
+  discipline (anon-namespaces + out-of-line baseline helpers — same pattern as our gemv tiers), tiled
+  online-softmax attention, persistent fork-join team (`cpu_team`, tagged-CAS task claim — the expert-pool
+  protocol), `cpu_caps` ISA probe with STRATA_FORCE_ISA. Metal + SYCL backends exist too.
+- Gates (copy these ideas): `answers_gate.py` / `answers_q36.py` = END-TO-END gate — same pictures → .sve
+  per reader arm → engine greedy answers → count identical answers across arms (semantic gate, not just
+  cosine); `compare_tower.py` + `gate_gpu.py` = row-wise cosine ("rule 1": ours ≈0.9999 vs mtmd-CPU,
+  mtmd-GPU-F16 ≈0.983 — the reason their own tower exists); `bench_enc.py` = per-picture encode ms + peak
+  GPU MiB (tunables A/B); `make_sve.py`/`oracle_prep` fixtures; `test_*` unit tests per component.
+
+### 16.3 Phase V9-8 (final): vision encoder in UltraLLM
+Port `own/` tower (gguf_lite + geometry + image_prep + f32 reference + GPU path with tiled online-softmax
+attention + GemmEx 16-in/f32-acc products) into our engine as a SEPARATE resident helper process
+(`ultrallm-vision`) speaking the SVE1 protocol, plus the engine-side hooks: `--vision` mrope table read by
+our rope kernels, GENI request path in ultrallm.exe, pad-token splice. Assets exist (mmproj BF16 907 MB /
+Q8_0 617 MB, §15). Acceptance: identical greedy answers vs Strata arms on a fixed picture set (answers-gate
+style), encode time ≤ mtmd's on our GPU, ZERO effect on the text token stream when no images are used.
+Order AFTER V9-7 (owner: final phase). It also inherits the mmproj-accuracy question: default BF16 mmproj
+(our files); F16 re-store only via the vit_f16 per-matrix rule.
