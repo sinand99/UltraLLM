@@ -1,149 +1,347 @@
-# UltraLLM MAIN_PLAN_v9 — Faithful Strata port, speed first (2026-12-26)
+# MAIN_PLAN_v9 — UltraLLM: faithful Strata port, speed first
 
-Supersedes MAIN_PLAN_v8.md (its P14 section is folded in here as V9-1/V9-2). Owner directive:
-"Speed is the top priority. Plan a full faithful port." Everything below is grounded in a fresh
-full scan of the Strata source (G:/AI/Text/Apps/Strata, 176k non-test lines) and today's measured
-census from both engines on THIS box (RTX 3070 Ti, unlocked: FP16 68 TF, int8 ~136 TOPS, PCIe
-25 GB/s measured, 8 GB VRAM).
+2026-12-26. Supersedes MAIN_PLAN_v8.md (its open phases are folded in below at the right place).
+Built from: (a) a full re-scan of Strata source on this box, subsystem by subsystem; (b) the v7
+plan's engineering detail that v8 dropped (ranked gains, machine facts, rejected list, KL yardstick,
+TinyInfer/llamAmpere items, OMP integration); (c) the measured 2026-12-25 census from both engines
+on this box. Owner rule: speed is the top priority; full faithful port; no invented architecture.
 
-## 0. Measured gap (both engines, same machine, same model, 2026-12-25)
+Reference engine: https://github.com/Niko1221/Strata — local clone `G:/AI/Text/Apps/Strata`
+(176k non-test lines). Our target model: Qwen3.8-Flash-Next-GSQ-RCO IQ3_S (2-shard GGUF,
+architecture `qwen4exp`, 48 layers = **12 QSA + 36 GDN**, 512 experts/layer, top-10 + shared).
 
-| | Strata (strata-iq3_s.log) | UltraLLM (fnx_fwd_20261225_194037.log) |
-|---|---|---|
-| Prefill | 922–934 t/s (chunks auto-cut 1765–2035 tok) | 18.6 t/s @53-tok (was 56 pre-graph); MoE section 982 ms/2849 ms |
-| Decode | served with `--spec 4`; cache hits 36–48%; 16–20% picks read by GPU DIRECT over PCIe | 6.9 t/s: arrive=81 ms/tok = stage 60.7 + work 23.3; tiers res/stg/cpu=303/177/177 |
-| MoE transport | prefill: MMQ stream, gather-ahead overlap, direct tab for cached; decode: q8_1 activations, native blobs, pcie kernel/direct reads | prefill: WMMA-f16 grouped, copy→compute SERIAL, CPU-tier split; decode: every miss STAGED before compute |
+---
 
-Why we are slow is now measurable, not theoretical:
-- Prefill: `copy=267.5` (issue) + `SYNC=669.5` + `gemm=9.5` — serialized; Strata overlaps
-  gather(g+1) with compute(g) (`prefill.cpp` group callback, `STRATA_PREFILL_STREAM_AHEAD` default on)
-  and uses zero-copy direct launches for cached experts (`m.cache`, pointer table).
-- Decode: `stage=60.7 ms/tok` is per-pick upload of misses. Strata never stages: the GPU kernel reads
-  the miss share directly from the pinned RAM copy over PCIe (`--pcie-mode auto|dma|kernel|direct`,
-  `--pcie-frac` default 0.2 direct for Q2_0 pack, refined by PcieAuto against the probed link), and
-  36–48% of picks hit ~200 VRAM expert slots (`core/expert_cache.*`).
-- Chunk: we run `g_planned_chunk = 512`; Strata's prefill auto-cuts 1765–2035-token chunks
-  (`--prefill auto`), amortizing per-chunk fixed costs and keeping one pipeline in flight.
-- q8_1 activations: Strata quantizes `x_f` to q8_1 per layer (contract in
-  `include/strata/core/expert_source.hpp`: same pinned buffer every layer, one 2560-elem pass against
-  a 0.3 ms/layer budget) and every expert kernel (GPU `i8_expert.cuh`/`native_mmvq.cu` and CPU
-  `kernels/cpu/iq_avx2.cpp` `cpu_oracle_q8_0`) consumes int8 activations. We pass float activations.
+## 0. Measured baseline (2026-12-25, same box, same model) — this plan is judged against it
 
-## 1. Strata architecture map (fresh scan) → port status
-
-| Subsystem | Strata files | UltraLLM status | v9 action |
+| Metric | Strata (`strata-iq3_s.log`) | UltraLLM (`fnx_fwd_20261225_194037.log`) | Gap cause (measured, not theory) |
 |---|---|---|---|
-| Serve/decode loop, graphs, doorbells | program/generate.cpp (23k) | BUILT (graph-svc, doorbell, P11-D close-out pending) | keep; fix eager-parity per v8 P11-D |
-| Prefill pipeline (chunks, phases, HC regions) | prefill/prefill.cpp (9k) | PARTIAL (chunked, phases; no gather-ahead, small chunks) | V9-1, V9-3 |
-| Prefill MoE = MMQ stream | prefill/moe_mmq.cu, moe_mmq_tab.cuh, moe_helpers.cu, quantize in mmq; `run_tab` | PORTED kernel layer (P11-E probe PASS, 8fe0684e08); pipeline NOT wired | V9-1 |
-| Expert supply: cache/RAM/PCIe | core/expert_cache.*, core/expert_source.cpp, resident_ram_copy.hpp, pcie_share_rule.hpp | PARTIAL: VRAM cache (P11-C) + pinned arena + f-tuned DMA staging | V9-1 (direct tab), V9-2 (kernel/direct reads) |
-| Decode experts | kernels/cuda/i8_expert.cuh (1.2k), native_mmvq.cu (4k, llama port), s2_expert_grouped.cu | MISSING (we have moe_gu_swiglu/moe_down float-act kernels) | V9-2 |
-| Decode dense | layer.cpp + native_mmvq for K-quant dense | BUILT differently (our MC GEMV multi-col, shipped) | keep; parity-check |
-| CPU expert pool | kernels/cpu/pool.cpp + iq_avx2 + x86_dots.inc | BUILT (thread pool; float act today) | V9-2b: q8_1 act contract (cpu_oracle_q8_0 parity) |
-| Router | native_router pinned fused 512-top-10 GPU router | host softmax+topk (prefill), device argmax (decode graphs) | V9-5 |
-| Attention QSA (indexer+attn) | kernels/cuda/qsa_select.cu, qsa_prompt_attn.cu, qsa_decode_attn.cu | BUILT (FNX QSA) | kernel-fidelity pass V9-5 |
-| GDN linear-attn | prefill/gdn_chunk.cu, gdn_tc.cuh; decode fused step | BUILT (GDN dev/chunk/graph) | keep |
-| HC / hyper-connections | prefill HC regions, layer.cpp | BUILT (hc chains) | keep |
-| KV: int8 + kv-resident + KVA | --kv int8 --kv-resident 4096, kv_* kernels, KVA | BUILT (Q8 KV product setting; kv stream as built) | V9-3 residency check |
-| Speculation | core/verify.cpp (5.5k), verify_kernels.cu (B6_MMVQ_ROWS), spec/draft_policy.cpp (suffix draft), ngram.cpp + ngram/ple_reader.cpp (PLE ngram) | PARTIAL: MC verify GEMV BUILT; drafter NOT built (v8 P11-F pending) | V9-4 |
-| DFlash2 / MTP | core/dflash2.*, kernels/cuda/dflash2.cu, core/mtp.cpp | NOT built | V9-6 |
-| Session/conversation, vision, control vectors | core/conversation_*, image/*, cvec | NOT built (not speed path) | V9-6 |
-| sm_86 speed switches | ADAPT_LAG CPU_IQ_ALL_EXACT1 SIDE_MIXER ATTN_DAILY GR_UP75 GU_SWIGLU QSA_ROWS B6_MMVQ_ROWS (`sm_86 (Ampere): 8 exact speed switches on by default`) | NOT ported | V9-5 |
-| PLE (prefix lookup embed) | ngram/ple_reader, PLE gguf | BUILT (FNX_PLE_*) | keep |
+| Prefill | **922–934 t/s**, chunk auto-cut 1765–2035 tok | **18.6 t/s** @53-tok (56 pre-graph) | MoE section: `copy=267.5` issue + `SYNC=669.5` + compute=9.5 — fully serialized; chunks 512 |
+| Decode (BASE, spec OFF) | **cache hit 36–48%**, **16–20% picks read by GPU directly over PCIe**, rest CPU int8 | **6.9 t/s**: arrive 81.0 = **stage 60.7** + work 23.3; tiers res/stg/cpu = 303/177/177 | every miss STAGED (H2D) before compute; float activations everywhere |
+| Machine facts | PCIe link 25 GB/s (probed); VRAM 8 GB (~7.4 usable); unlocked FP16 68 TF / int8 ~136 TOPS | same | — |
 
-## 2. Speed model (targets, from the same scan)
+**Note (owner, 2026-12-26): Strata's reference figures are the ones stated in AGENTS.md, measured
+with speculative decoding DISABLED — that is its BASE speed: decode ≈ 30–37 tk/s, prefill ≈
+900–1800 tk/s (the "catch up" bar).** Final goals (AGENTS.md): decode 45+ tk/s base, 60–70+ with
+speculation, prefill 2000+ tk/s. `--spec 4` is only the multiplier on top (V9-5 territory). All
+decode comparisons in this plan are base-vs-base until V9-5 ships.
 
-- Prefill token cost floor = expert bytes read once per chunk ÷ link:
-  bytes/chunk ≈ distinct active experts/layer × 1.38 MB (native blob BLOB=1,382,400 in the
-  expert_source contract) × 48 layers; at 25–30 GB/s overlapped ≈ 19–25 MB/tok floor →
-  1000–1300 t/s ceiling; Strata delivers 922–934 = ~85–95% of that floor. Our current 18.6 t/s is
-  60×+ off because copy+compute serialize and rows split to CPU.
-- Decode token cost = res picks (VRAM BW) + direct-PCIe picks (link, kernel-read) + CPU tail +
-  dense+attn (mmvq/MC) + verifier rows. Strata hits 36–48% cache, 16–20% direct, rest CPU with
-  int8 activations. Target: `arrive` with NO stage term → 20–30 t/s unspec'd, 45–70 with `--spec 4`
-  parity (V9-4).
-- The MMQ int8 2× only matters when the pipeline is not copy-bound; V9-1 measures it in the census
-  (`gemm_gu+gemm_dn < 5 ms`) as proof, but its gain comes from overlap + direct + no-CPU-split.
+v7's carried machine facts stay in force (v7 §3): dense GEMV bandwidth analysis, i-quant CPU ~5 GB/s
+/core arithmetic-bound, `f = 25/49 ≈ 0.51` CPU/PCIe equal-split, Strata paper Table 5 calibration.
 
-## 3. Phases (strict order, each with hard gates; §5 protocol applies to all)
+**Speed model (updated with today's census):**
+- Prefill floor = distinct-expert bytes read once per chunk at ~25 GB/s overlapped + WMMA compute
+  (~39% of 68 TF usable, Strata's own calibration). Strata delivers 922–934 t/s; that is the bar.
+- Decode floor = cache-hit picks at VRAM BW + direct-PCIe picks at link BW + CPU int8 rows for the
+  remainder + dense/attention via mmvq-class kernels. Strata unspec'd ~30–37 t/s on this box
+  (v7 §17c: 37.6 measured, up to 45 in monitor); spec turns it into 45–70 served.
+- Per-token wall must go through **overlap**, not throughput: Strata's whole design pipelines
+  (gather‖compute in prefill, CPU pool‖next-layer graph in decode).
 
-### V9-1 — Prefill MoE = Strata's streaming pipeline  [biggest prefill delta]
-1. Replace `moe_grouped_gemm` (WMMA-f16) in `moe_grouped_layer` (src/cuda/gemv_quant.cu) with the
-   ported MMQ (`src/cuda/mmq_port/`): q8_1 X/H planes via `quantize_mmq_q8_1` (ids = row→token),
-   ids/bounds per group (verified P11-E.3a/b, all 6 model formats), device dst.
-2. Gather-ahead double buffer: ping-pong G/U/D pools; H2D of group g+1 on a copy stream overlapped
-   with compute of group g on the work stream (Strata: stream-ahead default on). Section →
-   max(copy, compute).
-3. Direct mode: for experts already resident (g_moe_off), launch with the pointer table
-   (`mul_mat_q_tab_case`, host table per launch — Strata's design) with ZERO gather; LRU-admit hot
-   misses (the STRP profile we already load = their expert-profile policy).
-4. No CPU-tier split for prefill rows (Strata prefill never uses the CPU pool); keep the flag to
-   A/B (`FNX_MQ_PF_CPU=1` restores).
-Gates: `grp ms` census — copy hidden (SUBMIT ≈ compute), `gemm_gu+gemm_dn < 5 ms`; §4 parity;
-prefill ≥ 56 t/s @53-tok, ≥ 400 t/s on test_long first milestone, target band 900+.
+---
 
-### V9-2 — Decode GPU-first experts  [biggest decode delta]
-1. Port Strata decode expert kernels: `i8_expert.cuh` + the expert rows of `native_mmvq.cu`
-   (llama-derived, docs/native-mmvq.md scope) against OUR blob layout (gate/up/down separate —
-   keep 3 launches or repack blobs to their [gate|up|down] native blob at load; decide by probe).
-2. q8_1 decode activations: quantize x per layer to a pinned q8_1 buffer (their 0.3 ms/layer
-   contract); GPU res-tier AND CPU pool consume int8 (port `cpu_oracle_q8_0`/iq_avx2 q8 paths).
-3. Miss path: implement `pcie_mode kernel|direct` (GPU reads pinned RAM directly) + keep our DMA
-   mode as `dma`; adopt PcieAuto (probe link, refine f in first decode windows). Delete the
-   stage-then-compute path (stage 60.7 ms/tok must go to ~0).
-4. Match cache sizing to their ~200-slot hit rates (36–48%) with the STRP ranking.
-Gates: decode census `stage≈0`, `arrive≈work`; unspec'd ≥ 20 t/s; tiers vs Strata parity
-(res/direct/cpu shares within reason); §4 parity.
+## 1. Model formats & data contracts
 
-### V9-3 — Chunk + residency policy parity
-`g_planned_chunk` 512 → auto 1765–2035 at 262K ctx (Strata `--prefill auto`); KV/QSA residency at
-2K chunks; one prefill pipeline in flight (no per-512 sync walls). Gate: no correctness drift,
-per-chunk census clean, prefill scales linearly with chunk to the V9-1 ceiling.
+Strata side (verified in source):
 
-### V9-4 — Speculation parity (after V9-2, multiplier)
-Suffix drafter (v8 P11-F.1 = Strata `--spec 4` = suffix first, weightless) + ngram draft from PLE
-(their ngram.cpp/ple_reader), batch-row verify (`B6_MMVQ_ROWS`, verify_kernels.cu; our MC kernels
-exist — port the row-batching + accept/rollback cost model). Gate: served ×1.5–2.5 at ≥99%
-top-1 parity, same KL band as §4.
+| Contract | Where | Detail |
+|---|---|---|
+| Expert quants are **per-layer different** | `Strata-data/packs/iq3_s/native_experts.txt` v3: `layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard]` | L0 = types 18/20, L1 = 22/42 … six GGML types across the model (GSQ-RCO). Total 5.03 GB of expert quants, offsets absolute in the GGUF or named shard beside it |
+| Expert blob | `core/expert_source.cpp` contract header | per-expert blob for the cache = native repack, `BLOB = 1,382,400` B (gate|up|down contiguous) — the unit DMA/cache slots move |
+| Dense activations | `core/layer.hpp` docstring | **three formats, not one**: `attn_qkv/attn_gate/ssm_out` = K-quants read via **Q8_K activations** (`s2_gemv_q8.cu`), `ssm_alpha/ssm_beta` = **BF16** (`bf16_gemv.cu`). One format for all = 0.3–0.6% error (their parity tests `s_gemv_q8k_parity`, `bf16_gemv_parity`) |
+| Expert activations | `kernels/cuda/quantize_act.cu`, `expert_source.hpp` | **q8_1**, one pinned buffer per layer (2560 elems, 0.3 ms/layer budget); the SAME buffer feeds GPU `i8_expert.cuh`/`native_mmvq.cu` and CPU `cpu_oracle_q8_0` (quant/x86) — identical int8 contract on both sides |
+| KV | `kernels/cuda/kv_q8.cu`, `kv_q4.cu`, `kv_stream.cu` | product config `--kv int8`; Q4 V is gated, low-bit K rejected at GQA≥6 (ours is 12) — v7 §7c.7 table stands |
+| HC | v7 7a.4, `STRATA_HC_Q8` | HC residuals Q8_0 — worth **+593 MB VRAM ≈ +290 expert slots ≈ +7pp hit rate**, not a bandwidth win |
 
-### V9-5 — sm_86 exact speed switches (kernel fidelity)
-Port/replicate the 8 Strata default-on switches where our code has the twin:
-GR_UP75 + GU_SWIGLU (fused gate/up + swiglu single kernel, `fused_gr.cu`, `swiglu_quant`),
-QSA_ROWS + ATTN_DAILY (attention row batching), SIDE_MIXER, ADAPT_LAG, B6_MMVQ_ROWS (V9-4),
-CPU_IQ_ALL_EXACT1 (CPU pool int8 exactness — V9-2b). Native fused top-10 router (their
-`--native-router`) ported and tested; host router kept as fallback.
-Gates: per-switch A/B census win or it does not ship (their switches are "exact" = parity-preserving).
+UltraLLM status: GGUF direct load (no pack), per-layer types already handled by our dequant/MMQ
+paths (all 6 formats probe-PASS, commit 8fe0684e08). Float activations everywhere.
 
-### V9-6 — Remaining faithful port (non speed-path)
-MTP head + DFlash2 taps (v8 P12 unchanged), vision, session/conversation parity, control vectors.
+v9 tasks (no phase — contracts enforced inside V9-1/V9-3):
+- 1a. q8_1 activation buffers as the single expert contract (GPU + CPU pool + MMQ). [V9-1, V9-3]
+- 1b. Dense decode GEMV keeps its Q8_K/BF16 split parity check against ours [V9-3 acceptance].
+- 1c. HC Q8_0 as VRAM play [V9-6].
+- Pack format (dense.bin/native_experts.txt): **do not adopt** — we load GGUF directly and it works;
+  a pack would only cut startup. Parked (v9-X list).
 
-## 4. Accuracy gates (unchanged from v8 §4)
-top-1 match + top-20 overlap ≥18/20 + mass >99% + KL <0.060 @53 tok AND @long; PARITY line 20/20.
-Every phase ships only through these; "exact" switches must show a zero-diff line.
+### 1d. Authoritative graph/math reference — `third_party/strata-llama/src/models/qwen4exp.cpp` (1294 ln, owner-flagged 2026-12-26)
+Strata keeps a llama.cpp fork; this file IS our architecture (`qwen4exp`, 48 ln → `LLM_TYPE_A3B`).
+Use it as the cross-check oracle for every math edge in our kernels — same math as `core/layer.cpp`,
+but written as explicit graph ops (op names, shapes, constants). Verified contract:
+- **Metadata (GGUF KV)**: per-layer `EXPERT_FEED_FORWARD_LENGTH` **array** (n_ff_exp varies by
+  layer!), `n_ff_shexp` scalar, `dsv4_compress_ratios` array, `HYPER_CONNECTION_COUNT` (>1 enforced)
+  + `HYPER_CONNECTION_LOW_RANK` (HC down/up are low-rank hc_dim→lr→hc_dim), indexer
+  heads/k-length/top-k, `rope_sections[4]` (IMRoPE), PLE keys: `PLE_LAYERS` (exactly ONE layer
+  allowed), `PLE_NGRAM_SIZE`, `PLE_HEADS_PER_NGRAM`, `PLE_CONV_KERNEL`, `PLE_{LAYER_MULTIPLIERS,
+  HEAD_OFFSETS,HEAD_VOCAB_SIZES}` (offsets/vocabs stored u64), `EMBEDDING_LENGTH_PER_LAYER`,
+  `PLE_EOS/IMAGE_TOKEN_ID`. Missing PLE key group ⇒ PLE off (all fields zero).
+- **Tensor layout**: `wq` = single Q-projection with **[q|gate] interleaved per head** (Qwen3Next);
+  attention output gated `out*sigmoid(gate)` before `wo`; per-head RMSNorms on q,k; `wqkv` single
+  [q|k|v] + separate `wqkv_gate`(z); GDN conv channels = `2*key_dim+value_dim` (**sized from wqkv,
+  not ssm_d_inner**); experts = 512, gate/up may be fused `ffn_gate_up_exps`; shared expert has its
+  own **sigmoid** scalar gate from `ffn_gate_inp_shexp`.
+- **HC math** (two modules/layer + head): gamma stored as **(1+w)** already (grouped RMSNorm ×
+  w[n_embd,hc]); down GEMV → `silu(scale=1/hc)` → up GEMV → mix = mean over streams of
+  `(xn*sigmoid(gate))/hc`… exactly the `GR_UP75`-shaped fusion (`dsv4_hc_pre_gated`); inject =
+  `w_inject` GEMV; combine weight = **`2*sigmoid(inject/hc)`** (zero inject = plain residual);
+  every stream adds `block_out*w[s]`; head module = same mix with no inject = the final output norm
+  (NO separate final norm exists).
+- **QSA top-k (exact edges)**: indexer k cached **raw** (norm+rope applied AFTER block-mean pool —
+  "one meaned indexer key scores each block"); pool = mean over `compress_ratio` block members, then
+  rms_norm + `rope_multi(blk_pos)`; score = per indexer-head dot → **relu** → sum heads (lightning
+  indexer rectification); causal block-bias added at block granularity (1/r ratio of cells); top-k
+  width = **`indexer_top_k + r - 1`** (whole blocks + tail; cut on block boundary); attention =
+  dense GQA restricted to selected cells, mask built via set_rows unmask; **Hadamard rotations on
+  q/k/v before they enter the quantized cache, own-inverse undone on the V side of the output**.
+  rms_norm launch trap: ne2 grid cap 65535 (262144/4 = 65536 — reshape pattern matters).
+- **GDN math** (matches layer.hpp docstring): beta=sigmoid, gate = `-A*softplus(alphaW+dt_bias)`,
+  l2norm q,k **not v**, k-heads repeated to v-heads only in unfused path, output gated norm =
+  **rms_norm(out)*sigmoid(z)** (Qwen3.5 used silu — different!), then `ssm_out`.
+- **PLE (full spec — our PLE store must match this exactly)**: host-side int64 hash —
+  `mixed_n = (t0*m0) ^ (t1*m1) ^ … (n-gram window, n = 2..ngram_size)`,
+  `row = mixed % ple_head_vocab_sizes[h] + ple_head_offsets[h]`, heads ordered
+  `(n-2)*heads_per_ngram + g`; **EOS in window resets all at-or-before it** (missing predecessor =
+  EOS; the token's own EOS does NOT cut its context); image/embd batches substitute
+  `ple_image_token_id` (fallback EOS); predecessor tokens come from attention KV cells (`ext.tok`).
+  Math: key/value GEMVs from gathered emb; grouped norms on key/query/conv-in;
+  `gate = sigmoid(sign(s)*sqrt(clamp(|s|,1e-6,inf)))`, `s = Σ key·query / sqrt(n_embd)`;
+  **`hidden += gated_value + silu(conv(gated_normed(gated_value)))`** — the gated value is added
+  BOTH raw and through the conv; depthwise conv is **dilated by ngram_size**, history kept in the
+  recurrent state row (`get_p_l`), so chunked prefill == single-shot.
+- **State rollback for speculation (directly feeds V9-5)**: `TAG_RECURRENT_ROLLBACK_SPLITS` — conv
+  histories are written into **`n_rs_seq+1` rollback slots**, slot s holding the tail s tokens
+  earlier, so a verify reject of s tokens just reads slot s ("rejected rows never enter recurrent
+  state" = bookkeeping). Our conv-state buffers need the same slot layout before V9-5.
+Cross-check duty (every phase touching model math): diff our kernels against this file's op order +
+constants; where Strata's own engine (`core/layer.cpp`) and this file agree, our kernel must agree
+with both. Our built QSA/GDN/HC/PLE passed parity vs `ref/gdn.py`/our python ref — this file adds
+the edge semantics above; re-verify PLE hash (multipliers/xor/EOS reset) and HC (1+hw, 2*sigmoid)
+against it at first touching phase.
 
-## 5. Measurement protocol (so every phase is verifiable)
-- Keep the `perf:` prefill/decode line (never revert) as the regression line.
-- Prefill MoE: extend `fwd: grp ms` census to report copy/quant/gemm/swiglu per phase + wall, and a
-  per-chunk "copy hidden %" figure (SUBMIT vs GPU-busy overlap).
-- Decode: `graph-svc arrive/work/stage` + tiers stay; V9-2 replaces `stg` with `direct` counter
-  (picks read over PCIe by kernel) and `pcie_bytes`.
-- Strata side references to compare: `decode expert cache hit rate` lines, `chunk N tokens` lines.
+## 2. Loading & memory system
 
-## 6. Knob parity table (STRATA_* / flags → FNX_*)
-| Strata | UltraLLM |
-|---|---|
-| --prefill auto (chunks 1765–2035) | FNX_PLANNED_CHUNK/auto (V9-3) |
-| --pcie-frac / --pcie-mode auto|dma|kernel|direct + PcieAuto | existing f knob + FNX_PCIE_MODE (V9-2) |
-| --expert-cache auto | existing cache knobs (P11-C) + STRP ranking (V9-2) |
-| STRATA_RESIDENT_PIN / resident budget | pinned arena (built) |
-| --spec 4 (suffix) | FNX_SPEC (V9-4) |
-| STRATA_PREFILL_STREAM_AHEAD | always-on in V9-1 (A/B via FNX_MQ_* ) |
-| --kv int8 --kv-resident 4096 | Q8 KV built; residency check V9-3 |
-| sm_86 switch list | FNX_SW_* gate names in V9-5 |
+Strata: `artifact/gguf_reader.cpp` (mmap, no ggml, arch guard `qwen4exp`, multi-shard) →
+`core/weights.cpp` residency → `core/pinned.cu` + `platform/memory.cpp` (sliced pin-by-need —
+v7 7a.8, each expert = 3 ranges; `STRATA_RESIDENT_PIN`, auto RAM budget, NUMA) →
+`core/vmm.cpp` (**CUDA VMM elastic KV**: one reserved VA range, physical mapped in 2 MiB chunks by
+`--kv-grow`, so graphs/captured pointers stay valid while KV grows) → `core/expert_cache.cpp`
+(~200 VRAM slots, auto sizing) → PLE gguf DirectIO + `EMBED_VRAM`.
+Rejected (v7 §16, still true): whole-arena `cudaHostRegister`, pin-all-50GB, `VirtualLock`,
+`MEM_LARGE_PAGES` (err 1450), single reader (use 4), DMA spanning two pinned ranges (3 copies/expert).
 
-## 7. Kept as built (do not touch)
-QSA design + kernels (ours), GDN device state/recurrence, HC chains, MC verify GEMV, pinned arena,
-expert cache structure (P11-C), PLE store, dense GEMV multi-col. v8's P13 items (long-context,
-large pages) stay parked. The whole-step-graph line (P11-D) stays as the narrow eager-parity
-close-out only — no further graph investment until MoE transport matches (it is not what makes
-Strata fast).
+UltraLLM status: GGUF loader OK, pinned arena OK (post-Lazy_Allocs fixes), VRAM budget hardcoded,
+expert cache structure exists (P11-C). Missing: VMM elastic KV, sliced pin-by-need granularity audit,
+HC Q8 sizing gain.
+
+v9 tasks:
+- 2a. Keep startup sequence; re-verify pin-by-need covers the pcie-direct working set (V9-3 dep).
+- 2b. VMM/elastic KV so expert-cache and KV do not fight for the last MB at 262K [parked until V9-5;
+  v7 §7e segmented cache is the design, vmm.cpp is the mechanism].
+
+## 3. PREFILL — the biggest gap (18.6 → 900+ t/s)
+
+### 3.1 Strata mechanism (verified)
+- `prefill/prefill.cpp` = one class, **26 instrumented phases** (`PfPhase`: embed+steps, hc*, gdn*,
+  qsa proj/indexer/select/attn, **router+shared, host grouping, gather, wait copy, dequant, gemm
+  gate/up, gemm down, combine**, ple, kv stage…). `STRATA_PREFILL_TIMING` prints the same census
+  we added — our `fwd: grp ms` maps onto `kPfNames` one-to-one; compare phase by phase.
+- **Chunking: `--prefill auto` → 1765–2035-token chunks** on this box. Everything per-chunk fixed
+  (router, tables, KV staging) amortizes 4× better than our 512.
+- **MoE = MMQ stream**: q8_1 X/H planes; groups bounded by `STRATA_PF_GROUP_CAP` with
+  `STRATA_PF_GROUP_SCRATCH` — GU/H/Hq hold only `group_cap` rows; groups bigger than the cap run as
+  **sub-ranges** with per-range bounds tables (bounded pipeline, not monolithic).
+- **Gather-ahead** (`STRATA_PREFILL_STREAM_AHEAD` default on): H2D of group g+1 overlaps compute of
+  group g. Their census shows `gather`/`wait copy` small exactly because of this.
+- **`STRATA_MMQ_DIRECT=1`**: resident experts are read **in place in their cache slots** via the
+  pointer-table MMQ — zero gather for them (per-layer counter `mmq-direct nd of N`). This is the
+  bridge from prefill into the decode cache: same slots, read by both.
+- Dense projections: grouped WMMA f16 (`prefill/gemm.cu`, `pf_wmma`), multi-token rows.
+- Attention: `qsa_prompt_attn.cu` + `PROMPT_ATTN_IMMA` (int8-KV prompt attention), `qsa_select.cu`
+  **two-pass exact top-k** (7a.9: single-pass bound, re-score 3xTF32 only near cut-off).
+- GDN prefill: their `gdn_chunk`/`GDN_TC` need 122 KB smem/128 SMs — **N/A on our 48-SM card**
+  (v7 7a.13). Our chunked GDN path stays; keep its phase cost low.
+- VRAM: `--prefill-head-alias`, `PF_HC_REGION`, head output aliased — prefill borrows the decode
+  regions; they freed 0.3–0.5 GiB. (We already do prefill borrowing — keep, and use it to raise the
+  cache/cap sizes, not to save startup.)
+
+### 3.2 UltraLLM status
+Phases exist (chunked prefill, host grouping → gather → WMMA-f16 grouped `moe_grouped_layer`);
+**serial**: copy→sync→compute; 512-token chunks; CPU-tier row split at prefill (Strata never splits
+prefill rows to CPU); no direct-in-place reads; MMQ kernels ported and probe-verified but not wired.
+
+### 3.3 Phase V9-1 — Prefill MoE = their pipeline (kernels already ported)
+1. `moe_grouped_layer` MMQ branch: q8_1 planes via `quantize_mmq_q8_1` (ids = row→token),
+   ids/bounds per group incl. bounds pad-skip (probe tab3/tab4 PASS); device-side dst.
+2. Group-scratch + sub-range semantics (`FNX_MQ_CAP` rows cap; bounds sub-tables) — their exact
+   bounded-pipeline shape.
+3. Gather-ahead: ping-pong pools + copy stream; delete the inter-group sync.
+4. Direct-in-place for resident experts: 16-param host table + select chain (`mul_mat_q_tab_case`),
+   zero gather; `FNX_MQ_DIRECT=1`.
+5. Prefill keeps all rows on device (no CPU split).
+Gate: phase census aligned to `kPfNames` — `gather`/`wait copy` < 15% of MoE section;
+`gemm_gu+gemm_dn` visible; prefill ≥ 400 t/s on test_long, ceiling attempt 900+. §4 parity gates.
+Expected: 10–25× on prefill. (v7 #8/#9/#20 measured 2.33× from head alias alone; the 60× here is
+serialization removal, which is what Strata's own census shows.)
+
+### 3.4 Phase V9-2 — Chunk & policy parity
+`g_planned_chunk` 512 → auto at 262K (match their 1765–2035); KV/QSA staging sized for it;
+no per-chunk host walls. Gate: cold prefill linear in chunk to the V9-1 ceiling; TTFT on OMP turns
+improves proportionally. Expected: further 2–4× on top of V9-1 (their numbers: chunk is why fixed
+costs vanish; our SYNC=669.5 is the per-chunk walls).
+
+## 4. DECODE — 6.9 → 25–37 t/s unspec'd
+
+### 4.1 Strata mechanism (verified)
+- **Orchestration (`core/session.hpp`, `core/graph.hpp`)**: ONE token through 48 layers; a graph
+  unit is **ONE LAYER** (`GraphRegistry` keyed by `(layer_type, n_tokens)`, static fixed-address
+  buffers; per-token position/step counts arrive via fixed device buffers — rounds 211–214).
+  **The layer loop is NOT captured** — deliberately: "the HOST decides when each layer runs. That
+  decision is the whole point — it is what lets the CPU expert pool start while the GPU is still
+  working on the next layer." Doorbell protocol between layers. 12 QSA + 36 GDN state sets; GDN
+  scratch shared, QSA scratch shared.
+- Dense per-layer (`core/layer.cpp`, docstring order = `ref/gdn.py` verbatim; the four traps:
+  SiLU before split, v not normalized, q scaled 1/√S **after** l2norm, state transposed):
+  Q8_K/BF16 activation split; `fused_gr.cu` (**GR_UP75**: gate-GEMV + sigmoid + stream mean fused),
+  `native_gr_norm/postops.cu`, `side mixer SIDE_MIXER=2`, `ATTN_DAILY`.
+- **Expert supply (`core/expert_source.cpp`, `expert_cache.cpp`, `pcie_share_rule.hpp`)** — three
+  tiers, never staged:
+  1. VRAM cache slots (~auto-sized, ~200 here; STRP profile ranking;
+     **adaptive admission** `ADAPT_FETCH=2` + `ADAPT_LAG=2`: 0.50→0.72 hit measured by them;
+     **evict-now / admit-on-landed** (their F10: +2.7% just from not copying up to 96 experts
+     between rounds)).
+  2. **PCIe-direct**: `--pcie-mode auto|dma|kernel|direct`, `--pcie-frac` 0.55 native-pack default
+     (0.2 for Q2_0); **PcieAuto refines f from the probed link** in the first decode windows. GPU
+     kernels read the pinned RAM copy directly (zero copy). v7 already established: copy-kernel reads
+     > 20% misses are SLOWER; use kernel-direct only up to the probed share, DMA from CPU thread
+     beyond — their `L/(L+kR)` rule. **No stage-then-compute path exists in their code.**
+  3. CPU pool (`kernels/cpu/pool.cpp`, `quant/x86`): q8_1 activations (`cpu_oracle_q8_0`),
+     `CPU_IQ_ALL_EXACT1`; row/task-granular (never expert-granular — v7 §16).
+- Expert kernels: `i8_expert.cuh` + `native_mmvq.cu` (llama MMVQ port, docs/native-mmvq.md),
+  `moe_fused_iq`, `GU_SWIGLU` fused swiglu, `B6_MMVQ_ROWS` (activation-fragment reuse across rows —
+  feeds spec verify rows too), `native_moe.cu` dispatch, `s2_expert_grouped.cu`.
+- Router on-device: `native_router.cu` + `router_top10.cu` — one fused 512-top-10 kernel.
+- Attention decode: `qsa_decode_attn.cu` + `qsa_select.cu` two-pass; KV `kv_stream.cu` strip
+  staging **fail-closed** (v7 7c.10: "attention stops if a needed strip lacks a device copy").
+- Sampler: fused (`kernels/sampler` + `sampler_parity`).
+- v7 #6 carries: **R-rows + hoisted 16 B loads + I2F trick (−9 ms)** — our multi-col GEMV took this;
+  re-check against `native_mmvq` dispatch for any format we do not cover.
+
+### 4.2 UltraLLM status
+Whole-step graph attempt (REGRESSED vs eager at parity; P11-D close-out pending), service threads
+OK, CPU pool OK (float act), tiers: res 303 / **staged 177** / cpu 177 — the `stg` tier is invented
+by us, does not exist in Strata. Float activations. Host top-k (prefill) / small device argmax.
+
+### 4.3 Phase V9-3 — Decode experts GPU-first + int8 activations
+1. Port `i8_expert.cuh` + native_mmvq expert rows against our blob layout (3 launches vs blob
+   repack — probe decides, both exist in their code).
+2. q8_1 activation contract end-to-end; CPU pool consumes the same q8_1 buffer (port
+   `cpu_oracle_q8_0` + x86 int8 dots; Zen3 = AVX2 path, no VNNI).
+3. Kill the `stg` tier: implement `pcie_mode kernel|direct` share (PcieAuto + f rule from v7 §7a.1)
+   + DMA share from the CPU thread (already built); no staged uploads at decode.
+4. `B6_MMVQ_ROWS`-style row reuse where our GEMVs read the same activation (dense + future verify).
+Gate: census `stage≈0`, new `direct` counter + `pcie_bytes`; arrive≈work; unspec'd ≥ 20 t/s
+(interim), V9-4 gate below. Parity: §4 gates + dense GEMV parity vs Q8_K/BF16 split.
+Expected: 3–5× (stage 60.7 ms gone, CPU rows int8 ~2×, hit-rate work in V9-6 adds more).
+
+### 4.4 Phase V9-4 — Decode orchestration = their shape (per-layer graphs)
+Replace the whole-step graph attempt with their design: per-layer graph units keyed by width,
+fixed-address device position/step buffers, host layer loop with doorbells so the CPU pool starts
+while the GPU runs the next layer. This *is* P11-D's intent, done structurally instead of patched;
+v7 §16 already rejected per-GEMV graphs (+9 ms) — per-LAYER graphs are what Strata runs.
+Gate: eager-vs-graph parity line gone (graph strictly faster); wall ≈ GPU body 1.25–1.65 ms/layer
+group → unspec 25–37 t/s; this closes P11-D and P10d's verify-width capture need (widths 1,2,3,4,
+5,6,12 per theirs).
+
+### 4.5 Phase V9-6 — Cache policy fidelity (hit-rate climb)
+Adaptive admission (ADAPT_FETCH=2, start every 4 windows / 64 swaps / decay 0.97 — our STRP profile
+loads already; their sm_86 default adds ADAPT_LAG=2), evict-now/admit-on-landed (F10), HC Q8_0
+(+290 slots). Gate: `cache hit rate` in our log reaches 36–48% like theirs; decode tier census
+res-share rises accordingly. Expected: −3–5 ms/tok (v7 #5: −4 ms).
+
+## 5. SPECULATIVE DECODING — the 1.5–2.5× multiplier (after V9-3/4)
+
+Strata (verified): **drafter = suffix/"lookup" (weightless, ~0.01 ms/token) or MTP (1.2 ms/tok)**;
+`spec/controller.cpp` = cost-model chooser: `CostModel{dense_ratio[1..8], distinct_ratio[1..8],
+hit_rate, extra_use_cost=0.25, sync_ms=2.4, mtp_draft_ms, lookup_draft_ms}` → picks k maximizing
+tokens_per_ms; EMA-adapted accept rates (`observe(accepted, lookup_match)`); `K_MAX=8`, `--spec 4`
+caps at 4. Verify = `core/verify.cpp` batch rows (`B6_MMVQ_ROWS`, `fuse_rows` "143-amdk",
+`attn_rows` batching), draft KV planning (`draft_kv_plan`), and the hard rule: **"rejected draft
+rows must not enter recurrent state"** (rollback = bookkeeping only, v7 7c.13; GDN/QSA state
+rollback per slot-prefix). ngram drafter from PLE (`src/ngram`, `kernels/ngram.cpp`) for
+copy/edit-heavy turns (v7 #25: 2.5–3.5× there, cap 24–64 rows). DFlash2/MTP taps: `core/dflash2.*`
+(LOW, v7 #27). Draft microbatch cap 64 rows (v7 7c.2 MANDATORY; hard cap 1,672 MB→64 rows).
+Prerequisite found 2026-12-26 (§1d): recurrent-state **rollback slot layout**
+(`TAG_RECURRENT_ROLLBACK_SPLITS`, qwen4exp.cpp) — conv histories in `n_rs_seq+1` slots, slot s =
+tail s tokens earlier; verify-reject = read slot s. Our conv-state buffers need this before V9-5.
+
+UltraLLM status: MC verify GEMV built (P10d, default ON); verify-width capture exists; **no drafter,
+no controller** (P11-F shelved mid-flight when vw-selftests stalled — the selftests must be redone
+against `verify_kernels.cu`/`spec_verify_parity.cpp` behavior, not re-derived).
+
+Phase V9-5: suffix drafter (port from `verify.cpp` suffix path + `spec/suffix_drafter.cpp`
+interfaces) + Controller (port `spec/controller.cpp` CostModel verbatim, retune our measured
+dense_ratio/distinct_ratio from our census) + verify batch rows on the MC kernels + state rollback
+rule above. Gate: v7 §19c synthetic acceptance harness first; then served t/s ×1.5–2.5 on
+copy/edit workloads, ≥99% top-1 parity, KL unchanged.
+
+## 6. SERVER / OMP INTEGRATION — the TTFT deliverable (v7 §10/§13, dropped by v8)
+
+Strata: `--serve` OpenAI-compatible (`ultrallm.exe` twin), `core/conversation_*`:
+park/checkpoint/restore (async checkpoint: 104→34 ms, restore 114→28, park 212→64 — v7 7a.10),
+`conversation_cache.hpp` = CPU-only ownership + token-equality/image-identity/steering reuse.
+Prefix cache (v7 §10): **root + tail + spread + rewind** → cached OMP turn TTFT 0.8–2.5 s.
+`keep_alive` + session ownership (`core/session.cpp`).
+
+UltraLLM: HTTP server built; **no conversation/prefix cache**. This is our v7-endorsed edge over
+Strata on this box (their log: "conversation cache off: not enough free RAM").
+Phase V9-7: port conversation cache + async checkpoint (single-batched 37 D2H — v7 7a.10) + prefix
+policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
+
+## 7. Cross-cutting
+
+- **sm_86 default-on switches (their own list)**: ADAPT_LAG, CPU_IQ_ALL_EXACT1, SIDE_MIXER=2,
+  ATTN_DAILY, GR_UP75, GU_SWIGLU (done), QSA_ROWS, B6_MMVQ_ROWS. Each must ship as an A/B-gated
+  switch ("exact" = parity-preserving in their tests; any switch that doesn't win a census A/B in
+  our box doesn't ship). [spread across V9-3/4/5/6]
+- **Native fused router** (`router_top10.cu`): port + A/B; v8 already measured host→device move as
+  neutral for the tiny work — deprioritized, do not spend more there until MoE transport matches.
+- **Numerical gates (v7 §19b carried verbatim)**: KL yardstick + top-1/top-20 overlap gates +
+  PARITY line; "exact" switches must show zero-diff. Never trust a speed win that moves ids.
+- **v7 §16 REJECTED list carried verbatim** — do not re-attempt anything in it (copy-kernel PCIe
+  >20%, whole-arena pin, KVA any split, ROUTE_TAIL_SKIP, multi-row KV sharing at decode widths,
+  down-only MoE cache, FP32 dense upload, …). v7 §7a.13 N/A list carries too (AVX-512/VNNI,
+  PF_FUSED, GDN_TC, MXFP4/NVFP4 = Blackwell-only).
+- **Measurement protocol** (this plan is numeric or nothing):
+  keep the `perf:` line as the regression line; `fwd: grp ms` names aligned 1:1 to `kPfNames`;
+  decode census keeps arrive/work/tiers, `stg`→`direct` rename in V9-3; compare against Strata's
+  own lines (`decode expert cache hit rate`, `chunk N tokens`, STRATA_PREFILL_TIMING phase print).
+  One test = one of `test_short/test_prefill/test_long` via autopilot; never run the engine directly.
+
+## 8. Execution order, expected effect, acceptance
+
+| # | Phase | Subsystem | Expected (measured basis) | Acceptance gate |
+|---|---|---|---|---|
+| V9-1 | Prefill MoE streaming (MMQ+overlap+direct, no CPU split) | §3.3 | prefill 18.6→400+ | phase census: copy hidden; §4 parity |
+| V9-2 | Chunk auto + pipeline policy | §3.4 | prefill →900 band | chunk scales to V9-1 ceiling |
+| V9-3 | Decode experts GPU-first + q8_1 e2e + pcie-direct, kill `stg` | §4.3 | decode 6.9→15–20 | `stage≈0`; §4 parity |
+| V9-4 | Per-layer graphs + doorbells (Strata shape, closes P11-D) | §4.4 | decode →25–37 | graph strictly > eager; wall ≈ GPU body |
+| V9-5 | Spec: suffix drafter + Controller + verify rows + **conv-state rollback slots** (qwen4exp §1d) | §5 | served ×1.5–2.5 | synthetic acceptance + parity |
+| V9-6 | Cache policy: adaptive admission, F10, HC Q8_0 | §4.5 | +2–5 t/s + VRAM | hit-rate log 36–48% |
+| V9-7 | Conversation/prefix cache + async checkpoint (OMP TTFT) | §6 | TTFT 0.8–2.5 s cached | cold-run parity, warm-run TTFT |
+| V9-X | Parked: MTP/DFlash2, vision, pack format, VMM KV, ngram drafter beyond cap policy | — | — | revisit only when a measurement asks |
+
+Rules of execution (unchanged): build via VS2026 (read build.md each time); no lazy allocations —
+reserve in `reserve_workspaces()`/`mg_init` only; no new bat files; AP_TO default 180; commit each
+verified step (with Progress.md); NEVER revert the perf line; compare against Strata source at EVERY
+implementation step — real code beats documentation; no subagents for my own code; if unsure, ask
+before critical architecture changes.
+
+## 9. Port status snapshot (for resumption)
+
+BUILT and keep: GGUF loader, pinned arena, expert cache (P11-C), QSA (design+kernels), GDN
+(device/chunked paths), HC chains, PLE store, MC verify GEMV (idle until V9-5), dense multi-col
+GEMV, HTTP server, service threads, MMQ kernel layer (src/cuda/mmq_port/, probe PASS).
+PARTIAL → this plan: prefill MoE pipeline (V9-1/2), decode expert transport (V9-3), graph shape
+(V9-4), spec stack (V9-5), cache admission (V9-6).
+NOT STARTED: conversation/prefix cache (V9-7), MTP/DFlash2, vision, VMM KV, HC Q8 (V9-6).
+SHELVED by owner verdict: whole-step-graph investment beyond P11-D; P11-H as-is (gated off, commit
+kept); any phase not in this file needs owner approval first.
