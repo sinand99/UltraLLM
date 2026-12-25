@@ -559,3 +559,99 @@ a phase-zero task that runs inside V9-1/V9-3 (the values that matter are the MoE
 V9-3 inherits {pcie rule + 0.35 floor, kv-resident floor 20480-pages, HC Q8, RESIDENT_HEADROOM 2.5};
 V9-5 inherits {spec 4, spec-min-p 0.50}; V9-6 inherits {ADAPT_FETCH=2, adapt every/160/0.97}.
 Nothing else in the json changes engine speed for us; `--control-vector-*` stays off (no file).
+
+## 12. CUDA kernel inventory (`src/kernels/cuda`, 55 files) — important ones only
+
+Read 2026-12-26. Sizes: iq_kernels 403 KB, qsa_select 216, native_mmvq 202, fused_gr 201,
+qsa_prompt_attn 138, verify_kernels 96, s2_expert_grouped 78, sampler 78, qsa_decode_attn 72,
+i8_expert.cuh 72, dflash2 62, qsa 44, s_gemv 41; the rest < 31 KB each. `native_*` = ports/adaptations
+of the pinned llama.cpp (3cf03257) kernels for the native path; the rest are Strata-original.
+
+### Tier 1 — must port or mirror (they ARE the speed)
+- **iq_kernels.cu** — the whole quant-op stack for GGUF types incl. IQ2/IQ3/IQ4 families + Q/K-quants,
+  activations = q8_1 (llama.cpp CUDA contract). Contains: `vec_dot`/dequant transcribed from ggml;
+  `iq_mmvq` multi-column GEMV (decodes each weight block ONCE, applies to all columns);
+  **`native_expert_grouped`** — the prompt-path grouped expert GEMM: per-group block rows from
+  `grp_ptr/grp_start`, `gemm_iq_f16_grouped` WMMA f16 form, EXPDEC (shared-staged q8_1 activations),
+  GROUPED_V1 A/B form, parity harness `native_grouped_parity`. V9-1 = mirror this structure (our WMMA
+  probe 8fe0684e08 already passes). `native_expert_scratch_bytes` sizes its scratch.
+- **s2_expert_grouped.cu** — R4 grouped GPU expert on Q2_0/S2 planes: pure `__dp4a` over int, ZERO
+  dequant in the inner loop, one float fma per 32-element chunk (scales outside). Same arithmetic as
+  the CPU expert (`sum c*xhat - sum xhat` trick). Read for the batching algebra even though our
+  GGUF is IQ3_S.
+- **qsa_prompt_attn.cu/.hpp** — prefill QSA attention on tensor cores: one block per (query, KV head)
+  walks its selected cells in 32-cell chunks with online softmax, NO split-K scratch, NO merge
+  kernel; q·k and p·v as m16n8 FP16 MMAs over the 12 query heads per KV head (int8 codes exact in
+  fp16, per-64 scales applied in fp32). Their measurement: the old decode-kernel-per-query path was
+  21% of a 32K prompt (5.6 s of 26 s) at ~150 GB/s / 3.4 TFLOP/s issue-limited. This is our
+  biggest single prefill-attention win; V9-1/V9-2 acceptance item.
+- **qsa_select.cu/.hpp** — prefill indexer: one warp per (query, block) FP32 block scores + 4-pass
+  **radix select** over block ids (replaces 32 bit-serial topk passes; 0.1-0.2 ms/query at 32K ->
+  gone). `qsa.cu` companion: `topk_512` threshold search by 32-pass binary lifting = EXACT ggml
+  top-k with ascending-index ties, no sort, no scratch — the exact-selection invariant for token
+  parity; `kTopkMaxCells` bounds it.
+- **qsa_decode_attn.cu/.hpp** — decode attention, split-K over the KV POOLS through the page table
+  (no gather copy), grid (chunks × kv-head), one chunk read serves all 12 query heads of the KV
+  head, log-sum-exp merge kernel. The decode-attention shape we mirror for V9-3.
+- **kv_q8.cu / kv_q4.cu / kv_stream.cu** — KV write/read kernels: one block per 64-value group,
+  MULTI form (STRATA_LFUSE) writes K+V for several tokens in ONE launch (per-token planes);
+  q4_0 KV with 256-wide Walsh-Hadamard rotation (warp FWHT, deterministic group-max — tie rule
+  matters: all lanes must agree on the scale); `kv_stream` = block-granularity pinned→VRAM copies
+  (16 B/thread, block prefix-sum for sizes). V9-3/V9-6: multi-token KV writes + the streaming copy
+  kernel for the kv-resident tier.
+- **router_top10.cu + native_router.cu** — on-device softmax/top-k/renorm, stable argsort semantics
+  (ties by index ascending; weights gathered from the full-512 softmax, not the top-k).
+  native_router = ggml topk-moe port for the graph path. V9-3: our router must be this (graph-
+  capturable, no host round-trip).
+- **verify_kernels.cu** — the rule that makes spec safe: EVERY kernel in it is the per-token
+  arithmetic of the decode original transcribed with the same operation order, so **a verify window
+  reproduces plain decode bit for bit** (multi-token GDN/elementwise variants). V9-5 must follow
+  the same rule: window kernels ≡ single-token kernels bitwise.
+- **native_mmvq.cu + q8_1_il.cuh** — all-GGUF-type multi-column quantized GEMV, ncols 1..8, one
+  launch per weight for a whole verify window; weight block decoded once per column-set; interleaved
+  q8_1 activation copies for the dot products. This is how they make a T=4 window cost ~1 GEMV per
+  projection, not 4. V9-5 core + helps batched decode generally. (`--use_fast_math` contract.)
+
+### Tier 2 — needed at the stated phase
+- **fused_gr.cu / gr.cu / native_gr_norm.cu / native_gr_postops.cu** — HC/gated-residual:
+  norm = block per residual stream, down/gate = ONE WARP PER ROW striding K (the coalescing fix:
+  262 ms/token -> 8.9); fused_gr folds the HC-read gate into the GEMV epilogue (single kernel);
+  GR multi-token latency-hidden variants; dsv4-hc scale/unary ports. Mirror for V9-4 graph + our
+  HC host-side elimination.
+- **gdn.cu / fused_gdn.cu / native_gdn.cu / native_gdn_preprocess.cu** — GDN: state = one thread
+  per (head, column) LINE, recurrence needs NO barrier (column-local); heads-per-block is a
+  latency-hiding knob (was set wrong, documented); fused_gdn = whole-step fused kernel with
+  multi-token windows + SiLU-vs-sigmoid compile flag (Qwen3.6 gate is SiLU); native_gdn keeps
+  state rows in registers per warp. V9-4/V9-5: our graph GDN must use the window form.
+- **ple.cu / native_ple_postops.cu** — PLE GPU half; note the parity detail: ggml rms_norm sums
+  `(double)(x*x)` of f32-rounded products — copy exactly if we touch it.
+- **quantize_act.cu + s2_gemv_q8.cu** — the activation contract: ggml converts the ACTIVATION to the
+  weight's vec_dot_type before any dot (Q2_0 -> Q8_0). Skipping it = 0.9498% relative mismatch
+  BETWEEN CPU and GPU experts of the SAME token (not a tolerance issue). Any CPU/GPU mix we run
+  must quantize activations identically — V9-1/V9-3 acceptance check.
+- **sampler.cu** — chain order IS the content: penalties -> top_k -> top_p -> min_p -> temperature
+  (llama.cpp order; they fixed their own wrong order in issue #53). V9-7 parity checklist item.
+- **shared_expert.cu** — shared expert + scalar sigmoid gate transcription (SiLU on GATE, not up —
+  documented gotcha).
+- **dflash2.cu** — DFlash2 drafter kernels (V9-X when the drafter lands).
+- **elementwise.cu / rope.cu / native_rope.cu / bf16_gemv.cu / dequant_bf16.cu** — glue:
+  bf16_gemv = warp-per-row coalesced GEMV (same shape fix as gr); NEOX/IMRoPE ports; dequant
+  tables for the bf16 pack path.
+- **cvec.cu** — speed-projection kernel (folded into the fused GR read); off for us.
+
+### Explicit negative results / do-NOT copy (their own findings)
+- **s2_gemv_fast.cu**: "named FAST, is NOT faster" — its two own levers were negative/neutral; instruction-count
+  reductions beyond load-amortisation did nothing. Don't adopt.
+- **s2_gemv_quads.cu**: instruction-issue diagnosis chain (66 G weights/s ~ 7.2 inst/cycle vs the
+  4/cycle issue ceiling). The positive result is recorded in s2_gemv_fast's header: L5's LOAD
+  AMORTISATION took S2 GEMV 10.5 -> 86.2 G weights/s — copy that principle into our GEMVs.
+- **s_gemv.cu**: `__constant__` for the non-linear IQ4 codebook cost **2.12x** (constant memory is
+  only fast when all lanes read the same address). Keep codebooks in registers/L1-friendly loads.
+- **i8_expert.cuh** (dp4a tile path) and **q8_sm60.cuh**: for cards WITHOUT usable tensor cores
+  (Pascal/RDNA2). Our WMMA path is the right one — skip.
+- **qsa_pattn.cu**: bit-exact sm_6x fallback for prompt attention — unnecessary once we have the
+  tensor-core path.
+- **route_prior.cu / native_qsa* variants of topk**: cache-conditioned routing changes output —
+  already rejected (v7 §16); they keep it off too.
+- **gr.cu original sin**: launching `<<<1,256>>>` to fit scratch in shared memory = 1 SM of 48 =
+  262 ms/token. Never size a grid by "what fits"; size by parallelism, shrink the per-thread data.
