@@ -655,3 +655,116 @@ of the pinned llama.cpp (3cf03257) kernels for the native path; the rest are Str
   already rejected (v7 §16); they keep it off too.
 - **gr.cu original sin**: launching `<<<1,256>>>` to fit scratch in shared memory = 1 SM of 48 =
   262 ms/token. Never size a grid by "what fits"; size by parallelism, shrink the per-thread data.
+
+## 13. Mechanism map — prefill orchestrator, driver, spec engine, n-gram reader, quant layer
+(read 2026-12-26, `src/prefill`, `src/program`, `src/quant`, `src/spec`, `src/ngram` + their `include/strata/*` headers)
+
+### 13.1 Prefill (`src/prefill` 1.9 MB + `include/strata/prefill`) — the chunk machine
+Contract (prefill.hpp): positions [pos0, pos0+n) run through ALL layers in chunks, leaving session state (GDN
+recurrence/conv, QSA KV+indexer, PLE history) exactly where per-token decode would have left it. Needs `--native`.
+
+**Two walks, one threshold** (prefill.cpp `stream_all_min()`):
+- STAGED (below the floor): only the experts the chunk ROUTES to are staged (small ring, group-bounded refill);
+- STREAMED (floor and up): EVERY non-resident expert of EVERY layer goes through a big ring in layer order,
+  so the copy engine works THROUGH the attention halves instead of waiting for the layer's routing
+  (at ≥1,024 tokens nearly all experts route anyway). Floor 1,024 since 0.1.30 (measured: 1.5K 621→785,
+  2K 727→934 tok/s, same output); STRATA_PREFILL_STREAM_MIN for A/B.
+- **switch_point_rule.hpp: ON BY DEFAULT for our exact card class** (CUDA, one NVIDIA PCIe discrete card,
+  cc 8.6): the floor is estimated from the card's non-resident-expert share by cost model
+  `P(T)=c_p*X+a_p*T` instead of fixed 1024. V9-2 ports this decision rule.
+- equal_cut_rule: a segment > chunk is cut into `ceil(tokens/chunk)` chunks of EQUAL size (a sub-floor
+  remainder otherwise pays a near-full staged pass; 0.93 at 20-32K tokens).
+- loan_rules: the slot loan is sized from the SAME walk as the request (grid-rounding mismatch once cost
+  +478 streamed experts = 275 ms/1000 tokens). fit_out_rule: the auto-chunk scan prices real layouts
+  (tail 0 under equal cut), which RAISES the auto chunk. prefill_plan: prices against the HOST too — if
+  the file set (experts in neither VRAM nor RAM copy) exceeds the OS page cache, every chunk re-reads it
+  (measured 28-45 GB for one 29K prompt vs 0.9-1.4 GB at a smaller chunk): chunk size is RAM-capped.
+
+**Expert engines** (per layer, at runtime): MMQ (llama.cpp int8 TC path) | **moe_fused_iq.cu = the native GGUF
+IQ-family fused int8 TC path** (sm_80+, STRATA_PF_FUSED=1, default-on in CUDA builds per staged_group_rule):
+GPU-side grouping, per-expert POINTERS into cache/ring slots (NO gather), one launch per expert-batch: gate/up
+with SwiGLU + int8-of-H folded into the epilogue, then down; i-quant blocks decode to int8 in shared memory
+(codebook+sign lookups once per tile); the int32→float exact trick: mma starts at C=0x4B400000, result minus
+1.5·2^23 (|sum| < 2^22 — no rounding, one float add). Covers IQ2_XXS/XS/S, IQ3_XXS/S, IQ4_XS gate/up; Q2_0/IQ4_NL
+down. = V9-1 target, structure confirmed. | FP16 dequant path = last resort, and stream_floor_rule/
+staged_fo_rule exist precisely to keep chunks away from it.
+
+**Copy/overlap machinery** (all on the copy stream): routed_stream: drop ring entries NO token of the chunk
+routes to (measured 47% of streamed copies unused at 1,045 tokens!), issuer keeps ≤ depth copies queued.
+copy_events: one completion event per copy is default; N-th-only rule exists because **under WDDM every
+cudaEventRecord is a submission (~80 µs)** — timer_marks has the same rule for timing marks: two marks in one
+phase are one too many. (Our box is Windows — adopt both disciplines in V9-1: sparse events, sparse timing marks.)
+PLE_COMPACT/PLE_COPY_STREAM: PLE rows go up as raw IQ4_NL and dequantize on device (7× less PCIe) on their own
+stream (4.7 MB = 2.9 ms idle otherwise). kva (late-layer state-only approximation): off for us (v7 §16).
+GDN prefill: kernels.cu walks the chunk token-by-token inside one kernel; **gdn_chunk.cu** = FlashQLA-style
+chunked recurrence (cumsum → kkt → fwd, 64-token chunks, dense matmuls replace the serial chain, triangular
+solve; written FP32, TC later) — sm_70-origin; worth a ktrial for our sm_86 GDN prefill.
+BF16X2 (two bf16 images ≈16 mantissa bits) + FP16 saturation guard (no inf→NaN via down-proj).
+
+### 13.2 Driver (`src/program/generate.cpp` 1.64 MB monolith + include/program)
+Composition line: `embed_row -> 48 captured layer graphs (CPU experts behind a doorbell) -> lm_head -> sample`.
+The prompt is IDS in, no tokenizer inside. Everything else is policy:
+- **Conversation cache** (generate.cpp:2428 + conv_cache.hpp): checkpoints of running state (GDN/PLE/indexer
+  tails) form a PREFIX CHAIN (only prefixes of the current prompt survive — one KV branch at a time) = a radix
+  cache; slot-budget eviction policy in conv_cache.hpp; reply_branch.hpp detects the OpenAI re-send shape
+  (same turn opened again → park live branch, resume from the turn checkpoint). THIS is our V9-7 design.
+- **VRAM-short walk** (split_walk.hpp): mildest-first spill steps (trim stage weights → smaller slot loan →
+  prompt buffers → output head to pinned host → shrink KV window) — same ladder we need for the 262K plan;
+  stage_reserve.hpp: reserve = base + a per-graph WINDOW term (verify graphs captured on first use OOM'd a
+  card by 42 MB); split_ring: the ring size must be chosen BEFORE bytes_needed sizes the loans (ordering bug,
+  kept as a rule).
+- **Batch** (batch_read/batch_groups): prompt reads stop at chunk multiples to interleave decode windows;
+  pipelined slot groups across stages; pipe_probe/par_counters = zero-cost-off pipeline accounting.
+- Watchdog prints module list + thread stack dumps on a stall (Windows) — copy for our hangs.
+- PcieAuto (§11), GatedDraftLimit (draft gating), NibbleCache (4-bit lossless transcode of IQ2_S/IQ3_* gate/up
+  slots — GP100-only, NOT for us), adaptive_range/adapt_decay (adaptive-tier batched copy bookkeeping),
+  gpu_report (names the processes holding VRAM when a start allocation fails — cheap win for ultrallm.exe).
+
+### 13.3 Spec engine (`src/spec`) — pure decision logic, portable without CUDA
+- controller.hpp: each round maximize E[committed tokens]/T over {none, suffix≤proposal, MTP≤K_MAX}; keep k=0
+  unless +5% min_gain. Acceptance = per-position EMA (MTP) / per-match-length-bucket EMA (lookup). Cost model
+  = MEASURED numbers: dense per-token ratio from MMVQ multi-column benches, distinct experts per window from
+  the routing trace, CPU extra-token cost — all dated bench files in docs.
+- draft_policy: lookup window only if its best E/cost (E(k)=1+q+…+q^k by match bucket) beats MTP's measured
+  E/cost by a margin; window costs are EMA'd measured round times with a prior for unseen sizes.
+- suffix_drafter: trigram open-addressing index of prompt+accepted output, WAYS most-recent ends, ~20 B/token
+  bounded, O(1) append; extend-back up to max_match, longest wins, min_match gate. NO weights, no GPU —
+  we can port this whole file class early; it is what makes coding-style repeats (edits/refactors) fast.
+- window_rule: per-round rule switches by ACTIVE source; DF2_LOOKUP_SKIP: with a long suffix match, skip the
+  DFlash2 draft round entirely (its first-token test would be thrown away; saves 1.2-2.4 ms) and defer the
+  draft. draft_source: extra sources (e.g. retrieval) append to the SAME window; longest match wins.
+- draft_vocab: a DFlash2-alone start REQUIRES the draft-vocab subset (whole head = +0.7 ms/round; missing file
+  = start error). spec_start.hpp: "position 0" vs "-1 = off" confusion — an off-by-one story worth remembering
+  when we wire our loop entry.
+V9-5 = port controller + draft_policy + suffix_drafter as host-side pure logic + verify-window windows
+(costs from OUR measured (k+1)-token round times).
+
+### 13.4 N-gram / PLE read (`src/ngram/ple_reader.cpp`)
+320,001,536 × 90 B rows (IQ4_NL, 26.8 GiB) NEVER resident: every row = unbuffered 4 KiB DirectFile read.
+Split API is the mechanism: `Ticket t = issue(rows, out)` as soon as the token id is known → embedding+layer0
+runs → `collect(t)` before layer 1. A token needs 16 rows on 16 pages — hiding window = embed+layer0. Prefill:
+issue ALL 16×N rows of the NEXT chunk while the current chunk computes (pages deduped, sorted, max-inflight
+cap). Optional bounded row cache (clock eviction): 95 MB cache served ~82% at frozen corpus; 20-34% recurrence
+inside one long prompt. Our PLE store must keep this issue/collect shape and the sorted-deduped batch reads.
+
+### 13.5 Quant layer (`src/quant`) — the arithmetic-contract discipline
+Own CPU quant stack: `Arith` (whose bits: ggml-cpu's AVX/AVX2/Generic flavours differ in accumulation order and
+in ROUNDING — Q8_0/Q8_1 tie rounding: NEAREST on AVX vs HALF-AWAY in generic `_ref`) is a first-class type,
+separate from `Isa` (what the CPU can run). A kernel must give its contract's bits whatever lane width it runs
+in. selfcheck = power-of-two-scale synthetic rows so every contract op is EXACT (catches wrong lane/shuffle/
+table); the ORDER is oracle-checked against ggml-cpu per flavour; float contraction (FMA fusing) is pinned in
+the build flags (STRATA_NOFUSE). Our CPU expert + activation-quant path needs the same discipline: pick ONE
+flavour, verify kernels against a scalar reference with exact-input rows, and never let MSVC contraction change
+tokens silently.
+
+### 13.6 Concrete additions to phases from this scan (no phase changes)
+- V9-1: sparse-events rule for WDDM (copy_events/timer_marks discipline); GPU-side grouping + in-place expert
+  pointers (no gather) in our prefill MoE; exact int32→float mma trick where we use s8 mma.
+- V9-2: switch_point_rule floor estimation (our cc = 8.6 PCIe class = their default-on), equal_cut,
+  loan==walk sizing, host page-cache pricing of the chunk (RAM cap).
+- V9-3: routed_stream: drop non-routed streamed entries + bounded-depth issuer.
+- V9-5: suffix_drafter (pure host) can land EARLY — it needs no CUDA, only the committed-token feed;
+  controller/draft_policy as pure logic with our own measured costs; verify windows ride the V9-4 graphs.
+- V9-7: conversation cache = prefix-chain checkpoints (conv_cache/reply_branch design), turn-token 248045.
+- Cross: quant-arithmetic-contract discipline for any CPU/GPU mixed path (one flavour, exact-row selfcheck);
+  PLE issue/collect overlap shape; gpu_report-style allocation-failure report.
