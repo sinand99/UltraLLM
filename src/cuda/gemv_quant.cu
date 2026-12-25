@@ -14040,6 +14040,18 @@ static bool rope_dev_selftest() {
         }
 
         static void rt_tail(size_t smem);
+        // P11-H: row-slice wrapper. The verify window runs T rows; each row's
+        // router writes its own id/weight slice. No host mirror, no graph -
+        // the window publishes through its own doorbell kernel.
+        bool native_router_top10_row(const float* d_logits, int32_t* d_ids,
+            float* d_weights) {
+            if (!g_natS || !d_logits || !d_ids || !d_weights) return false;
+            const size_t smem = 512 + RT_N * 8 + RT_N * 4;
+            fnx_router_top10_kernel << <1, RT_NT, smem, g_natS >> > (
+                d_logits, (int*)d_ids, d_weights);
+            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
         // The captured body. NO sync, NO allocation, fixed addresses only.
         // Device-fed head node (C2): logits come from a device buffer, for the
         // step graph where no host row exists at record time. The D2H mirror
@@ -14454,7 +14466,6 @@ static bool rope_dev_selftest() {
                 if (memcmp(hd.data(), he.data(), C * 3 * 4) != 0) ok = false;
                 cudaFree(hE);
             } else ok = false;
-            char buf[80];
             fprintf(stderr, "  vw conv selftest: %s\n",
                 ok ? "BIT-EXACT PASS" : "FAIL");
             cudaFree(hA); cudaFree(hB); cudaFree(rows);

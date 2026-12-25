@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <string>
 #include <vector>
+#include "gemv_quant.cuh"   // VW_MAXT (window width bound) lives there
 
 namespace fnx {
     namespace cuda {
@@ -59,6 +60,39 @@ namespace fnx {
             uint32_t bG, bU, bD;
         };
 
+        // ---- P11-H: window (verify-width) MoE --------------------------------
+        // Same protocol as the T=1 path with T*K pick slots. Kept as SEPARATE
+        // structs so the hot T=1 mailbox/plan layout (and every node that
+        // reads it) stays byte-identical. Pick index p = row*K + pick.
+        constexpr int MG_MAXKW = 8 * MG_MAXK;          // 128 pick slots
+        struct MgPlanW {
+            int32_t nres, nstg;
+            int32_t dres[MG_MAXKW], dstg[MG_MAXKW];  // parts row (pick index)
+            int32_t isgpu[MG_MAXKW];
+            // per-ENTRY x-row index for moe_step_gu_dn (entries compact, so
+            // not derivable from the entry index; dtsr = resident list,
+            // dtsg = staged list - same split as the GEMV calls).
+            int32_t dtsr[MG_MAXKW], dtsg[MG_MAXKW];
+            uint64_t pr[MG_MAXKW], pu[MG_MAXKW], pd[MG_MAXKW];
+            uint64_t sr[MG_MAXKW], su[MG_MAXKW], sd[MG_MAXKW];
+            uint64_t gh[MG_MAXKW], uh[MG_MAXKW], dh[MG_MAXKW];
+            uint32_t bG, bU, bD;
+        };
+        struct MgMailW {
+            volatile uint32_t seq;
+            volatile uint32_t doorbell;
+            volatile uint32_t skipw;
+            volatile uint32_t flagA;
+            volatile uint32_t flagB;
+            volatile uint32_t flagR;
+            volatile uint32_t flagE;
+            uint32_t pad0;
+            int32_t ids[MG_MAXKW];
+            float   w[MG_MAXKW];
+            float   x[VW_MAXT][MG_MAXE];     // device -> host: per-row FFN input
+            MgPlanW plan;
+            float   rows[MG_MAXKW][MG_MAXE]; // host -> device: CPU results
+        };
         // Mailbox: ONE host allocation, cudaHostAlloc'd, so the device and
         // the host share it without pointers inside (capture-legal: the
         // addresses are constants). The device writes ids/w/x/doorbell/skipw
@@ -212,5 +246,39 @@ namespace fnx {
         // combine: k-ascending weighted sum of parts + sigmoid(gate_dot) *
         // shared row (the engine's moe_service order, native_moe.cu).
         bool mg_step_combine(float* d_blk, const float* d_topw);
+        // ---- P11-H window variants (T rows; all addresses fixed at capture,
+        // counts read from the device plan at launch). Buffer layout:
+        //   ids/w  [T*K], per-row logits [T*NX], x/blk/sho [T*E],
+        //   shared h [T*FE]; pick p = row*K + pick; dtsW[p] = p/K.
+        bool mg_w_ready();
+        // window scratch (device, owned by moe_graph; sized for VW_MAXT rows)
+        float*   mg_w_ids();        // int32 storage [MG_MAXKW] (cast at call)
+        float*   mg_w_w();          // weights      [MG_MAXKW]
+        float*   mg_w_logits();     // router logits [VW_MAXT][NX]
+        float*   mg_w_shlogit();    // per-row shared gate dots [VW_MAXT]
+        float*   mg_w_shg();        // [VW_MAXT][FE]
+        float*   mg_w_shu();
+        float*   mg_w_shh();
+        float*   mg_w_sho();        // [VW_MAXT][E]
+        int32_t* mg_w_ids_i();      // ids as int32 (same storage)
+        // device plan + doorbell for a window (d_x = contiguous [T][E]).
+        bool mg_w_plan(int L, const float* d_x, int T);
+        // wait(A)+plan copy, resident GEMVs, wait(B), staged GEMVs,
+        // row copies. Same order as mg_moe_tiers with W-plan fields.
+        bool mg_w_tiers(int L, const float* d_x, int gu_kind, int dn_kind,
+            int T);
+        bool mg_w_sh_swiglu(int T);
+        // combine for one window row r: blk row + topw slice + shared row.
+        bool mg_w_combine(int row, float* d_blk, const float* d_topw);
+        // ---- window host service (own mailbox + seq counter) -------------
+        bool mg_w_token_begin(std::string& err);   // seq++ for a window
+        int  mg_w_svc_arrive(int L, std::string& err);
+        const int32_t* mg_w_svc_ids();
+        const float* mg_w_svc_w();
+        const float* mg_w_svc_x(int row);          // row base in the mailbox
+        float* mg_w_svc_row(int pick);
+        MgPlanW* mg_w_plan_host();
+        bool mg_w_svc_raise(int L, std::string& err);
+        bool mg_w_ok(std::string& err);
     }
 }

@@ -59,6 +59,16 @@ namespace {
 
     MgMail* g_mb = nullptr;           // pinned; host view == device view
     uint32_t g_mg_seq = 0;            // host token counter (mirrors mb->seq)
+    // ---- P11-H window (verify-width) state: separate buffers/structs so
+    // the T=1 hot path never changes shape. Ring math reuses g_mg_seq. ----
+    int32_t* g_wIds = nullptr;        // [MG_MAXKW]
+    float* g_wW = nullptr;            // [MG_MAXKW]
+    float* g_wLogits = nullptr;       // [VW_MAXT][NX]
+    float* g_wShl = nullptr;          // [VW_MAXT]
+    float* g_wShg = nullptr, * g_wShu = nullptr, * g_wShh = nullptr;
+    float* g_wSho = nullptr;          // [VW_MAXT][E]
+    MgPlanW* g_dpW = nullptr;         // device window plan
+    MgMailW* g_mbW = nullptr;         // pinned window mailbox
 
     // staging slots: three regions, slot stride = the max class size
     char* g_stgG = nullptr; char* g_stgU = nullptr; char* g_stgD = nullptr;
@@ -317,7 +327,8 @@ bool mg_init(const MgInit& in, std::string& err) {
     }
     if (in.E > MG_MAXE) { err = "mg_init: E > MG_MAXE"; return false; }
     const MgInit& c = in;
-    if (!moe_step_ensure(c.E, c.FE, MG_MAXK)) {
+    // P11-H: capacity covers verify windows too (T*K pick rows in g_mx_o).
+    if (!moe_step_ensure(c.E, c.FE, MG_MAXKW)) {
         err = "mg_init: moe_step_ensure failed"; return false;
     }
     const size_t nb = (size_t)in.NL * (size_t)in.NX;
@@ -355,6 +366,26 @@ bool mg_init(const MgInit& in, std::string& err) {
         if (ok) ok = cudaHostAlloc((void**)&g_stgHp, bG * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
         if (ok) ok = cudaHostAlloc((void**)&g_stgHu, bU * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
         if (ok) ok = cudaHostAlloc((void**)&g_stgHd, bD * MG_NSTG, cudaHostAllocDefault) == cudaSuccess;
+    }
+    // ---- P11-H: verify-window buffers (always sized; the T=1 hot path is
+    // structurally separate, so this costs RAM only, never cycles). ----
+    if (ok) {
+        ok &= cudaMalloc((void**)&g_wIds, sizeof(int32_t) * MG_MAXKW) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wW, sizeof(float) * MG_MAXKW) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wLogits,
+            sizeof(float) * (size_t)in.NX * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wShl, sizeof(float) * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wShg, sizeof(float) * (size_t)in.FE * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wShu, sizeof(float) * (size_t)in.FE * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wShh, sizeof(float) * (size_t)in.FE * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_wSho, sizeof(float) * (size_t)in.E * VW_MAXT) == cudaSuccess;
+        ok &= cudaMalloc((void**)&g_dpW, sizeof(MgPlanW)) == cudaSuccess;
+    }
+    if (ok) {
+        MgMailW* mbw = nullptr;
+        ok &= cudaHostAlloc((void**)&mbw, sizeof(MgMailW),
+            cudaHostAllocDefault) == cudaSuccess;
+        if (ok) { std::memset((void*)mbw, 0, sizeof(MgMailW)); g_mbW = mbw; }
     }
     if (!ok) {
         err = "mg_init: allocation failed";
@@ -847,6 +878,258 @@ const float* mg_v_blk(int L) { return g_vBlk + (size_t)L * (size_t)g_mg_E; }
 float mg_v_shlogit(int L) { return g_vSl ? g_vSl[L] : 0.0f; }
 const float* mg_v_sho(int L) { return g_vSho + (size_t)L * (size_t)g_mg_E; }
 const float* mg_v_res(int L) { return g_vRes + (size_t)L * (size_t)g_vResW; }
+
+// ======================= P11-H: window (verify-width) MoE ====================
+// Same protocol as the T=1 path with T*K pick slots; every count is read
+// from the device plan at launch, so ONE capture per width serves every
+// r. The window never reuses the T=1 mailbox - its own pinned MgMailW.
+
+// Plan a single row's picks. Rows are processed by SEPARATE launches in
+// row order; each appends its resident entries after the running count
+// (the previous row's kernel already landed on this stream).
+__global__ void mg_resplan_w_kernel(MgMailW* mb, MgPlanW* dp,
+    const int32_t* __restrict__ idsW,
+    const uint64_t* __restrict__ rg, const uint64_t* __restrict__ ru,
+    const uint64_t* __restrict__ rd, int NX, int L, int K, int NL,
+    int row, int T) {
+    if (threadIdx.x >= 32) return;
+    const int lane = (int)threadIdx.x;
+    const int base = row ? dp->nres : 0;
+    int ok = 0; uint64_t g = 0, u = 0, d = 0;
+    if (lane < K) {
+        const int e = idsW[(size_t)row * K + lane];
+        ok = (e >= 0 && e < NX);
+        if (ok) {
+            const int idx = L * NX + e;
+            g = rg[idx]; u = ru[idx]; d = rd[idx];
+            ok = (g != 0 && u != 0 && d != 0);
+        }
+    }
+    const unsigned m = __ballot_sync(0xffffffffu, ok);
+    if (ok) {
+        const int c = base + __popc(m & ((1u << lane) - 1u));
+        dp->pr[c] = g; dp->pu[c] = u; dp->pd[c] = d;
+        dp->dres[c] = row * K + lane;   // parts row = GLOBAL pick index
+        dp->dtsr[c] = row;              // this entry reads row's x
+    }
+    if (lane == 0) dp->nres = base + __popc(m);
+    if (lane >= K || !ok) return;
+    dp->isgpu[row * K + lane] = 1;
+    if (row != T - 1 || lane != 0) return;
+    if (dp->nres != T * K) { mb->skipw = 0u; __threadfence_system(); return; }
+    dp->nstg = 0;
+    for (int i = 0; i < T * K; ++i) dp->isgpu[i] = 1;
+    __threadfence();
+    mb->skipw = mg_ring_dev((const MgMail*)mb, NL, L);
+    __threadfence_system();
+}
+// Publish the WHOLE window (ids/w [T*K], x rows [T][E]) then ring.
+__global__ void mg_doorbell_w_kernel(MgMailW* mb,
+    const int32_t* __restrict__ idsW, const float* __restrict__ wW,
+    const float* __restrict__ xW, int K, int E, int L, int NL, int T) {
+    const uint32_t ring = mg_ring_dev((const MgMail*)mb, NL, L);
+    const int n = T * K + T * E;
+    for (int i = (int)(blockIdx.x * blockDim.x + threadIdx.x); i < n;
+        i += (int)(gridDim.x * blockDim.x)) {
+        if (i < T * K) { mb->ids[i] = idsW[i]; mb->w[i] = wW[i]; }
+        else {
+            const int j = i - T * K; const int r = j / E, c = j - r * E;
+            mb->x[r][c] = xW[(size_t)r * E + c];
+        }
+    }
+    __threadfence_system();
+    __syncthreads();
+    if (threadIdx.x == 0 && blockIdx.x == 0) {
+        mb->doorbell = ring;
+        __threadfence_system();
+    }
+}
+// The two mailbox structs share an IDENTICAL flag-word prefix (seq,
+// doorbell, skipw, flagA/B/R/E, pad0), so the shared spin/ring helpers
+// apply to both by reinterpret-casting to the T=1 struct. Static proof:
+static_assert(offsetof(MgMail, ids) == offsetof(MgMailW, ids),
+    "mailbox flag-word prefix must match MgMail");
+static_assert(offsetof(MgMail, flagE) == offsetof(MgMailW, flagE),
+    "mailbox flag-word prefix must match MgMail");
+__global__ void mg_wait_w_kernel(MgMailW* mb, const volatile uint32_t* p,
+    int L, int NL, uint32_t ebit) {
+    const uint32_t ring = mg_ring_dev((MgMail*)mb, NL, L);
+    if (mb->skipw == ring) return;   // device planned everything: no host
+    mg_spin_ge(p, ring, (MgMail*)mb, ebit | (uint32_t)((L + 1) << 8));
+}
+__global__ void mg_plancopy_w_kernel(MgMailW* mb, MgPlanW* dp, int L, int NL) {
+    const uint32_t ring = mg_ring_dev((MgMail*)mb, NL, L);
+    if (mb->skipw == ring) return;
+    const int nw = (int)(sizeof(MgPlanW) / sizeof(unsigned));
+    const unsigned* s = (const unsigned*)&mb->plan;
+    unsigned* t = (unsigned*)dp;
+    for (int i = (int)threadIdx.x; i < nw; i += (int)blockDim.x) t[i] = s[i];
+}
+__global__ void mg_rowcopy_w_kernel(MgMailW* mb, const MgPlanW* dp,
+    float* parts, int E, int L, int NL, int TK) {
+    const uint32_t ring = mg_ring_dev((MgMail*)mb, NL, L);
+    if (mb->skipw == ring) return;
+    const int k = (int)blockIdx.x;
+    if (k >= TK || dp->isgpu[k]) return;
+    const float* src = mb->rows[k];
+    float* dst = parts + (size_t)k * (size_t)E;
+    for (int i = (int)threadIdx.x; i < E; i += (int)blockDim.x)
+        dst[i] = src[i];
+}
+__global__ void mg_stagecopy_w_kernel(MgMailW* mb, const MgPlanW* dp,
+    int L, int NL) {
+    const uint32_t ring = mg_ring_dev((MgMail*)mb, NL, L);
+    if (mb->skipw == ring) return;
+    const int k = (int)blockIdx.x;
+    if (k >= dp->nstg) return;
+    const uint64_t srcp[3] = { dp->gh[k], dp->uh[k], dp->dh[k] };
+    const uint64_t dstp[3] = { dp->sr[k], dp->su[k], dp->sd[k] };
+    const uint32_t bsz[3] = { dp->bG, dp->bU, dp->bD };
+    for (int r = 0; r < 3; ++r) {
+        if (!srcp[r] || !dstp[r] || (bsz[r] & 15u)) return;
+        const uint4* src = (const uint4*)(uintptr_t)srcp[r];
+        uint4* dst = (uint4*)(uintptr_t)dstp[r];
+        const int n16 = (int)(bsz[r] >> 4);
+        for (int i = (int)threadIdx.x; i < n16; i += (int)blockDim.x)
+            dst[i] = src[i];
+    }
+}
+
+// ---------------- window API ----------------
+bool mg_w_ready() { return g_mg_armed && g_mbW && g_dpW && g_wIds; }
+float* mg_w_ids() { return (float*)g_wIds; }
+int32_t* mg_w_ids_i() { return g_wIds; }
+float* mg_w_w() { return g_wW; }
+float* mg_w_logits() { return g_wLogits; }
+float* mg_w_shlogit() { return g_wShl; }
+float* mg_w_shg() { return g_wShg; }
+float* mg_w_shu() { return g_wShu; }
+float* mg_w_shh() { return g_wShh; }
+float* mg_w_sho() { return g_wSho; }
+
+bool mg_w_plan(int L, const float* d_x, int T) {
+    if (!g_mg_armed || !d_x || L < 0 || L >= g_mg_NL) return false;
+    if (T < 1 || T > VW_MAXT) return false;
+    cudaStream_t s = native_stream();
+    for (int r = 0; r < T; ++r) {
+        mg_resplan_w_kernel << <1, 32, 0, s >> > (g_mbW, g_dpW, g_wIds,
+            g_resG, g_resU, g_resD, g_mg_NX, L, g_mg_NU, g_mg_NL, r, T);
+        if (cudaGetLastError() != cudaSuccess) return false;
+    }
+    const int n = g_mg_NU * T + (int)g_mg_E * T;
+    const int nb = (n + 255) / 256;
+    mg_doorbell_w_kernel << <(unsigned)nb, 256, 0, s >> > (g_mbW, g_wIds,
+        g_wW, d_x, g_mg_NU, (int)g_mg_E, L, g_mg_NL, T);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+bool mg_w_tiers(int L, const float* d_x, int gu_kind, int dn_kind, int T) {
+    if (!g_mg_armed || !d_x || L < 0 || L >= g_mg_NL) return false;
+    if (T < 1 || T > VW_MAXT) return false;
+    cudaStream_t s = native_stream();
+    float* parts = moe_step_o_dev();
+    // GPU's half first (device plan already holds every row's residents).
+    if (!moe_step_gu_dn(MG_MAXKW, (const size_t*)g_dpW->pr,
+        (const size_t*)g_dpW->pu, (const size_t*)g_dpW->pd,
+        g_dpW->dtsr, d_x, g_mg_E, g_mg_FE, gu_kind, dn_kind,
+        &g_dpW->nres, g_dpW->dres)) return false;
+    mg_wait_w_kernel << <1, 1, 0, s >> > (g_mbW, &g_mbW->flagA, L, g_mg_NL,
+        MG_EBIT_A);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    mg_plancopy_w_kernel << <1, 128, 0, s >> > (g_mbW, g_dpW, L, g_mg_NL);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    mg_stagecopy_w_kernel << <(unsigned)MG_MAXKW, 256, 0, s >> > (g_mbW,
+        g_dpW, L, g_mg_NL);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    mg_rowcopy_w_kernel << <(unsigned)MG_MAXKW, 256, 0, s >> > (g_mbW, g_dpW,
+        parts, (int)g_mg_E, L, g_mg_NL, T * g_mg_NU);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    if (!moe_step_gu_dn(MG_MAXKW, (const size_t*)g_dpW->sr,
+        (const size_t*)g_dpW->su, (const size_t*)g_dpW->sd,
+        g_dpW->dtsg, d_x, g_mg_E, g_mg_FE, gu_kind, dn_kind,
+        &g_dpW->nstg, g_dpW->dstg)) return false;
+    return true;
+}
+
+bool mg_w_sh_swiglu(int T) {
+    if (!g_mg_armed || T < 1 || T > VW_MAXT) return false;
+    const int blk = 256;
+    const unsigned nb = (unsigned)((g_mg_FSH + blk - 1) / blk);
+    cudaStream_t s = native_stream();
+    for (int r = 0; r < T; ++r) {
+        mg_swiglu_sh_kernel << <nb, blk, 0, s >> > (
+            g_wShg + (size_t)r * g_mg_FSH, g_wShu + (size_t)r * g_mg_FSH,
+            g_wShh + (size_t)r * g_mg_FSH, (int)g_mg_FSH);
+        if (cudaGetLastError() != cudaSuccess) return false;
+    }
+    return true;
+}
+
+bool mg_w_combine(int row, float* d_blk, const float* d_topw) {
+    if (!g_mg_armed || !d_blk || !d_topw) return false;
+    if (row < 0 || row >= VW_MAXT) return false;
+    const int blk = 256;
+    // parts rows for this window row are the contiguous pick range
+    // [row*K, row*K+K) - dres/dstg write pick-indexed rows.
+    const float* parts = moe_step_o_dev()
+        + (size_t)row * (size_t)g_mg_NU * (size_t)g_mg_E;
+    mg_combine_kernel << <(unsigned)((g_mg_E + blk - 1) / blk), blk, 0,
+        native_stream() >> > (parts, d_topw, g_wShl + row,
+            g_wSho + (size_t)row * g_mg_E, d_blk, g_mg_NU, (int)g_mg_E);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+// ---- window host service (same ring math, own mailbox) ----
+bool mg_w_token_begin(std::string& err) {
+    if (!g_mg_armed || !g_mbW) { err = "mg_w_token_begin: not armed"; return false; }
+    ++g_mg_seq;
+    g_mbW->seq = g_mg_seq;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+}
+int mg_w_svc_arrive(int L, std::string& err) {
+    if (!g_mbW) { err = "mg_w_svc_arrive: no mailbox"; return -1; }
+    const uint32_t ring = mg_ring_of(g_mg_seq, L);
+    auto t0 = std::chrono::steady_clock::now();
+    for (;;) {
+        if (g_mbW->flagE) {
+            const unsigned fe = (unsigned)g_mbW->flagE;
+            err = "mg_w_svc_arrive: wait timeout L" +
+                std::to_string((int)(fe >> 8) - 1);
+            return -1;
+        }
+        if (g_mbW->skipw == ring) return 0;
+        if (g_mbW->doorbell == ring) return 1;
+        if (g_mbW->doorbell > ring) return 0;
+        (void)cudaStreamQuery(native_stream());
+        if (std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(25)) {
+            err = "mg_w_svc_arrive: layer " + std::to_string(L) + " never rang";
+            return -1;
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+    }
+}
+const int32_t* mg_w_svc_ids() { return g_mbW->ids; }
+const float* mg_w_svc_w() { return g_mbW->w; }
+const float* mg_w_svc_x(int row) { return &g_mbW->x[row][0]; }
+float* mg_w_svc_row(int pick) { return &g_mbW->rows[pick][0]; }
+MgPlanW* mg_w_plan_host() { return &g_mbW->plan; }
+bool mg_w_svc_raise(int L, std::string& err) {
+    if (!g_mbW) { err = "mg_w_svc_raise: no mailbox"; return false; }
+    std::atomic_thread_fence(std::memory_order_release);
+    g_mbW->flagA = mg_ring_of(g_mg_seq, L);
+    return true;
+}
+bool mg_w_ok(std::string& err) {
+    if (!g_mbW) return true;
+    if (g_mbW->flagE) {
+        err = "window: in-graph wait timed out (flagE=" +
+            std::to_string((unsigned)g_mbW->flagE) + ")";
+        g_mbW->flagE = 0;
+        return false;
+    }
+    return true;
+}
 
     }   // namespace cuda
 }   // namespace fnx

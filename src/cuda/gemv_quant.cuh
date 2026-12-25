@@ -97,6 +97,10 @@ namespace fnx {
         // D10b C2: device-fed router for the step-graph walk (records the same
         // body, logits from a DEVICE buffer; publish node included).
         bool native_router_top10_dev(const float* d_logits);
+        // P11-H: one window row's router (bit-exact same kernel, explicit
+        // per-row output slice; no host mirror, no child graph).
+        bool native_router_top10_row(const float* d_logits, int32_t* d_ids,
+            float* d_weights);
         // P11-G graph MoE: device router outputs (valid after rt graph exists)
         // and the device expert data plane driven from device tables.
         const int32_t* native_router_dev_ids();
