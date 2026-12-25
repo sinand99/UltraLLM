@@ -976,3 +976,40 @@ Map of what's there (counts from scan 2026-12-26):
 Convention to copy: one test binary per rule/kernel, tiny `check()` harness, no framework; GPU tests carry a
 `*_parity`/`*_golden` form against a CPU reference; pure-logic rules get CPU-only tests. For every V9 phase,
 check `tests/<subsystem>/` for an existing test before writing ours.
+
+
+## 18. Strata docs folder (`G:/AI/Text/Apps/Strata/docs`) — relevant files only (scan 2026-12-26)
+
+All 82 files + 7 subfolders checked; only the ones relevant to our box (RTX 3070 Ti 8 GB sm_86, 5900X, 64 GB)
+and model are linked below. The rest (product/user guides, other hardware, other models, TUI docs, changelogs)
+intentionally omitted. RULE: before implementing/tuning anything in a phase, check this list first — several
+findings are measured on our exact hardware class.
+
+- [PREFILL_HEAD_ALIAS.md](file:///G:/AI/Text/Apps/Strata/docs/PREFILL_HEAD_ALIAS.md) — THE 8 GB prefill table: chunk IS the prefill lever on a small card (256->151, 512->293, 768->387, 1024->443, 1280->514 t/s); alias the 417 MiB output head's VRAM into prompt buffers while prefilling. → V9-1/V9-2 VRAM budgeting
+- [EXPERTDEC.md](file:///G:/AI/Text/Apps/Strata/docs/EXPERTDEC.md) — verify-window expert kernel for OUR shapes (IQ2_XXS/IQ2_XS/IQ3_XXS/IQ3_S/IQ2_S @ n_embd 2560, down Q8_0 @ n_ff 640): stage q8_1 activations in shared memory instead of 9 scattered 4-B re-reads; otherwise one extra verify row costs 60% of a whole expert (2080 Ti). Bitwise identical output. → V9-3/V9-5 experts
+- [QSAROWS.md](file:///G:/AI/Text/Apps/Strata/docs/QSAROWS.md) — sm_86-measured (RTX 3060): long-context QSA block scoring is shared-memory/shuffle-issue bound (~20 us per query at 32K blocks); queries stay in registers, 6 shuffles instead of 20. → QSA decode + spec windows
+- [MMVQ_IL_TABLE.md](file:///G:/AI/Text/Apps/Strata/docs/MMVQ_IL_TABLE.md) — 2-4-token dense GEMV row-take tables; kIlRowsShared measured on an RTX 3060 = our class; full method to measure our card (mmvq_il_parity --bench --emit-table, 3% rule, STRATA_MMVQ_IL_ROWS A/B without rebuild). → V9-5 verify dense path
+- [GDN_CONTRACT.md](file:///G:/AI/Text/Apps/Strata/docs/GDN_CONTRACT.md) — GDN prompt-path contract read from their source: S=128, HK=16, HV=16 - value head uses key head vh % 16, NOT vh/3 (FLA groups differently - silent-correctness trap); stage split conv+gates / recurrence / out-proj; harness tests/gdn/gdn_fixture.hpp. → audit our GDN before touching it
+- [KV_PREFETCH.md](file:///G:/AI/Text/Apps/Strata/docs/KV_PREFETCH.md) — overlap the next attention layer's cached-KV upload on a second stream during prefill; validated on Qwen3.8-Flash-Next IQ3_S 131K INT8 KV over PCIe 3.0 (closest box to ours). → V9-7 prefix restore
+- [KVA.md](file:///G:/AI/Text/Apps/Strata/docs/KVA.md) — faster long cold prompts: early layers exact, late layers build ONLY the recurrent state (GDN state, QSA K/V pages, indexer tokens) - skip attention output + MoE; defaults split 36 (layers 36-47 of 48) + 2048 exact tail. Big TTFT lever for 262K sessions. → V9-7 candidate / V9-X decision
+- [PROMPT_CACHE_TAIL.md](file:///G:/AI/Text/Apps/Strata/docs/PROMPT_CACHE_TAIL.md) — one extra near-tail checkpoint at a real chunk boundary, evict-first, bounded. → V9-7 checkpoint policy
+- [MESSAGE_BOUNDARY_CACHE.md](file:///G:/AI/Text/Apps/Strata/docs/MESSAGE_BOUNDARY_CACHE.md) — checkpoint at the previous turn boundary (prefix >= 8192, tail <= 1 chunk) - the 'user edited their last message' reuse case. → V9-7 checkpoint policy
+- [BATCHED_DMA.md](file:///G:/AI/Text/Apps/Strata/docs/BATCHED_DMA.md) — cudaMemcpyBatchAsync batched expert uploads, CUDA 13+ only (we build 12.8 -> N/A now); pinned immutable sources, >128 falls back to per-copy. → toolchain note
+- [VRAM_ELASTIC.md](file:///G:/AI/Text/Apps/Strata/docs/VRAM_ELASTIC.md) — expert cache allocated as 512 MiB segments, map/unmap on demand; exactly what must stay fixed (dense, KV, context, prompt buffers). → V9-8 VRAM pattern
+- [BENCHMARK_PROTOCOL.md](file:///G:/AI/Text/Apps/Strata/docs/BENCHMARK_PROTOCOL.md) — frozen-corpus standard bench ('strata bench run', 2-4 min, JSON result schema). → model for our V9 acceptance harness
+- [BATCHING.md](file:///G:/AI/Text/Apps/Strata/docs/BATCHING.md) — --batch N: decode N conversations in one verify window, weights read once for all slots - same mechanism spec decoding uses. → reference
+- [RESEARCH_RUNS.md](file:///G:/AI/Text/Apps/Strata/docs/RESEARCH_RUNS.md) — their experiment log incl. negative results - skim before trying any new idea so we don't repeat a failed one. → before any new experiment
+- [QUANTS.md](file:///G:/AI/Text/Apps/Strata/docs/QUANTS.md) — their quant quality table. → cross-check §14
+- [DETAILS.md](file:///G:/AI/Text/Apps/Strata/docs/DETAILS.md) — the big engine/server technical reference (speed tables, HTTP API, every setting, memory modes, dated measurements). → read matching section before any tuning
+- [SETTINGS.md](file:///G:/AI/Text/Apps/Strata/docs/SETTINGS.md) — settings reference. → before changing any setting
+- [CAPABILITIES.md](file:///G:/AI/Text/Apps/Strata/docs/CAPABILITIES.md) — feature matrix by model/hardware. → scope checks
+- [IMAGES.md](file:///G:/AI/Text/Apps/Strata/docs/IMAGES.md) — image input product docs (what images do to the prompt/serve path). → V9-8 background
+
+### Extracted facts worth keeping at hand
+1. On an 8 GB card prefill speed scales with chunk up to 1280+ tokens — free VRAM IS the prefill budget; alias the output head during prompt reads (PREFILL_HEAD_ALIAS.md).
+2. sm_86 QSA block scoring is shuffle/shared-memory-issue bound at long context; register-resident queries fix it (QSAROWS.md).
+3. A verify-window extra expert row costs ~60% of a whole expert unless activations are staged in shared memory (EXPERTDEC.md).
+4. Dense small-batch GEMV has per-card row-take tables; `kIlRowsShared` = RTX 3060-class measurements = our class (MMVQ_IL_TABLE.md).
+5. GDN head mapping trap: qh = vh % HK, NOT vh/3 (GDN_CONTRACT.md).
+6. Long cold prompts can skip late-layer compute entirely, building state only (split 36 + 2048 exact tail) (KVA.md).
+7. Cached-KV upload belongs on a second stream during prefill (KV_PREFETCH.md).
