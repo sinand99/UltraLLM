@@ -155,6 +155,16 @@ namespace fnx {
         bool native_gdn_chain_T(int gidx, int Hk, int Hv, int Sk, int qkvD, int inner,
             int T, float eps, float qsc, int tiled,
             const float* h_gg, const float* h_be, float* h_o);
+        // P11-H: verification-window chain. Never mutates hist/state; staged
+        // outputs identical to sequential T=1 chains (ktest BIT-EXACT gate on
+        // the kernels). commit_w advances exactly r = *d_rdev accepted rows.
+        bool native_gdn_chain_w(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int inner, int T, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o,
+            int ab_dev = 0);
+        bool native_gdn_chain_w_fetch(float* h_o, int T, int inner);
+        bool native_gdn_commit_w(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int T, int tiled, const int* d_rdev);
 
         // P10a: device-resident residual. [maxT][E] floats, mirrored to host.
         bool d_cur_reserve(int maxT, int E);
@@ -237,6 +247,8 @@ namespace fnx {
         float* gdn_dev_ab_wa(int i);
         float* gdn_dev_ab_wb(int i);
         float* gdn_dev_ab_out();          // raw [2*Hv] (al then be)
+        float* gdn_dev_ab_out_w();        // P11-H raw alpha rows [VW][Hv]
+        int32_t* g_rdev_pin();            // P11-H mapped accepted-row count
         bool   gdn_dev_ab_bind(int i, const float* hwa, const float* hwb);
         // D2H dots to host + record event; wait only that event (keeps the
         // qkv/gate GEMV overlapping the host sig/splus transform).
@@ -292,6 +304,12 @@ namespace fnx {
         // P11-D D4a: QSA head chain on device at T=1: qkv group GEMV ->
         // split/rms_norm (bit-exact with forward.cpp rms_norm_w) -> rope
         // (device pos table) -> one D2H. dcur = device mixA residual row.
+        bool native_qsa_head_dev_w(const int* sl, const int* kd, const int64_t* rr,
+            const int64_t* cc, const float* d_xs, const float* h_nq, const float* h_nk,
+            float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
+            long long pos_start, int T,
+            float* h_q, float* h_k, float* h_v, float* h_g,
+            float** dq_out, float** dk_out, float** dv_out, float** dg_out);
         bool native_qsa_head_dev(const int* sl, const int* kd, const int64_t* rr,
             const int64_t* cc, const float* dcur, const float* h_nq, const float* h_nk,
             float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
@@ -306,6 +324,12 @@ namespace fnx {
         // THIS layer already queued (gate row at g_gd.ogq). T=1.
         bool qsa_attn_tail_dev(int slot, int kind, int64_t rows, int64_t cols,
             int Hq, int Dh);
+
+        // P11-H: window tail (T rows). gate rows are the W frames written by
+        // native_qsa_head_dev_w of THIS layer; attn_out GEMM writes the T
+        // rc-blk rows at rc_blk_dev(0).
+        bool qsa_attn_tail_dev_w(int slot, int kind, int64_t rows, int64_t cols,
+            int Hq, int Dh, int T);
 
         // GDN device workspace. MUST be reserved pre-pin (gpu_reserve_all).
         // State is DEVICE-AUTHORITATIVE: park_gather needs gdn_dev_state_get,
@@ -401,14 +425,16 @@ namespace fnx {
         // at the points where host code reads res (PLE, dumps, head, MoE
         // island entry). All chain traffic rides g_natS (native stream).
         bool    rc_chain_ok();
-        float*  rc_res_dev();   // [HD_WR] residual
-        float*  rc_cur_dev();   // [HD_E]  mix output (GDN input)
-        float*  rc_blk_dev();   // [HD_E]  mixer output (combine input)
-        float*  rc_inj_dev();   // [8]     inject vector
-        bool    rc_res_upload(const float* h, int64_t n);
-        bool    rc_blk_upload(const float* h, int64_t n);
-        bool    rc_inj_upload(const float* h, int64_t hc);
-        bool    rc_res_download(float* h, int64_t n);   // SYNCS
+        // P11-H: rowoff selects a verification-window row (0 = the T=1 row,
+        // the ONLY value every pre-existing caller passes).
+        float*  rc_res_dev(int rowoff = 0);   // [VW_MAXT][HD_WR] residual
+        float*  rc_cur_dev(int rowoff = 0);   // [VW_MAXT][HD_E]  mix output
+        float*  rc_blk_dev(int rowoff = 0);   // [VW_MAXT][HD_E]  combine input
+        float*  rc_inj_dev();                 // [8]     inject vector (row 0)
+        bool    rc_res_upload(const float* h, int64_t n, int rowoff = 0);
+        bool    rc_blk_upload(const float* h, int64_t n, int rowoff = 0);
+        bool    rc_inj_upload(const float* h, int64_t hc, int rowoff = 0);
+        bool    rc_res_download(float* h, int64_t n, int rowoff = 0);   // SYNCS
         // Chain variant of native_hc_mix: graph reads res on-device, writes
         // cur on-device; host out/inj mirrors are still filled. Returns false
         // (caller must fall back to the host path) if the chain is absent.
@@ -416,14 +442,14 @@ namespace fnx {
             const char* key, const float* nw_host,
             const float* x, float* out, float* inj,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-            float eps, float inv_hc, bool use_graph);
+            float eps, float inv_hc, bool use_graph, int rowoff = 0);
         // P11-G2b: pre-warm the first-call branch of the device (chain) mix
         // OUTSIDE the token capture: hd_ensure allocs, r_pick autotune, the
         // multi probe and the subgraph build all sync. Enqueues nothing.
         bool native_hc_mix_dev_warm(int sg, int kg, int si, int ki, int su, int ku,
             const char* key, const float* nw_host,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-            float eps, float inv_hc, bool use_graph);
+            float eps, float inv_hc, bool use_graph, int rowoff = 0);
 
         void native_shutdown();
 
@@ -528,7 +554,7 @@ namespace fnx {
         double rope_base, int nr, int gj, long long pos,
         float* hostRing, float* hostPool, int rowoff = 0);
         // Rope'd iqz block (4 x 128 floats) for the scorer; nullptr if off.
-        float*   qsa_idx_dev_q(int qi);
+        float*   qsa_idx_dev_q(int qi, int rowoff = 0);
         // False once the pos window exceeds the reserved pool rows.
         bool     qsa_idx_dev_fits(long long pos);
         bool     qsa_score_pick_dev_qdev(const float* dQ, int qi,
@@ -597,6 +623,8 @@ namespace fnx {
         bool     qsa_kv_gate();   // P11-G2b: run lazy kvq selftest pre-capture
         bool     qsa_mask_from_pick_dev(int n_kv, int64_t pos_start, uint32_t kpool,
             uint32_t np, uint32_t nv, uint32_t nt);
+        bool     qsa_mask_from_pick_dev_w(int n_kv, int64_t pos_start, uint32_t kpool,
+            uint32_t np, uint32_t nv, uint32_t nt, int rowoff);
         bool     qsa_mask_dev_fetch(uint8_t* out, int n_kv);
         bool     qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out);
         bool     fa2_prefill_sparse(const float* q, const uint8_t* K8, const uint8_t* V8,

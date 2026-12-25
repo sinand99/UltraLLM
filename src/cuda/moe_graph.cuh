@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <cstddef>
 #include <string>
+#include <functional>
+#include <cuda_runtime.h>
 #include <vector>
 #include "gemv_quant.cuh"   // VW_MAXT (window width bound) lives there
 
@@ -273,6 +275,11 @@ namespace fnx {
         // ---- window host service (own mailbox + seq counter) -------------
         bool mg_w_token_begin(std::string& err);   // seq++ for a window
         int  mg_w_svc_arrive(int L, std::string& err);
+        // Strata verify: while the window graph's launch may still sit in
+        // cudaGraphLaunch on its helper thread, the service poll must NOT
+        // block on the driver - it queries the LAUNCH OBJECT (non-blocking)
+        // at most once per 2 ms. Set before the service loop, cleared after.
+        void mg_w_set_query(std::function<cudaError_t()> q);
         const int32_t* mg_w_svc_ids();
         const float* mg_w_svc_w();
         const float* mg_w_svc_x(int row);          // row base in the mailbox

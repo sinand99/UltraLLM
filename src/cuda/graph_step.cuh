@@ -63,6 +63,22 @@ namespace fnx {
         bool hc_combine_dev(float* res, const float* blk, const float* inj,
             int64_t E, int hc, cudaStream_t stream);
 
+        // P11-H debug: in-graph per-layer NaN scan of window res rows.
+        bool vw_nan_reserve();   // one-shot; called from reserve_workspaces ONLY
+        bool vw_nan_rec(int L, int row, int n, cudaStream_t s, bool afterMoe);
+        bool vw_hash_reserve(int E);
+        float* vw_hash_pin();
+        bool vw_hash_rec(int L, int row, const float* d_src, cudaStream_t s,
+            bool postAttn);
+        bool gdnh_reserve(int wmax);
+        float* gdnh_pin();
+        int gdnh_width();
+        bool gdnh_rec(int gidx, int row, int region, const float* d_src,
+            cudaStream_t s);
+        bool vw_nan_rec_buf(int L, int row, const float* p, int n, int variant,
+            cudaStream_t s);
+        bool vw_nan_fetch(unsigned* host, int nl);   // SYNCS; host [2*64][8]
+
         // ---- mapped-pinned doorbell (plan v8 2d; D3a) -----------------------
         // GPU publishes payload into host-visible memory and increments seq;
         // the host spins instead of paying a stream-sync round trip. Same

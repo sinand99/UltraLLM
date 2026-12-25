@@ -1424,16 +1424,36 @@ static bool fnx_trc_on() {
             size_t ownq = 0, ownk = 0;
             // P11-D D5a device KV row: rotated-v scratch + Q8 byte scratch.
             size_t okvr = 0, okvb = 0;
+            // P11-H: verification-window head chain (T rows). Same bounds
+            // as the T=1 frame above, VW_MAXT frames each. Reserved always:
+            // ~1.4 MB, no post-pin growth ever.
+            size_t owqf = 0, owkf = 0, owvf = 0;   // raw Qf/Kf/Vf (gemm out)
+            size_t owqa = 0, owka = 0, owkv = 0, owga = 0; // norm(+rope) out
             // P11-D D9: device mirror of ssm_alpha/ssm_beta rows (bit-exact
             // T=1 dots; see src/cuda/gdn_ab.cu). Optional: wab stays null if
             // the allocation is refused and the host dot path keeps running.
             float* wab = nullptr; size_t wstride = 0; int wcols = 0;
             char abBound[64] = {};
             size_t oab = 0;   // raw al/be scratch, [2*Hv], T=1 only
+            size_t oabw = 0;  // P11-H window raw alpha rows [VW_MAXT][Hv]
             int n = 0, Hv = 0, Hk = 0, Sk = 0, qkvD = 0, inner = 0, maxT = 0;
             bool ok = false;
         };
         static GdnDev g_gd;
+        // P11-H: the commit graph reads the accepted-row count r through a
+        // HOST-MAPPED int (UVA): the host writes it before every replay with
+        // no CUDA call; the graph's kernels read the same address. One slot
+        // is enough: replays are serialized on g_natS.
+        static int32_t* g_rdevPin = nullptr;
+        bool g_rdev_reserve() {
+            if (g_rdevPin) return true;
+            if (cudaHostAlloc((void**)&g_rdevPin, sizeof(int32_t),
+                cudaHostAllocMapped) != cudaSuccess) {
+                cudaGetLastError(); g_rdevPin = nullptr; return false;
+            }
+            *g_rdevPin = 0;
+            return true;
+        }
 
         // P11-D10b: pinned staging for the GDN body's 32 B per-layer inj
         // upload. It must never fall back to a pageable H2D: inside the
@@ -1521,8 +1541,25 @@ static bool fnx_trc_on() {
             // (2 * Hkv*Dh/32*34 = 2176 B = 544 floats).
             g_gd.okvr = o; o += (size_t)4 * 256;
             g_gd.okvb = o; o += 544;
+            // P11-H window head frames (see GdnDev.owqf comment).
+            g_gd.owqf = o; o += (size_t)VW_MAXT * (32 * 2) * 256;
+            g_gd.owkf = o; o += (size_t)VW_MAXT * 4 * 256;
+            g_gd.owvf = o; o += (size_t)VW_MAXT * 4 * 256;
+            g_gd.owqa = o; o += (size_t)VW_MAXT * 32 * 256;
+            g_gd.owka = o; o += (size_t)VW_MAXT * 4 * 256;
+            g_gd.owkv = o; o += (size_t)VW_MAXT * 4 * 256;
+            g_gd.owga = o; o += (size_t)VW_MAXT * 32 * 256;
             g_gd.oab = o; o += (size_t)2 * Hv;   // D9 raw al/be (T=1)
+            // P11-H: raw alpha rows for the verification window (raw beta
+            // lives in g_gd.ob, already TT*Hv). Base +W after the T=1 pair.
+            g_gd.oabw = o; o += (size_t)VW_MAXT * Hv;
             const size_t nscr = o;
+            // P11-H debug: internal-row hash stage (env-gated recording;
+            // reserved only when the debug env is set - no lazy allocations
+            // ever, and the ~143 MB pinned arena stays off by default).
+            if (getenv("FNX_VW_DUMP")) {
+                if (!gdnh_reserve(qkvD > inner ? qkvD : inner)) { /* debug off */ }
+            }
             const size_t bs = (size_t)n_gdn * g_gd.st * 4;
             const size_t bh = (size_t)n_gdn * g_gd.hi * 4;
             const size_t bw = (size_t)n_gdn * g_gd.wt * 4;
@@ -1538,6 +1575,7 @@ static bool fnx_trc_on() {
                 // host may stage layer L+1's gg/be while L's graph is in flight
                 // (D3b-1 deferred launch, no per-layer host sync).
                 && cudaHostAlloc(&g_gd.pin_in, (TT + (size_t)n_gdn) * (size_t)(2 * Hv) * 4, cudaHostAllocDefault) == cudaSuccess
+                && g_rdev_reserve()
                 && cudaHostAlloc(&g_gd.pin_out, (TT + (size_t)n_gdn) * (size_t)inner * 4, cudaHostAllocDefault) == cudaSuccess;
             if (!alloc) { cudaGetLastError(); gdn_dev_free(); return false; }
             cudaMemset(g_gd.state, 0, bs);
@@ -1614,6 +1652,12 @@ static bool fnx_trc_on() {
             return wa ? wa + g_gd.wstride : nullptr;
         }
         float* gdn_dev_ab_out() { return g_gd.ok ? g_gd.scr + g_gd.oab : nullptr; }
+        int32_t* g_rdev_pin() { return g_rdevPin; }
+        // P11-H: raw alpha rows for the window (row t at +t*Hv). Raw beta
+        // rows go straight into gdn_dev_be() (already TT*Hv sized).
+        float* gdn_dev_ab_out_w() {
+            return g_gd.ok ? g_gd.scr + g_gd.oabw : nullptr;
+        }
         // One-time per layer: upload the rows. Caller must guarantee rows ==
         // Hv and cols == wcols (checked by the caller against gdn_dev_ab_cols).
         // D2H the raw dots into host al/be and record an event AFTER them.
@@ -6864,6 +6908,9 @@ static bool fnx_trc_on() {
             // contains and which buffer the norm kernel reads, so the graph is
             // keyed separately and this flag is part of the identity check.
             bool chain = false;
+            // P11-H: which verification-window row this chain graph reads /
+            // writes. 0 = the T=1 row (all pre-window callers).
+            int rowoff = 0;
             // P11-D D3c: the publish node is part of the captured body, so the
             // doorbell instance is part of the graph identity too - a graph
             // recorded with a publish must never be replayed by a caller that
@@ -6892,23 +6939,27 @@ static bool fnx_trc_on() {
         static float* g_rcBlk = nullptr;  // device [HD_E]
         static float* g_rcInj = nullptr;  // device [8]
         static bool   g_rcOk  = false;
+        // P11-H: the verification-window graph drives VW_MAXT rows through the
+        // SAME chain: row t lives at base + t*stride. rowoff=0 (the whole T=1
+        // path) sees identical pointers, sizes and behavior.
         static bool rc_ensure() {
-            if (cudaMalloc(&g_rcRes, HD_WR * 4) != cudaSuccess) { cudaGetLastError(); return false; }
-            if (cudaMalloc(&g_rcCur, HD_E * 4) != cudaSuccess) { cudaGetLastError(); return false; }
-            if (cudaMalloc(&g_rcBlk, HD_E * 4) != cudaSuccess) { cudaGetLastError(); return false; }
-            if (cudaMalloc(&g_rcInj, 8 * 4) != cudaSuccess) { cudaGetLastError(); return false; }
-            cudaMemset(g_rcRes, 0, HD_WR * 4);
-            cudaMemset(g_rcCur, 0, HD_E * 4);
-            cudaMemset(g_rcBlk, 0, HD_E * 4);
-            cudaMemset(g_rcInj, 0, 8 * 4);
+            if (cudaMalloc(&g_rcRes, (size_t)HD_WR * VW_MAXT * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcCur, (size_t)HD_E * VW_MAXT * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcBlk, (size_t)HD_E * VW_MAXT * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (cudaMalloc(&g_rcInj, (size_t)8 * VW_MAXT * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+            cudaMemset(g_rcRes, 0, (size_t)HD_WR * VW_MAXT * 4);
+            cudaMemset(g_rcCur, 0, (size_t)HD_E * VW_MAXT * 4);
+            cudaMemset(g_rcBlk, 0, (size_t)HD_E * VW_MAXT * 4);
+            cudaMemset(g_rcInj, 0, (size_t)8 * VW_MAXT * 4);
             g_rcOk = true;
             return true;
         }
 
         bool rc_chain_ok() { return g_rcOk; }
-        float* rc_res_dev() { return g_rcRes; }
-        float* rc_cur_dev() { return g_rcCur; }
-        float* rc_blk_dev() { return g_rcBlk; }
+        float* rc_res_dev(int rowoff) { return g_rcRes ? g_rcRes + (size_t)rowoff * HD_WR : nullptr; }
+        float* rc_cur_dev(int rowoff) { return g_rcCur ? g_rcCur + (size_t)rowoff * HD_E : nullptr; }
+        float* rc_blk_dev(int rowoff) { return g_rcBlk ? g_rcBlk + (size_t)rowoff * HD_E : nullptr; }
+        float* rc_inj_dev(int rowoff) { return g_rcInj ? g_rcInj + (size_t)rowoff * 8 : nullptr; }
         float* rc_inj_dev() { return g_rcInj; }
 
         // Host<->chain edges. Uploads are stream-ordered against the chain's own
@@ -6942,14 +6993,22 @@ static bool fnx_trc_on() {
             if (sync && cudaStreamSynchronize(rc_up_stream()) != cudaSuccess) { cudaGetLastError(); return false; }
             return true;
         }
-        bool rc_res_upload(const float* h, int64_t n) { return rc_xfer(g_rcRes, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
-        bool rc_blk_upload(const float* h, int64_t n) { return rc_xfer(g_rcBlk, h, (size_t)n * 4, cudaMemcpyHostToDevice, false); }
+        bool rc_res_upload(const float* h, int64_t n, int rowoff) {
+            if (rowoff < 0 || rowoff >= VW_MAXT) return false;
+            return rc_xfer(g_rcRes + (size_t)rowoff * HD_WR, h, (size_t)n * 4, cudaMemcpyHostToDevice, false);
+        }
+        bool rc_blk_upload(const float* h, int64_t n, int rowoff) {
+            if (rowoff < 0 || rowoff >= VW_MAXT) return false;
+            return rc_xfer(g_rcBlk + (size_t)rowoff * HD_E, h, (size_t)n * 4, cudaMemcpyHostToDevice, false);
+        }
         // D10b: during graph replay the service loop uploads this while the
         // graph holds g_natS -> experts (subm) stream. The go flag raised
         // afterwards orders it against the combine node that reads it.
-        bool rc_inj_upload(const float* h, int64_t hc) {
+        bool rc_inj_upload(const float* h, int64_t hc, int rowoff) {
             if (!rc_chain_ok() || !h || hc <= 0 || hc > 8 || !rc_up_stream()) return false;
-            return cudaMemcpyAsync(g_rcInj, h, (size_t)hc * 4, cudaMemcpyHostToDevice, rc_up_stream()) == cudaSuccess;
+            if (rowoff < 0 || rowoff >= VW_MAXT) return false;
+            return cudaMemcpyAsync(g_rcInj + (size_t)rowoff * 8, h, (size_t)hc * 4,
+                cudaMemcpyHostToDevice, rc_up_stream()) == cudaSuccess;
         }
         // D10b: land the service-side uploads on-device BEFORE the go flag is
         // raised - the in-graph combine node reads rcBlk/rcInj right after it.
@@ -6969,7 +7028,10 @@ static bool fnx_trc_on() {
             if (gidx < 0 || gidx >= 64) return nullptr;
             return g_rcInjPin + (size_t)gidx * 8;
         }
-        bool rc_res_download(float* h, int64_t n) { return rc_xfer(h, g_rcRes, (size_t)n * 4, cudaMemcpyDeviceToHost, true); }
+        bool rc_res_download(float* h, int64_t n, int rowoff) {
+            if (rowoff < 0 || rowoff >= VW_MAXT) return false;
+            return rc_xfer(h, g_rcRes + (size_t)rowoff * HD_WR, (size_t)n * 4, cudaMemcpyDeviceToHost, true);
+        }
         // The combine kernel itself is graph_step.cu's hc_combine_dev (D1,
         // self-tested there); the chain only supplies device buffers to it.
 
@@ -7022,7 +7084,7 @@ static bool fnx_trc_on() {
             const int E = (int)G.E, Wr = (int)G.Wr, hc = (int)G.hc, lr = (int)G.lr;
             // chain mode reads the permanent device residual directly; the
             // pageable host Act takes no part in the graph's copies.
-            const float* xsrc = G.chain ? g_rcRes : g_hdX;
+            const float* xsrc = G.chain ? g_rcRes + (size_t)G.rowoff * HD_WR : g_hdX;
             if (!G.chain)
                 cudaMemcpyAsync(g_hdX, g_hdHx, (size_t)Wr * 4, cudaMemcpyHostToDevice, g_natS);
             hc_norm_kernel << <hc, 256, 256 * sizeof(double), g_natS >> > (
@@ -7039,7 +7101,11 @@ static bool fnx_trc_on() {
             }
             hc_silu_scale_kernel << <(int)((lr + 255) / 256), 256, 0, g_natS >> > (g_hdY, lr, G.inv_hc);
             launch_kind_r(G.ku, G.Mu, g_hdY, g_hdY + HD_UP, Wr, lr, G.Ru, g_natS);
-            float* outd = G.chain ? g_rcCur : g_hdO;
+            // P11-H: window rows are consumed by the batched GEMMs (head,
+            // GDN, router), which read x as T contiguous rows of stride C.
+            // Row 0 (also the T=1 chain row) is the base; window row t
+            // lives at base + t*E. g_rcCur is sized HD_E*VW >= VW*E.
+            float* outd = G.chain ? g_rcCur + (size_t)G.rowoff * (size_t)E : g_hdO;
             hc_comb_kernel << <(int)((E + 255) / 256), 256, 0, g_natS >> > (
                 g_hdX + Wr, g_hdY + HD_UP, outd, E, hc, G.inv_hc);
             cudaMemcpyAsync(g_hdHy, outd, (size_t)E * 4, cudaMemcpyDeviceToHost, g_natS);
@@ -7060,11 +7126,14 @@ static bool fnx_trc_on() {
             const float* x, float* out, float* inj,
             int64_t lr, int64_t Wr, int64_t E, int64_t hc,
             float eps, float inv_hc, bool use_graph, bool chain,
-            bool warm_only = false) {
+            bool warm_only = false, int rowoff = 0) {
             if (g_agPend && !native_gemv_group_finish()) return false;
             if (g_asPend && !native_gemv_finish()) return false;
             if (!key || !nw_host) return false;
-            if (!warm_only && (!x || !out || !inj)) return false;
+            // P11-H: chain-mode window rows are device-only (x/out/inj null:
+            // inputs are the staged rc rows, outputs stay in device rows).
+            // Host-stage (!chain) still requires all three.
+            if (!warm_only && !chain && (!x || !out || !inj)) return false;
             if (lr <= 0 || Wr <= 0 || E <= 0 || hc <= 0 || hc > 8) return false;
             if (Wr != hc * E) return false;
             if (lr + hc > HD_UP) return false;
@@ -7081,11 +7150,14 @@ static bool fnx_trc_on() {
             // Chain graphs differ from host-stage graphs in three edges
             // (norm input, comb output, extra inj D2D) - separate key, and
             // G.chain is part of the identity check below.
-            const std::string k = chain ? std::string(key) + "#rc" : std::string(key);
+            const std::string k = chain
+                ? std::string(key) + "#rc" + (rowoff ? "#" + std::to_string(rowoff) : std::string())
+                : std::string(key);
             auto it = g_hcg.find(k);
             if (it == g_hcg.end()) {
                 HcDevG G;
                 G.chain = chain;
+                G.rowoff = rowoff;
                 G.db = chain ? db_for_key(key) : nullptr;
                 G.nw = nw;
                 G.Mg = g_nat[sg].dM; G.Mi = g_nat[si].dM; G.Mu = g_nat[su].dM;
@@ -7149,8 +7221,13 @@ static bool fnx_trc_on() {
                 G.Mu != g_nat[su].dM || G.lr != lr || G.Wr != Wr ||
                 G.E != E || G.hc != hc ||
                 G.kg != kg || G.ki != ki || G.ku != ku ||
-                G.chain != chain ||
+                G.chain != chain || G.rowoff != rowoff ||
                 G.db != (chain ? db_for_key(key) : nullptr)) return false;
+            // P11-H FIX: a warm call only needs the graph to EXIST and match.
+            // Without this the second warm (a second capture family, e.g. the
+            // window graph) fell through to the launch path and memcpy'd from
+            // g_hdHy into out=nullptr -> access violation.
+            if (warm_only) return true;
 
             // D3c: the expected counter value, read BEFORE the launch (the
             // host has waited for every previous publish of this site, so
@@ -7194,8 +7271,13 @@ static bool fnx_trc_on() {
             }
             if (!db_ok && cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             const auto t3 = std::chrono::steady_clock::now();
-            memcpy(out, g_hdHy, (size_t)E * 4);
-            memcpy(inj, g_hdHy + E, (size_t)hc * 4);
+            // P11-H: the window rows run device-only (chain output stays in
+            // the rc device rows; no host mirrors). out/inj null = skip the
+            // mirror copy AND the doorbell wait (same stream ordering).
+            if (out && inj) {
+                memcpy(out, g_hdHy, (size_t)E * 4);
+                memcpy(inj, g_hdHy + E, (size_t)hc * 4);
+            }
             const auto t4 = std::chrono::steady_clock::now();
 
             typedef std::chrono::nanoseconds ns_t;
@@ -7227,10 +7309,10 @@ static bool fnx_trc_on() {
                 const char* key, const float* nw_host,
                 const float* x, float* out, float* inj,
                 int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-                float eps, float inv_hc, bool use_graph) {
+                float eps, float inv_hc, bool use_graph, int rowoff) {
                 return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
                     x, out, inj, lr, Wr, E, hc, eps, inv_hc, use_graph,
-                    rc_chain_ok());
+                    rc_chain_ok(), false, rowoff);
             }
 
             // P11-G2b: warm the first-call branch of the DEVICE (chain) mix OUTSIDE
@@ -7240,11 +7322,11 @@ static bool fnx_trc_on() {
             bool native_hc_mix_dev_warm(int sg, int kg, int si, int ki, int su, int ku,
                 const char* key, const float* nw_host,
                 int64_t lr, int64_t Wr, int64_t E, int64_t hc,
-                float eps, float inv_hc, bool use_graph) {
+                float eps, float inv_hc, bool use_graph, int rowoff) {
                 if (!rc_chain_ok()) return false;
                 return native_hc_mix_impl(sg, kg, si, ki, su, ku, key, nw_host,
                     nullptr, nullptr, nullptr, lr, Wr, E, hc, eps, inv_hc,
-                    use_graph, true, true);
+                    use_graph, true, true, rowoff);
             }
 
             int64_t native_hc_dev_calls() { return g_hd_calls; }
@@ -7374,6 +7456,19 @@ static bool fnx_trc_on() {
                 ((size_t)g_gd.maxT + (size_t)gidx) * (size_t)g_gd.inner;
         }
 
+        // P11-H debug: env-gated internal-row hash (regions 1=conv,2=step,
+        // 3=gate). No-op unless FNX_VW_DUMP is set.
+        static bool gdnh_dbg(int gidx, int row, const float* dc,
+            const float* dov, const float* dgg) {
+            static const bool on = getenv("FNX_VW_DUMP")
+                && (getenv("FNX_VW_DUMP")[0] == '1'
+                    || getenv("FNX_VW_DUMP")[0] == '2');
+            if (!on) return true;
+            if (!gdnh_rec(gidx, row, 1, dc, g_natS)) return false;
+            if (!gdnh_rec(gidx, row, 2, dov, g_natS)) return false;
+            if (!gdnh_rec(gidx, row, 3, dgg, g_natS)) return false;
+            return true;
+        }
         static bool gdn_chain_enqueue(int gidx, int Hk, int Hv, int Sk,
             int qkvD, int inner, float eps, float qsc, int tiled, int ab_dev) {
             float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
@@ -7409,6 +7504,7 @@ static bool fnx_trc_on() {
             if (!native_gdn_l2(dk, Hk, eps, 1.0f)) return false;
             if (!native_gdn_step(gdn_dev_state(gidx), dq, dk,
                 dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov, Hk, Hv, 0, 0, tiled)) return false;
+            gdnh_dbg(gidx, 0, dc, dov, dgg);
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
             if (cudaMemcpyAsync(gd_pin_o(gidx), dov, (size_t)inner * 4,
                 cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
@@ -7451,6 +7547,7 @@ static bool fnx_trc_on() {
             if (!native_gdn_l2(dk, Hk, eps, 1.0f)) return false;
             if (!native_gdn_step(gdn_dev_state(gidx), dq, dk,
                 dc + 2 * (size_t)(Hk * Sk), dgg, dbe, dov, Hk, Hv, 0, 0, tiled)) return false;
+            gdnh_dbg(gidx, 0, dc, dov, dgg);
             if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv, eps)) return false;
             return true;
         }
@@ -7609,6 +7706,142 @@ static bool fnx_trc_on() {
             ++g_gdT_replays;
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             memcpy(h_o, g_gd.pin_out, (size_t)T * inner * 4);
+            return true;
+        }
+        // ---- P11-H: verification-window GDN chain. NEVER mutates persistent
+        // state: conv reads the current hist only (native_gdn_conv_win), the
+        // recurrence evolves the state in-kernel without writeback
+        // (native_gdn_step_TR, writeback=0). Outputs are [T]-row staged in the
+        // SAME scratch the T-batched path uses, and the window graph re-reads
+        // pinned gg/be staging per replay. The COMMIT graph (captured once per
+        // gidx) advances exactly r = *d_rdev rows:
+        //   native_gdn_hist_commit (bit-exact sequential conv advance) then
+        //   native_gdn_step_TR(writeback=1) on the same staged rows.
+        static bool gdn_chain_w_enqueue(int gidx, int Hk, int Hv, int Sk,
+            int qkvD, int inner, int T, float eps, float qsc, int tiled,
+            int ab_dev) {
+            float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
+            float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
+            float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            if (ab_dev) {
+                // Same in-graph gate nodes as the T=1 chain (see
+                // gdn_chain_enqueue): raw alpha in gdn_dev_ab_out_w(),
+                // raw beta rows already staged at gdn_dev_be() by
+                // gdn_ab_pair_submit of the walk.
+                float* abo = gdn_dev_ab_out_w();
+                float* ddt = gdn_dev_dt(gidx); float* dsa = gdn_dev_sa(gidx);
+                if (!abo || !ddt || !dsa) return false;
+                if (!native_gdn_beta_gate(dbe, T * Hv)) return false;
+                if (!native_gdn_gate(abo, ddt, dsa, dgg, T * Hv)) return false;
+                if (g_step_cap) {
+                    // variant 6 = gate(a) rows, variant 7 = beta rows.
+                    for (int t = 0; t < T; ++t) {
+                        vw_nan_rec_buf(gidx, t, dgg + (size_t)t * Hv, Hv, 6, g_natS);
+                        vw_nan_rec_buf(gidx, t, dbe + (size_t)t * Hv, Hv, 7, g_natS);
+                    }
+                }
+            } else {
+                const size_t nh = (size_t)T * Hv * 4;
+                if (cudaMemcpyAsync(dgg, g_gd.pin_in, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+                if (cudaMemcpyAsync(dbe, g_gd.pin_in + nh, nh, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) return false;
+            }
+            if (g_step_cap) {
+                // variant 8 = staged qkv rows (the conv's input).
+                for (int t = 0; t < T; ++t)
+                    vw_nan_rec_buf(gidx, t, gdn_dev_qkv() + (size_t)t * qkvD, qkvD, 8, g_natS);
+            }
+            if (!native_gdn_conv_win(gdn_dev_hist(gidx), gdn_dev_qkv(),
+                gdn_dev_wT(gidx), dc, qkvD, T)) return false;
+            // P11-H debug (capture only): per-row NaN scan after conv and
+            // after the recurrence - the post-attn/post-moe pair cannot
+            // say which node of the chain first sees the NaN. Slot index
+            // is gidx (per-layer unique, < 64).
+            if (g_step_cap) {
+                for (int t = 0; t < T; ++t)
+                    vw_nan_rec_buf(gidx, t, dc + (size_t)t * qkvD, qkvD, 2, g_natS);
+            }
+            const size_t qs = (size_t)Hk * Sk;
+            if (!native_gdn_l2_T(dc, (size_t)qkvD, dq, qs, Hk, T, eps, qsc))
+                return false;
+            if (!native_gdn_l2_T(dc + qs, (size_t)qkvD, dk, qs, Hk, T, eps, 1.0f))
+                return false;
+            if (g_step_cap) {
+                // variant 9 = l2'd q rows (the recurrence's input).
+                for (int t = 0; t < T; ++t)
+                    vw_nan_rec_buf(gidx, t, dq + (size_t)t * qs, qs, 9, g_natS);
+            }
+            if (!native_gdn_step_TR(gdn_dev_state(gidx), dq, dk,
+                dc + 2 * qs, dgg, dbe, dov, Hk, Hv, T, tiled, (size_t)qkvD,
+                nullptr, 0)) return false;
+            if (g_step_cap) {
+                for (int t = 0; t < T; ++t) {
+                    vw_nan_rec_buf(gidx, t, dov + (size_t)t * inner, inner, 3, g_natS);
+                    // variant 4 = z rows (epi gate input), variant 5 = the
+                    // epi output. z clean + epi-out NaN = the epi itself;
+                    // z NaN = the gate-projection staging is broken.
+                    vw_nan_rec_buf(gidx, t, gdn_dev_z() + (size_t)t * inner, inner, 4, g_natS);
+                    gdnh_dbg(gidx, t, dc + (size_t)t * qkvD,
+                        dov + (size_t)t * inner, dgg + (size_t)t * Hv);
+                }
+            }
+            if (!native_gdn_epi(dov, gdn_dev_z(), gdn_dev_sn(gidx), Hv * T, eps)) return false;
+            if (g_step_cap) {
+                for (int t = 0; t < T; ++t)
+                    vw_nan_rec_buf(gidx, t, dov + (size_t)t * inner, inner, 5, g_natS);
+            }
+            if (!g_step_cap) {
+                // The capture path keeps o on-device (the ssm_out GEMM reads
+                // gdn_dev_o()); the warmup arm pulls it back for validation.
+                if (cudaMemcpyAsync(g_gd.pin_out, dov, (size_t)T * inner * 4,
+                    cudaMemcpyDeviceToHost, g_natS) != cudaSuccess) return false;
+            }
+            return true;
+        }
+        bool native_gdn_chain_w(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int inner, int T, float eps, float qsc, int tiled,
+            const float* h_gg, const float* h_be, float* h_o, int ab_dev) {
+            if (!g_gd.ok || !g_natS) return false;
+            if (!ab_dev && (!h_gg || !h_be)) return false;
+            if (gidx < 0 || gidx >= g_gd.n) return false;
+            if (T < 2 || T > VW_MAXT || T > g_gd.maxT) return false;
+            if (Sk != GDN_S || Hk <= 0 || Hv <= 0 || inner != Hv * Sk) return false;
+            if (g_agPend || g_asPend) return false;   // caller drains first
+            if (!ab_dev) {
+                const size_t nh = (size_t)T * Hv;
+                memcpy(g_gd.pin_in, h_gg, nh * 4);
+                memcpy(g_gd.pin_in + nh, h_be, nh * 4);
+            }
+            if (!gdn_chain_w_enqueue(gidx, Hk, Hv, Sk, qkvD, inner, T,
+                eps, qsc, tiled, ab_dev))
+                return false;
+            if (!g_step_cap) {
+                if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            }
+            return true;
+        }
+        // h_o copy-out for the non-captured warmup arm (post-sync only).
+        bool native_gdn_chain_w_fetch(float* h_o, int T, int inner) {
+            if (!g_gd.ok || T < 2 || T > VW_MAXT || T > g_gd.maxT) return false;
+            memcpy(h_o, g_gd.pin_out, (size_t)T * inner * 4);
+            return true;
+        }
+        bool native_gdn_commit_w(int gidx, int Hk, int Hv, int Sk, int qkvD,
+            int T, int tiled, const int* d_rdev) {
+            if (!g_gd.ok || !g_natS) return false;
+            if (gidx < 0 || gidx >= g_gd.n) return false;
+            if (T < 2 || T > VW_MAXT || T > g_gd.maxT) return false;
+            if (Sk != GDN_S || Hk <= 0 || Hv <= 0) return false;
+            float* dgg = gdn_dev_gg(); float* dbe = gdn_dev_be();
+            float* dq = gdn_dev_qn();  float* dk = gdn_dev_kn();
+            float* dc = gdn_dev_conv(); float* dov = gdn_dev_o();
+            if (!dgg || !dbe || !dq || !dk || !dc || !dov) return false;
+            if (!native_gdn_hist_commit(gdn_dev_hist(gidx), gdn_dev_qkv(),
+                d_rdev, qkvD, T)) return false;
+            const size_t qs = (size_t)Hk * Sk;
+            if (!native_gdn_step_TR(gdn_dev_state(gidx), dq, dk,
+                dc + 2 * qs, dgg, dbe, dov, Hk, Hv, T, tiled, (size_t)qkvD,
+                d_rdev, 1)) return false;
             return true;
         }
 
@@ -8093,6 +8326,93 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        // P11-H: verification-window head chain. Same math as
+        // native_qsa_head_dev run per row, but the q/k/v projection is ONE
+        // batched GEMM (T rows) from the device-residual window, and the
+        // norm/rope kernels run per row on the W frames. Positions: the rope
+        // table kernel derives pos_start + t, so one step_upload at the
+        // window start covers every row. Bit-exact by construction:
+        // identical kernels with identical single-row inputs.
+        bool native_qsa_head_dev_w(const int* sl, const int* kd, const int64_t* rr,
+            const int64_t* cc, const float* d_xs, const float* h_nq, const float* h_nk,
+            float eps, int Hq, int Hkv, int Dh, int nr, double rope_base, int gj,
+            long long pos_start, int T,
+            float* h_q, float* h_k, float* h_v, float* h_g,
+            float** dq_out, float** dk_out, float** dv_out, float** dg_out) {
+            if (!g_gd.ok || !g_natS || !d_xs || !h_nq || !h_nk) { ++g_qsn_refus; return false; }
+            if (!dq_out || !dk_out || !dv_out || !dg_out) { ++g_qsn_refus; return false; }
+            if (T < 2 || T > VW_MAXT) { ++g_qsn_refus; return false; }
+            if (Hq < 1 || Hq > 32 || Hkv < 1 || Hkv > 4) { ++g_qsn_refus; return false; }
+            if (Dh < 16 || Dh > 256 || (Dh & 15)) { ++g_qsn_refus; return false; }
+            if (nr < 2 || nr > Dh || (nr & 1)) { ++g_qsn_refus; return false; }
+            if (g_qsn_ok < 0) g_qsn_ok = qsa_split_norm_selftest() ? 1 : 0;
+            if (!g_qsn_ok) { ++g_qsn_refus; return false; }
+            static const bool pos_dev = []() { const char* e = getenv("FNX_POS_DEV"); return !e || *e != '0'; }();
+            static int rope_dev_ok = -1;
+            if (pos_dev && rope_dev_ok < 0) rope_dev_ok = rope_dev_selftest() ? 1 : 0;
+            if (!(pos_dev && rope_dev_ok == 1)) { ++g_qsn_refus; return false; }
+            // ort is maxT*256 floats; the table needs T*2*half <= T*256.
+            if ((size_t)T * 2u * 128u > (size_t)g_gd.maxT * 256u) { ++g_qsn_refus; return false; }
+            float* dqf = g_gd.scr + g_gd.owqf;
+            float* dkf = g_gd.scr + g_gd.owkf;
+            float* dvf = g_gd.scr + g_gd.owvf;
+            float* dqa = g_gd.scr + g_gd.owqa;
+            float* dka = g_gd.scr + g_gd.owka;
+            float* dva = g_gd.scr + g_gd.owkv;
+            float* dga = g_gd.scr + g_gd.owga;
+            float* dy[3] = { dqf, dkf, dvf };
+            if (!native_gemm_t_dev(3, sl, kd, rr, cc, d_xs, cc[0], dy, T)) {
+                ++g_qsn_refus; return false;
+            }
+            float* wnq = qsn_w_row(h_nq, Dh, 0);
+            float* wnk = qsn_w_row(h_nk, Dh, 1);
+            if (!wnq || !wnk) {
+                FNX_REJ("qsa head_w: norm weight not resident (cap=%d)", (int)g_step_cap);
+                ++g_qsn_refus; return false;
+            }
+            const size_t nqf = (size_t)rr[0];   // 2*Hq*Dh
+            const size_t nkf = (size_t)rr[1];   // Hkv*Dh
+            const size_t nvf = (size_t)rr[2];   // Hkv*Dh
+            for (int t = 0; t < T; ++t) {
+                fnx_qsa_split_norm_kernel<<<(Hq + Hkv + 31) / 32, 32, 0, g_natS>>>(
+                    dqf + (size_t)t * nqf, dkf + (size_t)t * nkf,
+                    dvf + (size_t)t * nvf, wnq, wnk,
+                    dqa + (size_t)t * Hq * Dh, dka + (size_t)t * Hkv * Dh,
+                    dva + (size_t)t * Hkv * Dh, dga + (size_t)t * Hq * Dh,
+                    Hq, Hkv, Dh, eps);
+                if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
+            }
+            StepParams p; p.pos_start = pos_start;
+            p.n_vis = p.n_kv = p.nsplit = p.pad = 0;
+            if (!step_upload(p)) {
+                FNX_REJ("qsa head_w: step_upload refused");
+                ++g_qsn_refus; return false;
+            }
+            const int half = nr / 2;
+            float* cs = g_gd.scr + g_gd.ort;
+            fnx_rope_table_dev_kernel<<<(T * half + 127) / 128, 128, 0, g_natS>>>(
+                cs, half, nr, T, rope_base);
+            if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
+            fnx_rope_apply_kernel<<<Hq * T, half, 0, g_natS>>>(
+                dqa, cs, half, Hq, T, Dh, gj);
+            fnx_rope_apply_kernel<<<Hkv * T, half, 0, g_natS>>>(
+                dka, cs, half, Hkv, T, Dh, gj);
+            if (cudaGetLastError() != cudaSuccess) { ++g_qsn_refus; return false; }
+            *dq_out = dqa; *dk_out = dka; *dv_out = dva; *dg_out = dga;
+            // The h_* mirrors feed CPU attention / host scoring only; under
+            // capture the q/pick/mask/fa2 chain stays device-resident.
+            bool ok = true;
+            if (!g_step_cap) {
+                ok = cudaMemcpyAsync(h_q, dqa, (size_t)T * Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_k, dka, (size_t)T * Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_v, dva, (size_t)T * Hkv * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess
+                    && cudaMemcpyAsync(h_g, dga, (size_t)T * Hq * Dh * 4, cudaMemcpyDeviceToHost, g_natS) == cudaSuccess;
+                ok = cudaStreamSynchronize(g_natS) == cudaSuccess && ok;
+            }
+            if (!ok) { cudaGetLastError(); ++g_qsn_refus; return false; }
+            ++g_qsn_calls;
+            return true;
+        }
         // ================= P11-D D5a: device KV row (Q8 bytes) ================
         // Rotate V exactly like fwht256_host_inplace (forward.cpp:230): scale
         // first, then the plain doubling butterfly, one thread per 256-slice.
@@ -10849,12 +11169,14 @@ static bool rope_dev_selftest() {
         // qsa_pool_ptr, qsa_idx_append_dev, qsa_idx_dev_chain):
         //   ring(KP*ID) | gamma_k(ID) | cs_pool(2*QPL_HALF) | pool(rows*ID)
         // D10a-2 indexer chain block (appended):
-        //   iqr(IH*ID) | ikr(ID) | iqz(IH*ID) | gamma_q(ID) | cs_tok(2*QPL_HALF)
+        //   iqr(IH*ID) | ikr(ID) | iqz(VW_MAXT*IH*ID) | gamma_q(ID) | cs_tok(2*QPL_HALF)
+        // P11-H: iqz is VW_MAXT rows (row r at iqz + r*IH*ID) so the window
+        // scorer can read all T q-rows after the per-row chain launches.
         static size_t qplStride() {
             return (size_t)QPL_KP * QPL_ID + QPL_ID + 2 * QPL_HALF
                 + (size_t)g_qplRows * QPL_ID
                 + (size_t)QPL_IH * QPL_ID + QPL_ID
-                + (size_t)QPL_IH * QPL_ID + QPL_ID + 2 * QPL_HALF;
+                + (size_t)VW_MAXT * QPL_IH * QPL_ID + QPL_ID + 2 * QPL_HALF;
         }
         static float* qplIqr(int qi) {
             return g_qplDev + (size_t)qi * qplStride()
@@ -11158,8 +11480,23 @@ static bool rope_dev_selftest() {
                 fprintf(stderr, "  qsa idx dev: chain reject: pos=%lld rows=%d\n", pos_eff, (int)g_qplRows);
                 return false;
             }
-            if (!qpl_fill_check(qi, pos_eff)) {
-                fprintf(stderr, "  qsa idx dev: chain rejected at pos %lld (fill)\n", pos);
+            if (hostRing) {
+                if (!qpl_fill_check(qi, pos_eff)) {
+                    fprintf(stderr, "  qsa idx dev: chain rejected at pos %lld (fill)\n", pos);
+                    return false;
+                }
+            }
+            else if (g_qplFill[qi] < 0) {
+                fprintf(stderr, "  qsa idx dev: chain rejected at pos %lld (fill poisoned)\n", pos_eff);
+                return false;
+            }
+            else if ((int)(pos_eff / QPL_KP) > g_qplFill[qi]) {
+                // P11-H (device-only, no host mirror): rows must arrive in
+                // order like the mirror contract, but a replay of an already
+                // filled block (pos/KP < fill) is allowed: it rewrites the
+                // same ring slot / pool row with deterministic values.
+                fprintf(stderr, "  qsa idx dev: chain rejected at pos %lld (fill gap, fill=%d)\n",
+                    pos_eff, g_qplFill[qi]);
                 return false;
             }
             const int half = nr / 2;
@@ -11170,8 +11507,8 @@ static bool rope_dev_selftest() {
             float* dPool = dCsPool + 2 * QPL_HALF;
             float* dIqr = dPool + (size_t)g_qplRows * QPL_ID;
             float* dIkr = dIqr + (size_t)QPL_IH * QPL_ID;
-            float* dIqz = dIkr + QPL_ID;
-            float* dGammaQ = dIqz + (size_t)QPL_IH * QPL_ID;
+            float* dIqz = dIkr + QPL_ID + (size_t)rowoff * QPL_IH * QPL_ID;
+            float* dGammaQ = dIkr + QPL_ID + (size_t)VW_MAXT * QPL_IH * QPL_ID;
             float* dCsTok = dGammaQ + QPL_ID;
             if (d_x) {
                 if (!slots || !kinds || !rows || !cols) return false;
@@ -11265,7 +11602,9 @@ static bool rope_dev_selftest() {
                     cudaGetLastError(); return false;
                 }
             }
-            if (j == QPL_KP - 1) g_qplFill[qi] = (int)b + 1;
+            // P11-H: window replays may close an already-filled block; the
+            // completed-row count must stay monotonic.
+            if (j == QPL_KP - 1 && (int)b + 1 > g_qplFill[qi]) g_qplFill[qi] = (int)b + 1;
             static bool first = true;
             if (first) {
                 first = false;
@@ -11273,13 +11612,15 @@ static bool rope_dev_selftest() {
             }
             return true;
         }
-        // Device q for the scorer (dIqz base). NULL when the mirror is off.
-        float* qsa_idx_dev_q(int qi) {
+        // Device q for the scorer (dIqz row rowoff). NULL when off.
+        float* qsa_idx_dev_q(int qi, int rowoff) {
             if (!g_qplDev || qi < 0 || qi >= g_qplNL) return nullptr;
+            if (rowoff < 0 || rowoff >= VW_MAXT) return nullptr;
             return g_qplDev + (size_t)qi * qplStride()
                 + (size_t)g_qplRows * QPL_ID
                 + ((size_t)QPL_KP + 1) * QPL_ID + 2 * QPL_HALF
-                + (size_t)QPL_IH * QPL_ID + QPL_ID;
+                + (size_t)QPL_IH * QPL_ID + QPL_ID
+                + (size_t)rowoff * QPL_IH * QPL_ID;
         }
         bool qsa_idx_dev_fits(long long pos) {
             return pos >= 0 && pos / QPL_KP < g_qplRows;
@@ -11611,8 +11952,16 @@ static bool rope_dev_selftest() {
             const size_t nk = q8 ? (size_t)n_kv * (size_t)row_bytes
                 : (size_t)n_kv * (size_t)(Hkv * DH);
             const size_t nm = (size_t)T * n_kv;
-            if (!fa_buf(g_faQ, g_faQc, nq) || !fa_buf(g_faO, g_faOc, nq) ||
-                ((mk || mask_dev) && !fa_buf(g_faM, g_faMc, nm)) || !fa_host(nq)) {
+            // P11-H: the verification-window graphs share these buffers. A
+            // later grow would dangle the pointer already baked into an
+            // instantiated step graph, so size at the window maximum from
+            // the first call (Q/O at VW_MAXT: ~200 KB).
+            const size_t nq_max = (size_t)VW_MAXT * (size_t)Hq * DH;
+            const size_t nm_max = (size_t)VW_MAXT * ((nm / (size_t)T) + 4096u);
+            if (!fa_buf(g_faQ, g_faQc, nq < nq_max ? nq_max : nq) ||
+                !fa_buf(g_faO, g_faOc, nq < nq_max ? nq_max : nq) ||
+                ((mk || mask_dev) && !fa_buf(g_faM, g_faMc, nm < nm_max ? nm_max : nm)) ||
+                !fa_host(nq)) {
                 size_t f = 0, t = 0; cudaMemGetInfo(&f, &t);
                 fprintf(stderr, "fa2_decode: fa_buf FAILED nq=%zu nm=%zu free=%.1f MB err=%s\n",
                     nq, nm, (double)f / 1e6, cudaGetErrorString(cudaGetLastError()));
@@ -11892,6 +12241,39 @@ static bool rope_dev_selftest() {
             if (!native_gemv_group_dev(1, &sl, &kd, &rr, &cc, g_faO, dy)) {
                 fprintf(stderr, "  qsa tail: attn_out GEMV refused (slot %d kind %d rows %lld cols %lld)\n",
                     slot, kind, (long long)rows, (long long)cols);
+                return false;
+            }
+            return true;
+        }
+
+        // P11-H: verification-window attention tail. unrot+gate runs the
+        // SAME kernel per row (row t of g_faO against row t of the W gate
+        // frames); the attn_out projection is one batched GEMM writing the
+        // T rc-blk rows. Same fp16-in/fp32-accum path as the T>1 prefill
+        // GEMMs; capture-only like the T=1 tail (no eager fallback exists).
+        bool qsa_attn_tail_dev_w(int slot, int kind, int64_t rows, int64_t cols,
+            int Hq, int Dh, int T) {
+            if (!g_step_cap) { fprintf(stderr, "  qsa tail_w: REFUSED (not capturing)\n"); return false; }
+            if (!g_gd.ok || !g_faO || Dh != 256 || Hq < 1 || Hq > 32) {
+                fprintf(stderr, "  qsa tail_w: REFUSED (gd %d faO %d Dh %d Hq %d)\n",
+                    g_gd.ok ? 1 : 0, g_faO ? 1 : 0, Dh, Hq);
+                return false;
+            }
+            if (T < 2 || T > VW_MAXT) return false;
+            for (int t = 0; t < T; ++t) {
+                qsa_unrot_gate_kernel<<<Hq, 1, 0, g_natS>>>(
+                    g_faO + (size_t)t * Hq * Dh,
+                    g_gd.scr + g_gd.owga + (size_t)t * Hq * Dh, Hq, Dh);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
+            }
+            float* dy_blk = rc_blk_dev(0);
+            if (!dy_blk) return false;
+            const int sl = slot, kd = kind;
+            const int64_t rr = rows, cc = cols;
+            float* dy[1] = { dy_blk };
+            if (!native_gemm_t_dev(1, &sl, &kd, &rr, &cc, g_faO, cols, dy, T)) {
+                fprintf(stderr, "  qsa tail_w: attn_out batched GEMM refused (slot %d rows %lld cols %lld T=%d)\n",
+                    slot, (long long)rows, (long long)cols, T);
                 return false;
             }
             return true;
@@ -12726,7 +13108,9 @@ static bool rope_dev_selftest() {
             if (!g_qsa_dev_ok) return false;
             const float* dPooled = qsa_pool_ptr(qi);
             if (!dPooled || !qsa_pool_ready(qi, n_vis)) return false;
-            if (!dQ || T != 1 || n_vis < 1) return false;
+            // P11-H: the verification window feeds T rows at once; dQ rows
+            // are the contiguous iqz block (qsa_idx_dev_q(qi,0)..+t*IH*ID).
+            if (!dQ || T < 1 || T > VW_MAXT || n_vis < 1) return false;
             if (n_head < 1 || dim < 1 || kpool < 1 || !g_natS) return false;
             if (np < 1 || n_stride < n_vis) return false;
             if ((int64_t)np >= n_vis) return false;
@@ -12879,7 +13263,10 @@ static bool rope_dev_selftest() {
                 }
             }
             if (!fa_buf(g_qsBM, g_qsBMc, slack((size_t)g_kvN / kpool + 64))) { FNX_REJ("mask_dev rej: bitmap buf nv=%u", nv); return false; }
-            if (!fa_buf(g_faM, g_faMc, slack((size_t)g_kvN))) { FNX_REJ("mask_dev rej: mask buf cap=%d", g_kvN); return false; }
+            // P11-H: size the mask for the whole window (VW_MAXT rows) from
+            // the first use so a later window never reallocates a pointer
+            // baked into an instantiated graph.
+            if (!fa_buf(g_faM, g_faMc, (size_t)VW_MAXT * slack((size_t)g_kvN))) { FNX_REJ("mask_dev rej: mask buf cap=%d", g_kvN); return false; }
             const int gridcap = g_kvN;
             qs_bm_build_kernel <<<1, 512, 0, g_natS >>> (
                 (const uint32_t*)g_qsI, g_qsBM, (int)np, gridcap);
@@ -12907,6 +13294,75 @@ static bool rope_dev_selftest() {
             return true;
         }
 
+        // P11-H: verification-window mask row (rowoff). Same contract as
+        // qs_bm_build_kernel/qs_mask_kernel with rank/nv/nt taken at
+        // pos_start + rowoff; mask row lands at g_faM + rowoff*n_kv so the
+        // T-row fa2 window (mask stride = n_kv) reads its own row.
+        __global__ void qs_bm_build_w_kernel(const uint32_t* __restrict__ pick,
+            uint8_t* __restrict__ bm, int np, int gridcap, int rowoff) {
+            const int nv = (int)((g_step.pos_start + rowoff + 1)
+                / (long long)QPL_KP);
+            for (int i = threadIdx.x; i < nv; i += blockDim.x) bm[i] = 0;
+            __syncthreads();
+            for (int i = threadIdx.x; i < np; i += blockDim.x) bm[pick[i]] = 1;
+        }
+        __global__ void qs_mask_w_kernel(uint8_t* __restrict__ m, int gridcap,
+            int np, uint32_t kpool, const uint8_t* __restrict__ bm,
+            int rowoff) {
+            const int c = blockIdx.x * blockDim.x + threadIdx.x;
+            if (c >= gridcap) return;
+            const long long rank = g_step.pos_start + rowoff;
+            if ((long long)c > rank) { m[c] = 0; return; }
+            const uint32_t nv = (uint32_t)((rank + 1) / kpool);
+            const uint32_t nt = (uint32_t)((rank + 1) % kpool);
+            if ((long long)c >= rank + 1ll - (long long)nt) { m[c] = 1; return; }
+            if ((uint32_t)c >= nv * kpool) { m[c] = 0; return; }
+            m[c] = (nv <= (uint32_t)np) ? (uint8_t)1 : bm[c / kpool];
+        }
+        bool qsa_mask_from_pick_dev_w(int n_kv, int64_t pos_start, uint32_t kpool,
+            uint32_t np, uint32_t nv, uint32_t nt, int rowoff) {
+            if (!g_qsa_dev_ok || !g_natS) { FNX_REJ("mask_w rej: dev_off"); return false; }
+            if (n_kv < 1 || kpool < 1 || np < 1 || pos_start < 0) return false;
+            if (rowoff < 0 || rowoff >= VW_MAXT) return false;
+            const int64_t pos_eff = pos_start + rowoff;
+            if ((uint64_t)pos_eff + 1 > (uint64_t)n_kv) {
+                FNX_REJ("mask_w rej: pos_eff=%lld > n_kv=%d", (long long)pos_eff, n_kv);
+                return false;
+            }
+            if ((uint64_t)nv * kpool + nt != (uint64_t)pos_eff + 1) {
+                FNX_REJ("mask_w rej: identity nv=%u kpool=%u nt=%u pos_eff=%lld",
+                    nv, kpool, nt, (long long)pos_eff);
+                return false;
+            }
+            if (nv > 65536u || np > 65536u) return false;
+            const size_t ni = (size_t)(rowoff + 1) * np;
+            if (g_qsIc < ni) { FNX_REJ("mask_w rej: pick cap %zu < %zu", g_qsIc, ni); return false; }
+            if (g_kvN < 1 || (uint64_t)n_kv > (uint64_t)g_kvN) {
+                FNX_REJ("mask_w rej: window cap %d n_kv=%d", g_kvN, n_kv);
+                return false;
+            }
+            {
+                // One upload per window: pos_start = window start; every
+                // kernel derives its row from pos_start + rowoff.
+                StepParams sp; sp.pos_start = pos_start;
+                sp.n_vis = (int)nv; sp.n_kv = n_kv; sp.nsplit = 0; sp.pad = 0;
+                if (!step_upload(sp, ST_IDX)) { FNX_REJ("mask_w rej: step_upload"); return false; }
+            }
+            if (!fa_buf(g_qsBM, g_qsBMc, (size_t)g_kvN / kpool + 4096u)) { FNX_REJ("mask_w rej: bitmap buf"); return false; }
+            // Window: the mask buffer holds VW_MAXT rows of n_kv; reserve
+            // for the full window at first use so the baked pointer is stable.
+            if (!fa_buf(g_faM, g_faMc, (size_t)VW_MAXT * (size_t)g_kvN)) { FNX_REJ("mask_w rej: mask buf cap=%d", g_kvN); return false; }
+            uint8_t* mrow = g_faM + (size_t)rowoff * (size_t)n_kv;
+            const uint32_t* pickrow = (const uint32_t*)g_qsI + (size_t)rowoff * np;
+            qs_bm_build_w_kernel <<<1, 512, 0, g_natS >>> (
+                pickrow, g_qsBM, (int)np, n_kv, rowoff);
+            if (cudaGetLastError() != cudaSuccess) { FNX_REJ("mask_w rej: bm_build"); cudaGetLastError(); return false; }
+            const int nb = (n_kv + 255) / 256;
+            qs_mask_w_kernel <<<nb, 256, 0, g_natS >>> (
+                mrow, n_kv, (int)np, kpool, g_qsBM, rowoff);
+            if (cudaGetLastError() != cudaSuccess) { FNX_REJ("mask_w rej: mask"); cudaGetLastError(); return false; }
+            return true;
+        }
         // P11-D D10b gate: the device mask must byte-equal a host replica
         // of qsa::fill_mask for every tail phase (nt = (rank+1)%kpool:
         // 0,1,2,3), across the dense ceiling, and above it. The Strata
@@ -13898,6 +14354,19 @@ static bool rope_dev_selftest() {
                     !ht_host(g_htHx, g_htHxc, nX) ||
                     !ht_host(g_htHy, g_htHyc, nO + nJ)) return false;
             }
+
+            // P11-H: verify-window graph buffers are reserved HERE, never
+            // on the first window call (coding_rules: reserves happen in
+            // reserve_workspaces only; a post-pin allocation corrupts the
+            // graph silently - measured with the capture-time NaN flag).
+            // P11-H is gated OFF by default (owner decision 2026-12-25);
+            // these debug buffers exist only for the FNX_VW_DUMP/FNX_VW_NAN
+            // tooling, so they are reserved only when that env is set.
+            if (getenv("FNX_VW_DUMP") || getenv("FNX_VW_NAN")) {
+                if (!vw_nan_reserve()) return false;
+                if (!vw_hash_reserve((int)E)) return false;
+            }
+            if (!g_rdev_reserve()) return false;
 
             probe_state("reserve_workspaces end (PRE-pin)");
             fprintf(stderr, "cuda: workspaces reserved maxT=%d max_kv=%lld "

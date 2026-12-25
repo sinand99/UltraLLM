@@ -96,6 +96,11 @@ namespace fnx {
         // window lent the slab and rebuilt the cache. MEASURED 16-12: 41 lends
         // for 41 T>1 calls. Auto keeps the old behaviour until a caller opts in.
         FwdPhase phase = FwdPhase::Auto;
+        // P11-H: verify-width WINDOW decode call: this call is one window
+        // decode step of T rows. 2..8 = window width, 0 = off. Only valid
+        // with phase=Decode, use_cache and the graph path; the walk then
+        // runs the window arms (see forward.cpp P11-H notes).
+        int  window_win = 0;
     };
 
     struct FwdOutput {
@@ -103,6 +108,10 @@ namespace fnx {
         // P10-T4: device-computed greedy id (same tie rule as a host scan:
         // first max wins). -1 when the head ran on CPU or the path declined.
         int32_t top1 = -1;
+        // P11-H: window self-test - greedy id of EVERY window row
+        // (row t = the greedy id at position pos_start+t). Only filled for
+        // window calls (cfg.window_win >= 2); empty otherwise.
+        std::vector<int32_t> vw_row_ids;
         int  layers_run = 0;
         bool finished = false;
     };

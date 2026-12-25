@@ -602,6 +602,8 @@ int main(int argc, char** argv) {
     // cache, PCIe tier and hot arena, which cost hours of misdiagnosis. The
     // cacheless path stays available as --cacheless for the KL correctness gate.
     bool cached = true;
+    // P11-H: verification-window self-test (env FNX_VW_TEST=1 or --vw).
+    bool vw_selftest = false;
     int64_t max_ctx = 4096;
     int chunk = 0;
     // EoS stop, DEFAULT ON. Decoding past <|endoftext|> is out of contract:
@@ -635,7 +637,13 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--ids-file"))       ids_file = argv[++i];
         else if (!strcmp(argv[i], "--gold-ids-file"))  gold_ids_file = argv[++i];
         else if (!strcmp(argv[i], "--cached"))         cached = true;   // default; kept for scripts
-        else if (!strcmp(argv[i], "--cacheless"))      cached = false;
+        else if (!strcmp(argv[i], "--cacheless"))         cached = false;
+        else if (!strcmp(argv[i], "--vw")) {
+            vw_selftest = true;
+            // The engine reads the FNX_VW_ENABLE gate on its first forward,
+            // which happens before the self-test: set it at parse time.
+            _putenv("FNX_VW_ENABLE=1");
+        }
         else if (!strcmp(argv[i], "--max-ctx"))        max_ctx = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--chunk"))          chunk = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-stop"))        stop_eos = false;
@@ -1514,6 +1522,9 @@ int main(int argc, char** argv) {
                 tok.size(), chunk, (long long)max_ctx);
             FwdOutput fo;
             bool pre_ok = true;
+            // perf: phase wall-clock (removed with the P11-G7 revert by
+            // accident; restored - prefill once, decode summed per step).
+            auto preT0 = std::chrono::steady_clock::now();
             if (chunk > 0 && (int)tok.size() > chunk) {
                 for (size_t off = 0; off < tok.size(); off += (size_t)chunk) {
                     const size_t n = std::min((size_t)chunk, tok.size() - off);
@@ -1530,8 +1541,12 @@ int main(int argc, char** argv) {
                 if (!pre_ok) LOGE("cached prefill: %s", err.c_str());
             }
             if (!pre_ok) { Log::inst().close(); return 1; }
+            const double preMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - preT0).count();
+            double decMs = 0.0;
 
             for (int step = 0; step < greedy; ++step) {
+                const auto decT0 = std::chrono::steady_clock::now();
                 if (!fo.finished || fo.logits.empty()) {
                     LOGE("cached step %d: no logits", step); break;
                 }
@@ -1559,7 +1574,13 @@ int main(int argc, char** argv) {
                 if (!forward_run(m, one, cfg, fo, err, &ictx)) {
                     LOGE("cached decode step %d: %s", step, err.c_str()); break;
                 }
+                decMs += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - decT0).count();
             }
+            if (!gen.empty() && preMs > 0.0)
+                LOGI("perf: prefill %zu tok in %.1f ms = %.1f tk/s | decode %zu tok in %.1f ms = %.1f tk/s",
+                    tok.size(), preMs, tok.size() * 1000.0 / preMs,
+                    gen.size(), decMs, gen.size() * 1000.0 / decMs);
         }
         else {
             for (int step = 0; step < greedy; ++step) {
@@ -1592,6 +1613,74 @@ int main(int argc, char** argv) {
             }
         }
         cfg.verbose = saved_verbose;
+
+        // ---- P11-H: verification-window self-test -----------------------
+        // The sequential ids above (gen) are the reference. For every width
+        // W=2,4,8 a FRESH context replays the same prefill, then ONE window
+        // decode call feeds gen[0..W-1] as its rows at positions
+        // n_ctx..n_ctx+W-1 - exactly the tokens the sequential loop fed at
+        // those positions. Row t's greedy id must therefore equal gen[t+1]
+        // (row t predicts the token the loop produced at step t+1). The
+        // engine returns the row ids in FwdOutput.vw_row_ids.
+        // P11-H is GATED OFF (2026-12-25, owner decision): FNX_VW_TEST in
+        // the test bats no longer runs it. Only the explicit --vw flag
+        // enables the window path (it sets FNX_VW_ENABLE, the engine gate).
+        if (vw_selftest) {
+            if (!cached) LOGE("vw-selftest: requires the cached path; skipped");
+            else if (gen.empty()) LOGE("vw-selftest: no sequential ids produced; skipped");
+            else for (int W = 2; W <= 8; W *= 2) {
+                if ((size_t)W + 1 > gen.size()) {
+                    LOGI("vw-selftest W=%d skipped (only %zu seq ids)", W, gen.size());
+                    continue;
+                }
+                InferContext vctx;
+                if (!vctx.allocate(m, max_ctx)) {
+                    LOGE("vw-selftest W=%d: InferContext allocate failed", W);
+                    continue;
+                }
+                FwdOutput pfo;
+                bool pok = true;
+                if (chunk > 0 && tok.size() > (size_t)chunk) {
+                    for (size_t off = 0; off < tok.size() && pok; off += (size_t)chunk) {
+                        const size_t n = std::min((size_t)chunk, tok.size() - off);
+                        std::vector<int32_t> part(tok.begin() + off, tok.begin() + off + n);
+                        pfo.logits.clear();
+                        if (!forward_run(m, part, cfg, pfo, err, &vctx)) {
+                            LOGE("vw-selftest W=%d: prefill at %zu: %s", W, off, err.c_str());
+                            pok = false;
+                        }
+                    }
+                }
+                else pok = forward_run(m, tok, cfg, pfo, err, &vctx);
+                if (!pok) continue;
+                std::vector<int32_t> rows(gen.begin(), gen.begin() + W);
+                FwdConfig wcfg = cfg;
+                wcfg.phase = fnx::FwdPhase::Decode;
+                wcfg.window_win = W;
+                FwdOutput wfo;
+                if (!forward_run(m, rows, wcfg, wfo, err, &vctx)) {
+                    LOGE("vw-selftest W=%d: window call failed: %s", W, err.c_str());
+                    continue;
+                }
+                if (wfo.vw_row_ids.size() != (size_t)W) {
+                    LOGE("vw-selftest W=%d: engine returned %zu row ids (expected %d) - window path NOT taken",
+                        W, wfo.vw_row_ids.size(), W);
+                    continue;
+                }
+                int bad = 0;
+                for (int t = 0; t < W; ++t) {
+                    const int32_t want = gen[(size_t)t + 1];
+                    if (wfo.vw_row_ids[(size_t)t] != want) {
+                        ++bad;
+                        LOGW("vw-selftest W=%d row %d: got %d want %d",
+                            W, t, wfo.vw_row_ids[(size_t)t], want);
+                    }
+                }
+                LOGI("vw-selftest W=%d: %s (%d/%d rows match sequential ids)",
+                    W, bad ? "FAIL" : "PASS", W - bad, W);
+                printf("vw-selftest W=%d: %s\n", W, bad ? "FAIL" : "PASS");
+            }
+        }
 
         std::string ids_str;
         for (size_t i = 0; i < gen.size(); ++i) {

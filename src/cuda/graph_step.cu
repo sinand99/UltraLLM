@@ -282,6 +282,121 @@ namespace fnx {
             row[i] = row[i] + blk[i] * w;
         }
 
+        // P11-H debug: record a NaN scan for one device residual row INSIDE
+        // the capture walk. The scan nodes replay with the graph, so one
+        // fetch after the token names the first (layer,row) whose res row
+        // contains NaN - no extra launches, no stream breaks.
+        float* rc_res_dev(int rowoff);   // gemv_quant.cu (same pattern as
+                                         // step_capture_active above)
+        __global__ void vw_nan_scan_k(const float* p, int n, unsigned* f) {
+            for (int i = (int)threadIdx.x; i < n; i += (int)blockDim.x)
+                if (p[i] != p[i]) { *f = 1u; break; }
+        }
+        static unsigned* g_nanD = nullptr;
+        // slot layout: attn-combine [0,64), moe-combine [64,128),
+        // gdn-conv-out [128,192), gdn-step-out [192,256) - the P11-H NaN
+        // bisect inside the window GDN chain (the post-attn/post-moe pair
+        // could not say WHICH node of the chain first sees the NaN).
+        static const int VW_NN_SL = 64;    // slots per scan variant
+        static const int VW_NN_V = 10;     // scan variants
+        static const int VW_NN_N = VW_NN_SL * VW_NN_V;   // total scan slots
+        // ONE allocation, at reserve_workspaces (coding_rules: no lazy allocations
+        // after the arena pin; cudaMalloc inside a capture corrupts the
+        // graph - measured as "moe combine refused ... lasterr=cudaSuccess").
+        bool vw_nan_reserve() {
+            if (g_nanD) return true;
+            if (cudaMalloc((void**)&g_nanD, (size_t)VW_NN_N * 8 * 4) != cudaSuccess) {
+                cudaGetLastError(); g_nanD = nullptr; return false;
+            }
+            cudaMemset(g_nanD, 0, VW_NN_N * 8 * 4);
+            return true;
+        }
+        bool vw_nan_rec(int L, int row, int n, cudaStream_t s, bool afterMoe) {
+            const float* p = rc_res_dev(row);
+            if (!p || !g_nanD || n <= 0 || L < 0 || L >= VW_NN_SL || row < 0 || row >= 8)
+                return false;
+            const int slot = (afterMoe ? VW_NN_SL : 0) + L;
+            vw_nan_scan_k<<<1, 256, 0, s>>>(p, n, &g_nanD[slot * 8 + row]);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        // P11-H debug: scan an explicit device buffer (window GDN chain
+        // internals; rows are slices of one staged buffer).
+        bool vw_nan_rec_buf(int L, int row, const float* p, int n, int variant,
+            cudaStream_t s) {
+            if (!p || !g_nanD || n <= 0 || L < 0 || L >= VW_NN_SL ||
+                row < 0 || row >= 8 || variant < 0 || variant >= VW_NN_V)
+                return false;
+            const int slot = variant * VW_NN_SL + L;
+            vw_nan_scan_k<<<1, 256, 0, s>>>(p, n, &g_nanD[slot * 8 + row]);
+            return cudaGetLastError() == cudaSuccess;
+        }
+        // P11-H debug: per-(layer,row) res-row D2H into pinned memory via
+        // captured memcpy nodes. The host then FNV-hashes each slice: window
+        // row t must equal the t-th sequential T=1 step at every layer - the
+        // FIRST differing (L,row) names the divergence point exactly (the
+        // NaN scan only sees the downstream symptom). Reserved once in
+        // reserve_workspaces; [64 slots][8 rows][E].
+        static float* g_hashP = nullptr;   // [2 bufs][64 slots][8 rows][E]
+        static int g_hashE = 0;
+        bool vw_hash_reserve(int E) {
+            if (g_hashP) return g_hashE == E;
+            if (E <= 0) return false;
+            if (cudaHostAlloc((void**)&g_hashP,
+                (size_t)2 * 64 * 8 * (size_t)E * 4, cudaHostAllocDefault)
+                != cudaSuccess) { cudaGetLastError(); g_hashP = nullptr; return false; }
+            g_hashE = E;
+            return true;
+        }
+        float* vw_hash_pin() { return g_hashP; }
+        bool vw_hash_rec(int L, int row, const float* d_src, cudaStream_t s,
+            bool postAttn) {
+            if (!g_hashP || !d_src || L < 0 || L >= 64 || row < 0 || row >= 8)
+                return false;
+            const size_t buf = postAttn ? 0 : (size_t)64 * 8 * (size_t)g_hashE;
+            if (cudaMemcpyAsync(g_hashP + buf + ((size_t)L * 8 + row) * (size_t)g_hashE,
+                d_src, (size_t)g_hashE * 4, cudaMemcpyDeviceToHost, s)
+                != cudaSuccess) { cudaGetLastError(); return false; }
+            return true;
+        }
+        // P11-H debug: GDN-chain-INTERNAL row hashes. Same technique as
+        // vw_hash_rec but keyed by gidx and a region id (0=qkv stage,
+        // 1=conv out, 2=step out, 3=gate rows). Recorded at the shared
+        // staging GEMM and in BOTH chain enqueues (T=1 and window), so
+        // window row t can be compared against the t-th T=1 step at the
+        // exact intermediate, not just at the layer output. One reserve,
+        // fixed width = max(qkvD, inner); 5 regions x 64 slots x 8 rows.
+        static float* g_gdhP = nullptr;
+        static int g_gdhW = 0;
+        bool gdnh_reserve(int wmax) {
+            if (g_gdhP) return g_gdhW == wmax;
+            if (wmax <= 0) return false;
+            if (cudaHostAlloc((void**)&g_gdhP,
+                (size_t)7 * 64 * 8 * (size_t)wmax * 4, cudaHostAllocDefault)
+                != cudaSuccess) { cudaGetLastError(); g_gdhP = nullptr; return false; }
+            g_gdhW = wmax;
+            return true;
+        }
+        float* gdnh_pin() { return g_gdhP; }
+        int gdnh_width() { return g_gdhW; }
+        bool gdnh_rec(int gidx, int row, int region, const float* d_src,
+            cudaStream_t s) {
+            if (!g_gdhP || !d_src || gidx < 0 || gidx >= 64 || row < 0
+                || row >= 8 || region < 0 || region >= 7) return false;
+            const size_t slot = ((size_t)region * 64 + gidx) * 8 + row;
+            if (cudaMemcpyAsync(g_gdhP + slot * (size_t)g_gdhW, d_src,
+                (size_t)g_gdhW * 4, cudaMemcpyDeviceToHost, s) != cudaSuccess) {
+                cudaGetLastError(); return false;
+            }
+            return true;
+        }
+        bool vw_nan_fetch(unsigned* host, int nl) {
+            if (!g_nanD || nl <= 0 || nl > VW_NN_SL) return false;
+            if (cudaMemcpy(host, g_nanD, (size_t)VW_NN_N * 8 * 4,
+                cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+            cudaMemset(g_nanD, 0, (size_t)VW_NN_N * 8 * 4);
+            return true;
+        }
+
         bool hc_combine_dev(float* res, const float* blk, const float* inj,
             int64_t E, int hc, cudaStream_t stream) {
             if (!res || !blk || !inj || E <= 0 || hc <= 0 || hc > 8) return false;

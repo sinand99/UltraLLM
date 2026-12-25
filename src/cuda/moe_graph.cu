@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <immintrin.h>
 #include <cmath>
 #include <vector>
 
@@ -1082,28 +1083,68 @@ bool mg_w_combine(int row, float* d_blk, const float* d_topw) {
 // ---- window host service (same ring math, own mailbox) ----
 bool mg_w_token_begin(std::string& err) {
     if (!g_mg_armed || !g_mbW) { err = "mg_w_token_begin: not armed"; return false; }
+    // P11-H: a failed/replayed step can leave flagE set (in-graph wait
+    // timeout); every new window call must start clean.
+    g_mbW->flagE = 0;
     ++g_mg_seq;
     g_mbW->seq = g_mg_seq;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     return true;
 }
+// Strata verify (record_window service loop): the window graph is launched
+// on a helper thread and its cudaGraphLaunch can hold the driver lock for a
+// long time; a per-poll cudaStreamQuery from this thread parks on that lock
+// and misses an already-published doorbell (measured 2026-12-25: W>=4
+// stalled exactly at the in-graph wait's 20 s cap while db/flagA showed the
+// ring published at once). The poll is therefore pure pinned reads + PAUSE,
+// with a query at most every 1024 spins AND every 2 ms, and the query goes
+// to the LAUNCH OBJECT (non-blocking) whenever one is set.
+static std::function<cudaError_t()> g_wq;
+void mg_w_set_query(std::function<cudaError_t()> q) { g_wq = std::move(q); }
+
 int mg_w_svc_arrive(int L, std::string& err) {
     if (!g_mbW) { err = "mg_w_svc_arrive: no mailbox"; return -1; }
     const uint32_t ring = mg_ring_of(g_mg_seq, L);
     auto t0 = std::chrono::steady_clock::now();
+    auto lastq = t0;
+    uint32_t spins = 0;
     for (;;) {
         if (g_mbW->flagE) {
             const unsigned fe = (unsigned)g_mbW->flagE;
+            // P11-H: the dump distinguishes "device never reached the
+            // layer" (db<ring) from "device waited, host raise invisible"
+            // (db>=ring, flagA<ring).
             err = "mg_w_svc_arrive: wait timeout L" +
-                std::to_string((int)(fe >> 8) - 1);
+                std::to_string((int)(fe >> 8) - 1) +
+                " (L=" + std::to_string(L) +
+                " db=" + std::to_string((unsigned long long)g_mbW->doorbell) +
+                " ring=" + std::to_string(ring) +
+                " seq=" + std::to_string((unsigned long long)g_mbW->seq) +
+                " flagA=" + std::to_string((unsigned long long)g_mbW->flagA) +
+                " fe=0x" + [&]{ char b8[9]; sprintf(b8,"%08x",fe); return std::string(b8); }() + ")";
             return -1;
         }
         if (g_mbW->skipw == ring) return 0;
         if (g_mbW->doorbell == ring) return 1;
         if (g_mbW->doorbell > ring) return 0;
-        (void)cudaStreamQuery(native_stream());
-        if (std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(25)) {
-            err = "mg_w_svc_arrive: layer " + std::to_string(L) + " never rang";
+        _mm_pause();
+        if ((++spins & 1023u) != 0) continue;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - lastq >= std::chrono::microseconds(2000)) {
+            lastq = now;
+            // Strata: launch_o->query() while the launch may still sit in
+            // cudaGraphLaunch; a plain stream query only as fallback.
+            if (g_wq) (void)g_wq();
+            else (void)cudaStreamQuery(native_stream());
+        }
+        if (now - t0 >= std::chrono::seconds(25)) {
+            // P11-H: name the FULL mailbox state, not just the symptom.
+            err = "mg_w_svc_arrive: layer " + std::to_string(L) +
+                " never rang (db=" + std::to_string((unsigned long long)g_mbW->doorbell) +
+                " ring=" + std::to_string(ring) +
+                " seq=" + std::to_string((unsigned long long)g_mbW->seq) +
+                " skipw=" + std::to_string((unsigned long long)g_mbW->skipw) +
+                " flagA=" + std::to_string((unsigned long long)g_mbW->flagA) + ")";
             return -1;
         }
         std::atomic_thread_fence(std::memory_order_acquire);

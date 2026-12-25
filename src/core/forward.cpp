@@ -3226,6 +3226,20 @@ struct FnxTrc {
     // 45.00 us = 14.76 s, 88% of the dense launch term; cudaGraphUpload was
     // neutral and CUDA 13.4 already has constant-time launch, so the count is
     // the only lever. Falls back to the per-token loop on any refusal.
+
+    // ---- P11-H B2: window (verify-width) decode support -----------------
+    // A window call runs the whole decode step for T rows (2/4/8) inside
+    // the graph walk. g_vwWin mirrors the active width (0 = none): the
+    // walk branches on it at every device stage. The window walk never
+    // mutates persistent state: GDN state/conv history advance only
+    // through the commit graph (native_gdn_commit_w reads the accepted
+    // count from the mapped g_rdev_pin() int); KV/indexer/PLE rows are
+    // written at positions ahead of the current one and self-heal when
+    // the real run reaches them. Width graph families: g_sgW (below).
+    static int g_vwWin = 0;
+    static int vw_idx(int T) { return T == 2 ? 0 : T == 4 ? 1 : T == 8 ? 2 : -1; }
+    static bool vw_active() { return g_vwWin >= 2 && g_vwWin <= 8; }
+    static bool vw_active_width(int w) { return w >= 2 && w <= 8; }
     static void hc_mix_T(const HcW& W, const std::string& pfx, const ModelSpec& m,
         Act& res, Act& cur, Act& inj, int64_t T,
         int64_t E, int64_t hc, float eps,
@@ -3238,6 +3252,33 @@ struct FnxTrc {
             hc_mix(W, pfx, m, res.at(0), cur.at(0), inj.at(0), E, hc, eps,
                 xn, lo, gate, err, true, chain_out);
             return;
+        }
+        // P11-H: window rows run the SAME device chain mix per row
+        // (rowoff = row index into the staged rc rows). All rows or none:
+        // the walk refuses on any refusal (device-graph-only discipline).
+        if (chain && T >= 2 && T <= 8 && vw_active() && g_vwWin == (int)T &&
+            hc_dev_wanted() && !g_ref.on && W.have_inject && cuda::rc_chain_ok()) {
+            NativeEntry a, b, c;
+            bool all = false;
+            if (native_resolve(m, pfx + "_down.weight", a) &&
+                native_resolve(m, pfx + "_inject.weight", b) &&
+                native_resolve(m, pfx + "_up.weight", c)) {
+                all = true;
+                for (int64_t t = 0; t < T && all; ++t) {
+                    bool ok;
+                    {
+                        ScopedNs _t(g_ns_dense);
+                        ok = cuda::native_hc_mix_dev(a.slot, a.kind, b.slot, b.kind,
+                            c.slot, c.kind, pfx.c_str(), W.norm->data(),
+                            nullptr, nullptr, nullptr,
+                            (int64_t)lo.size(), (int64_t)gate.size(), E, hc,
+                            eps, inv_hc, hc_dev_graph_wanted(), (int)t);
+                    }
+                    if (ok) g_native_ok_count.fetch_add(3);
+                    else { cudaGetLastError(); all = false; }
+                }
+                if (all) { if (chain_out) *chain_out = true; return; }
+            }
         }
         static const bool want = [] {
             const char* e = getenv("FNX_HC_T");
@@ -3484,6 +3525,9 @@ struct FnxTrc {
         long long replays = 0;
     };
     static SgState g_sgA, g_sgB;
+    // P11-H: per-width verification-window graphs (T=2/4/8 -> slot 0/1/2;
+    // [0]=segment A, [1]=segment B, same split as g_sgA/g_sgB).
+    static SgState g_sgW[3][2];
     // Half-capture guard: a refused walk must leave NO graph behind.
     // Replaying segment A alone would park the service loop at a boundary
     // whose second half does not exist - the go flag nobody publishes
@@ -3660,6 +3704,19 @@ struct FnxTrc {
         // inference exactly, so no existing caller changes behaviour.
         const FwdPhase ph = (cfg.phase != FwdPhase::Auto) ? cfg.phase
             : (T > 1 ? FwdPhase::Prefill : FwdPhase::Decode);
+        // P11-H: a window call is Decode with T rows (2..8). g_vwWin tells
+        // the helpers above (hc_mix_T) and the walk below; cleared on every
+        // return path by the scope guard.
+        // GATED OFF (2026-12-25): the verify-window rows do not yet match
+        // sequential decode (see Progress.md P11-H). FNX_VW_ENABLE=1 opts
+        // back into the path for further work; default builds never run it.
+        static const bool vwGate = getenv("FNX_VW_ENABLE")
+            && getenv("FNX_VW_ENABLE")[0] == '1';
+        const bool vwWin = vwGate && vw_active_width(cfg.window_win) &&
+            use_cache &&
+            (int64_t)cfg.window_win == T && ph == FwdPhase::Decode;
+        g_vwWin = vwWin ? (int)T : 0;
+        struct VwScope { ~VwScope() { g_vwWin = 0; } } vwScope;
         LOG_STAGE(ph == FwdPhase::Prefill ? "PREFILL"
             : ph == FwdPhase::Verify ? "VERIFY" : "DECODE");
 
@@ -3767,9 +3824,16 @@ struct FnxTrc {
             const char* e = getenv("FNX_RES_DEV");
             return !(e && e[0] == '0');
             }();
-        bool resdev = resdev_want && T == 1 && !g_ref.on &&
+        bool resdev = resdev_want && (T == 1 || vwWin) && !g_ref.on &&
             hc_dev_wanted() && cuda::rc_chain_ok();
-        if (resdev && !cuda::rc_res_upload(res.at(0), W)) resdev = false;
+        if (resdev) {
+            // P11-H: window calls seed ALL rows (rowoff = row index).
+            for (int64_t t = 0; t < T; ++t)
+                if (!cuda::rc_res_upload(res.at(t), W, (int)t)) {
+                    resdev = false;
+                    break;
+                }
+        }
         if (resdev) { static bool said = false; if (!said) { said = true;
             LOGI("fwd: D2 device residual chain active (T=1)"); } }
 
@@ -4859,8 +4923,11 @@ struct FnxTrc {
                 err = "capture INVALIDATED at L" + std::to_string((int)L) + " " + stage
                     + ": q=" + cudaGetErrorName(qe)
                     + " state=" + std::to_string((int)cst);
+                LOGE("capchk FAIL at L%u stage=%s state=%d lasterr=%s", L,
+                    stage, (int)cst, cudaGetErrorName(ce));
                 return false;
             }
+            if (L == 0) LOGI("capchk ok: %s L0", stage);
             return true;
         };
         // P11-G: the MoE half INSIDE the graph - the token-graph form of the
@@ -4902,6 +4969,89 @@ struct FnxTrc {
                     err = std::string("graph-moe: shape mismatch on ") + nm[i]
                         + " L" + std::to_string((int)L);
                     return false;
+                }
+            }
+            if (vwWin) {
+                // P11-H: window MoE body. Same node ORDER as the T=1 body
+                // (plan+doorbell, shared chain, wait(A)/plan/stage, resident
+                // GEMVs, staged GEMVs, CPU-row copies, combine); every row
+                // slice lives in moe_graph's window scratch, so all pointers
+                // baked at capture stay valid at replay.
+                const int64_t NXw = hp.n_expert;
+                const int64_t NUw = hp.n_expert_used;
+                const int64_t FEw = hp.n_ff_exp;
+                if (!cuda::mg_w_ready()) {
+                    err = "moe-w: window scratch not armed L" + std::to_string((int)L);
+                    return false;
+                }
+                for (int64_t r = 0; r < T; ++r) {
+                    float* dyw[4] = {
+                        cuda::mg_w_logits() + (size_t)r * (size_t)NXw,
+                        cuda::mg_w_shlogit() + r,
+                        cuda::mg_w_shg() + (size_t)r * (size_t)FEw,
+                        cuda::mg_w_shu() + (size_t)r * (size_t)FEw };
+                    if (!cuda::native_gemv_group_dev(4, sl, kd, rr, cc,
+                            d_cur + (size_t)r * (size_t)E, dyw)) {
+                        err = "moe-w: router/shared GEMV refused L" + std::to_string((int)L);
+                        return false;
+                    }
+                    if (!cuda::native_router_top10_row(dyw[0],
+                            cuda::mg_w_ids_i() + (size_t)r * (size_t)NUw,
+                            cuda::mg_w_w() + (size_t)r * (size_t)NUw)) {
+                        err = "moe-w: device router refused L" + std::to_string((int)L);
+                        return false;
+                    }
+                }
+                if (!cuda::mg_w_plan((int)L, d_cur, (int)T)) {
+                    err = "moe-w: window plan refused L" + std::to_string((int)L);
+                    return false;
+                }
+                if (!cuda::mg_w_sh_swiglu((int)T)) {
+                    err = "moe-w: shared swiglu refused L" + std::to_string((int)L);
+                    return false;
+                }
+                NativeEntry ne2w;
+                if (!native_resolve(m, L_name(L, "ffn_down_shexp.weight"), ne2w) ||
+                    ne2w.rows != E || ne2w.cols != FSH) {
+                    err = "moe-w: ffn_down_shexp shape L" + std::to_string((int)L);
+                    return false;
+                }
+                {
+                    int sl1w[1] = { ne2w.slot }; int kd1w[1] = { ne2w.kind };
+                    int64_t rr1w[1] = { ne2w.rows }, cc1w[1] = { ne2w.cols };
+                    for (int64_t r = 0; r < T; ++r) {
+                        float* dys1w[1] = { cuda::mg_w_sho() + (size_t)r * (size_t)E };
+                        if (!cuda::native_gemv_group_dev(1, sl1w, kd1w, rr1w, cc1w,
+                                cuda::mg_w_shh() + (size_t)r * (size_t)FEw, dys1w)) {
+                            err = "moe-w: down_shexp GEMV refused L" + std::to_string((int)L);
+                            return false;
+                        }
+                    }
+                    const ModelSpec::Tensor* tgw =
+                        m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+                    const ModelSpec::Tensor* tuw = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+                    const ModelSpec::Tensor* tdw =
+                        m.find(L_name(L, "ffn_down_exps.weight").c_str());
+                    const int gukw = (tgw && tuw) ? moe_gu_kind(tuw->type) : -1;
+                    const int mokw = tdw ? moe_dn_kind(tdw->type) : -1;
+                    if (!tgw || !tuw || !tdw || gukw < 0 || mokw < 0) {
+                        err = "moe-w: expert tensor kinds L" + std::to_string((int)L);
+                        return false;
+                    }
+                    if (!cuda::mg_w_tiers((int)L, d_cur, gukw, mokw, (int)T)) {
+                        err = "moe-w: tier nodes refused L" + std::to_string((int)L);
+                        return false;
+                    }
+                    for (int64_t r = 0; r < T; ++r) {
+                        if (!cuda::mg_w_combine((int)r,
+                                cuda::rc_blk_dev() + (size_t)r * (size_t)E,
+                                cuda::mg_w_w() + (size_t)r * (size_t)NUw)) {
+                            err = "moe-w: combine write refused L" + std::to_string((int)L);
+                            return false;
+                        }
+                    }
+                    if (!capchk("after moe-graph-w", L)) return false;
+                    return true;
                 }
             }
             if (cuda::mg_verify_on() && !cuda::mg_record_xpre((int)L, d_cur, 0)) {
@@ -5291,6 +5441,259 @@ struct FnxTrc {
                     njob > 0 ? std::min(nt, njob) : 0);
             return true;
         };
+        // P11-H: window half of the host graph service. Same Strata-shape
+        // job split as mg_service (stage-memcpy jobs + fused-dot row jobs,
+        // one parallel_for, ONE flagA after the join) - over the T*K picks
+        // of a verification window. pick p belongs to window row p/K; the
+        // plan's dtsr/dstg carry that row index so the batched resident /
+        // staged GEMVs read the right x row. Classification uses the SAME
+        // residency tables as the device (moe_lookup), exactly like T=1.
+        auto mg_w_service = [&](int L, std::string& serr) -> bool {
+            pool_keep_hot(20000);
+            const int64_t NXl = hp.n_expert;
+            const int K = (int)hp.n_expert_used;
+            const int TK = K * (int)T;
+            const ModelSpec::Tensor* tg = m.find(L_name((uint32_t)L, "ffn_gate_exps.weight").c_str());
+            const ModelSpec::Tensor* tu = m.find(L_name((uint32_t)L, "ffn_up_exps.weight").c_str());
+            const ModelSpec::Tensor* td = m.find(L_name((uint32_t)L, "ffn_down_exps.weight").c_str());
+            const int guk = tg ? moe_gu_kind(tg->type) : -1;
+            const int gdk = td ? moe_dn_kind(td->type) : -1;
+            if (!tg || !tu || !td || guk < 0 || gdk < 0) {
+                serr = "graph-svcW: expert tensors L" + std::to_string(L);
+                return false;
+            }
+            // P11-H debug: WHO is slow in the window service - the graph
+            // (arrive) or the CPU rows (jobs)?
+            const auto tSv0 = std::chrono::steady_clock::now();
+            auto svMs = [](std::chrono::steady_clock::time_point t0) {
+                return std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0).count();
+            };
+            const int rc = cuda::mg_w_svc_arrive(L, serr);
+            const double tArr = svMs(tSv0);
+            if (rc < 0) return false;
+            if (rc == 0) {   // all-resident: the device planned it
+                if (tArr > 50.0) LOGI("svcW L=%d SKIP arrive=%.1f ms", L, tArr);
+                return true;
+            }
+            // Snapshot the mailbox payload (same torn-read discipline as
+            // mg_service: pinned device writes have no ordering vs host).
+            // NOT thread_local: the workers in svcW_body run on pool threads
+            // and must see THESE buffers (a thread_local copy there is empty:
+            // measured "stage=2" failures - xq8p/x resolved to garbage).
+            std::vector<int32_t> idsS;
+            std::vector<float> xS;   // T rows, contiguous
+            idsS.assign((size_t)TK, 0);
+            std::memcpy(idsS.data(), cuda::mg_w_svc_ids(), sizeof(int32_t) * (size_t)TK);
+            xS.resize((size_t)TK > 0 ? (size_t)T * (size_t)hp.n_embd : 0);
+            for (int r = 0; r < (int)T; ++r)
+                std::memcpy(xS.data() + (size_t)r * (size_t)hp.n_embd,
+                    cuda::mg_w_svc_x(r), sizeof(float) * (size_t)hp.n_embd);
+            const int32_t* ids = idsS.data();
+            if (!g_adapt_cnt.empty())
+                for (int p = 0; p < TK; ++p) {
+                    const int32_t e = ids[p];
+                    if (e >= 0 && e < NXl)
+                        g_adapt_cnt[(size_t)L * (size_t)NXl + (size_t)e] += 1;
+                }
+            cuda::MgPlanW* pl = cuda::mg_w_plan_host();
+            std::memset(pl, 0, sizeof(*pl));
+            int nres = 0;
+            int32_t cpu_pick[128];
+            int ncpu = 0;
+            for (int p = 0; p < TK; ++p) {
+                const int32_t e = ids[p];
+                if (e < 0 || e >= NXl) { serr = "graph-svcW: bad pick"; return false; }
+                const MoeRes* r = moe_lookup((uint32_t)L, e);
+                if (r) {
+                    pl->pr[nres] = (uint64_t)cuda::moe_down_offset(r->g);
+                    pl->pu[nres] = (uint64_t)cuda::moe_down_offset(r->u);
+                    pl->pd[nres] = (uint64_t)cuda::moe_down_offset(r->d);
+                    pl->dtsr[nres] = p / K;
+                    pl->dres[nres] = p;
+                    pl->isgpu[p] = 1;
+                    ++nres;
+                }
+                else cpu_pick[ncpu++] = p;
+            }
+            pl->nres = nres;
+            // Staged share of the misses (same usage-ordered policy as
+            // mg_service; the misses of ALL window rows share the stage).
+            struct WJob {
+                int32_t p; int32_t e; int hot;
+                const uint8_t *pg, *pu, *pd;
+                char *hg, *hu, *hd;
+                size_t bg, bu, bd;
+            };
+            WJob jobs[128];
+            int njob = 0;
+            int nstg = 0;
+            const int want_stg = (int)((double)ncpu * g_pcie_f + 0.5);
+            int miss_ord[128];
+            for (int q = 0; q < ncpu; ++q) miss_ord[q] = q;
+            const double* usage = g_adapt_cnt.empty() ? nullptr
+                : g_adapt_cnt.data() + (size_t)L * (size_t)NXl;
+            if (usage)
+                std::stable_sort(miss_ord, miss_ord + ncpu,
+                    [&](int a, int b) {
+                        return usage[ids[cpu_pick[a]]] > usage[ids[cpu_pick[b]]];
+                    });
+            for (int q = 0; q < ncpu && nstg < want_stg; ++q) {
+                const int32_t p = cpu_pick[miss_ord[q]];
+                const int32_t e = ids[p];
+                const uint64_t dg = cuda::mg_stage_addr(nstg, 0),
+                    du = cuda::mg_stage_addr(nstg, 1), dd = cuda::mg_stage_addr(nstg, 2);
+                if (!dg || !du || !dd) break;
+                char* hg = nullptr; char* hu = nullptr; char* hd = nullptr;
+                if (cuda::mg_stage_hbuf(nstg, 0, &hg) || cuda::mg_stage_hbuf(nstg, 1, &hu)
+                    || cuda::mg_stage_hbuf(nstg, 2, &hd)) break;
+                size_t gb = 0, ub = 0, db = 0;
+                const uint8_t *sg = nullptr, *su = nullptr, *sd = nullptr;
+                int hot = 0;
+                const ModelSpec::HotEntry* he = m.hot_find((uint32_t)L, e);
+                if (he) {
+                    const uint8_t* src = m.hot_base() + he->off;
+                    gb = (size_t)he->gb; ub = (size_t)he->ub; db = (size_t)he->db;
+                    sg = src; su = src + gb; sd = src + gb + ub;
+                    hot = 1;
+                }
+                else {
+                    sg = m.row(*tg, 0, e);
+                    su = m.row(*tu, 0, e);
+                    sd = m.row(*td, 0, e);
+                    if (!sg || !su || !sd) break;
+                    gb = (size_t)tg->row_bytes * (size_t)tu->ne[1];
+                    ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
+                    db = (size_t)td->row_bytes * (size_t)td->ne[1];
+                }
+                jobs[njob++] = { p, e, hot, sg, su, sd, hg, hu, hd, gb, ub, db };
+                pl->sr[nstg] = dg; pl->su[nstg] = du; pl->sd[nstg] = dd;
+                pl->gh[nstg] = (uint64_t)(uintptr_t)hg;
+                pl->uh[nstg] = (uint64_t)(uintptr_t)hu;
+                pl->dh[nstg] = (uint64_t)(uintptr_t)hd;
+                pl->bG = (uint32_t)gb; pl->bU = (uint32_t)ub; pl->bD = (uint32_t)db;
+                pl->dstg[nstg] = p;
+                ++nstg;
+            }
+            pl->nstg = nstg;
+            // CPU rows for the remaining misses (proven fused-dot path).
+            for (int q = nstg; q < ncpu; ++q) {
+                const int32_t p = cpu_pick[miss_ord[q]];
+                const int32_t e = ids[p];
+                const uint8_t *pg = nullptr, *pu = nullptr, *pd = nullptr;
+                int hot = 0;
+                const ModelSpec::HotEntry* he = m.hot_find((uint32_t)L, e);
+                if (he) {
+                    const uint8_t* base = m.hot_base() + he->off;
+                    pg = base; pu = base + he->gb; pd = pu + he->ub;
+                    hot = 1;
+                }
+                else {
+                    pg = m.row(*tg, 0, e); pu = m.row(*tu, 0, e); pd = m.row(*td, 0, e);
+                }
+                if (!pg || !pu || !pd) { serr = "graph-svcW: no row L" + std::to_string(L); return false; }
+                jobs[njob++] = { p, e, hot, pg, pu, pd, nullptr, nullptr, nullptr,
+                    (size_t)tg->row_bytes, (size_t)tu->row_bytes, (size_t)td->row_bytes };
+            }
+            // q8 integer path: one quantized x per window row.
+            const bool q8run = njob > 0 &&
+                vdf_q8_dot_supported(tg->type, (int64_t)hp.n_embd) &&
+                vdf_q8_dot_supported(tu->type, (int64_t)hp.n_embd);
+            std::vector<uint8_t> q8S;   // shared: quantized here, read by workers
+            static thread_local std::vector<float> hbS;   // per-worker scratch
+            if (q8run) {
+                q8S.resize((size_t)T * vdf_q8_bytes(hp.n_embd));
+                for (int r = 0; r < (int)T; ++r)
+                    vdf_q8_quant(xS.data() + (size_t)r * (size_t)hp.n_embd,
+                        hp.n_embd, q8S.data() + (size_t)r * vdf_q8_bytes(hp.n_embd));
+            }
+            const size_t q8row = q8run ? vdf_q8_bytes(hp.n_embd) : 0;
+            std::atomic<bool> jbad{ false };
+            std::atomic<int> badp{ -1 }, bade{ -1 }, bstage{ -1 };
+            auto svcW_body = [&](int t, int nth) {
+                for (int i = t; i < njob && !jbad.load(std::memory_order_relaxed); i += nth) {
+                    const WJob& jb = jobs[i];
+                    // P11-H debug: name the job that eats seconds (the 20 s
+                    // in-graph wait caps mask WHERE the stall happens).
+                    const auto tJ0 = std::chrono::steady_clock::now();
+                    const int row = jb.p / K;
+                    const float* x = xS.data() + (size_t)row * (size_t)hp.n_embd;
+                    const uint8_t* xq8p = q8run ? q8S.data() + (size_t)row * q8row : nullptr;
+                    if (jb.hg || jb.hu || jb.hd) {   // stage memcpy job
+                        if (jb.hg) std::memcpy(jb.hg, jb.pg, jb.bg);
+                        if (jb.hu) std::memcpy(jb.hu, jb.pu, jb.bu);
+                        if (jb.hd) std::memcpy(jb.hd, jb.pd, jb.bd);
+                        continue;
+                    }
+                    if (hbS.size() < (size_t)hp.n_ff_exp) hbS.resize((size_t)hp.n_ff_exp);
+                    bool ok = true;
+                    int stage = 0;
+                    for (int64_t r = 0; r < hp.n_ff_exp && ok; ++r) {
+                        float g = 0.f, u = 0.f;
+                        bool g_ok = q8run
+                            ? vdf_q8_dot(tg->type, jb.pg + (size_t)r * jb.bg, (int64_t)hp.n_embd, xq8p, g)
+                              : fused_dot(tg->type, jb.pg + (size_t)r * jb.bg, x, (int64_t)hp.n_embd, g);
+                        if (!g_ok) { stage = 1; ok = false; }
+                        bool u_ok = q8run
+                            ? vdf_q8_dot(tu->type, jb.pu + (size_t)r * jb.bu, (int64_t)hp.n_embd, xq8p, u)
+                            : fused_dot(tu->type, jb.pu + (size_t)r * jb.bu, x, (int64_t)hp.n_embd, u);
+                        if (!u_ok) { stage = 2; ok = false; }
+                        hbS[(size_t)r] = g * (1.0f / (1.0f + std::exp(-g))) * u;
+                    }
+                    float* out = cuda::mg_w_svc_row(jb.p);
+                    for (int64_t r = 0; r < hp.n_embd && ok; ++r) {
+                        float s = 0.f;
+                        ok = fused_dot(td->type, jb.pd + (size_t)r * jb.bd, hbS.data(), (int64_t)hp.n_ff_exp, s);
+                        if (!ok) stage = 3;
+                        out[r] = s;
+                    }
+                    if (!ok) {
+                        int expect = -1;
+                        badp.compare_exchange_strong(expect, jb.p,
+                            std::memory_order_relaxed);
+                        bade.compare_exchange_strong(expect, jb.e,
+                            std::memory_order_relaxed);
+                        int se = -1;
+                        bstage.compare_exchange_strong(se, stage, std::memory_order_relaxed);
+                        jbad.store(true, std::memory_order_relaxed);
+                        fprintf(stderr, "  svcW job fail: p=%d e=%d stage=%d q8=%d hot=%d "
+                            "pg=%d pu=%d pd=%d bg=%zu bu=%zu bd=%zu\n",
+                            jb.p, jb.e, stage, (int)q8run, jb.hot,
+                            jb.pg != nullptr, jb.pu != nullptr, jb.pd != nullptr,
+                            jb.bg, jb.bu, jb.bd);
+                    }
+                    const double tJ = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - tJ0).count();
+                    if (tJ > 50.0) {
+                        static std::atomic<int> nslow{ 0 };
+                        if (nslow.fetch_add(1) < 24)
+                            fprintf(stderr, "  svcW slow job: L=%d p=%d e=%d hot=%d "
+                                "stage=%d %.1f ms\n", L, jb.p, jb.e, jb.hot, 0, tJ);
+                    }
+                }
+            };
+            // P11-H debug: heartbeat BEFORE the jobs - a stalled pool join
+            // would never reach the post-raise log (blind spot measured:
+            // the W>=4 20 s stalls printed nothing at the stuck layer).
+            LOGI("svcW L=%d arrive=%.1f ms START jobs njob=%d nstg=%d nres=%d",
+                L, tArr, njob, nstg, (int)pl->nres);
+            if (njob > 0) parallel_for(std::min(nt, njob), svcW_body);
+            if (jbad.load()) {
+                serr = "graph-svcW: row job failed L" + std::to_string(L) +
+                    " p=" + std::to_string(badp.load()) +
+                    " e=" + std::to_string(bade.load()) +
+                    " q8=" + std::to_string((int)q8run) +
+                    " njob=" + std::to_string(njob) + " nstg=" + std::to_string(nstg) +
+                    " nres=" + std::to_string(pl->nres);
+                return false;
+            }
+            if (!cuda::mg_w_svc_raise(L, serr)) return false;
+            const double tJobs = svMs(tSv0) - tArr;
+            if (L < 3 || tArr > 50.0 || tJobs > 50.0)
+                LOGI("svcW L=%d arrive=%.1f jobs=%.1f ms (njob=%d nstg=%d nres=%d)",
+                    L, tArr, tJobs, njob, nstg, (int)pl->nres);
+            return true;
+        };
         // D10b segmented capture: PLE is a host island (Strata keeps PLE
         // host-side as well and graphs around it). run_layers takes a range:
         //   mode 0 = normal; mode 1 = skip the PLE island (segment-B capture:
@@ -5311,13 +5714,32 @@ struct FnxTrc {
             const bool full = hp.is_full_attn(L);
             if (trc_on) fprintf(stderr, "[TRC] layer %u\n", L);
             if (!capchk("layer entry", L)) return false;
+            // P11-H debug: layer-entry res row + post-mixA cur row hashes
+            // (regions 5/6, slot = L) to bisect window divergence that
+            // already appears at the layer-0 GEMM inputs.
+            static bool ghashOn2 = getenv("FNX_VW_DUMP")
+                && (getenv("FNX_VW_DUMP")[0] == '1'
+                 || getenv("FNX_VW_DUMP")[0] == '2');
+            if (ghashOn2 && cuda::gdnh_pin() && resdev)
+                for (int64_t t = 0; t < T && t < 8 && (int)L < 64; ++t)
+                    if (!cuda::gdnh_rec((int)L, (int)t, 5,
+                        cuda::rc_res_dev((int)t),
+                        cuda::native_stream())) break;
 
             // ---------- PLE ----------
             if (have_ple && hp.has_ple(L) && mode != 1) {
                 // Host island: PLE's query reads res (rms_norm_w below) and
                 // the block adds into res, so the device copy is flushed to
                 // host first and re-seeded at the end of the block.
-                if (resdev && !cuda::rc_res_download(res.at(0), W)) resdev = false;
+                if (resdev) {
+                    // P11-H: window rows flush one by one (the island runs
+                    // the unchanged host code over all T rows).
+                    for (int64_t t = 0; t < T; ++t)
+                        if (!cuda::rc_res_download(res.at(t), W, (int)t)) {
+                            resdev = false;
+                            break;
+                        }
+                }
                 const std::vector<float>* pnk = cached_vec(m, L_name(L, "ple_norm_key.weight"), err);
                 const std::vector<float>* pnq = cached_vec(m, L_name(L, "ple_norm_query.weight"), err);
                 const std::vector<float>* pnc = cached_vec(m, L_name(L, "ple_norm_conv.weight"), err);
@@ -5423,13 +5845,25 @@ struct FnxTrc {
                 // pure-eager walk the host mirror stays authoritative and
                 // the old rule applies.
                 if (mode == 2) {
-                    if (!cuda::rc_res_upload(res.at(0), W)) {
+                    bool upok = true;
+                    for (int64_t t = 0; t < T; ++t)
+                        if (!cuda::rc_res_upload(res.at(t), W, (int)t)) {
+                            upok = false;
+                            break;
+                        }
+                    if (!upok) {
                         err = "graph-step: PLE re-seed upload failed";
                         return false;
                     }
                     resdev = true;
                 }
-                else if (resdev && !cuda::rc_res_upload(res.at(0), W)) resdev = false;
+                else if (resdev) {
+                    for (int64_t t = 0; t < T; ++t)
+                        if (!cuda::rc_res_upload(res.at(t), W, (int)t)) {
+                            resdev = false;
+                            break;
+                        }
+                }
                 if (cfg.verbose) LOGI("fwd: L%u PLE done", L);
             }
             if (mode == 2) return true;   // PLE-island-only walk ends here
@@ -5446,6 +5880,11 @@ struct FnxTrc {
             hc_mix_T(ha, L_name(L, "hc_attn"), m, res, cur, inj, T,
                 E, HC, eps, xn, lo, gate, err, resdev, &mixA_chain);
             if (!capchk("after mix A", L)) return false;
+            if (ghashOn2 && cuda::gdnh_pin() && resdev)
+                for (int64_t t = 0; t < T && t < 8 && (int)L < 64; ++t)
+                    if (!cuda::gdnh_rec((int)L, (int)t, 6,
+                        cuda::rc_cur_dev() + (vwWin ? (size_t)t * (size_t)E : 0),
+                        cuda::native_stream())) break;
 
             // ---------- token mixer ----------
             if (!full) {
@@ -5532,7 +5971,7 @@ struct FnxTrc {
                                 // still overlaps them with the GEMV execution via
                                 // the event in gdn_dev_ab_fetch/wait.
                                 // FNX_GDN_AB_DEV=0 restores the host dots.
-                                if (T == 1 && gdn_ab_dev_wanted() &&
+                                if ((T == 1 || vwWin) && gdn_ab_dev_wanted() &&
                                     cuda::gdn_dev_ab_ready() && gi >= 0 &&
                                     (int)Wa->cols == cuda::gdn_dev_ab_cols() &&
                                     (int)Wa->rows == Hv && (int)Wb->rows == Hv) {
@@ -5549,14 +5988,40 @@ struct FnxTrc {
                                     float* abo = cuda::gdn_dev_ab_out();
                                     float* dgg = cuda::gdn_dev_gg();
                                     float* dbe = cuda::gdn_dev_be();
+                                    bool pairok = false;
                                     if (abo && dgg && dbe &&
                                         (!gdev || cuda::gdn_dev_load_gate(gi, &dt[0], &sa[0])) &&
                                         (cuda::gdn_dev_ab_bound(gi) ||
-                                            cuda::gdn_dev_ab_bind(gi, Wa->row(0), Wb->row(0))) &&
-                                        cuda::gdn_ab_pair_submit(cuda::native_stream(),
-                                            cuda::gdn_dev_ab_wa(gi), cuda::gdn_dev_ab_wb(gi),
-                                            dx, abo, gdev ? dbe : abo + Hv,
-                                            (int)Hv, (int)Wa->cols)) {
+                                            cuda::gdn_dev_ab_bind(gi, Wa->row(0), Wb->row(0)))) {
+                                        if (T == 1) {
+                                            pairok = cuda::gdn_ab_pair_submit(
+                                                cuda::native_stream(),
+                                                cuda::gdn_dev_ab_wa(gi),
+                                                cuda::gdn_dev_ab_wb(gi),
+                                                dx, abo, gdev ? dbe : abo + Hv,
+                                                (int)Hv, (int)Wa->cols);
+                                        }
+                                        else {
+                                            // P11-H: one raw dot pair per window
+                                            // row. alpha rows go to the window
+                                            // alpha region; beta rows straight
+                                            // into the beta stage (the chain_w
+                                            // gate nodes read both in-graph).
+                                            float* aboW = cuda::gdn_dev_ab_out_w();
+                                            pairok = aboW != nullptr;
+                                            for (int64_t t = 0; t < T && pairok; ++t)
+                                                pairok = cuda::gdn_ab_pair_submit(
+                                                    cuda::native_stream(),
+                                                    cuda::gdn_dev_ab_wa(gi),
+                                                    cuda::gdn_dev_ab_wb(gi),
+                                                    dx + (size_t)t * E,
+                                                    aboW + (size_t)t * Hv,
+                                                    dbe + (size_t)t * Hv,
+                                                    (int)Hv, (int)Wa->cols);
+                                        }
+                                    }
+                                    if (pairok && !capchk("gdn: post-pair", L)) return false;
+                                    if (pairok) {
                                         abdev = true;
                                         gatedev = gdev;
                                         if (!gdev &&
@@ -5580,6 +6045,25 @@ struct FnxTrc {
                                 cudaGetLastError();
                                 if (gatedev) { gatedev = false; abdev = false; }
                             }
+                            if (!capchk("gdn: post-gemm", L)) return false;
+                            // P11-H debug: hash the staged qkv/z rows (chain
+                            // inputs) for every row, both T=1 and window.
+                            static bool ghashOn = getenv("FNX_VW_DUMP")
+                                && (getenv("FNX_VW_DUMP")[0] == '1'
+                                 || getenv("FNX_VW_DUMP")[0] == '2');
+                            if (gdn_dev && ghashOn && cuda::gdnh_pin())
+                                for (int64_t t = 0; t < T; ++t) {
+                                    if (gi < 64 && t < 8) {
+                                        if (!cuda::gdnh_rec(gi, (int)t, 0,
+                                            cuda::gdn_dev_qkv() + (size_t)t * qkvD,
+                                            cuda::native_stream())) gdn_dev = false;
+                                        if (gdn_dev && !cuda::gdnh_rec(gi, (int)t, 4,
+                                            cuda::gdn_dev_z() + (size_t)t * inner,
+                                            cuda::native_stream())) gdn_dev = false;
+                                    }
+                                }
+                            if (ghashOn && !capchk("gdn: post-stagehash", L))
+                                return false;
                         }
                     }
                 }
@@ -5682,8 +6166,10 @@ struct FnxTrc {
                     bool ok = dgg && dbe && dq && dk && dc && dov && dst && dhi && dwt && dsn;
                     if (ok) ok = cuda::gdn_dev_acquire(gdn_gidx,
                         ctx->gdn_state[gdn_gidx].data(), ctx->gdn_conv[gdn_gidx].data());
+                    if (!capchk("gdn: post-acquire", L)) return false;
                     if (ok) ok = cuda::gdn_dev_load(gdn_gidx, pwT->data(), pwT->size(),
                         sn.data(), &dt[0], &sa[0]);
+                    if (!capchk("gdn: post-load", L)) return false;
                     ScopedNs _gd(g_ns_gdn);
                     // D3b-2: with the device residual AND the mix chain both
                     // live, the chain + ssm_out GEMV + combine go into ONE
@@ -5704,13 +6190,31 @@ struct FnxTrc {
                                 esB.slot, esB.kind, esB.rows, esB.cols, (int)HC)) {
                                 attnBody = true;
                             } else cudaGetLastError();
+                            if (L == 0)
+                                LOGI("gdn: body taken=%d attnBody=%d L0", 1, (int)attnBody);
+                            if (attnBody && !capchk("gdn: post-body", L)) return false;
                         } else if (cuda::step_capture_active()) {
                             cudaGetLastError();
                             err = "walk: ssm_out native resolve failed L" + std::to_string((int)L);
                             return false;
                         } else cudaGetLastError();
                     }
-                    if (ok && !attnBody) ok = (T == 1)
+                    if (vwWin) {
+                        // P11-H: window chain. The raw alpha/beta staged by
+                        // the per-row pair loop feeds the gate nodes IN the
+                        // graph (ab_dev=1), same shape as the T=1 chain.
+                        ok = gatedev && gdn_dev && cuda::native_gdn_chain_w(
+                            gdn_gidx,
+                            (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner, (int)T,
+                            eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
+                            nullptr, nullptr, nullptr, 1);
+                        if (!ok) {
+                            err = "walk window: gdn chain_w refused L"
+                                + std::to_string((int)L);
+                            return false;
+                        }
+                    }
+                    else if (ok && !attnBody) ok = (T == 1)
                         ? cuda::native_gdn_chain(gdn_gidx,
                             (int)Hk, (int)Hv, (int)Sk, (int)qkvD, (int)inner,
                             eps, 1.0f / sqrtf((float)Sk), cfg.gdn_tiled ? 1 : 0,
@@ -5994,13 +6498,27 @@ struct FnxTrc {
                             const int64_t rr1[1] = { es.rows };
                             const int64_t cc1[1] = { es.cols };
                             float* dy1[1] = { dys };
-                            {
+                            bool vwoff = false;
+                            if (vwWin) {
+                                // P11-H: the window blk is the rc-blk stage
+                                // (T contiguous rows of E). combine reads it
+                                // from the same base; no D2H, no host copy.
+                                vwoff = true;
+                                float* dyb = cuda::rc_blk_dev(0);
+                                dy1[0] = dyb;
+                                ScopedNs _t(g_ns_dense);
+                                ssm_dev = dyb && cuda::native_gemm_t_dev(1, sl1, kd1,
+                                    rr1, cc1, dxs, inner, dy1, (int)T);
+                            }
+                            else {
                                 ScopedNs _t(g_ns_dense);
                                 ssm_dev = (T == 1)
                                     ? cuda::native_gemv_group_dev(1, sl1, kd1, rr1, cc1, dxs, dy1)
                                     : cuda::native_gemm_t_dev(1, sl1, kd1, rr1, cc1, dxs, inner, dy1, (int)T);
                             }
-                            if (ssm_dev) {
+                            if (ssm_dev && !vwoff && cuda::step_capture_active())
+                                LOGE("gdn: ssm D2H+SYNC inside capture L%u (illegal op)", L);
+                            if (ssm_dev && !vwoff) {
                                 cudaStream_t s2 = cuda::native_stream();
                                 if (cudaMemcpyAsync(blk.at(0), dys, (size_t)(T * E) * 4,
                                     cudaMemcpyDeviceToHost, s2) == cudaSuccess &&
@@ -6009,7 +6527,7 @@ struct FnxTrc {
                                 }
                                 else { cudaGetLastError(); ssm_dev = false; }
                             }
-                            else cudaGetLastError();
+                            else if (ssm_dev) g_native_ok_count.fetch_add((int64_t)T);
                         }
                     }
                     if (ssm_dev || attnBody) { /* blk: device via ssm GEMV or the body graph */ }
@@ -6081,7 +6599,7 @@ struct FnxTrc {
                     const char* e = getenv("FNX_QSA_DEV"); return !(e && e[0] == '0'); }();
                 bool qsaDev = false;
                 float *qsaDevQ = nullptr, *qsaDevK = nullptr, *qsaDevV = nullptr;
-                if (qsa_dev_want && T == 1 && !g_ref.on &&
+                if (qsa_dev_want && (T == 1 || vwWin) && !g_ref.on &&
                     Hq <= 32 && Hkv <= 4 && Dh <= 256 && (Dh % 16) == 0 &&
                     hp.rope_dims >= 2 && (hp.rope_dims % 2) == 0 && hp.rope_dims <= Dh &&
                     cuda::gdn_dev_ready()) {
@@ -6101,7 +6619,22 @@ struct FnxTrc {
                         const int64_t rr[3] = { e0.rows, e1.rows, e2.rows };
                         const int64_t cc[3] = { e0.cols, e1.cols, e2.cols };
                         float* dx = mixA_chain ? cuda::rc_cur_dev() : cuda::gdn_dev_x();
-                        if (dx && (mixA_chain || cudaMemcpyAsync(dx, cur.at(0), (size_t)E * 4,
+                        if (vwWin) {
+                            // P11-H: one head chain for ALL window rows.
+                            // q/k/v/g device rows stay in the head chain's
+                            // W-frame region (dq_out/dk_out/dv_out/dg_out);
+                            // the host mirror lands in the T-row Acts.
+                            float* dgo = nullptr;
+                            qsaDev = mixA_chain && cuda::native_qsa_head_dev_w(
+                                sl, kd, rr, cc, dx,
+                                nq.data(), nk.data(), eps, (int)Hq, (int)Hkv, (int)Dh,
+                                (int)hp.rope_dims, hp.rope_base,
+                                rope_gptj_wanted() ? 1 : 0, (long long)pos_start, (int)T,
+                                Qf.at(0), Kf.at(0), Vf.at(0), g.at(0),
+                                &qsaDevQ, &qsaDevK, &qsaDevV, &dgo);
+                            if (!qsaDev) cudaGetLastError();
+                        }
+                        else if (dx && (mixA_chain || cudaMemcpyAsync(dx, cur.at(0), (size_t)E * 4,
                             cudaMemcpyHostToDevice, cuda::native_stream()) == cudaSuccess))
                             qsaDev = cuda::native_qsa_head_dev(sl, kd, rr, cc, dx,
                                 nq.data(), nk.data(), eps, (int)Hq, (int)Hkv, (int)Dh, (int)hp.rope_dims,
@@ -6236,9 +6769,9 @@ struct FnxTrc {
                         const char* e = getenv("FNX_QSA_FUSED");
                         return !(e && e[0] == '0');
                         }();
-                    if (qsaDev && T == 1 && !g_ref.on &&
+                    if (qsaDev && (T == 1 || vwWin) && !g_ref.on &&
                         idx_on && qsa_dev_want && idxdev_fused && qsa_pool_wanted() &&
-                        cuda::qsa_idx_dev_fits(pos_start)) {
+                        cuda::qsa_idx_dev_fits(pos_start + (vwWin ? T : 0))) {
                         NativeEntry eq, ek;
                         if (native_resolve(m, L_name(L, "indexer.q_proj.weight"), eq) &&
                             native_resolve(m, L_name(L, "indexer.k_proj.weight"), ek) &&
@@ -6249,7 +6782,21 @@ struct FnxTrc {
                             const int64_t irr[2] = { eq.rows, ek.rows };
                             const int64_t icc[2] = { eq.cols, ek.cols };
                             float* dx = mixA_chain ? cuda::rc_cur_dev() : cuda::gdn_dev_x();
-                            if (dx)
+                            if (dx && vwWin) {
+                                // P11-H: one chain per window row; rowoff
+                                // derives the ring slot / block close / rope
+                                // tables from pos+rowoff (device-only).
+                                idxDev = true;
+                                for (int64_t t = 0; t < T && idxDev; ++t)
+                                    idxDev = cuda::qsa_idx_dev_chain(qi,
+                                        isl, ikd, irr, icc,
+                                        dx + (size_t)t * E,
+                                        inq->data(), ink->data(), eps, f16 ? 1 : 0,
+                                        (double)hp.rope_base, (int)hp.rope_dims,
+                                        rope_gptj_wanted() ? 1 : 0, pos_start,
+                                        nullptr, nullptr, (int)t);
+                            }
+                            else if (dx)
                                 idxDev = cuda::qsa_idx_dev_chain(qi, isl, ikd, irr, icc, dx,
                                     inq->data(), ink->data(), eps, f16 ? 1 : 0,
                                     (double)hp.rope_base, (int)hp.rope_dims,
@@ -6261,9 +6808,17 @@ struct FnxTrc {
                             static bool idxdev_once = false;
                             if (!idxdev_once) {
                                 idxdev_once = true;
-                        fprintf(stderr, "  qsa idx dev: indexer chain active "
-                                    "(no H2D, no host pool work)\n");
+                                fprintf(stderr, "  qsa idx dev: indexer chain active "
+                                    "(no H2D, no host mirror)\n");
                             }
+                        }
+                        // P11-H: the window path is device-graph-only. A host
+                        // indexer fallback inside the capture would poison it
+                        // (measured: "capture INVALIDATED ... state=2"), so
+                        // the walk refuses loudly instead.
+                        if (vwWin && !idxDev) {
+                            err = "walk: vw indexer chain refused at L" + std::to_string((int)L);
+                            return false;
                         }
                     }
                     if (idx_batch && !idxDev) {
@@ -6418,11 +6973,16 @@ struct FnxTrc {
                                     static const bool kv_env_on = [] {
                                         const char* e = getenv("FNX_KV_DEV"); return !e || e[0] != '0'; }();
                                     bool kvdev = false;
-                                    if (kv_env_on && qsaDev && qsaDevK && qsaDevV)
+                                    // P11-H: window rows land at cell cp =
+                                    // n_cur+t; the head chain's device k/v W
+                                    // frames hold row t at +t*(Hkv*Dh).
+                                    if (kv_env_on && qsaDev && qsaDevK && qsaDevV) {
+                                        const size_t koff = vwWin ? (size_t)t * (size_t)(Hkv * Dh) : 0;
                                         kvdev = cuda::qsa_kv_row_dev(qidx, (int)cp,
-                                            qsaDevK, qsaDevV, (int)Hkv, (int)Dh,
+                                            qsaDevK + koff, qsaDevV + koff, (int)Hkv, (int)Dh,
                                             ctx->qsa_k8[qidx].data() + (size_t)cp * krb,
                                             ctx->qsa_v8[qidx].data() + (size_t)cp * krb);
+                                    }
                                     if (!kvdev) {
                                     // Quantize ONCE here, before both the cache
                                     // read and the attention read, so prefill and
@@ -6569,7 +7129,7 @@ struct FnxTrc {
                                     }();
                                 const bool window_ok = maskdev_want &&
                                     cuda::qsa_mask_dev_ok() && attn_dev_want &&
-                                    cuda::fa2_dev_ready() && T == 1 &&
+                                    cuda::fa2_dev_ready() && (T == 1 || vwWin) &&
                                     cuda::kv_dev_ready(qi, (int)n_kv_total);
                                 if (idxDev && fused_want && qsa_dev_want && qsa_pool_wanted()) {
                                     // Device q + device pool rows: zero transfers.
@@ -6592,6 +7152,8 @@ struct FnxTrc {
                                 // After the chain the host iqz/pool rows were
                                 // never rebuilt: a fallback would score STALE
                                 // rows. Refuse loudly instead of drifting.
+                                // P11-H: bisect capture-poison (window walk).
+                                if (vwWin && !capchk("after qsa score/pick", L)) return false;
                                 if (idxDev && !pick_done && !pick_dev) {
                                     LOGE("qsa pick: device arm refused after the "
                                         "indexer chain (pos %lld, nv %u, np %u) "
@@ -6668,10 +7230,24 @@ struct FnxTrc {
                                 if (window_ok && qsa_dev_used &&
                                     (pick_done || pick_dev)) {
                                     const int64_t rank0 = pos_start;
-                                    maskdev = cuda::qsa_mask_from_pick_dev(
+                                    if (vwWin) {
+                                        // P11-H: one mask row per window row
+                                        // (rowoff selects the g_faM row).
+                                        maskdev = true;
+                                        for (int64_t t = 0; t < T && maskdev; ++t) {
+                                            const int64_t rt = pos_start + t;
+                                            maskdev = cuda::qsa_mask_from_pick_dev_w(
+                                                (int)n_kv_total, rt, (uint32_t)KP, np,
+                                                igrp.n_visible(rt),
+                                                (uint32_t)((rt + 1) % KP), (int)t);
+                                        }
+                                    }
+                                    else maskdev = cuda::qsa_mask_from_pick_dev(
                                         (int)n_kv_total, rank0, (uint32_t)KP, np,
                                         igrp.n_visible(rank0),
                                         (uint32_t)((rank0 + 1) % KP));
+                                // P11-H: bisect capture-poison (window walk).
+                                if (vwWin && !capchk("after qsa mask", L)) return false;
                                     static bool md_logged = false, mr_logged = false;
                                     if (maskdev && !md_logged) {
                                         md_logged = true;
@@ -7104,7 +7680,12 @@ struct FnxTrc {
                         const char* e = getenv("FNX_FA2");
                         return !(e && e[0] == '0');
                         }();
-                    if (fa2_want && T > 1 && !g_ref.on && use_cache && qi >= 0 &&
+                    // P11-H: the verification window must NOT take the fa2
+                    // prefill path: it H2Ds pageable q/Q8 rows and POISONS
+                    // the step capture (measured: "INVALIDATED at L3 before
+                    // fa2 state=2"). The window uses the device-args decode
+                    // arm below (T rows, device KV, graph-safe).
+                    if (fa2_want && T > 1 && !vwWin && !g_ref.on && use_cache && qi >= 0 &&
                         Dh == 256 && Hq == Hkv * 12 &&
                         n_kv_total <= ctx->n_max_ctx) {
                         // P9d.3: sparse when the selection is active. Falls
@@ -7158,7 +7739,7 @@ struct FnxTrc {
                     const char* e = getenv("FNX_FA2");
                     return !(e && e[0] == '0');
                     }();
-                if (!fa2_done && fa2_dec_want && T == 1 && !g_ref.on && use_cache &&
+                if (!fa2_done && fa2_dec_want && (T == 1 || vwWin) && !g_ref.on && use_cache &&
                     qi >= 0 && Dh == 256 && Hq == Hkv * 12) {
                     static const int dmin = [] {
                         const char* e = getenv("FNX_FA2_DEC_MIN");
@@ -7174,7 +7755,11 @@ struct FnxTrc {
                     // performance choice - the host body leaves no device ao
                     // for the tail and the walk refuses (6550). The dmin
                     // crossover only applies to non-graph decode.
-                    if ((n_kv_total >= dmin || cuda::step_capture_active()) && kvok) {
+                    // P11-H: the window path is device-KV authoritative too -
+                    // the eager warm walk must take the SAME arm as the
+                    // capture walk (host body = refusal, see fail-closed
+                    // below and at the qsa attention host body gate).
+                    if ((n_kv_total >= dmin || cuda::step_capture_active() || vwWin) && kvok) {
                         const uint8_t* dK = cuda::kv_dev_ptr(qi, false, 0);
                         const uint8_t* dV = cuda::kv_dev_ptr(qi, true, 0);
                         if (dK && dV) {
@@ -7249,6 +7834,13 @@ struct FnxTrc {
                 }
                 // P9c (b): window declined -> stage the SELECTED cells.
                 // Bounded 2051 rows at any context, so this is the 262K path.
+                // P11-H: a verification window must never drift to a host
+                // attention body (pageable H2D inside a capture would die far
+                // from here). Refuse the walk instead.
+                if (vwWin && !fa2_done) {
+                    err = "P11-H window: fa2 device arm refused at layer " + std::to_string(qi);
+                    return false;
+                }
                 if (!fa2_done && fa2_dec_want && T == 1 && !g_ref.on && use_cache &&
                     qi >= 0 && ctx->kv_q8 && Dh == 256 && Hq == Hkv * 12 &&
                     sel_on && !sel.empty() && n_kv_total >= 512) {
@@ -7296,11 +7888,13 @@ struct FnxTrc {
                 if (cuda::step_capture_active()) {
                     bool tail = false;
                     NativeEntry eoT;
-                    if (!g_ref.on && ctx && ctx->kv_rot && Dh == 256 && T == 1 &&
+                    if (!g_ref.on && ctx && ctx->kv_rot && Dh == 256 && (T == 1 || vwWin) &&
                         native_resolve(m, L_name(L, "attn_output.weight"), eoT) &&
                         eoT.cols == Hq * Dh && eoT.rows == E)
-                        tail = cuda::qsa_attn_tail_dev(eoT.slot, eoT.kind,
-                            eoT.rows, eoT.cols, (int)Hq, (int)Dh);
+                        tail = vwWin
+                            ? cuda::qsa_attn_tail_dev_w(eoT.slot, eoT.kind, eoT.rows, eoT.cols,
+                                (int)Hq, (int)Dh, (int)T)
+                            : cuda::qsa_attn_tail_dev(eoT.slot, eoT.kind, eoT.rows, eoT.cols, (int)Hq, (int)Dh);
                     if (!tail) {
                         err = "walk: qsa attn tail dev refused L" + std::to_string((int)L);
                         return false;
@@ -7356,13 +7950,36 @@ struct FnxTrc {
                 // D10b: during the capture walk the host rows are NOT uploaded -
                 // the replay's service loop uploads them before raising go, and
                 // the graph's combine node reads the rc device buffers.
-                bool ok = (cuda::step_capture_active())
-                    ? cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream())
-                    : (cuda::rc_blk_upload(blk.at(0), E)
-                        && cuda::rc_inj_upload(inj.at(0), HC)
-                        && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                            cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream()));
+                bool ok;
+                if (cuda::step_capture_active()) {
+                    // P11-H: window rows combine in-place, row by row.
+                    ok = true;
+                    for (int64_t t = 0; t < T && ok; ++t)
+                        ok = cuda::hc_combine_dev(
+                            cuda::rc_res_dev((int)t),
+                            cuda::rc_blk_dev() + (vwWin ? (size_t)t * (size_t)E : 0),
+                            cuda::rc_inj_dev() + (vwWin ? (size_t)t * (size_t)HC : 0),
+                            E, (int)HC, cuda::native_stream());
+                    // P11-H debug: post-attn res-row hash (bisect which
+                    // half of the layer body diverges first).
+                    static bool hashOnA = getenv("FNX_VW_DUMP")
+                        && (getenv("FNX_VW_DUMP")[0] == '1'
+                         || getenv("FNX_VW_DUMP")[0] == '2');
+                    if (hashOnA)
+                        for (int64_t t = 0; t < T; ++t)
+                            if (!cuda::vw_hash_rec((int)L, (int)t,
+                                cuda::rc_res_dev((int)t),
+                                cuda::native_stream(), true)) { break; }
+                    // P11-H debug: post-attention row scan (slot L).
+                    if (vwWin)
+                        for (int64_t t = 0; t < T; ++t)
+                            if (!cuda::vw_nan_rec((int)L, (int)t, (int)W,
+                                cuda::native_stream(), false)) { ok = false; break; }
+                }
+                else ok = cuda::rc_blk_upload(blk.at(0), E)
+                    && cuda::rc_inj_upload(inj.at(0), HC)
+                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
                 if (ok) { /* device stays authoritative */ }
                 else if (cuda::step_capture_active()) {
                     // D10b: name the exact walk refusal (attn combine).
@@ -7405,13 +8022,40 @@ struct FnxTrc {
             // D2 combine (MoE): same pattern as the attn combine.
             if (resdev) {
                 // D10b: same capture skip as the attn combine (see above).
-                bool ok = (cuda::step_capture_active())
-                    ? cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream())
-                    : (cuda::rc_blk_upload(blk.at(0), E)
-                        && cuda::rc_inj_upload(inj.at(0), HC)
-                        && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
-                            cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream()));
+                bool ok;
+                if (cuda::step_capture_active()) {
+                    // P11-H: window rows combine in-place, row by row.
+                    ok = true;
+                    for (int64_t t = 0; t < T && ok; ++t)
+                        ok = cuda::hc_combine_dev(
+                            cuda::rc_res_dev((int)t),
+                            cuda::rc_blk_dev() + (vwWin ? (size_t)t * (size_t)E : 0),
+                            cuda::rc_inj_dev() + (vwWin ? (size_t)t * (size_t)HC : 0),
+                            E, (int)HC, cuda::native_stream());
+                    // P11-H debug: replay-visible per-(layer,row) NaN scan,
+                    // recorded AFTER this layer's combine - the last write
+                    // to the res row in this layer.
+                    if (ok && vwWin) {
+                        static bool nanOff = getenv("FNX_VW_NAN") && getenv("FNX_VW_NAN")[0] == '0';
+                        if (!nanOff)
+                            for (int64_t t = 0; t < T && ok; ++t)
+                                if (!cuda::vw_nan_rec((int)L, (int)t, (int)W,
+                                    cuda::native_stream(), true))
+                                    { ok = false; break; }
+                    }
+                    static bool hashOnC = getenv("FNX_VW_DUMP")
+                        && (getenv("FNX_VW_DUMP")[0] == '1'
+                         || getenv("FNX_VW_DUMP")[0] == '2');
+                    if (ok && hashOnC)
+                        for (int64_t t = 0; t < T && ok; ++t)
+                            if (!cuda::vw_hash_rec((int)L, (int)t,
+                                cuda::rc_res_dev((int)t),
+                                cuda::native_stream(), false)) { ok = false; break; }
+                }
+                else ok = cuda::rc_blk_upload(blk.at(0), E)
+                    && cuda::rc_inj_upload(inj.at(0), HC)
+                    && cuda::hc_combine_dev(cuda::rc_res_dev(), cuda::rc_blk_dev(),
+                        cuda::rc_inj_dev(), E, (int)HC, cuda::native_stream());
                 if (ok) { /* device stays authoritative */ }
                 else if (cuda::step_capture_active()) {
                     // D10b: name the exact walk refusal (MoE combine).
@@ -7478,12 +8122,20 @@ struct FnxTrc {
         // with more, decline capture instead of silently dropping islands.
         if (hp.ple_layers.size() > 1) sgP = -1;
         const bool noA = (sgP == 0), noB = (sgP == (int)NL);
+        // P11-H: the verification window captures its OWN graph family per
+        // width (the node shapes are width-specific); everything below is
+        // family-transparent through these references.
+        const int sgWi = vwWin ? vw_idx((int)T) : -1;
+        SgState& sgA = sgWi >= 0 ? g_sgW[sgWi][0] : g_sgA;
+        SgState& sgB = sgWi >= 0 ? g_sgW[sgWi][1] : g_sgB;
         bool graph_shape = step_graph_wanted()
-            && !(g_sgA.refused || g_sgB.refused) && sgP >= 0
+            && !(sgA.refused || sgB.refused) && sgP >= 0
             // P11-E: the step graph's fa2/KV nodes address the device KV
             // window by CELL == position; past the window cap the replay
             // would read rows the graph never wrote. Fall back to eager.
-            && ph == FwdPhase::Decode && T == 1 && cfg.dump_layer < 0
+            // P11-H: a window graph writes rows pos..pos+T-1 - the cap
+            // gate moves with the LAST row.
+            && ph == FwdPhase::Decode && (T == 1 || vwWin) && cfg.dump_layer < 0
             && NL == (int64_t)hp.n_layers;
         static bool winGateLogged = false;
         if (graph_shape) {
@@ -7491,7 +8143,7 @@ struct FnxTrc {
             for (int64_t L2 = 0; L2 < NL; ++L2)
                 if (ctx && ctx->qsa_layer_idx.size() > (size_t)L2
                     && ctx->qsa_layer_idx[(size_t)L2] >= 0) { hasQ = true; break; }
-            if (hasQ && pos_start >= (int64_t)cuda::kv_window_cap()) {
+            if (hasQ && pos_start + (vwWin ? T - 1 : 0) >= (int64_t)cuda::kv_window_cap()) {
                 if (!winGateLogged) {
                     winGateLogged = true;
                     LOGI("graph-step: pos %lld beyond KV window cap %d -> eager from here",
@@ -7507,12 +8159,12 @@ struct FnxTrc {
             // eager first token. A capture walk runs no kernels (a discarded
             // walk is free), so the allowed one retry only pays for the
             // one-time inits that the first walk triggers host-side.
-            if (!g_sgA.exec && !g_sgB.exec && s_gtok >= 1) {
+            if (!sgA.exec && !sgB.exec && s_gtok >= 1) {
                 // step_wait_node in the walk reads g_goMap: the control plane
                 // must exist BEFORE the capture, not only at replay time.
                 std::string gerr;
                 if (!cuda::step_go_init() || !cuda::step_service_stream()) {
-                    g_sgA.refused = g_sgB.refused = true;
+                    sgA.refused = sgB.refused = true;
                     LOGW("graph-step: go/service init failed -> eager for this run");
                 }
                 else {
@@ -7547,6 +8199,7 @@ struct FnxTrc {
                             if (native_resolve(m, L_name((uint32_t)L2, nm2), en3))
                                 cuda::gemv_dev_prereg(en3.slot, en3.kind, en3.rows, en3.cols);
                         }
+                    if (vwWin) LOGI("graph-stepW: probe A qkv-prereg done");
                     // P11-G2b: one-time GDN device inits. gemv_quant.cu's
                     // own comment states the invariant these rely on: "the
                     // first call is always uncaptured". With FNX_GRAPH_DECODE
@@ -7591,6 +8244,7 @@ struct FnxTrc {
                         }
                         LOGI("graph-step: gdn device warm: %d/%d layers",
                             gdnWarm, (int)NL);
+                        if (vwWin) LOGI("graph-stepW: probe B gdn-warm done");
                     }
                 // P11-G2b: the qsa_kv_row_dev selftest gate is LAZY ("first
                 // call is always uncaptured" - broken by graph decode). It
@@ -7712,6 +8366,7 @@ struct FnxTrc {
                     }
                     LOGI("graph-step: qsa head warm: %d/%d layers, idx chain %d, keep+mask %d",
                         qsaWarm, qsaTot, qsaIdxWarm, qsaScWarm);
+                    if (vwWin) LOGI("graph-stepW: probe C qsa-warm done");
                 }
                 // P11-G: same pre-registration for the MoE group GEMVs (the
                 // autotune pick must exist BEFORE capture).
@@ -7722,6 +8377,7 @@ struct FnxTrc {
                         if (native_resolve(m, L_name((uint32_t)L2, nm2), en2))
                             cuda::gemv_dev_prereg(en2.slot, en2.kind, en2.rows, en2.cols);
                     }
+                if (vwWin) LOGI("graph-stepW: probe D moe-prereg done");
                 // P11-G2b: the chain mixes (hc_attn/hc_ffn) are ONLY reachable
                 // from the captured walk - no prefill counterpart - and their
                 // first call does synchronous work (hd_ensure allocs, r_pick
@@ -7749,20 +8405,54 @@ struct FnxTrc {
                                 nrm->data(), (int64_t)a.rows, (int64_t)b.cols,
                                 E, HC, eps, 1.0f / (float)HC,
                                 hc_dev_graph_wanted())) ++warmed;
+                            // P11-H: the window walk calls the chain mix per
+                            // row (rowoff=1..7, distinct keys "#rc#t"). Their
+                            // first-call work (r_pick, db_for_key, norm H2D)
+                            // must NOT happen inside the capture. Warm them
+                            // with use_graph=false: the window mixes are
+                            // recorded inline by hd_enqueue, never launched
+                            // as separate subgraphs.
+                            if (vwWin)
+                                for (int rw = 1; rw <= 7; ++rw)
+                                    if (cuda::native_hc_mix_dev_warm(a.slot, a.kind,
+                                        b.slot, b.kind, c.slot, c.kind, pfx.c_str(),
+                                        nrm->data(), (int64_t)a.rows, (int64_t)b.cols,
+                                        E, HC, eps, 1.0f / (float)HC,
+                                        false, rw)) ++warmed;
                         }
                     LOGI("graph-step: chain-mix warm %d/%d (pre-capture)",
                         warmed, total);
+                    if (vwWin) LOGI("graph-stepW: probe E chain-mix done");
+                }
+                // P11-H: the window arms' (_w APIs, per-row chains) lazy
+                // first-call side effects are exactly the walk calls, so
+                // the warm-up is ONE eager window walk whose result is
+                // discarded. Safe because a window walk mutates no
+                // persistent state: KV/QSA rows are position-keyed and
+                // re-written identically by the replay, GDN state advances
+                // only through the commit graph, and the eager MoE path
+                // (moe_service) writes only host rows this call owns.
+                if (vwWin) {
+                    LOGI("graph-stepW: probe F warm walk start");
+                    bool ww = true;
+                    if (!noA) ww = run_layers(0, sgP, 0);
+                    if (ww) ww = run_layers(sgP, sgP + 1, 2);
+                    if (ww && !noB) ww = run_layers(sgP, (int)NL, 1);
+                    if (!ww)
+                        LOGW("graph-stepW: warm window walk refused (%s) - capturing anyway",
+                            err.c_str());
+                    err.clear();
                 }
                     bool capOk = true;
                     if (!noA)
                         capOk = step_graph_capture(
-                            [&] { return run_layers(0, sgP, 0); }, g_sgA, gerr);
+                            [&] { return run_layers(0, sgP, 0); }, sgA, gerr);
                     if (capOk && !noB)
                         capOk = step_graph_capture(
-                            [&] { return run_layers(sgP, (int)NL, 1); }, g_sgB, gerr);
+                            [&] { return run_layers(sgP, (int)NL, 1); }, sgB, gerr);
                     if (capOk)
                         LOGI("graph-step: captured (%zu + %zu nodes, split at PLE layer %d, %u boundary waits)",
-                            g_sgA.nodes, g_sgB.nodes, sgP, (unsigned)NL);
+                            sgA.nodes, sgB.nodes, sgP, (unsigned)NL);
                     else {
                         // the walk's own err names the exact fail-closed site.
                         // P11-G2b (owner 2026-12-24): NO retry, NO eager
@@ -7772,13 +8462,13 @@ struct FnxTrc {
                         // multi_verify sync inside the capture was exactly
                         // such a bug - its probe now runs on a side
                         // stream), and the run fails closed until then.
-                        g_sgA.refused = g_sgB.refused = true;
+                        sgA.refused = sgB.refused = true;
                         LOGW("graph-step: capture refused (%s; walk: %s)",
                             gerr.c_str(), err.c_str());
                         // A's walk may have succeeded while B's failed below:
                         // both halves or none. Clear the partial (round-5 fix:
                         // run F replayed A alone and hung in moe_service L0).
-                        step_graph_clear(g_sgA); step_graph_clear(g_sgB);
+                        step_graph_clear(sgA); step_graph_clear(sgB);
                         err.clear();
                     }
                 }
@@ -7789,7 +8479,7 @@ struct FnxTrc {
                 // P11-G (owner rule): the graph path has NO eager fallback -
                 // work with the device graph or the request fails. (FNX_-
                 // GRAPH_DECODE=0 remains the explicit host-served arm.)
-                if (g_sgA.refused) {
+                if (sgA.refused) {
                     err = "graph-step: capture refused - device-graph only, no eager fallback";
                     return false;
                 }
@@ -7798,11 +8488,17 @@ struct FnxTrc {
                 // plan/doorbell + tier nodes, so this token opens the ring
                 // and the segment launches get serviced in layer order.
                 const bool mg_path = cuda::mg_armed();
-                if (mg_path && !cuda::mg_token_begin(err)) {
+                if (vwWin) {
+                    if (mg_path && !cuda::mg_w_token_begin(err)) {
+                        LOGE("graph-stepW: window token begin refused (%s) - replay aborted", err.c_str());
+                        return false;
+                    }
+                }
+                else if (mg_path && !cuda::mg_token_begin(err)) {
                     LOGE("graph-step: token begin refused (%s) - replay aborted", err.c_str());
                     return false;
                 }
-            if ((noA || g_sgA.exec) && (noB || g_sgB.exec)) {
+            if ((noA || sgA.exec) && (noB || sgB.exec)) {
                 cuda::step_service_mode(true);
                 bool ok = true;
                 // Reference-engine host_graph_launch rule (their WDDM proof is
@@ -7814,10 +8510,10 @@ struct FnxTrc {
                 // short-circuits the rest) - the join never deadlocks.
                 auto release_all = [] {};
                 std::unique_ptr<fnx::HostGraphLaunch> hA, hB;
-                if (g_sgA.exec) {
+                if (sgA.exec) {
                     fnx_trc("> graph launch A");
                     hA = std::make_unique<fnx::HostGraphLaunch>(
-                        g_sgA.exec, cuda::native_stream(), 0, true, release_all);
+                        sgA.exec, cuda::native_stream(), 0, true, release_all);
                 }
                 if (hA) {
                     // The segment-A graph waits on the mailbox flags in layer
@@ -7826,7 +8522,7 @@ struct FnxTrc {
                     // the service loop must precede the join.)
                     for (int L = 0; ok && L < sgP; ++L) {
                         std::string serr;
-                        if (!mg_path || !mg_service(L, serr)) {
+                        if (!mg_path || !(vwWin ? mg_w_service(L, serr) : mg_service(L, serr))) {
                             if (mg_path) LOGE("graph-step: service L%d refused (%s)", L, serr.c_str());
                             ok = false;
                         }
@@ -7836,26 +8532,62 @@ struct FnxTrc {
                         LOGE("graph-step: launch A failed: %s", cudaGetErrorName(le));
                         ok = false;
                     }
+                    // P11-H debug: which segment introduces NaN per row.
+                    if (ok && vwWin && resdev) {
+                        std::vector<float> tr((size_t)W);
+                        for (int64_t t = 0; t < T; ++t) {
+                            if (!cuda::rc_res_download(tr.data(), W, (int)t)) break;
+                            size_t nan = 0, first = (size_t)-1;
+                            for (size_t i = 0; i < tr.size(); ++i)
+                                if (!(tr[i] == tr[i])) { ++nan; if (first == (size_t)-1) first = i; }
+                            LOGI("vw segA ck t=%lld nan=%zu first=%zu", (long long)t, nan, first);
+                        }
+                    }
                 }
                 if (ok && !noB) {
                     // PLE island eager between the segments: it syncs the
                     // native stream itself (gemv_gpu_group, rc_res_download),
                     // so segment A is complete when its rows are read.
+                    // P11-H debug: time the island for window calls.
+                    const auto tPl0 = std::chrono::steady_clock::now();
                     if (!run_layers(sgP, sgP + 1, 2)) ok = false;
-                    if (ok && g_sgB.exec) {
+                    if (vwWin) {
+                        const double tPl = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - tPl0).count();
+                        LOGI("vw PLE island T=%d done in %.1f ms ok=%d",
+                            (int)T, tPl, (int)ok);
+                    }
+                    // P11-H debug: PLE island effect on the window rows.
+                    if (ok && vwWin && resdev) {
+                        std::vector<float> tr((size_t)W);
+                        for (int64_t t = 0; t < T; ++t) {
+                            if (!cuda::rc_res_download(tr.data(), W, (int)t)) break;
+                            size_t nan = 0, first = (size_t)-1;
+                            for (size_t i = 0; i < tr.size(); ++i)
+                                if (!(tr[i] == tr[i])) { ++nan; if (first == (size_t)-1) first = i; }
+                            LOGI("vw segP ck t=%lld nan=%zu first=%zu", (long long)t, nan, first);
+                        }
+                    }
+                    if (ok && sgB.exec) {
                         fnx_trc("> graph launch B");
                         hB = std::make_unique<fnx::HostGraphLaunch>(
-                            g_sgB.exec, cuda::native_stream(), 0, true, release_all);
+                            sgB.exec, cuda::native_stream(), 0, true, release_all);
                     }
                 }
                 if (hB) {
+                    // Strata verify: the service poll queries the LAUNCH
+                    // OBJECT (non-blocking) while its helper thread may still
+                    // sit in cudaGraphLaunch; a per-poll stream query parks
+                    // on the driver lock and misses published doorbells.
+                    if (vwWin) cuda::mg_w_set_query([hBPtr = hB.get()] { return hBPtr->query(); });
                     for (int L = sgP; ok && L < (int)NL; ++L) {
                         std::string serr;
-                        if (!mg_path || !mg_service(L, serr)) {
+                        if (!mg_path || !(vwWin ? mg_w_service(L, serr) : mg_service(L, serr))) {
                             if (mg_path) LOGE("graph-step: service L%d refused (%s)", L, serr.c_str());
                             ok = false;
                         }
                     }
+                    if (vwWin) cuda::mg_w_set_query(nullptr);
                     const cudaError_t le = hB->finish();
                     if (le != cudaSuccess) {
                         LOGE("graph-step: launch B failed: %s", cudaGetErrorName(le));
@@ -7872,7 +8604,7 @@ struct FnxTrc {
                 // trustworthy: fail closed, never a wrong token.
                 if (ok && mg_path) {
                     std::string serr;
-                    if (!cuda::mg_ok(serr)) {
+                    if (!(vwWin ? cuda::mg_w_ok(serr) : cuda::mg_ok(serr))) {
                         LOGE("graph-step: %s", serr.c_str());
                         ok = false;
                     }
@@ -7881,18 +8613,139 @@ struct FnxTrc {
                 // P11-E: the step retired - mirror the window rows into the
                 // host pool cache and advance pool/window bookkeeping
                 // (host code; the graph itself has no D2H for these).
-                if (ok && !cuda::qsa_token_stage(pos_start)) {
-                    LOGE("graph-step: token row mirror failed");
-                    ok = false;
+                if (ok) {
+                    bool stg = true;
+                    for (int64_t t = 0; t < (vwWin ? T : 1) && stg; ++t)
+                        stg = cuda::qsa_token_stage((long long)(pos_start + t));
+                    if (!stg) {
+                        LOGE("graph-step: token row mirror failed");
+                        ok = false;
+                    }
                 }
                 if (!ok) {
-                    g_sgA.refused = g_sgB.refused = true;
+                    sgA.refused = sgB.refused = true;
                     // The graph already advanced KV/GDN state for this token;
                     // re-running it eagerly would double-apply. Fail closed.
                     LOGW("graph-step: replay/service failure -> run aborted (state already advanced)");
                     return false;
                 }
-                ++g_sgA.replays; stepped = true;
+                ++sgA.replays; stepped = true;
+                // P11-H debug: per-layer res-row hash diff. Sequential
+                // steps log row=0 once per token; the window call logs
+                // rows 0..W-1 once. Window row k must match the k-th
+                // sequential block at EVERY layer; first mismatch (L) =
+                // the divergence point (NaN scans are downstream noise).
+                static bool hashOn = getenv("FNX_VW_DUMP")
+                    && getenv("FNX_VW_DUMP")[0] == '1';
+                static bool diffOn = getenv("FNX_VW_DUMP")
+                    && getenv("FNX_VW_DUMP")[0] == '2';
+                // Value diff: keep the first 16 sequential steps' res rows
+                // for layers 0..3 (both phases), then after a window call
+                // print the first differing element per (row, L, phase).
+                static std::vector<std::vector<float>> savedSeq;
+                static long tokCnt = 0;
+                if (diffOn && cuda::vw_hash_pin()) {
+                    const int E4 = (int)E;
+                    auto slice = [&](unsigned L, int row, bool postAttn) {
+                        const float* base = cuda::vw_hash_pin()
+                            + (postAttn ? 0u : (size_t)64 * 8 * (size_t)E)
+                            + ((size_t)L * 8 + row) * (size_t)E;
+                        return std::vector<float>(base, base + E4);
+                    };
+                    if (!vwWin) {
+                        if (tokCnt < 16) {
+                            std::vector<float> rec;
+                            for (unsigned L = 0; L < 4; ++L) {
+                                auto a = slice(L, 0, true);
+                                auto m = slice(L, 0, false);
+                                rec.insert(rec.end(), a.begin(), a.end());
+                                rec.insert(rec.end(), m.begin(), m.end());
+                            }
+                            savedSeq.push_back(std::move(rec));
+                        }
+                        ++tokCnt;
+                    }
+                    else {
+                        for (int t = 0; t < (int)T; ++t)
+                            for (unsigned L = 0; L < 4 && t < (int)savedSeq.size(); ++L)
+                                for (int ph = 0; ph < 2; ++ph) {
+                                    const float* got = (cuda::vw_hash_pin()
+                                        + (ph == 0 ? 0u : (size_t)64 * 8 * (size_t)E)
+                                        + ((size_t)L * 8 + t) * (size_t)E);
+                                    const float* want = &savedSeq[t][((size_t)L * 2 + ph)
+                                        * (size_t)E4];
+                                    int nd = 0, first = -1;
+                                    for (int i = 0; i < E4; ++i)
+                                        if (memcmp(&got[i], &want[i], 4) != 0) {
+                                            if (first < 0) first = i;
+                                            ++nd;
+                                        }
+                                    LOGI("vw diff L=%u row=%d ph=%s nd=%d first=%d "
+                                        "got=%g want=%g", L, t, ph == 0 ? "attn" : "moe",
+                                        nd, first,
+                                        first >= 0 ? (double)got[first] : 0.0,
+                                        first >= 0 ? (double)want[first] : 0.0);
+                                }
+                    }
+                }
+                if (hashOn) {
+                    float* hpin = cuda::vw_hash_pin();
+                    if (hpin) {
+                        const int nr = (int)(vwWin ? T : 1);
+                        for (int t = 0; t < nr; ++t) {
+                            for (unsigned L = 0; L < NL; ++L) {
+                                uint64_t ha = 1469598103934665603ull;
+                                uint64_t hm = ha;
+                                const unsigned char* hb =
+                                    (const unsigned char*)(hpin +
+                                    ((size_t)L * 8 + t) * (size_t)E);
+                                for (size_t i = 0; i < (size_t)E * 4; ++i)
+                                    ha = (ha ^ hb[i]) * 109951162821ull;
+                                hb = (const unsigned char*)(hpin + (size_t)64 * 8 *
+                                    (size_t)E + ((size_t)L * 8 + t) * (size_t)E);
+                                for (size_t i = 0; i < (size_t)E * 4; ++i)
+                                    hm = (hm ^ hb[i]) * 109951162821ull;
+                                LOGI("vw hash pos=%d L=%u row=%d a=%016llx m=%016llx",
+                                    (int)(pos_start + t), L, t,
+                                    (unsigned long long)ha,
+                                    (unsigned long long)hm);
+                            }
+                        // GDN chain internals for the first two GDN layers
+                        // (L0/L1 are GDN; the divergence already shows at
+                        // L0). Regions: 0=qkv 1=conv 2=step 3=gate 4=z.
+                        if (cuda::gdnh_pin())
+                            for (int g = 0; g < 2; ++g)
+                                for (int reg = 0; reg < 5; ++reg) {
+                                    const unsigned char* gb =
+                                        (const unsigned char*)(cuda::gdnh_pin()
+                                        + (((size_t)reg * 64 + g) * 8 + t)
+                                        * (size_t)cuda::gdnh_width());
+                                    uint64_t gh = 1469598103934665603ull;
+                                    for (size_t i = 0;
+                                        i < (size_t)cuda::gdnh_width() * 4; ++i)
+                                        gh = (gh ^ gb[i]) * 109951162821ull;
+                                    LOGI("vw ghash pos=%d g=%d reg=%d row=%d h=%016llx",
+                                        (int)(pos_start + t), g, reg, t,
+                                        (unsigned long long)gh);
+                                }
+                        if (cuda::gdnh_pin())
+                            for (unsigned g = 0; g < NL; ++g)
+                                for (int reg = 5; reg < 7; ++reg) {
+                                    const unsigned char* gb =
+                                        (const unsigned char*)(cuda::gdnh_pin()
+                                        + (((size_t)reg * 64 + g) * 8 + t)
+                                        * (size_t)cuda::gdnh_width());
+                                    uint64_t gh = 1469598103934665603ull;
+                                    for (size_t i = 0;
+                                        i < (size_t)cuda::gdnh_width() * 4; ++i)
+                                        gh = (gh ^ gb[i]) * 109951162821ull;
+                                    LOGI("vw ghash pos=%d g=%d reg=%d row=%d h=%016llx",
+                                        (int)(pos_start + t), g, reg, t,
+                                        (unsigned long long)gh);
+                                }
+                        }
+                    }
+                }
                 // FNX_MG_VERIFY: one-shot cross-check of the first graph
                 // token. Recompute, on the host, what each layer's MoE MUST
                 // have produced from the RECORDED ids/weights/x through the
@@ -8430,7 +9283,9 @@ struct FnxTrc {
         std::vector<float> head((size_t)E);
         // D2: the head is a host island; flush the authoritative residual
         // back before the output_hc mix reads it.
-        if (resdev) { cuda::rc_res_download(res.at(T - 1), W); resdev = false; }
+        // P11-H: a verification window keeps T rows in the device residual;
+        // the head only ever reads the LAST one (row T-1).
+        if (resdev) { cuda::rc_res_download(res.at(T - 1), W, vwWin ? (int)(T - 1) : 0); resdev = false; }
         hc_mix(ho, "output_hc", m, res.at(T - 1), head.data(), nullptr, E, HC, eps, xn, lo, gate, err);
 
         const ModelSpec::Tensor* ow = m.find("output.weight");
@@ -8466,6 +9321,71 @@ struct FnxTrc {
                     }
                     };
                 parallel_for(nt, head_body);
+            }
+        }
+        // P11-H: window self-test support - LOG the argmax of EVERY window
+        // row (row T-1 is the one returned in out.logits). The fnx_fwd
+        // driver compares these ids against sequential T=1 decoding at the
+        // same positions: that is the "window == eager sequential" proof.
+        if (vwWin) {
+            std::vector<float> lg2(out.logits.size()), hd2((size_t)E);
+            // P11-H debug: which (layer,row) first saw a NaN res row? The
+            // scan nodes rode the captured graphs (see vw_nan_rec).
+            {
+                // graph order inside a layer: gdn-conv -> gdn-step ->
+                // post-attn -> post-moe. Report the FIRST hit per row in
+                // that order (the row is what matters for the parity bug).
+                unsigned nanf[10 * 64 * 8] = { 0 };
+                if (cuda::vw_nan_fetch(nanf, (int)hp.n_layers)) {
+                    static const int VORD[10] = { 8, 2, 6, 7, 9, 3, 4, 5, 0, 1 };
+                    static const char* VNM[10] = { "post-attn", "post-moe",
+                        "gdn-conv", "gdn-step", "gdn-z", "gdn-epi", "gdn-gate",
+                        "gdn-beta", "gdn-qkv", "gdn-l2q" };
+                    int firstv = -1;
+                    for (int t = 0; t < 8; ++t) {
+                        for (int vi = 0; vi < 10; ++vi) {
+                            const int base = VORD[vi];
+                            for (int L = 0; L < (int)hp.n_layers; ++L) {
+                                if (!nanf[(size_t)(base * 64 + L) * 8 + t]) continue;
+                                LOGE("vw nan: idx=%d row=%d (%s)", L, t, VNM[base]);
+                                if (firstv < 0) firstv = vi;
+                                goto rowdone;
+                            }
+                        }
+                    rowdone:;
+                    }
+                    (void)firstv;
+                }
+            }
+            auto vw_argmax = [](const std::vector<float>& v) {
+                size_t b = 0;
+                for (size_t i = 1; i < v.size(); ++i) if (v[i] > v[b]) b = i;
+                return (int32_t)b;
+            };
+            out.vw_row_ids.clear();
+            out.vw_row_ids.reserve((size_t)T);
+            for (int64_t t = 0; t < T; ++t) {
+                if (t != T - 1) {
+                    if (!cuda::rc_res_download(res.at(t), W, (int)t)) {
+                        err = "vw head: row download failed"; return false;
+                    }
+                    hc_mix(ho, "output_hc", m, res.at(t), hd2.data(), nullptr,
+                        E, HC, eps, xn, lo, gate, err);
+                    if (!head_gpu(m, hd2.data(), lg2.data(), err, nullptr)) {
+                        err = "vw head: head_gpu failed"; return false;
+                    }
+                }
+                const int32_t am = vw_argmax(t == T - 1 ? out.logits : lg2);
+                out.vw_row_ids.push_back(am);
+                // P11-H debug: res-row checksum + logit scale distinguish
+                // "graph never wrote the row" (ck=0) from "wrong values".
+                double ck = 0.0;
+                const std::vector<float>& lv = (t == T - 1) ? out.logits : lg2;
+                float lmax = -1e30f;
+                for (int64_t r = 0; r < W; ++r) ck += std::fabs(res.at(t)[r]);
+                for (float v : lv) if (v > lmax) lmax = v;
+                LOGI("fwd: vw row %lld pos %lld argmax=%d ck=%.1f lmax=%.3f",
+                    (long long)t, (long long)(pos_start + t), am, ck, lmax);
             }
         }
         // ---- P3d: adaptive admission tick ----

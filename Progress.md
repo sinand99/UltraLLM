@@ -3996,3 +3996,48 @@ native_gdn_step_T :1274 (T-row recurrence, mutates live state today), gdn_dev_re
 :1328 (device state/const per layer), step_slot_write :11407 (single pos), chains all
 T=1-shaped (native_qsa_head_dev :8011, qsa_idx_dev_chain :11126, score/mask :12601/12824,
 kv_row_dev :10748), fa2 already per-row (:10528-10545 pos_g+blockIdx.y).
+
+## P11-H STAGE A DONE (commit A, 2026-12-25): window primitives + ktest GREEN
+- qsa_idx_dev_chain: rowoff param (pos+rowoff for ring slot/block guards/pool
+  close/rope/f16; per-row pinned cs slots rowoff*(4*QPL_HALF); csPin reserve
+  now VW_MAXT(8) rows). Default rowoff=0 = old behavior bit-identical
+  (existing chain selftest PASS 144 tokens x 4 arms covers it).
+- New kernels+wrappers (gemv_quant.cu, .cuh exported):
+  native_gdn_conv_win (per-row silu(conv), hist untouched),
+  native_gdn_hist_commit (advance hist R=min(T,*rdev) rows),
+  native_gdn_step_TR (step_T + rdev bound + writeback flag),
+  native_argmax_rows (T rows -> host-MAPPED int ids, no D2H), vw_ids_pin.
+- vw_selftest (ktest): conv BIT-EXACT, step_TR BIT-EXACT (full R=T ==
+  production step_T; R=2 == two-step reference; writeback=0 leaves state
+  bytes unchanged while all T outputs still correct), argmax_rows PASS
+  (vocab 151936, tie->lowest-index), chain rowoff BYTE-EXACT (window arm ==
+  sequential calls: host mirrors + device ring + pool rows). ktest: PASS 0
+  failed. Engine (T=1) path untouched semantically; no engine test needed
+  for this stage (chain default path IS the changed code and its selftest
+  passes). NEXT: commit B = engine wiring (families, window walk, commit
+  graph, FNX_VW_TEST), then test_short regression + VW selftest in engine.
+
+## P11-H GATED OFF (2026-12-25, owner decision) - "we wasted too much time"
+State: ALL of P11-H (verify windows T=2/4/8) is behind FNX_VW_ENABLE, default OFF.
+- Engine gate: forward.cpp vwWin requires FNX_VW_ENABLE=1 (static, read at first
+  forward). main.cpp: FNX_VW_TEST in the test bats NO LONGER runs the self-test;
+  only the explicit --vw flag opts in (it sets FNX_VW_ENABLE at parse time).
+- Debug tooling KEPT but reserved only when its env is set (no RAM waste):
+  gdnh_reserve (143MB pinned) behind FNX_VW_DUMP; vw_nan/vw_hash reserves behind
+  FNX_VW_DUMP/FNX_VW_NAN. capchk capture-probe lines stay (free).
+- REAL BUG FOUND + FIXED (kept): window walk addressed res rows at t*E (2560)
+  while mix/upload/download/PLE use rc_res_dev(rowoff)=t*HD_WR (16384). W=10240
+  rows OVERLAPPED at t*E -> cross-row contamination (W-dependent row0 values).
+  All walk res-row sites now use the rowoff accessor (T=1: rowoff 0, unchanged).
+- REMAINING (shelved): with the stride fixed, window rows still do not match
+  sequential ids (all-zero argmax; hash forensics show divergence already at
+  the L0 staged qkv row, i.e. upstream of the GEMM output). Forensics tooling
+  (apps/vw_hash_diff.py) is ready for a resumed effort.
+- VERIFIED gate-off clean (log fnx_fwd_20261225_183854): no vw lines, capture
+  55+2789 nodes refused=0, perf line 18.9 prefill / 5.5 decode tk/s - identical
+  to the pre-gate run (18:26), no regression.
+- NEXT (owner plan 2026-12-25): (1) P11-D close-out, Strata shape: non-res picks
+  -> staged (no CPU rows at decode); service runs AHEAD of the graph (flagA
+  pre-raised; graph wait = pure backpressure). Target wall ~1.25-1.65 ms/boundary
+  -> 13-16 t/s. (2) P11-E: llama.cpp mmq.cuh/mma.cuh verbatim + q8_1 + grouped
+  16-expert launches, same contract on CPU tier. (3) P11-F suffix spec.
