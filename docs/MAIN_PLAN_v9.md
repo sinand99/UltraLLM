@@ -1052,7 +1052,7 @@ as hardware envelopes, not as Strata's current speed.
 - [2026-10-06-community-rtx3090-egpu-64gb](file:///G:/AI/Text/Apps/Strata/bench/results/2026-10-06-community-rtx3090-egpu-64gb/README.md) — 64 GB RAM ceiling behavior (their RAM-guard math on a 64 GB box = our budget class).
 - Method docs inside results: how they state "freshly read tokens / reused tokens = 0" per request (nonce trick) — adopt the nonce for our test_long/test_prefill comparisons (already the case in our prompts).
 
-### 19.2 Our per-phase acceptance runs (what we run, where results go)
+### 19.3 Our per-phase acceptance runs (what we run, where results go)
 Per V9 phase: run `test_short.bat` + `test_long.bat` + `test_prefill.bat` (existing), parse the same fields as
 their requests.csv into a small `logs/bench/<date>-<phase>.md` table (prompt/decode t/s, TTFT, fresh/reused
 tokens, peak VRAM from engine log lines), median [min–max] of 3, with the §19.1 timing formulas. Compare
