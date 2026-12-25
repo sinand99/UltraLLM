@@ -1200,6 +1200,7 @@ namespace fnx {
         LOGI("hot arena: registered %.2f GB of %.2f GB used, pageable tail %.1f MB",
             (double)off / 1e9, (double)m_hot_used / 1e9,
             (double)(m_hot_used > off ? m_hot_used - off : 0) / 1e6);
+        m_hot_reg = off;   // registered prefix for the direct-read guard
         LOGI("hot arena: route coverage %.1f%% of non-resident routes (%llu/%llu)",
             total_routes ? 100.0 * (double)covered / (double)total_routes : 0.0,
             (unsigned long long)covered, (unsigned long long)total_routes);
@@ -1208,6 +1209,12 @@ namespace fnx {
         return kept > 0;
     }
 
+    // P11-E direct-read guard: registered = [base(), base()+reg_prefix()).
+    bool ModelSpec::arena_reg(const uint8_t* p, size_t n) const {
+        if (!arena_ptr || !n) return false;
+        const uint8_t* b = arena_ptr->base();
+        return p >= b && p + n <= b + arena_ptr->reg_prefix();
+    }
     const ModelSpec::HotEntry* ModelSpec::hot_find(uint32_t L, int32_t e) const {
         auto it = m_hot_index.find(((uint64_t)L << 32) | (uint32_t)e);
         return it == m_hot_index.end() ? nullptr : &it->second;

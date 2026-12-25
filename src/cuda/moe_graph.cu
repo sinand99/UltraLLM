@@ -239,6 +239,7 @@ namespace {
         if (mg_skip_here(mb, ring)) return;
         const int k = (int)blockIdx.x;
         if (k >= dp->nstg) return;
+        if (dp->sdir & (1u << k)) return;   // direct host-mapped read, no copy
         const uint64_t srcp[3] = { dp->gh[k], dp->uh[k], dp->dh[k] };
         const uint64_t dstp[3] = { dp->sr[k], dp->su[k], dp->sd[k] };
         const uint32_t bsz[3] = { dp->bG, dp->bU, dp->bD };

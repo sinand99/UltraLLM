@@ -5274,15 +5274,24 @@ struct FnxTrc {
                         return usage[ids[cpu_pick[a]]] > usage[ids[cpu_pick[b]]];
                     });
             }
+            // P11-E (Strata d_ptrs / "read by the GPU over PCIe"): the staged
+            // blobs live in the cudaHostRegister'ed arenas (hot + expert), so
+            // the GEMV nodes can read them DIRECTLY over PCIe: the service
+            // publishes source pointers in the plan (plan.sdir bit per slot),
+            // no mirror memcpy job, no stage copy, no device slot. Both shapes
+            // feed the kernel the SAME bytes, so outputs are bit-identical;
+            // only the transfer path differs. FNX_MG_STAGECOPY=1 restores the
+            // copy-then-compute shape for A/B.
+            static const bool stagecopyMode = getenv("FNX_MG_STAGECOPY")
+                && getenv("FNX_MG_STAGECOPY")[0] == '1';
+            // FNX_MG_DIRECT: which sources may be read directly (default off -
+            // our direct-read attempts fault cudaErrorIllegalAddress; the code
+            // is buggy, Strata does this fine). hot / arena / gemv / all / off.
+            static const char* mgDirect = getenv("FNX_MG_DIRECT")
+                ? getenv("FNX_MG_DIRECT") : "off";
             for (int q = 0; q < ncpu && nstg < want_stg; ++q) {
                 const int32_t j = cpu_pick[miss_ord[q]];
                 const int32_t e = ids[j];
-                const uint64_t dg = cuda::mg_stage_addr(nstg, 0),
-                    du = cuda::mg_stage_addr(nstg, 1), dd = cuda::mg_stage_addr(nstg, 2);
-                if (!dg || !du || !dd) break;   // staged slots unavailable
-                char* hg = nullptr; char* hu = nullptr; char* hd = nullptr;
-                if (cuda::mg_stage_hbuf(nstg, 0, &hg) || cuda::mg_stage_hbuf(nstg, 1, &hu)
-                    || cuda::mg_stage_hbuf(nstg, 2, &hd)) break;
                 size_t gb = 0, ub = 0, db = 0;
                 const uint8_t* sg = nullptr; const uint8_t* su = nullptr; const uint8_t* sd = nullptr;
                 const ModelSpec::HotEntry* he = m.hot_find((uint32_t)L, e);
@@ -5293,7 +5302,7 @@ struct FnxTrc {
                     sg = src; su = src + gb; sd = src + gb + ub;
                     hot = 1;
                 }
-                else {   // tier 2b: registered main arena, three reads
+                else {   // tier 2b: main arena / mmap view, three reads
                     sg = m.row(*tg, 0, e);
                     su = m.row(*tu, 0, e);
                     sd = m.row(*td, 0, e);
@@ -5302,11 +5311,63 @@ struct FnxTrc {
                     ub = (size_t)tu->row_bytes * (size_t)tu->ne[1];
                     db = (size_t)td->row_bytes * (size_t)td->ne[1];
                 }
-                jobs[njob++] = { 0, j, e, hot, sg, su, sd, hg, hu, hd, gb, ub, db };
-                pl->sr[nstg] = dg; pl->su[nstg] = du; pl->sd[nstg] = dd;
-                pl->gh[nstg] = (uint64_t)(uintptr_t)hg;
-                pl->uh[nstg] = (uint64_t)(uintptr_t)hu;
-                pl->dh[nstg] = (uint64_t)(uintptr_t)hd;
+                // direct only when every plane lies inside a cudaHostRegister'd
+                // range (the GEMV nodes then read it over PCIe, UVA). Sources
+                // outside the registered prefix keep the memcpy-to-mirror path.
+                bool direct = !stagecopyMode && nstg < 32;   // sdir = 32 bits
+                static bool directLogged[32] = { false };
+                if (direct) {
+                    if (hot) {
+                        direct = !strcmp(mgDirect, "all") || !strcmp(mgDirect, "hot");
+                        if (direct) direct = m.hot_reg(sg, gb + ub + db);
+                    }
+                    else {
+                        direct = !strcmp(mgDirect, "all") || !strcmp(mgDirect, "arena");
+                        if (direct) direct = m.arena_reg(sg, gb) && m.arena_reg(su, ub)
+                            && m.arena_reg(sd, db);
+                    }
+                }
+                // Strata shape (expert_source.cpp:3957, "read by the GPU over
+                // PCIe ... and copied by DMA"): the GPU pulls the blob from the
+                // registered arena into its device slot (in-graph stage copy,
+                // one hop, zero host memcpys); the expert GEMVs then read the
+                // VRAM slot. FNX_MG_DIRECT=gemv makes the GEMVs read the arena
+                // directly (sdir) - experiment, it faults on this driver.
+                static const bool gemvDirect = !strcmp(mgDirect, "gemv");
+                if (direct && !gemvDirect) {
+                    const uint64_t dg = cuda::mg_stage_addr(nstg, 0),
+                        du = cuda::mg_stage_addr(nstg, 1), dd = cuda::mg_stage_addr(nstg, 2);
+                    if (!dg || !du || !dd) break;   // staged slots unavailable
+                    pl->sr[nstg] = dg; pl->su[nstg] = du; pl->sd[nstg] = dd;
+                    pl->gh[nstg] = (uint64_t)(uintptr_t)sg;
+                    pl->uh[nstg] = (uint64_t)(uintptr_t)su;
+                    pl->dh[nstg] = (uint64_t)(uintptr_t)sd;
+                }
+                else if (direct) {
+                    if (!directLogged[L & 31]) {
+                        directLogged[L & 31] = true;
+                        LOGI("graph-svc: direct-gemv first L%d src=%s ptr=%p n=%zu",
+                            (int)L, hot ? "hot" : "arena", (const void*)sg, gb);
+                    }
+                    pl->sr[nstg] = (uint64_t)(uintptr_t)sg;
+                    pl->su[nstg] = (uint64_t)(uintptr_t)su;
+                    pl->sd[nstg] = (uint64_t)(uintptr_t)sd;
+                    pl->gh[nstg] = pl->uh[nstg] = pl->dh[nstg] = 0;
+                    pl->sdir |= (1u << nstg);
+                }
+                if (!direct) {
+                    char* hg = nullptr; char* hu = nullptr; char* hd = nullptr;
+                    const uint64_t dg = cuda::mg_stage_addr(nstg, 0),
+                        du = cuda::mg_stage_addr(nstg, 1), dd = cuda::mg_stage_addr(nstg, 2);
+                    if (!dg || !du || !dd) break;   // staged slots unavailable
+                    if (cuda::mg_stage_hbuf(nstg, 0, &hg) || cuda::mg_stage_hbuf(nstg, 1, &hu)
+                        || cuda::mg_stage_hbuf(nstg, 2, &hd)) break;
+                    jobs[njob++] = { 0, j, e, hot, sg, su, sd, hg, hu, hd, gb, ub, db };
+                    pl->sr[nstg] = dg; pl->su[nstg] = du; pl->sd[nstg] = dd;
+                    pl->gh[nstg] = (uint64_t)(uintptr_t)hg;
+                    pl->uh[nstg] = (uint64_t)(uintptr_t)hu;
+                    pl->dh[nstg] = (uint64_t)(uintptr_t)hd;
+                }
                 pl->bG = (uint32_t)gb; pl->bU = (uint32_t)ub; pl->bD = (uint32_t)db;
                 pl->dstg[nstg] = j;
                 pl->isgpu[j] = 1;

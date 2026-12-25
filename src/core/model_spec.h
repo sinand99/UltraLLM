@@ -175,9 +175,20 @@ namespace fnx {
         const HotEntry* hot_find(uint32_t L, int32_t e) const;
         uint8_t* hot_base()  const { return m_hot_base; }
         size_t   hot_bytes() const { return m_hot_used; }
+        // Registered prefix of hot_base() (registration runs in chunks from
+        // the base; a rejected tail stays pageable).
+        size_t   hot_reg_bytes() const { return m_hot_reg; }
+
+        // P11-E direct-read guard: is [p,p+n) inside a cudaHostRegister'd
+        // range (device kernels may read it over PCIe)? Prefix ranges only.
+        bool arena_reg(const uint8_t* p, size_t n) const;   // cpp: needs ExpertArena
+        bool hot_reg(const uint8_t* p, size_t n) const {
+            return m_hot_base && p >= m_hot_base &&
+                p + n <= m_hot_base + m_hot_reg;
+        }
 
         uint8_t* m_hot_base = nullptr;
-        size_t   m_hot_cap = 0, m_hot_used = 0;
+        size_t   m_hot_cap = 0, m_hot_used = 0, m_hot_reg = 0;
         std::unordered_map<uint64_t, HotEntry> m_hot_index;
 
         // ---- P7a: PLE sector store (DirectIO + LRU) ----

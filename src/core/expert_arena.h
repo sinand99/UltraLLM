@@ -69,6 +69,11 @@ namespace fnx {
 
         const HostPinStats& pin_stats() const { return m_pin; }
 
+        // Registered PREFIX of base(): cudaHostRegister runs monolithically
+        // from the base, so registered = [base(), base()+reg_bytes()). Used
+        // by the P11-E direct-read path to reject unregistered sources.
+        size_t reg_prefix() const { return m_pin.reg_bytes; }
+
     private:
         struct Slice { void* p; size_t n; bool reg; };
         // One entry per alloc(): a single expert tensor's offset and size.

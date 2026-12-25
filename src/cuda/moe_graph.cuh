@@ -60,6 +60,11 @@ namespace fnx {
             // the reference's copy_from_mapped kernel (session.cpp).
             uint64_t gh[MG_MAXK], uh[MG_MAXK], dh[MG_MAXK];
             uint32_t bG, bU, bD;
+            // P11-E (Strata d_ptrs / "read by the GPU over PCIe"): bit k set =
+            // staged entry k is HOST-MAPPED (cudaHostRegister'd arena) and is
+            // read by the GEMV nodes DIRECTLY; sr/su/sd carry the source
+            // addresses themselves and mg_stagecopy_kernel skips slot k.
+            uint32_t sdir;
         };
 
         // ---- P11-H: window (verify-width) MoE --------------------------------
