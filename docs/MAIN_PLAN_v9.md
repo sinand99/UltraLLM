@@ -1042,6 +1042,18 @@ files; our runs stay driven by the existing bats (no new bat files) and read fro
 - Micro/probes: [bench/prompts/profile_corpus.json] + `gdn_chunk_bench.cpp`, `qsa_*_bench.cpp` = kernel-level
   benches with their own inputs (pair with tests/ per §17).
 
+NOTE (owner 2026-12-26): **use these prompts for extensive benchmarking** — the frozen set in
+[bench/prompts/standard-v1/requests/](file:///G:/AI/Text/Apps/Strata/bench/prompts/standard-v1/requests/), 34 files:
+- `warmup.json` (warmup, max_out 128)
+- performance (conc 1, max_out 512): `performance-short-r1..r3`, `performance-prompt-4k-r1..r3` (4,096 tok in),
+  `performance-prompt-16k-r1..r3` (16,384 in)
+- concurrency (512 out): `concurrency-r1..r3` × `-c1..c4` (12 files = 3 rounds × 4 cases fired in 4-way bursts)
+- sanity (max_out 2048): `sanity-T1..T4` (task following), `sanity-R1..R4` (needle recall — R1/R2 at 4K, R3/R4 at
+  16K; `expected` field carries the check), `sanity-I1..I4` (instruction/refusal edges)
+Generator + text pin: `build.json` + `MANIFEST.sha256` (corpus SHA per BENCHMARK_PROTOCOL, §18). Feed these files
+directly to ultrallm's OpenAI endpoint for V9-7+ runs; token counts must match `input_tokens_frozen` before any
+timing is trusted.
+
 ### 19.2 Published results on OUR class (8-12 GB GPU, 64 GB RAM, AVX2/PCIe3) — reference targets
 All same model family (ISTA-DASLab GSQ-RCO / UD quants). Numbers are their engine versions at the date — useful
 as hardware envelopes, not as Strata's current speed.
