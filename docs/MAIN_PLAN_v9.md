@@ -948,3 +948,31 @@ Q8_0 617 MB, §15). Acceptance: identical greedy answers vs Strata arms on a fix
 style), encode time ≤ mtmd's on our GPU, ZERO effect on the text token stream when no images are used.
 Order AFTER V9-7 (owner: final phase). It also inherits the mmproj-accuracy question: default BF16 mmproj
 (our files); F16 re-store only via the vit_f16 per-matrix rule.
+
+## 17. Strata test corpus — `G:/AI/Text/Apps/Strata/tests`
+
+**SEARCH THIS FOLDER FIRST WHENEVER WE NEED TEST CODE. NO NEED TO WRITE FROM SCRATCH.** (owner 2026-12-26)
+
+Map of what's there (counts from scan 2026-12-26):
+- `core/` (38 C++): expert-cache segment/slot/profile tests, GGUF geometry+split readers, VMM, host-graph
+  launch, DMA batch parity, KV-grow rules, memory guard, resident RAM copy, reader room. Directly reusable
+  for our expert cache / loader / V9-6 work.
+- `prefill/` (28, pure C++): a UNIT TEST FOR EVERY DECISION RULE header — stream_floor/switch_point/
+  equal_cut/loan/share/staged_fo/fp16_rows/fit_out/routed_stream/timer_marks… These are pure-function tests
+  with zero GPU: exactly the style of our §13.1 rules port (V9-2) — port test + rule together.
+- `cuda/` (16 .cu): the golden set for prefill kernels — `prefill_decode_golden.{cu,txt}` (prefill==decode
+  golden), fused IQ/grouped/Q36/MMQ path tests, swiglu-quant, WS parity, HC-Q8 stream, expert-path benches,
+  pa_bench. Our V9-1/V9-3 acceptance harnesses are already written here.
+- `gdn/gdn_fixture.hpp`, `ngram/ple_issue_bench.cpp`, `platform/` (DirectFile async, IO priority, cpu affinity).
+- `program/` (9): prefill_plan, split_walk/rules, batch_read, adaptive_range, gpu_report — driver-logic tests.
+- `quant/` (11): `quant_parity.cpp` + `run_oracle.sh` (bit-for-bit vs ggml per ISA flavour), `quant_selftest`
+  (exact power-of-two rows), `type_geometry_test`, `quant_bench` (+ ggml comparison), golden generator
+  scripts — the whole §13.5 discipline is already implemented; lift it for our V9-1 activation-contract test.
+- `fixtures/unsloth_v31`, `data/native_experts`, `data/gpu_roles_vectors.json`: test fixtures incl. an
+  mmproj-style GGUF to feed our vision loader (V9-8) and native_experts data.
+- `snapshot/` (config/behaviour golden harness: python driver + normalize + golden dir), `tuning/` (autotune
+  units), `terminal/` (236 pty-lifecycle tests — mostly their TUI, not ours), `time_skip/`, `desktop/`,
+  `split/`, `hip|sycl` (backend mirrors of cuda tests).
+Convention to copy: one test binary per rule/kernel, tiny `check()` harness, no framework; GPU tests carry a
+`*_parity`/`*_golden` form against a CPU reference; pure-logic rules get CPU-only tests. For every V9 phase,
+check `tests/<subsystem>/` for an existing test before writing ours.
