@@ -39,7 +39,7 @@ namespace fnx {
     namespace cuda {
         constexpr int MG_MAXK = 16;    // plan capacity (> n_expert_used = 10)
         constexpr int MG_MAXE = 4096;  // mailbox row width cap (> n_embd)
-        constexpr int MG_NSTG = 4;     // staged slots/layer: ceil(10*0.35)+1
+        constexpr int MG_NSTG = 16;    // = MG_MAXK: decode stages ALL misses (P11-D close-out)
 
         // The plan the bounded GEMV nodes read. Two copies: the pinned one
         // (written by the HOST) and the device one (written by the DEVICE

@@ -5257,7 +5257,13 @@ struct FnxTrc {
             // the MOST-ROUTED misses (usage counters, stable-sorted desc),
             // not the routing-order tail. The same blobs the tick admits, so
             // PCIe traffic and admission agree.
-            const int want_stg = (int)((double)ncpu * g_pcie_f + 0.5);
+            // P11-D close-out (owner 2026-12-25): NO CPU rows at graph decode -
+            // every non-resident pick is staged (pinned mirror -> device slot ->
+            // GPU GEMV). The CPU tier stays only as the fallback for picks the
+            // slots cannot take. FNX_PCIE_F still forces the old split for A/B.
+            static const bool pfForced = getenv("FNX_PCIE_F") != nullptr;
+            const int want_stg = pfForced
+                ? (int)((double)ncpu * g_pcie_f + 0.5) : ncpu;
             int miss_ord[16];
             for (int q = 0; q < ncpu; ++q) miss_ord[q] = q;
             const double* usage = g_adapt_cnt.empty() ? nullptr
@@ -5528,7 +5534,13 @@ struct FnxTrc {
             WJob jobs[128];
             int njob = 0;
             int nstg = 0;
-            const int want_stg = (int)((double)ncpu * g_pcie_f + 0.5);
+            // P11-D close-out (owner 2026-12-25): NO CPU rows at graph decode -
+            // every non-resident pick is staged (pinned mirror -> device slot ->
+            // GPU GEMV). The CPU tier stays only as the fallback for picks the
+            // slots cannot take. FNX_PCIE_F still forces the old split for A/B.
+            static const bool pfForced = getenv("FNX_PCIE_F") != nullptr;
+            const int want_stg = pfForced
+                ? (int)((double)ncpu * g_pcie_f + 0.5) : ncpu;
             int miss_ord[128];
             for (int q = 0; q < ncpu; ++q) miss_ord[q] = q;
             const double* usage = g_adapt_cnt.empty() ? nullptr

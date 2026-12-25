@@ -4041,3 +4041,18 @@ State: ALL of P11-H (verify windows T=2/4/8) is behind FNX_VW_ENABLE, default OF
   pre-raised; graph wait = pure backpressure). Target wall ~1.25-1.65 ms/boundary
   -> 13-16 t/s. (2) P11-E: llama.cpp mmq.cuh/mma.cuh verbatim + q8_1 + grouped
   16-expert launches, same contract on CPU tier. (3) P11-F suffix spec.
+
+## P11-D CLOSE-OUT ITEM 1: no CPU rows at graph decode (2026-12-25 18:52, owner-ordered)
+Change (small, per plan): mg_service stages EVERY non-resident pick (want_stg=ncpu;
+pinned mirror -> device slot -> GPU staged GEMV). CPU tier remains only as the
+fallback when stage slots/source rows are unavailable. MG_NSTG 4 -> 16 (=MG_MAXK)
+so all K picks fit; buffers are the same per-slot sizes (total +~3.4MB pinned/VRAM).
+FNX_PCIE_F still forces the old split for A/B (g_pcie_f untouched for prefill eager).
+MEASURED (log 18:50:34, test_short): decode 5.5 -> 7.1 tk/s; service rows=0.00 ms,
+tiers res/cpu/stg = ~312/168->0cpu/168stg per token (all misses staged); work=
+40-75 -> 23-30 ms/token (now pure stage memcpy). ids meaningful ("...How can I help
+you today?"), EoS at step 27.
+ANALYSIS: wall now = GPU body ~3.0 ms/boundary (all 10 picks on GPU with fp32-acc
+IQ3_S GEMVs) - exactly why the plan's item 2 (P11-E device MMQ, ~2x on expert
+GEMVs) is the speed item; the "1.25-1.65 ms/boundary" target assumes it.
+NEXT: P11-E proper (llama.cpp mmq.cuh/mma.cuh verbatim + q8_1 + grouped launches).
