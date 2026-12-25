@@ -1116,7 +1116,7 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 | 2.3 | **Two graphs per layer at the router** (P11-D finish §4.4) | PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) | `src/core/session.cpp:226` (graph capture point), `src/core/graph.cpp`, `src/core/layer.cpp` (per-layer flow) |
 | 3.1 | **Spec: suffix drafter + controller + window rules** — port `src/spec` (suffix_drafter.cpp, controller.cpp, draft_policy.cpp, window_rule) + their tests (§13.3) | NOT-STARTED | ×1.5-2.5 served decode (their 35.7 on our GPU with spec 4, 25/55 accepted) | `src/spec/suffix_drafter.cpp`, `controller.cpp`, `draft_policy.cpp`, `draft_policy_test.cpp`, `window_rule_test.cpp`; accept path in `src/core/verify.cpp` |
 | 3.2 | **Verify-window kernels multi-row**: B6_MMVQ rows table for OUR card (`b6_mmvq_bench` + `mmvq_il_parity --emit-table` §18), EXPERTDEC verify rows, conv-state rollback slots (§1d) | NOT-STARTED (method fully documented) | makes drafts nearly free; reaches 60-70 target with 3.1 | `src/kernels/cuda/native_mmvq.cu` (`kIlRowsShared` table), `src/kernels/b6_mmvq_bench.cpp`, `src/kernels/mmvq_il_parity.cpp`, GDN conv rollback: `src/prefill/gdn_chunk.cu` + qwen4exp §1d |
-| 4.1 | **Cache policy fidelity**: adaptive admission every-turn + page-cache cap + ADAPT_LAG=2 semantics (no NOWAIT) + hit-rate logging | PARTIAL: P11-Adapt E2 adaptive exists; lag/cap/logging missing | hit-rate 36%→48% (their 36.5% log Appendix A vs F10 target §4.5) → +2-5 t/s | `src/core/expert_cache.cpp` (adaptive+lag+logging), `src/core/expert_source.cpp`, `include/strata/core/auto_cache.hpp`, `page_cache_drop.hpp`, `pcie_share_rule.hpp` |
+| 4.1 | **Cache policy fidelity**: adaptive admission every-turn + page-cache cap + ADAPT_LAG=2 semantics (no NOWAIT) + hit-rate logging | PARTIAL: P11-Adapt E2 adaptive exists; lag/cap/logging missing | hit-rate 36%→48% (their 36.5% log Appendix A vs F10 target §4.5) → +2-5 t/s | `src/core/expert_cache.cpp` (adaptive+lag+logging), `src/core/expert_source.cpp`, `include/strata/core/auto_cache.hpp`, `page_cache_drop.hpp`, `pcie_share_rule.hpp`; memory/arena rules = §21 (`pinned.cu`, `pin_budget.hpp`) — CRITICAL |
 | 4.3 | **KV sizing decision with data**: kv-resident cell count vs the OVERFLOW line (84% hit, 8.8 GiB from RAM at 4096 cells §Appendix A); VRAM_ELASTIC pattern for co-tenants | NOT-STARTED | removes long-context decode cliff (19→35 t/s range seen when starved) | `src/kernels/cuda/kv_stream.cu`, `include/strata/core/kv_grow_rules.hpp`, `src/core/session.cpp`; elastic pattern: `src/program/generate.cpp` (`--vram-elastic`) |
 | 5.1 | **Conversation/prefix cache + checkpoint pool** (§6) + tail/message-boundary checkpoint policies (§18 docs) + async checkpoint | NOT-STARTED | OMP TTFT 40s+ → 0.8-2.5s on warm turns (their serve log: 53K prompt = 53.4K reused) | `src/core/conversation_state.cpp`, `conversation_file.cpp`, `conversation_snapshot.cpp`, `include/strata/core/conversation_cache.hpp`, `src/program/message_boundary_test.cpp`; validation: `conversation_validation_test.cpp` |
 | 5.2 | **KV_PREFETCH second-stream upload during prefix restore** (KV_PREFETCH §18) | NOT-STARTED | cuts long-history restore time ≈ half | `src/kernels/cuda/kv_stream.cu` + upload ordering in `src/prefill/prefill.cpp` |
@@ -1126,6 +1126,66 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 
 Dependency edges: 1.1→1.2→1.3→1.4 (prefill line); 1.2 kernels → 2.1 → 2.2 → 2.3 (decode line); 2.2+2.3 → 3.1→3.2; 2.1 → 4.1→4.3; 1.3+4.x → 5.1→5.2; 2.3 (graphs stable) → 6.1.
 Owner decisions already made: V9-8 is final; ESP/control vector, MTP/DFlash2, pack format, VMM KV stay parked (V9-X).
+
+## 21. CRITICAL — Expert-arena pinning (read before touching ANY memory code)
+
+Where the code is: `include/strata/core/pinned.hpp` + `src/core/pinned.cu` (the arena),
+`include/strata/core/pin_budget.hpp` (the reserves), `pinned_ring.hpp`; tests: `pin_budget_test.cpp`,
+`pinned_alias_test.cpp`, `pinned_shared_test.cpp`, `memory_test.cpp`. Their startup line in Appendix A
+("pinned-memory headroom: holding 800 MiB…") is this system.
+
+### 21.1 How Strata does it (verified from source)
+The host arena holding ALL expert weights (~34 GB) must be page-locked or the copy engine never reaches full
+bandwidth. `PinnedArena` lifecycle, in strict order:
+1. **RESERVE FIRST (`pin_budget.hpp`)**: on Windows/WDDM a process may page-lock only ~half of RAM (the shared
+   memory segment). Before the arena pins anything the engine takes a SOFT reserve (640 MiB) and a HARD reserve
+   (160 MiB = quarter of soft). Soft is released right after the arena is placed; hard stays held until the
+   first post-arena pinned allocation (verify staging, KV copy tables) — that allocation uses
+   `host_allocator` and succeeds by drawing on it. A reserve that can't be taken is shrunk, then skipped:
+   pinning NEVER fails a start. (Linux: off — the NVIDIA driver pins past RLIMIT_MEMLOCK, no ceiling.)
+2. **Back the arena with large pages when possible** (Linux `MAP_HUGETLB`, Windows
+   `VirtualAlloc(MEM_LARGE_PAGES)` — needs SeLockMemoryPrivilege AND size = exact multiple of the large-page
+   size). 4 KB pages cost 8.3M TLB entries → TLB misses on every expert matvec. **The fallback to normal
+   pages is the common case, not an error — but it MUST be reported in the startup line, never silent.**
+3. **`cudaHostRegister` BEFORE any page is touched** (pinned.cu:795: "Register with CUDA BEFORE any page is
+   touched: cudaHostRegister pins what is resident now"). Never interleave touching and registering.
+4. **Full-arena registration, then SLICED fallback**: if the whole-arena register is refused, register
+   slice-by-slice from the start until the driver refuses; the pinned prefix (`registered_bytes`) is visible so
+   copies that stay inside one slice use DMA directly. Cap via `STRATA_ARENA_PIN_GIB` = N GiB / 0 (whole) /
+   unset (engine decides) / `auto`: auto = GPU shared-memory budget − used − **4 GiB kept free for allocations
+   after the arena** (`sliced_pin_limit`).
+5. **Unregistered remainder stays resident via the working-set lock** (lock_resident/unlock_resident; partial
+   locks unlock region-by-region in the destructor; unlock of never-locked pages is harmless).
+6. **Pin-by-need variant** (`STRATA_PIN_BY_NEED=1`): register only the hot byte-ranges, order = engine's
+   hotness; stop at the first driver refusal ("the WDDM budget is not something we can raise; we choose WHAT
+   to pin"); the holes get the working-set lock instead. Registered before touching, as always.
+7. **Deferred registration** (#285): reserve, then register slices on a worker thread while readers fill the
+   already-registered ones, publishing a `ready` counter — one 33 GiB registration costs ~2.5 s otherwise.
+8. **Windows/HIP GPU alias bookkeeping** (#3431): every registered range gets a second (GPU) address; main
+   holds address-space reservations (`set_held_address_space`, `alias_claims`, `set_idle_thread_stack`) so the
+   aliases always land in known, held windows.
+9. UMA/iGPU special case: arena is NOT registered at all (a userptr eviction resets the GPU queues mid-kernel);
+   working-set lock only. Linux exit path: `unregister_arena_ranges()` before process teardown.
+10. The arena always REPORTS: backing chosen + why, GiB pinned + slices + cap reason, reserves held — these
+    exact lines are the debugging surface (see Appendix A "pinned-memory headroom" line).
+
+### 21.2 CRITICAL rules for UltraLLM (obey everywhere, every phase)
+- **NO allocation after the pin without a pre-taken reserve.** Every pinned/mapped allocation that can happen
+  after arena setup goes through the guarded path (soft/hard reserve protocol, `host_allocator`-style retry).
+  This is why their old bug killed startup on a PC with 64 GB free RAM.
+- **Reserve → back → register → touch → use → unlock, in that order, always**; the destructor reverses it
+  exactly. No lazy allocation anywhere near the arena (existing plan rule, now with its reason).
+- **Register before touching pages. Never touch, then register.**
+- Treat the Windows pinned budget as ~½ RAM and never assume it: sliced/pin-by-need + caps; **pinning must
+  never fail engine start** — every failure path degrades to working-set lock and CONTINUES, with a log line.
+- **Always log what we got** (backing, pinned bytes, slices, refusal reason, reserves) — these lines are the
+  only way this system is debuggable; silence = bug.
+- Keep large-page usage opportunistic (privilege may be missing); a normal-page fallback is correct behavior,
+  a silent fallback is a bug.
+- One owner for the arena (expert_cache); the pin state (prefix, slices, locks) is its private bookkeeping —
+  readers/copies only read `registered_bytes`/`pin_ranges` to decide DMA-vs-copy paths.
+- Reproduce-exhaustion knob: their `STRATA_TEST_PIN_BUDGET_MIB=N` simulates the WDDM ceiling in any test —
+  copy the idea for our own unit tests.
 
 ## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 
