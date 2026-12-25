@@ -354,7 +354,7 @@ policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
 | V9-6 | Cache policy: adaptive admission, F10, HC Q8_0 | §4.5 | +2–5 t/s + VRAM | hit-rate log 36–48% |
 | V9-7 | Conversation/prefix cache + async checkpoint (OMP TTFT) | §6 | TTFT 0.8–2.5 s cached | cold-run parity, warm-run TTFT |
 | V9-8 | **Vision encoder (final, owner 2026-12-26)**: ultrallm-vision helper + engine hooks | §16 | image Q&A works | identical-answer gate vs Strata arms; encode ≤ mtmd; zero text-stream effect |
-| V9-X | Parked: MTP/DFlash2, pack format, VMM KV, ngram drafter beyond cap policy, Qwen-Image generation pipeline | — | — | revisit only when a measurement asks |
+| V9-X | Parked: MTP/DFlash2, pack format, VMM KV, ngram drafter beyond cap policy, Qwen-Image generation pipeline, speed-projection control vector / ESP (model-level steering, §12 cvec) | — | — | revisit only when a measurement asks |
 
 Rules of execution (unchanged): build via VS2026 (read build.md each time); no lazy allocations —
 reserve in `reserve_workspaces()`/`mg_init` only; no new bat files; AP_TO default 180; commit each
@@ -635,11 +635,36 @@ of the pinned llama.cpp (3cf03257) kernels for the native path; the rest are Str
 - **shared_expert.cu** — shared expert + scalar sigmoid gate transcription (SiLU on GATE, not up —
   documented gotcha).
 - **dflash2.cu** — DFlash2 drafter kernels (V9-X when the drafter lands).
+- **native_flash_attn.cu / native_qsa*.cu split** — prompt-attention + QSA scoring/select as separate
+  graph-safe kernels; mirror the split shape in V9-1 prefill attention.
 - **elementwise.cu / rope.cu / native_rope.cu / bf16_gemv.cu / dequant_bf16.cu** — glue:
   bf16_gemv = warp-per-row coalesced GEMV (same shape fix as gr); NEOX/IMRoPE ports; dequant
   tables for the bf16 pack path.
-- **cvec.cu** — speed-projection kernel (folded into the fused GR read); off for us.
+- **cvec.cu** — control-vector steering on the residual (`cvec_apply` in layer.cpp/verify.cpp per covered layer).
+  Their reference run (Appendix A) uses it with the published "speed projection" control-vector GGUF
+  (`--control-vector-s ...:1.0 --cvec-dir per-layer --control-vector-scaled ...:1.0`, layers 4..44, bench
+  2026-09-27-esp) — model-level steering, changes OUTPUT text (shorter/faster answers), NOT architecture.
+  → parked V9-X with a quality gate if ever wanted.
 
+### sm_86 shipped-default perf table (`core/nv_defaults.cpp`, found in final src sweep 2026-12-26)
+Their engine ON BY DEFAULT for cc 8.6 (our GPU), each switch kept because a drop-one A/B on RTX 3060+A4000
+lost speed (8 pairs; stack +9.6% A4000 / +14.6% RTX 3060, identity gate IDENTICAL). Free measured
+optimization set for our exact GPU — port alongside the named phases:
+- `STRATA_ADAPT_LAG=2` — a swapped-in expert gets 2 windows before use (determinism: 24/24 identical runs vs
+  24/24 without lag). → V9-6 cache policy must copy the lag semantics (ADAPT_NOWAIT deliberately NOT default).
+- `STRATA_CPU_IQ_ALL_EXACT1=1` — CPU IQ expert kernels "all exact-1" variant (`kernels/cpu/native_expert.cpp`)
+  → V9-3 CPU-side expert path parity (AVX2 boxes: their E5-box run gained +15% total with these).
+- `STRATA_SIDE_MIXER=2` (A4000 -1.2, 3060 -2.3) — expert-combine side mixer stage → V9-3.
+- `STRATA_ATTN_DAILY=1` — merged QSA decode attention (`qsa_decode_attn.cu:499`, parity `qsa_merge_daily_parity.cpp`)
+  → V9-4 attention graph shape.
+- `STRATA_GR_UP75=1` — GR GEMV variant (`gr_*` family) → V9-4 (same family as §12 Tier-2 gr notes).
+- `STRATA_GU_SWIGLU=1` — `native_gu_multi_kernel` folds gate+up rows + SwiGLU + q8_1 ACTIVATION quantization
+  into ONE kernel (`iq_kernels.cu:2874`) — exactly our q8_1 activation contract, fused → V9-1/V9-3.
+- `STRATA_QSA_ROWS=1` — register-resident QSA block scoring (doc §18) → QSA decode, V9-4/5.
+- `STRATA_B6_MMVQ_ROWS=1` — verify-window dense GEMV multi-row mode; measure our card with
+  `kernels/b6_mmvq_bench.cpp` + `mmvq_il_parity --emit-table` (method in §18 MMVQ_IL_TABLE) → V9-5.
+`STRATA_SM86_PERF=0` returns stock; a switch the user sets is kept. Also new: `defaults_026.hpp` names the
+whole historical default stack by version — our §11 already copies the values; keep the switch names for A/B.
 ### Explicit negative results / do-NOT copy (their own findings)
 - **s2_gemv_fast.cu**: "named FAST, is NOT faster" — its two own levers were negative/neutral; instruction-count
   reductions beyond load-amortisation did nothing. Don't adopt.
@@ -989,6 +1014,8 @@ findings are measured on our exact hardware class.
 - [EXPERTDEC.md](file:///G:/AI/Text/Apps/Strata/docs/EXPERTDEC.md) — verify-window expert kernel for OUR shapes (IQ2_XXS/IQ2_XS/IQ3_XXS/IQ3_S/IQ2_S @ n_embd 2560, down Q8_0 @ n_ff 640): stage q8_1 activations in shared memory instead of 9 scattered 4-B re-reads; otherwise one extra verify row costs 60% of a whole expert (2080 Ti). Bitwise identical output. → V9-3/V9-5 experts
 - [QSAROWS.md](file:///G:/AI/Text/Apps/Strata/docs/QSAROWS.md) — sm_86-measured (RTX 3060): long-context QSA block scoring is shared-memory/shuffle-issue bound (~20 us per query at 32K blocks); queries stay in registers, 6 shuffles instead of 20. → QSA decode + spec windows
 - [MMVQ_IL_TABLE.md](file:///G:/AI/Text/Apps/Strata/docs/MMVQ_IL_TABLE.md) — 2-4-token dense GEMV row-take tables; kIlRowsShared measured on an RTX 3060 = our class; full method to measure our card (mmvq_il_parity --bench --emit-table, 3% rule, STRATA_MMVQ_IL_ROWS A/B without rebuild). → V9-5 verify dense path
+  NOTE: `STRATA_B6_MMVQ_ROWS=1` is in their sm_86 default table (§12) — measure our card with
+  `b6_mmvq_bench.cpp` + `mmvq_il_parity --bench --emit-table` during V9-5.
 - [GDN_CONTRACT.md](file:///G:/AI/Text/Apps/Strata/docs/GDN_CONTRACT.md) — GDN prompt-path contract read from their source: S=128, HK=16, HV=16 - value head uses key head vh % 16, NOT vh/3 (FLA groups differently - silent-correctness trap); stage split conv+gates / recurrence / out-proj; harness tests/gdn/gdn_fixture.hpp. → audit our GDN before touching it
 - [KV_PREFETCH.md](file:///G:/AI/Text/Apps/Strata/docs/KV_PREFETCH.md) — overlap the next attention layer's cached-KV upload on a second stream during prefill; validated on Qwen3.8-Flash-Next IQ3_S 131K INT8 KV over PCIe 3.0 (closest box to ours). → V9-7 prefix restore
 - [KVA.md](file:///G:/AI/Text/Apps/Strata/docs/KVA.md) — faster long cold prompts: early layers exact, late layers build ONLY the recurrent state (GDN state, QSA K/V pages, indexer tokens) - skip attention output + MoE; defaults split 36 (layers 36-47 of 48) + 2048 exact tail. Big TTFT lever for 262K sessions. → V9-7 candidate / V9-X decision
@@ -1071,6 +1098,34 @@ tokens, peak VRAM from engine log lines), median [min–max] of 3, with the §19
 against the baseline 56/11 and the phase's expected column in §8. The standard-v1 request JSONs can be fed
 through our server directly when V9-7 (conversation cache) needs multi-turn/concurrency workloads — corpus files
 are reusable as-is (OpenAI request shape).
+
+## 20. Refreshed coding plan — detailed phase list (2026-12-26; after §17-§19 scans)
+
+Single source of truth for task order and status. Ordered by dependency (each row unblocks the next).
+Detailed specs stay in the sections named. All work follows the execution rules (§8 footer). Status legend:
+DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STARTED = analysis done, code not written.
+
+| # | Task | Current status | Expected gain (measured basis) |
+|---|---|---|---|
+| 1.1 | **Activation contract fixed: q8_1 everywhere** (docs §13.1, §14; `quantize_act` rules; parity test style = tests/prefill `prefill_ws_parity`) | DONE-decision (contract pinned in §14); test PARTIAL | zero-cost correctness lock; unblocks 1.2/2.1 mixing CPU/GPU experts |
+| 1.2 | **Prefill MoE = streamed walk + grouped IQ kernel** (`moe_grouped_layer` port, staged/streamed walk §13.1; reuse tests/cuda `prefill_fused_iq/grouped`, tests/prefill) | PARTIAL: mmq_kernels ported + probe PASS (494/496); moe_grouped port NOT-STARTED | prefill 18.6 → 500-900 @4K (published 3060 box: 569-803; our GPU ≈2× its dense class) |
+| 1.3 | **Chunk policy auto** — port `switch_point/stream_floor/equal_cut/loan/share` rules + THEIR unit tests (§17) | NOT-STARTED (rules fully transcribed §13.1) | long-prompt 900-1800 @32K (3060 820; 2×4060Ti 1917; chunk IS the 8GB lever §18) |
+| 1.4 | **VRAM budget for chunks**: head-alias during prefill (PREFILL_HEAD_ALIAS §18) + NV chunk ceiling review (their sm_86 allows 32K chunks §12) | NOT-STARTED | +30-100% prefill on long prompts by chunk size alone (their table §18) |
+| 2.1 | **Decode experts GPU-first**: resident-first scheduling + transport overlap + `EXPERTDEC` shared-mem activation staging + CPU_IQ_ALL_EXACT1 CPU twin | PARTIAL: P11-C GPU-priority decode done (30.5); staged-activation kernel NOT-STARTED | decode 30.5 → 35-38 (AVX2-box evidence +14.8% §19.2; extra verify row 60%→<10% §18 EXPERTDEC) |
+| 2.2 | **sm_86 default switch set ported** (§12 nv_defaults table): SIDE_MIXER, ATTN_DAILY, GR_UP75, GU_SWIGLU fused epilogue, QSA_ROWS, B6_MMVQ_ROWS | NOT-STARTED (each = measured kernel, files+parity tests listed in §12) | +14.6% decode stack (their 3060 measurement; each switch drop-one-verified) |
+| 2.3 | **Two graphs per layer at the router** (P11-D finish §4.4) | PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) |
+| 3.1 | **Spec: suffix drafter + controller + window rules** — port `src/spec` (suffix_drafter.cpp, controller.cpp, draft_policy.cpp, window_rule) + their tests (§13.3) | NOT-STARTED | ×1.5-2.5 served decode (their 35.7 on our GPU with spec 4, 25/55 accepted) |
+| 3.2 | **Verify-window kernels multi-row**: B6_MMVQ rows table for OUR card (`b6_mmvq_bench` + `mmvq_il_parity --emit-table` §18), EXPERTDEC verify rows, conv-state rollback slots (§1d) | NOT-STARTED (method fully documented) | makes drafts nearly free; reaches 60-70 target with 3.1 |
+| 4.1 | **Cache policy fidelity**: adaptive admission every-turn + page-cache cap + ADAPT_LAG=2 semantics (no NOWAIT) + hit-rate logging | PARTIAL: P11-Adapt E2 adaptive exists; lag/cap/logging missing | hit-rate 36%→48% (their 36.5% log Appendix A vs F10 target §4.5) → +2-5 t/s |
+| 4.3 | **KV sizing decision with data**: kv-resident cell count vs the OVERFLOW line (84% hit, 8.8 GiB from RAM at 4096 cells §Appendix A); VRAM_ELASTIC pattern for co-tenants | NOT-STARTED | removes long-context decode cliff (19→35 t/s range seen when starved) |
+| 5.1 | **Conversation/prefix cache + checkpoint pool** (§6) + tail/message-boundary checkpoint policies (§18 docs) + async checkpoint | NOT-STARTED | OMP TTFT 40s+ → 0.8-2.5s on warm turns (their serve log: 53K prompt = 53.4K reused) |
+| 5.2 | **KV_PREFETCH second-stream upload during prefix restore** (KV_PREFETCH §18) | NOT-STARTED | cuts long-history restore time ≈ half |
+| 5.3 | KVA option evaluation (state-only late layers; needs accuracy gate + owner) | PARKED-V9-X candidate | big cold-TTFT lever if accuracy passes |
+| 6.1 | **ultrallm-vision helper** (port tools/vision own-tower §16; SVE1; mrope table; GENI splice) | NOT-STARTED (design+assets complete §15/§16) | image Q&A feature; zero text-path cost |
+| 0.x | **Cross-cutting, run continuously**: §19.3 bench tables per phase (standard-v1 prompts §19.1); parity-first test reuse (§17); Progress.md notes | harness PARTIAL (bats exist; bench md tables + standard-v1 feed NOT-STARTED) | measurable acceptance every step |
+
+Dependency edges: 1.1→1.2→1.3→1.4 (prefill line); 1.2 kernels → 2.1 → 2.2 → 2.3 (decode line); 2.2+2.3 → 3.1→3.2; 2.1 → 4.1→4.3; 1.3+4.x → 5.1→5.2; 2.3 (graphs stable) → 6.1.
+Owner decisions already made: V9-8 is final; ESP/control vector, MTP/DFlash2, pack format, VMM KV stay parked (V9-X).
 
 ## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 
@@ -1306,4 +1361,5 @@ strata serve: prompt 53546 tokens = 53407 reused + 139 read in 1250 ms (111.2 to
 strata serve: checkpoint pool: this request took 1 checkpoint ready from the pool and allocated 0 fresh
 strata serve: decode expert cache hit rate: 36.5% (32420 hits / 88870 lookups); 22490 more read by the GPU over PCIe or from another GPU (20.2% of all 111360 routed)
 strata serve: KV streaming: 84.22% of 13846008 block reads hit VRAM, 8803.0 MiB read from RAM - OVERFLOW (too few resident cells)
-strata serve: suffix drafts: 5 windows, 25 of 55 drafts accepted```
+strata serve: suffix drafts: 5 windows, 25 of 55 drafts accepted
+```
