@@ -145,3 +145,42 @@ Declare Phase 1 complete and move to Phase 2 (batched embed upload) - but that's
 Tackle QSA device chain (kvwrite + attention device) - ~5 ms win, same pattern as GDN
 Start MoE device port - biggest win (~30 ms) but most complex, multi-week
 Make residual/cur/blk device-resident - enables whole-step capture later
+
+
+
+ ┃ ★ Insight
+ ┃ Per layer (~2.4 ms cycle): GPU idle-waiting for the host ≈ 1.2 ms, host service work ≈ 2.3 ms (row jobs + stage memcpys), and — the smoking gun — layers 45–47 with almost no MoE work still have 1.8–2.5 ms
+ ┃ cycles. That's a fixed per-layer GPU cost independent of work: ~60 graph nodes/layer × per-node overhead (WDDM), plus my 5-6 boundary kernels per layer. The stage= host memcpys (0.6 GB/s) sit on top of it.
+
+
+ Verified against Strata's sources — here's the honest answer, with one correction to my own earlier plan:
+
+ Is device MMQ what Strata does? Yes for the math, No for the supply
+
+ Math (confirmed): MMQ is exactly Strata's expert kernel path, on both prefill and decode:
+ - ➕ Strata/include/strata/prefill/moe_mmq.hpp:1-5: weights stay quantized, activations rounded to q8_1, products on int8 tensor cores (llama.cpp mmq.cuh, MIT), "reads the ~1.4-2 MB expert once" instead of
+   dequant→FP16 (~10 MB written).
+ - kGatherGroupMax = 16 — one gather buffer + one launch per product per expert group; STRATA_MMQ_DIRECT = per-expert direct address for cache slots.
+ - Nvfp4Mode comment: "w4a8 (default) — int8 tensor cores, Q8_1 activations, what decode runs at" — decode uses int8 TC too.
+ - IQ3_S covered: supported() includes i-quants; PF_FUSED does IQ3_S→int8 in smem (m16n8k32).
+
+ Supply (the correction I almost made): Strata never runs a GEMV reading weights across PCIe from host memory. Experts reach the GPU by:
+ 1. resident cache → read in place, zero copies;
+ 2. non-resident → Stager thread pool fills a 16-deep pinned ring, copy stream + per-slot CUDA events order DMA against kernels with "zero per-layer host involvement" (📝 ARCHITECTURE_ANALYSIS.md:137);
+ 3. CPU experts only below the prefill chunk floor (arm_cpu_share), never at decode boundaries.
+
+ So my earlier "MMQ GEMV straight from host-mapped arena" idea is not Strata's method — drop it.
+
+ What this means for our 48×2.3ms host wall
+
+ MMQ does not fix it. The wall is our synchronous host service (doorbell → classify → memcpy stages + CPU rows → flagA) sitting inside the graph's critical path. Strata's shape is the Stager: the host fills pinned
+ slots asynchronously a boundary ahead, the graph's copy+GEMV nodes proceed with no round-trip. Our staged path (mg_stagecopy + staged GEMVs) already exists — the missing piece is making the service prefetch ahead
+ instead of blocking the flag.
+
+ Proposed order (matches plan v8)
+
+ 1. P11-D close-out, Strata shape: non-res picks → staged (no CPU rows at decode); service runs ahead of the graph (flagA pre-raised; graph wait becomes pure backpressure). Expected: wall ≈ GPU body 1.25–1.65
+    ms/boundary → 13–16 t/s → clears your eager-parity condition.
+ 2. P11-E proper: port llama.cpp mmq.cuh/mma.cuh verbatim from Strata/third_party/llama.cpp/ggml/src/ggml-cuda/ (they're right there) + q8_1 quantize + grouped 16-expert launches; same q8_1 contract on the CPU
+    tier. ~2× on all expert GEMVs (unlocked 68→~136 TOPS int8 on this card).
+ 3. P11-F suffix spec.

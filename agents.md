@@ -163,22 +163,26 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 ## Testing:
 
 - You will work phase by phase, apply code changes carefully and build the project (fnx.sln) successfully via existing VS2026 build system. (Read build.md)
-- You cannot test the engine yourself because you are an LLM too, so you are using all RAM and GPU on the machine while working.
-- So, I will stop you, test the engine and re-start your system, then you will read the latest engine log, your progress file and see if your changes are applied correctly.
+- You cannot run the engine directly, you have to launch autopilot.bat. Read Autopilot mode section below. NEVER launch third-party tools like Nvidia Nsys which can crash your session and freeze the computer.
 - If everything is ok, apply the git commit with detailed review text (do not push to the repo, I will do that later), then we move to the next phase until the project is complete.
+- IMPORTANT: Commit after every important feature change is completed & tested. So we can revert easily later.
+- After the test, read the tail of progres.md again and write the status of tests to the progress.md
 - When you are unsure about something, you will pause and ask me. You will not proceed without taking my approval, especially about critical architectural changes. (This is only valid if you are not in autopilot mode)
 - Check token parities after each test. Read parity_check.md. Main rule is ids must not be corrupt, they must be meaningful words. For prefill, KL < 0.080 is enough, for decode, this can change depending on GPU code, but it should mostly match.
 
-## Notes
+## Rules:
 
-- Logs from the previous runs are in logs folder. You can inspect them.
+- Do not run subagents for your own code. They take hours to complete. Because they read files slow and it slows you down because it spends same PC resources. You can grep files yourself
+- Use subagents sparingly and ONLY if it is absolutely necessary. They are slow and inefficient.
+- Do not blindly copy code from Strata. Confirm if it is actually used by the engine by tracing and scanning the code files. Read the docs\strata_files.txt
 - All logs and outputs must go to logs folder.
 - Do not delete any files from the root folder without my approval.
-- Do not litter the root folder. Always delete temp files after usage.
+- Do not litter the root folder. Always delete temp files after usage..
 
 ## Building
 
 - Read build.md before each build.
+- Building and testing takes time. Do not build and launch test for just a few lines of changes. ONLY build & test after you completed a full feature and fixed bugs.
 
 ## How to do isolated tests:
 

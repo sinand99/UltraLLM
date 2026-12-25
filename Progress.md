@@ -3940,3 +3940,59 @@ You are running in autopilot mode. Read autopilot.md and run it after building t
 You will NEVER pause or stop working in the autopilot mode. Work until all items in the
 docs/MAIN_PLAN_v8.md are finished. Keep this section ALWAYS at the tail of progress.md
 :::
+
+
+## P11-H VERIFICATION WINDOWS (verify-width capture T=2/4/8 + commit graph) - DESIGN (2026-12-25, owner-ordered)
+Goal (P11-F dependency): a T-row window (1 accepted + T-1 draft tokens) runs as ONE graph
+capture per width T in {2,4,8}; per-row argmax in-graph; a per-width COMMIT graph applies
+the accepted prefix r to persistent state. Strata's Verifier (verify.cpp) is spec-only -
+traced: normal Strata decode uses session.cpp per-layer graphs. We adopt their STATE
+DISCIPLINE only (not their code): "the window never mutates live state; per-row inputs are
+staged; the commit advances the accepted prefix." T=1 keeps today's self-commit graph
+(unchanged, works - don't touch that path).
+
+Shape (our infra, per capture_commit:2930-3070 reading):
+1) WINDOW graph (family T): walk with T rows; positions ALWAYS device-derived:
+   pos(row t) = g_step.pos_start + t (g_step single base is enough - rows are contiguous).
+   - rope/indexer: per-row tables (pos+t) - extend table kernels with row dim.
+   - QSA head/indexer chains: per-row IQ/IK + rope; KV rows written to window cells
+     (cell = pos_g + t) - already cell-indexed, needs t dim only.
+   - indexer POOL: window must NOT append to the live pool; it stages idx_raw rows into
+     [qi][T] slots (window-start tail snapshot taken by host BEFORE launch).
+   - score/mask: per-row mask rows (nm=T*n_kv already sized), per-row score/pick nodes.
+   - GDN: fnx_gdn_step_T (already T-row, sequential-in-kernel) BUT live state must stay
+     untouched during the window: window stages per-row q/k/v/gate/beta into per-layer
+     row buffers; a gdn_step_T variant reads row-count r from MAPPED memory (rows >= r
+     no-op) and runs in the COMMIT graph instead.
+   - MoE: doorbell publishes T rows x K picks (ids/w/x per row); MgMail/MgPlan extended
+     to [T][MG_MAXK] rows (T<=8, K<=10: plan slots 80, rows 80*E floats ~1.3 MB pinned);
+     service classifies T*K picks per layer; flags unchanged (one per layer).
+   - head: multi-row head GEMV (multi_verify P10d exists) + per-row argmax kernel ->
+     T token ids into mapped memory; host reads them (exact acceptance vs draft).
+2) COMMIT graph (one per family, captured once): reads r (accepted count) from mapped
+   memory via in-graph copy nodes: per GDN layer advance r rows from staged rows;
+   restore indexer pool tails from snapshot; append accepted indexer rows (device steps,
+   r-bounded); PLE history = host-side (island is eager anyway); KV rows: only accepted
+   rows get mirrored to the host pool (qsa_token_stage(T->r) host code at commit time).
+3) FAMILIES: SgState g_sgA/g_sgB per width idx (T=1,2,4,8); capture happens at first use
+   of that width (same no-retry fail-closed discipline); graph_replay census line per family.
+4) SELF-TEST (this phase's gate): FNX_VW_TEST=1 in fnx_fwd: after normal graph decode,
+   replay T=2/4/8 windows over fed tokens with r=T (all accept) and compare token ids +
+   next-token logits vs plain sequential decode: must be identical/within numeric floor
+   (width-invariance, WSTABLE). r<T commit path tested by same run with r=T-1: state after
+   commit + following T=1 graph token must match eager.
+
+ORDER (two commits):
+A) ktest-proven CUDA primitives: rope table per-row, kv-cell per-row, mask/score per-row,
+   gdn_step_T with mapped row-cap, per-row argmax, mail/plan T-row structs + copy nodes,
+   window/mirror buffers sized. All unit-tested in fnx_ktest (no model, fast).
+B) engine wiring: family capture, walk T-row staging (T>=2 window path), commit graph,
+   FNX_VW_TEST; test_short must show T=1 path unchanged (ids/perf), FNX_VW_TEST log
+   PASS; commit.
+
+Facts kept: multi_verify at gemv_quant.cu:3374 (P10d batched-row GEMV probe), argmax_f32
+P10-T4 :3840 (runs AFTER graph on subm stream today), fnx_gdn_step_T_kernel :1183 +
+native_gdn_step_T :1274 (T-row recurrence, mutates live state today), gdn_dev_reserve
+:1328 (device state/const per layer), step_slot_write :11407 (single pos), chains all
+T=1-shaped (native_qsa_head_dev :8011, qsa_idx_dev_chain :11126, score/mask :12601/12824,
+kv_row_dev :10748), fa2 already per-row (:10528-10545 pos_g+blockIdx.y).
