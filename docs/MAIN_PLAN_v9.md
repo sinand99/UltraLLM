@@ -740,7 +740,8 @@ V9-5 = port controller + draft_policy + suffix_drafter as host-side pure logic +
 (costs from OUR measured (k+1)-token round times).
 
 ### 13.4 N-gram / PLE read (`src/ngram/ple_reader.cpp`)
-320,001,536 × 90 B rows (IQ4_NL, 26.8 GiB) NEVER resident: every row = unbuffered 4 KiB DirectFile read.
+320,001,536 rows NEVER resident; every row = unbuffered 4 KiB DirectFile read. (OUR table = the Q8/FP8-E4M3
+160 B/row form, 51.2 GB — owner replaced the IQ4_NL 90 B/26.8 GiB one, see §15.)
 Split API is the mechanism: `Ticket t = issue(rows, out)` as soon as the token id is known → embedding+layer0
 runs → `collect(t)` before layer 1. A token needs 16 rows on 16 pages — hiding window = embed+layer0. Prefill:
 issue ALL 16×N rows of the NEXT chunk while the current chunk computes (pages deduped, sorted, max-inflight
