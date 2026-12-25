@@ -183,8 +183,11 @@ Expected: 10–25× on prefill. (v7 #8/#9/#20 measured 2.33× from head alias al
 serialization removal, which is what Strata's own census shows.)
 
 ### 3.4 Phase V9-2 — Chunk & policy parity
-`g_planned_chunk` 512 → auto at 262K (match their 1765–2035); KV/QSA staging sized for it;
-no per-chunk host walls. Gate: cold prefill linear in chunk to the V9-1 ceiling; TTFT on OMP turns
+Their `--prefill auto` definition (generate.cpp:949): **the largest chunk whose buffers the expert
+cache can lend**, default ceiling 8192, `auto:16384/32768` raises it; a bare auto stops at 6144 on
+the capped builds; a user-named chunk is uncapped. On this box that computes to 1765–2035. Port the
+*rule* (budget-derived chunk from lent VRAM — v7 §7e elastic lending), not the constant.
+`g_planned_chunk` 512 → same auto rule; KV/QSA staging sized for it; no per-chunk host walls. Gate: cold prefill linear in chunk to the V9-1 ceiling; TTFT on OMP turns
 improves proportionally. Expected: further 2–4× on top of V9-1 (their numbers: chunk is why fixed
 costs vanish; our SYNC=669.5 is the per-chunk walls).
 
@@ -209,10 +212,13 @@ costs vanish; our SYNC=669.5 is the per-chunk walls).
      **evict-now / admit-on-landed** (their F10: +2.7% just from not copying up to 96 experts
      between rounds)).
   2. **PCIe-direct**: `--pcie-mode auto|dma|kernel|direct`, `--pcie-frac` 0.55 native-pack default
-     (0.2 for Q2_0); **PcieAuto refines f from the probed link** in the first decode windows. GPU
-     kernels read the pinned RAM copy directly (zero copy). v7 already established: copy-kernel reads
-     > 20% misses are SLOWER; use kernel-direct only up to the probed share, DMA from CPU thread
-     beyond — their `L/(L+kR)` rule. **No stage-then-compute path exists in their code.**
+     (0.2 for Q2_0). PcieAuto exact rule (`core/pcie_share_rule.hpp`, read 2026-12-26): missed-expert
+     share carried by the link = `link / (link + k·R)`, R = pool GB/s of expert bytes, k = 1.85 at
+     R≥30 falling linear to 0.8 at R≤12, rounded to 0.05, clamped [0.10, ceiling]; ceiling 0.60
+     shipped, 0.95 with the HYBRID pool-follow rule; `STRATA_ADAPT_NOWAIT` NOT default (breaks
+     verify-window repeatability). GPU kernels read the pinned RAM copy directly (zero copy). v7
+     already established: copy-kernel reads > 20% misses are SLOWER. **No stage-then-compute path
+     exists in their code.**
   3. CPU pool (`kernels/cpu/pool.cpp`, `quant/x86`): q8_1 activations (`cpu_oracle_q8_0`),
      `CPU_IQ_ALL_EXACT1`; row/task-granular (never expert-granular — v7 §16).
 - Expert kernels: `i8_expert.cuh` + `native_mmvq.cu` (llama MMVQ port, docs/native-mmvq.md),
@@ -235,17 +241,22 @@ by us, does not exist in Strata. Float activations. Host top-k (prefill) / small
    repack — probe decides, both exist in their code).
 2. q8_1 activation contract end-to-end; CPU pool consumes the same q8_1 buffer (port
    `cpu_oracle_q8_0` + x86 int8 dots; Zen3 = AVX2 path, no VNNI).
-3. Kill the `stg` tier: implement `pcie_mode kernel|direct` share (PcieAuto + f rule from v7 §7a.1)
-   + DMA share from the CPU thread (already built); no staged uploads at decode.
+ 3. Kill the `stg` tier: implement `pcie_mode kernel|direct` share — port `pcie_share_rule.hpp`
+    verbatim (constants above; our pool R and link L already measured: 25 GB/s, pool ~5 GB/s/core)
+    + PcieAuto probe windows + DMA share from the CPU thread (already built); no staged uploads.
 4. `B6_MMVQ_ROWS`-style row reuse where our GEMVs read the same activation (dense + future verify).
 Gate: census `stage≈0`, new `direct` counter + `pcie_bytes`; arrive≈work; unspec'd ≥ 20 t/s
 (interim), V9-4 gate below. Parity: §4 gates + dense GEMV parity vs Q8_K/BF16 split.
 Expected: 3–5× (stage 60.7 ms gone, CPU rows int8 ~2×, hit-rate work in V9-6 adds more).
 
-### 4.4 Phase V9-4 — Decode orchestration = their shape (per-layer graphs)
-Replace the whole-step graph attempt with their design: per-layer graph units keyed by width,
-fixed-address device position/step buffers, host layer loop with doorbells so the CPU pool starts
-while the GPU runs the next layer. This *is* P11-D's intent, done structurally instead of patched;
+### 4.4 Phase V9-4 — Decode orchestration = their shape (TWO graphs per layer, split at the router)
+Replace the whole-step graph attempt with their design, verified in `core/session.cpp:226`:
+**"TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER. `pre` ends with the doorbell rung; the host then runs
+the pool on the bytes the doorbell published… then the `post` graph."** Graphs keyed by
+`(layer_type, n_tokens)`; per-token position/step counts via fixed-address device buffers; the doorbell
+is pinned memory (`h_x_f` host-mapped, ring kernel + host probe, `cpu_relax` spin); the pool's answers
+land in a baked-in `parts` address the post-graph reads. This makes the CPU pool start while the GPU is
+already on the next layer — the exact thing our whole-step graph cannot do (our P11-D failure mode). This *is* P11-D's intent, done structurally instead of patched;
 v7 §16 already rejected per-GEMV graphs (+9 ms) — per-LAYER graphs are what Strata runs.
 Gate: eager-vs-graph parity line gone (graph strictly faster); wall ≈ GPU body 1.25–1.65 ms/layer
 group → unspec 25–37 t/s; this closes P11-D and P10d's verify-width capture need (widths 1,2,3,4,
@@ -263,12 +274,21 @@ Strata (verified): **drafter = suffix/"lookup" (weightless, ~0.01 ms/token) or M
 `spec/controller.cpp` = cost-model chooser: `CostModel{dense_ratio[1..8], distinct_ratio[1..8],
 hit_rate, extra_use_cost=0.25, sync_ms=2.4, mtp_draft_ms, lookup_draft_ms}` → picks k maximizing
 tokens_per_ms; EMA-adapted accept rates (`observe(accepted, lookup_match)`); `K_MAX=8`, `--spec 4`
-caps at 4. Verify = `core/verify.cpp` batch rows (`B6_MMVQ_ROWS`, `fuse_rows` "143-amdk",
+caps at 4. Their measured union-of-misses cost: T=2 → 1.75× one token's misses, T=3 → 2.4×, T=4 →
+3.05× (verify.hpp docstring) — same shape as our `distinct_ratio` needs. Verify = `core/verify.cpp` batch rows (`B6_MMVQ_ROWS`, `fuse_rows` "143-amdk",
 `attn_rows` batching), draft KV planning (`draft_kv_plan`), and the hard rule: **"rejected draft
-rows must not enter recurrent state"** (rollback = bookkeeping only, v7 7c.13; GDN/QSA state
-rollback per slot-prefix). ngram drafter from PLE (`src/ngram`, `kernels/ngram.cpp`) for
-copy/edit-heavy turns (v7 #25: 2.5–3.5× there, cap 24–64 rows). DFlash2/MTP taps: `core/dflash2.*`
-(LOW, v7 #27). Draft microbatch cap 64 rows (v7 7c.2 MANDATORY; hard cap 1,672 MB→64 rows).
+rows must not enter recurrent state"** — their exact commit protocol (verify.hpp, read 2026-12-26):
+T tokens go through all 48 layers in ONE captured graph; every kernel is single-token-exact (multi-col
+MMVQ exact mode, T-token GDN kernels, multi-token CPU expert rows) so accept == what greedy would
+produce, bit-for-bit. The window appends K/V + indexer keys for ALL T positions but touches no GDN
+state; `commit(n_keep)` replays the accepted prefix into GDN conv/recurrent from stored inputs,
+restores the indexer tail from snapshot and re-appends accepted keys, and resets PLE history to its
+snapshot; rejected KV cells are simply overwritten next time. ngram drafter from PLE
+(`src/ngram`, `kernels/ngram.cpp`) for copy/edit-heavy turns (v7 #25: 2.5–3.5× there, cap 24–64
+rows). DFlash2 (dflash2.hpp): 5-layer block drafter, hidden 2560, reads target hidden taps after
+layers 5/15/25/35/45 (mean of 4 HC streams), produces 7 drafts in one pass, top-16 path selector,
+Q8_0-packed; ring keeps only committed rows so it needs no rollback; graphs per context-row count
+n=1..8. (LOW priority, v7 #27.) Draft microbatch cap 64 rows (v7 7c.2 MANDATORY).
 Prerequisite found 2026-12-26 (§1d): recurrent-state **rollback slot layout**
 (`TAG_RECURRENT_ROLLBACK_SPLITS`, qwen4exp.cpp) — conv histories in `n_rs_seq+1` slots, slot s =
 tail s tokens earlier; verify-reject = read slot s. Our conv-state buffers need this before V9-5.
@@ -298,10 +318,16 @@ policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
 
 ## 7. Cross-cutting
 
-- **sm_86 default-on switches (their own list)**: ADAPT_LAG, CPU_IQ_ALL_EXACT1, SIDE_MIXER=2,
-  ATTN_DAILY, GR_UP75, GU_SWIGLU (done), QSA_ROWS, B6_MMVQ_ROWS. Each must ship as an A/B-gated
-  switch ("exact" = parity-preserving in their tests; any switch that doesn't win a census A/B in
-  our box doesn't ship). [spread across V9-3/4/5/6]
+- **sm_86 default-on switches (`nv_defaults.cpp`, exact table read 2026-12-26)**: ADAPT_LAG=2,
+  CPU_IQ_ALL_EXACT1, SIDE_MIXER=2, ATTN_DAILY, GR_UP75, GU_SWIGLU (done), QSA_ROWS, B6_MMVQ_ROWS.
+  The stack is **+9.6% / +14.6%** on RTX 3060 + A4000 (8/8 pairs, identity gate IDENTICAL); an
+  entry only ever ships if drop-one costs speed on some card: ADAPT_LAG (−6.3 on 3060 with LAG),
+  CPU_IQ_ALL_EXACT1 (−3.3/−0.6), SIDE_MIXER (−1.2/−2.3), ATTN_DAILY (−1.2/−1.3), GR_UP75
+  (−0.9/−1.8), GU_SWIGLU (−0.8/−1.4), QSA_ROWS (−0.5/−1.2), B6_MMVQ_ROWS (0/−1.7).
+  ADAPT_NOWAIT was REMOVED from defaults in 0.2.15: it broke verify-window repeatability (7/24 vs
+  24/24 identical); its −1% cost is accepted. All are "exact" (parity-preserving); we port each as
+  an A/B-gated switch — any that doesn't win a census A/B on our box doesn't ship.
+  [spread across V9-3/4/5/6]
 - **Native fused router** (`router_top10.cu`): port + A/B; v8 already measured host→device move as
   neutral for the tiny work — deprioritized, do not spend more there until MoE transport matches.
 - **Numerical gates (v7 §19b carried verbatim)**: KL yardstick + top-1/top-20 overlap gates +
@@ -345,3 +371,105 @@ PARTIAL → this plan: prefill MoE pipeline (V9-1/2), decode expert transport (V
 NOT STARTED: conversation/prefix cache (V9-7), MTP/DFlash2, vision, VMM KV, HC Q8 (V9-6).
 SHELVED by owner verdict: whole-step-graph investment beyond P11-D; P11-H as-is (gated off, commit
 kept); any phase not in this file needs owner approval first.
+
+## 10. Appendix — file-level verified notes (every file in docs/strata_files.txt, 2026-12-26)
+
+Header/docstring + flow read for each. These are the facts the phases above cite; keep them here so
+implementation never re-guesses.
+
+**Model / formats**
+- `third_party/strata-llama/src/models/qwen4exp.cpp` — full contract in §1d. Also: no separate
+  output norm (HC head mixer IS the norm); output weight may be duplicated token-embd; PLE table is
+  one flat `[head_dim, rows]` gather target sized by head ranges; HC norm gammas pre-converted to
+  (1+w); `build_gdn_l2_norm` on q,k only; attention `wq` = [q|gate] interleaved per head.
+- `third_party/llama.cpp/conversion/qwen4exp.py` — GGUF conversion source of the metadata (per-layer
+  n_ff_exp array etc.); read when our loader meets an unknown key.
+- `packs/iq3_s/` — `dense.bin` (pre-repacked dense tensors, pool 1,538,035,200 B, align 64, 1079
+  tensors via `index.txt`) + `native_experts.txt` v3 (per-layer types 18/20, 22/42…; absolute GGUF
+  offsets; experts are NOT pre-repacked — the engine maps them) + tokenizer. `tools/iq_pack.py` builds
+  packs. We stay GGUF-direct (v9-X).
+- `prefill/mmq_kq_loader.cpp` — K-quant MMQ prompt kernels live in an optional side-library
+  (`strata_kq` from `mmq_kq_lib.cu`), loaded once, version-checked; without it → FP16 prompt path
+  with one log line. Our analog: mmq_port is compiled in, keep it mandatory (no fallback silently).
+- `prefill/moe_mmq.cu` — llama.cpp MMQ compiled from the pinned ggml; Gyro trellis types (ids
+  144–146) handled natively (128 weights / 34,26,30 B blocks).
+- `prefill/moe_fused_iq.cu` (#136) — the i-quant prompt path: activations int8 blocks of 32
+  (x = d_x·a, layout per 64 values = 64 codes + {d0,d1} + 8 unused = 80 B, same size as the Q2_0
+  path); weights dequantized to int8 codebook values in-register; `sum w·x = d_w·d_x·Σ q·a` with
+  |Σ| < 2^22 → exact int32→float via mma from C=0x4B400000 (magic 1.5·2^23); mma.sync m16n8k32
+  (m16n8k16 for per-16-scale formats); load stage: 16-bit loads of 2-byte-aligned blocks, 1 stage
+  ahead in regs + 2 in L2, cp.async 4 deep for activations, codebooks in smem (≤8 KB); epilogues
+  shared with moe_fused.cu (SwiGLU, H→int8 per 32, down→rows). NOTE: this is their i-quant
+  *dequant-into-mma* alternative to MMQ; our V9-1 MMQ port already covers the 6 model formats
+  (probe-PASS) — moe_fused_iq stays as a later kernel-fidelity candidate (v9-X).
+- Geometry constants (`expert_source.hpp`): H=2560, FF=640, native cache BLOB=1,382,400 B per
+  expert (gate|up|down contiguous, blob layout = the unit the cache copies).
+
+**Loading / memory**
+- `artifact/gguf_reader.cpp` — mmap, no ggml dep, multi-shard, arch guard `qwen4exp`, Python-parity
+  `--check` mode. `weights.cpp` = dense-weight loader (header carries the engine-vs-pack naming);
+  `native_dense.cpp`: one cudaMalloc per projection is FORBIDDEN — driver backs requests with 2 MiB
+  granules (measured 5060: 300×6.73 MiB asked 2019 MiB, cost 2400) → pack buffers to granules.
+- `core/load_main.cpp` — arena load targets ≤60 s cold / ≤10 s warm for 33.97 GB; 8 threads, 16 MB
+  chunks, per-layer checksum; sizes are flags to allow projection. `pinned.cu` — 64-bit file I/O on
+  Windows (42.9 GB > 2^31); sliced pin-by-need ranges (3 per expert).
+- `core/vmm.cpp` + `core/expert_cache.cpp` — VRAM via CUDA VMM (2 MiB granules): the **chunk auto
+  rule and the KV-grow both ride on lending** — one address range, physical pages moved between the
+  prefill pipeline, the expert cache and the KV arena without invalidating graphs or pointers.
+- `core/expert_cache.cpp` header (key numbers): CPU pool = **663.6 MB/token ÷ ~40 GB/s = 16.2 ms of
+  a ~53 ms token, pipeline hides only 1.055 of 19.035 ms** (why the cache exists); h=0.6447 at
+  4,105 slots (leave-one-out; 0.6573 was in-sample); h_layer = 0.0456 → all-resident layers are
+  rare, three-way split is mandatory; slot table = int32 index or -1; profile learned during run
+  (`--expert-profile`, written between requests / at QUIT), `--expert-cache auto` sizes slots.
+- `core/native_head.cpp` / `native_ple_postops` / PLE gguf — PLE table via DirectIO + row LRU
+  (v7 #14, ours built). `platform/memory.cpp` — resident pin budget + NUMA placement of the
+  complement arena (first-touch per slice).
+
+**Decode engine**
+- `core/session.hpp/.cpp` — one token, 48 layers; TWO graphs per layer split at the router (§4.4);
+  doorbell = pinned struct, ring-kernel + host volatile probe, x86 pause spin (`cpu_relax`);
+  per-token staging must be refreshed before each replay (fixed baked addresses); GDN scratch shared
+  across 36 layers, QSA scratch across 12 (never concurrent); `parts` buffer baked into post-graph.
+- `program/generate.cpp` — the token pipeline: `embed_row → 48 layer-graph pairs (pool behind the
+  doorbell) → lm_head(R) → sample → embed_row(next)`; prompts arrive as IDS (tokenization is the
+  serve layer's job); `--prompt-cache 6` checkpoints (~118 MB each), `--prefill auto` = §3.4 rule;
+  learned-profile persistence; batch slots (`--batch N`, per-sequence state, OOM message names it).
+- `core/layer.cpp` — GDN layer composition; the four traps + three dense-activation formats (§1d).
+- `core/verify.cpp` — verify window internals: batched rows (`batch_slots`, `attn_rows`,
+  `fuse_rows` #143), `HostGraphLaunch` (graph may launch from a helper thread so the main thread
+  services doorbells), reject handling, spec telemetry.
+
+**Prefill pipeline**
+- `prefill/prefill.cpp` — 26-phase census (§3.1); group bounded by cap → sub-ranges with per-range
+  bounds tables (`STRATA_PF_GROUP_CAP/SCRATCH`); gather-ahead default; `STRATA_MMQ_DIRECT` =
+  in-place read of resident slots via pointer-table MMQ (guard tables per whole group → why the
+  cap exists); KV/QSA staging inside the chunk loop (kPfKvStage); PLE phase per chunk.
+- `prefill/gemm.cu` / `kernels.cu` — prompt GEMMs + elementwise/rope/mask/KV kernels; HIP shims
+  noted there (irrelevant for us).
+
+**CPU pool**
+- `kernels/cpu/pool.cpp` + `quant/x86` + `quant/` registry — portable ISA dispatch (avx2 path for
+  Zen3), `cpu_oracle_q8_0` q8_1 activation contract with the GPU (clauses in `expert_source.hpp`:
+  same pinned buffer each layer, no pointer-keyed cache; pool does NOT apply router weights —
+  `moe_combine` does on GPU; geometry fixed by artifact). `CPU_IQ_ALL_EXACT1` = exact int8 path.
+
+**Serve layer (python `serve/`)** — our ultrallm.exe has no python; the v9-7 deliverables:
+- `serve/server.py` (10.5k ln) — OpenAI `/v1/chat/completions` + Anthropic `/v1/messages` +
+  `/v1/models /health /props /metrics(Prometheus names)`; one sequence FIFO; prompt > ctx → 400,
+  never truncate; max-tokens auto-fit to room left (CTX_SLACK); engine over stdin/stdout
+  (`BGEN/BGENI/GENI/STOP/QUIT`), one resident process, ids both sides.
+- Conversation cache policy (server flags in generate.cpp §1057-1096): park N checkpoints
+  (root + `prompt_cache_tail` + `prompt_cache_spread` + first-turn-boundary checkpoint = v7 §10),
+  `conversation-cache-mib` auto from free RAM (≤8192), slots ≤4, park only ≥N tokens and only if
+  advanced ≥`park_gain` past the copy it replaces; `STRATA_PARK_ASYNC` + checkpoint pool
+  (`STRATA_CKPT_POOL`, ready checkpoints ~118 MB each) + RAM floor (`--memory-limit-mib 2560`).
+- Extras: `--batch N` serving slots; `lifeline/keepawake/winjob` (process-tree safety);
+  `telemetry.py` (1 Hz sampling → their monitor); `cache_drop.py` (return page cache on stop);
+  `mcp.py` (MCP tools only for requests that ask); images via `strata-vision` embeddings (GENI).
+
+**Adaptation / misc**
+- `core/adapt_*` — ADAPT_FETCH/ADAPT_LAG/evict-now (§4.5); io_window_tick + `warm_scored` (prefetch
+  of likely-next-window experts ahead, §1151) — candidate for V9-6.
+- `src/ngram` + `kernels/ngram.cpp` — drafter from PLE n-gram state; `toolformat.py` (chat-template
+  tool spelling); `plan/plan_main.cpp` = the sizing planner tool (chunk/cache feasibility queries —
+  same math our V9-2 budget rule needs).
