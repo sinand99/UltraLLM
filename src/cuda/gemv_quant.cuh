@@ -163,6 +163,35 @@ namespace fnx {
         void d_cur_free();
         // v_stride is the PER-TOKEN stride of v in floats. v points into conv,
         // so pass qkvD; out is a separate contiguous [T][h_v*128] buffer.
+        // ---- P11-H: verification-window primitives (see DESIGN in
+        // progress.md). A T-row window NEVER mutates persistent state;
+        // the commit graph advances the accepted prefix. Row counts are
+        // read from DEVICE memory (rdev) so one capture serves any r.
+        constexpr int VW_MAXT = 8;   // window widths T in {2,4,8} <= 8
+        // Window conv: per-row silu(conv) outputs from the CURRENT history;
+        // hist is read-only (rows stay staged until the commit).
+        bool native_gdn_conv_win(const float* d_hist, const float* d_rows,
+            const float* d_wT, float* d_out, int C, int T);
+        // Commit conv history: advance exactly min(T,*rdev) rows (rdev may
+        // be nullptr = all T). Bit-exact vs T sequential conv steps.
+        bool native_gdn_hist_commit(float* d_hist, const float* d_rows,
+            const int* d_rdev, int C, int T);
+        // Bounded recurrence step: rows R=min(T,*rdev) advance the state;
+        // writeback=0 leaves the state bytes untouched (window arm; it
+        // still produces every R-row output from the untouched start).
+        bool native_gdn_step_TR(float* d_state, const float* d_q,
+            const float* d_k, const float* d_v, const float* d_a,
+            const float* d_beta, float* d_out, int h_k, int h_v, int T,
+            int tiled, size_t v_stride, const int* d_rdev, int writeback);
+        // Per-row argmax: T logits rows -> T token ids into a HOST-MAPPED
+        // int array (visible with no D2H after a stream sync).
+        bool native_argmax_rows(const float* d_logits, int* d_idsMapped,
+            int V, int T);
+        // One shared pinned id buffer (VW_MAXT ints); returns host+device
+        // views. nullptr on failure.
+        bool vw_ids_pin(int** hostOut, int** devOut);
+        // Unit gates for the primitives above (ktest calls it).
+        bool vw_selftest();
         bool native_gdn_step_T(float* d_state, const float* d_q, const float* d_k,
             const float* d_v, const float* d_a, const float* d_beta, float* d_out,
             int h_k, int h_v, int T, int tiled, size_t v_stride);
@@ -486,11 +515,14 @@ namespace fnx {
         // pool close + iqz) on device. d_x = device activation row;
         // slots/kinds/rows/cols = q_proj,k_proj pairs (order matters).
         // d_x==nullptr skips the gemv (selftest pre-loads the outputs).
+    // P11-H: rowoff selects the WINDOW ROW (0..VW_MAXT-1): pos-derived
+    // state (ring slot, block close, rope tables) is computed from
+    // pos+rowoff, and the rope tables travel in that row's pinned slot.
     bool qsa_idx_dev_chain(int qi, const int* slots, const int* kinds,
         const int64_t* rows, const int64_t* cols, const float* d_x,
         const float* gamma_q, const float* gamma_k, float eps, int f16,
         double rope_base, int nr, int gj, long long pos,
-        float* hostRing, float* hostPool);
+        float* hostRing, float* hostPool, int rowoff = 0);
         // Rope'd iqz block (4 x 128 floats) for the scorer; nullptr if off.
         float*   qsa_idx_dev_q(int qi);
         // False once the pos window exceeds the reserved pool rows.

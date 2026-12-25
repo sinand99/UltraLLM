@@ -115,6 +115,7 @@ int main() {
     if (!fnx::cuda::qsa_head_selftest()) ++fails;
     if (!fnx::cuda::qsa_pool_gate(12, 1025)) ++fails;
     if (!fnx::cuda::gdn_ab_selftest()) ++fails;
+    if (!fnx::cuda::vw_selftest()) ++fails;   // P11-H window primitives
     if (!fnx::vdf_q8_selftest()) ++fails;   // P11-G4 integer dots (20 q8_0, 21 q8_K)
     // Expert-row dot bench on the MODEL format (informational, not counted):
     // the svc CPU-tier down-projection contract. down rows = IQ4_NL n=640
