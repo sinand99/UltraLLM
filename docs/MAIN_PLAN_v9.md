@@ -192,7 +192,7 @@ v9 tasks (no phase — contracts enforced inside V9-1/V9-3):
 - 1b. Dense decode GEMV keeps its Q8_K/BF16 split parity check against ours [V9-3 acceptance].
 - 1c. HC Q8_0 as VRAM play [V9-6].
 - Pack format (dense.bin/native_experts.txt): **do not adopt** — we load GGUF directly and it works;
-  a pack would only cut startup. Parked (v9-X list).
+  a pack would only cut startup — CONFIRMED against their loader: kernels read the ENGINE arena, never the pack; `weights.cpp`/`weights.hpp` do pack->engine form changes at load (BF16 shrink to fit VRAM, fp16 scale widening). Pack = install-artifact convenience (their --pack config), zero t/s effect; costs us a second format to maintain. Parked (v9-X list).
 
 ### 4d. Authoritative graph/math reference — `third_party/strata-llama/src/models/qwen4exp.cpp` (1294 ln, owner-flagged 2026-12-26)
 Strata keeps a llama.cpp fork; this file IS our architecture (`qwen4exp`, 48 ln → `LLM_TYPE_A3B`).
