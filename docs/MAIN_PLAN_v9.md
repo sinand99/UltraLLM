@@ -65,6 +65,18 @@ we pin 44 GB today, same posture) — must be page-locked or the copy engine nev
 10. The arena always REPORTS: backing chosen + why, GiB pinned + slices + cap reason, reserves held — these
     exact lines are the debugging surface (see Appendix A "pinned-memory headroom" line).
 
+### 1.1b OUR mechanism (coding_rules.md — DO NOT "improve" this)
+We register the arena **monolithically: one `cudaHostRegister` of 44.00 GiB** + `VirtualLock` on the unregistered
+tail (2906 MiB) + the hot arena (2.1 GiB) as one separate registration. `registered 44.00 GiB in 1 slice` is
+the proven operating point. **Sliced/multi-range registration is BANNED on this machine: this NVIDIA driver
+crashes the process around 13-14 GB when registering in slices** (that is exactly why Strata's 45-slice scheme
+is NOT portable code for us — port their *bookkeeping*, never their slicing). Consequences for §1.2:
+- Fallback ladder changes: whole-arena register fails -> do NOT slice; continue on working-set lock + VirtualLock
+  only, with the loud log line. Never a second registration attempt at a different split.
+- The 44 GiB point is a MEASURED constant of this driver+RAM config, not a knob; changing it is an owner decision.
+- Their pin-by-need / deferred-registration worker (#285) is still useful IF load time becomes a gate —
+  but registration must remain a single call.
+
 ### 1.2 CRITICAL rules for UltraLLM (obey everywhere, every phase)
 - **NO allocation after the pin without a pre-taken reserve.** Every pinned/mapped allocation that can happen
   after arena setup goes through the guarded path (soft/hard reserve protocol, `host_allocator`-style retry).
@@ -72,8 +84,10 @@ we pin 44 GB today, same posture) — must be page-locked or the copy engine nev
 - **Reserve → back → register → touch → use → unlock, in that order, always**; the destructor reverses it
   exactly. No lazy allocation anywhere near the arena (existing plan rule, now with its reason).
 - **Register before touching pages. Never touch, then register.**
-- Treat the Windows pinned budget as ~½ RAM and never assume it: sliced/pin-by-need + caps; **pinning must
-  never fail engine start** — every failure path degrades to working-set lock and CONTINUES, with a log line.
+- Treat the Windows pinned budget as ~½ RAM and never assume it. On our machine the mechanism is §1.1b:
+  **ONE monolithic 44.00 GiB registration — no slices, no caps knob** (driver kills the process when slicing);
+  **pinning must never fail engine start** — a failed registration degrades to working-set lock/VirtualLock
+  only and CONTINUES, with a loud log line.
 - **Always log what we got** (backing, pinned bytes, slices, refusal reason, reserves) — these lines are the
   only way this system is debuggable; silence = bug.
 - Keep large-page usage opportunistic (privilege may be missing); a normal-page fallback is correct behavior,
