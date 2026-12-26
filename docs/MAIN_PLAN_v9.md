@@ -1396,6 +1396,85 @@ box (method = §22) before entering any phase. None may violate §1/§2. Links k
   §11 ordering and warns against over-tuning accept-rate on toy prompts.
   Link: https://arxiv.org/abs/2601.11580
 
+## 25. "Fastest engine for Qwen3.8-Flash-Next" — external engine data + platform tips (web sweep 2026-12-26; details + links)
+
+Source of record: a full measured tuning study on THIS exact model (Unsloth dynamic GGUFs of
+Qwen3.8-Flash-Next, the same 48-layer/512-expert + PLE-n-gram architecture, same GGUF family we run), on a
+dual-Xeon-E5 + 2×V100 box, llama.cpp vs ik_llama.cpp at 32k/131k/262k/500k/1M, with ready INI presets:
+https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/discussions/68 — read it before acting on anything here.
+
+### 25.1 Which off-the-shelf engine is fastest for our model — and why
+- **ik_llama.cpp is the fastest off-the-shelf engine for this architecture today.** Evidence from the study:
+  it wins nearly every cell — PP +15-160% and decode +22-36% at ≥262k over mainline llama.cpp (its fused
+  CPU MoE kernels sustain 13-21 GB/s expert-gather RAM reads vs mainline 11-15; MTP merged natively at ik
+  PR #2369); community reports on this model report ~45→90 t/s from adding MTP to ik. Also relevant: ik's
+  fused delta-net (GDN) PR gives large CPU PP/TG gains for Qwen3-Next/Flash-Next.
+  Links: https://github.com/ikawrakow/ik_llama.cpp ,
+  https://github.com/ikawrakow/ik_llama.cpp/pull/1315 (fused delta-net),
+  https://github.com/ikawrakow/ik_llama.cpp/pull/531 (CPU PP via Q8_K_R8 repack — same repack doctrine as §24.4),
+  https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/discussions/68
+- **Mainline llama.cpp: best SERVER features, weaker MoE/PP kernels for this model.** Its Qwen3.8-Flash-Next
+  support needed patches (qwen4exp PR #27742, kv-cells #28040, and an UNMERGED PR #28623 for PLE-resident +
+  host-weight scheduling + MTP + QSA head-dim-256) to run this model decently. Useful as harness baseline and
+  as the source of MoE-cache/conversation-cache ideas (§24/§9), not as the speed king.
+  Links: https://github.com/ggml-org/llama.cpp/pull/27742 , https://github.com/ggml-org/llama.cpp/pull/28040 ,
+  https://github.com/ggml-org/llama.cpp/pull/28623
+- **Ruled out for our box**: vLLM/SGLang (want weights GPU-resident; 80B-class at Q4 = ~81 GB ≫ our 8+12 GB;
+  their GGUF+MoE support is young), KTransformers (AVX-512/AMX CPU — we are Zen3 AVX2; POLICY value only,
+  §24.2), MLX (Apple), Ollama/LM Studio (llama.cpp front-ends — same engine, never faster). SGLang's i-quant
+  MMQ (§24.1) is their path toward our regime; watch, don't adopt.
+  Link (feature matrix incl. MoE offload per engine): https://github.com/noonghunna/club-3090/blob/master/docs/INFERENCE_ENGINES.md
+- **Consequence for us (the honest bar):** ik_llama at 131k on a much slower GPU box already serves
+  26-29 t/s with MTP (and ~180 PP peak). Our plan's numbers (Strata 922 PP / 35.7 decode unspec on THIS
+  3070 Ti box) remain the primary target, but adding an **optional harness row**: build ik_llama (WSL2),
+  run §22.3 standard-v1 → a free external "beat the open world" check. No engine code changes; owner's call
+  whether to run it.
+
+### 25.2 Measured tuning facts we must not get wrong (all from the study above unless linked)
+1. **Never stream expert weights per-op over PCIe**: llama.cpp without `--no-op-offload` collapsed to
+   **11 t/s PP**; the same setup with the flag did 92-115 t/s (8-10× from one setting). This is the same
+   failure mode as our §3 `stage/sync` profile — our V9-1 streamed-walk + resident-cache design is the cure.
+2. **Decode on CPU experts is bound by GATHER LATENCY, not streaming bandwidth**: 10/512 experts/layer/token
+   = 1.0-1.5 GB/token pointer-chased reads; only 13-21 GB/s sustained of a 76 GB/s ceiling. The two proven
+   escapes: (a) keep more experts resident (our cache work, §24 candidates), (b) amortize the gather across
+   tokens with speculation (their MTP ×1.9-2.1; our 3.1/3.2).
+3. **Price of residency**: each expert layer moved to VRAM measured **+0.3-0.5 t/s decode** (between
+   `-ncmoe` steps) — direct calibration for §7.4/row 4.3 budget math.
+4. **Spec method ranking on THIS model** (their data): MTP draft = strongest (×1.9-2.1 at 131-262k;
+   `n_max` 5-7 optimal); plain n-gram/ngram-map spec only helps repetitive copy (+14%) and is ZERO on
+   code/prose turns. The MTP draft asset is already on disk (§18 `mtp/`: shared-Q8 2.8 GB / full 4.1 GB).
+   PROPOSAL (owner decision): after §23 row 3.1 lands, evaluate the MTP draft as a second drafter behind
+   the §8 interface — highest-value V9-X candidate per external evidence; VRAM cost on the 8 GB card must be
+   budgeted against §7.4 (shared-Q8 variant first).
+5. **Chunk/ubatch scaling**: ik PP +42% from ubatch 256→1024; mainline sweet spot ub 768 (OOM at 1024).
+   V9-1 chunk rules: tune chunk/ub UP toward VRAM limit; our 1536→2048 idea (V9-1) is in this direction.
+6. **PLE (the ~27-29 GB n-gram table) must stay RAM/mmap and out of VRAM** — llama.cpp needed a dedicated
+   flag just to stop mis-scheduling it; Strata's mmap reader is the right design (already ported).
+7. **Conversation/prefix cache is a serving requirement** (every preset uses `cache-prompt=true`) — our §9/
+   row 5.1 confirmed as must-have, not nice-to-have.
+8. **RAM capacity planning**: their serving RSS reached 55-106 GB (model + n-gram + KV at 262k+). Our 64 GB
+   box with the n-gram asset ON is marginal beyond ~131k → §23 4.3 (KV budget) and 5.1 (checkpoint RAM)
+   need explicit RAM budgets, and §22.3 long-context runs should log `free`.
+
+### 25.3 Platform / hardware tips for this box class
+- **RAM population IS the decode ceiling** when experts live on CPU: their host ran 4 of 8 DIMM slots
+  (76.8/~153 GB/s) and "populate RAM then re-test" is their #1 hardware note. For us: both channels always
+  populated (2×48 GB beats 4×16 GB for headroom+bandwidth), XMP enabled, keep the n-gram table + KV inside
+  RAM. Re-measure §24.4 CPU candidates after any RAM change.
+- Single-socket box: NUMA interleave tricks do NOT apply (their `numactl --interleave=all` is for the
+  dual-Xeon); DO pin engine threads and stop OS migration instead (worker affinity, §24.4).
+- **Two-GPU balancing shape**: resident experts are ALWAYS a suffix of layers (`[-ncmoe, 48)`) and `-ts`
+  moves the card boundary; unbalanced split idles a card. If UltraLLM ever uses 3060+3070 Ti together
+  (Strata has multi-device paths in `q36_engine.*`, §13), keep this layer-suffix shape.
+- **Pinning caution in the other direction**: ik REQUIRES `GGML_CUDA_NO_PINNED=1` because their `-ncmoe`
+  auto-pins expert staging and that broke mmap PLE — i.e. pin what you must (§1 reserves), never pin what
+  you stream. §1's order/caps already handle this; keep it that way.
+- Community sizing table for 12/16 GB cards with this exact model (IQ3_XXS ~44 GB model + ~27 GB n-gram
+  asset): https://aliteq.com/best-moe-models-for-12gb-16gb-gpu ; per-model speed aggregator
+  https://llamaperf.com/model/qwen3-next (community-run numbers, ±30%).
+- ik fused-delta-net result says GDN fusion gains on CUDA are modest — keep GDN optimization CUDA-side
+  (graphs/kernels §16.1), no CPU GDN tier needed.
+
 ## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 Same GPU as our box (RTX 3070 Ti, sm_86), same model/quant (IQ3_S native pack), sm_86 perf switches ON by default, vision reader active, spec 4, control-vector projection. Use as the reference log shape + default set for every V9 phase comparison.
 
