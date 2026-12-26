@@ -192,7 +192,10 @@ test before building on it".
 **Note (owner, 2026-12-26): Strata's reference figures are the ones stated in AGENTS.md, measured
 with speculative decoding DISABLED — that is its BASE speed: decode ≈ 30–37 tk/s, prefill ≈
 900–1800 tk/s (the "catch up" bar).** Final goals (AGENTS.md): decode 45+ tk/s base, 60–70+ with
-speculation, prefill 2000+ tk/s. `--spec 4` is only the multiplier on top (V9-5 territory). All
+speculation, prefill 2000+ tk/s — **end-game targets (owner, 2026-12-27): the status AFTER the full Strata
+port is complete AND the §24 optimization candidates are worked through** (they can be exceeded further from
+the web-sweep set); they are NOT row-level acceptance criteria — rows are judged only against the §3 bars
+and §11/§22.3 gates. `--spec 4` is only the multiplier on top (V9-5 territory). All
 decode comparisons in this plan are base-vs-base until V9-5 ships.
 
 v7's carried machine facts stay in force (v7 §3): dense GEMV bandwidth analysis, i-quant CPU ~5 GB/s
@@ -533,6 +536,11 @@ Prerequisite found 2026-12-26 (§4d): recurrent-state **rollback slot layout**
 (`TAG_RECURRENT_ROLLBACK_SPLITS`, qwen4exp.cpp) — conv histories in `n_rs_seq+1` slots, slot s =
 tail s tokens earlier; verify-reject = read slot s. Our conv-state buffers need this before V9-5.
 
+**MTP stays parked (owner decision 2026-12-27):** two named risks — it can trade accuracy for speed, and it
+can trigger the repeating-loop failure mode (the engine loops the same words until stopped; OMP's guards
+exist but are not always enough). v9's mandate is an ACCURATE BASE engine first; adding MTP early would
+interfere with exactly the debugging this build-out needs. Re-open only at V9-X, after the base + suffix
+stack is verified. Facts below for that visit.
 MTP protocol facts (deep-scan `mtp.cpp/.hpp`, for when V9-X picks it up): the draft layer's attention is
 DENSE over every cell it has seen — below 2,051 cells that is identical to the model's sparse selection —
 so draft/rejected cells never touch indexer state and are simply overwritten when their position is redone
@@ -725,6 +733,9 @@ reserve in `reserve_workspaces()`/`mg_init` only; no new bat files; AP_TO defaul
 verified step (with Progress.md); NEVER revert the perf line; compare against Strata source at EVERY
 implementation step — real code beats documentation; no subagents for my own code; if unsure, ask
 before critical architecture changes.
+**Below-bar rule (owner, 2026-12-27):** when a FULLY completed task misses its row's expected effect, the
+reasons are investigated and debugged; NO proceeding to the next row until the gate is met or the owner
+explicitly accepts the result "as is".
 
 ## 12. Port status snapshot (for resumption)
 
@@ -1596,6 +1607,10 @@ tokens, peak VRAM from engine log lines), median [min–max] of 3, with the §22
 against the baseline 56/11 and the phase's expected column in §11. The standard-v1 request JSONs can be fed
 through our server directly when V9-7 (conversation cache) needs multi-turn/concurrency workloads — corpus files
 are reusable as-is (OpenAI request shape).
+**Long-context acceptance (rows 4.3/5.x; owner 2026-12-27):** long-context runs start ONLY after the §22.1
+4k/16k cells reach Strata's base bars — we are not there yet; and the shape is an OMP-style CONVERSATION
+(multi-turn accumulation builds the long context; §9.1), never one synthetic 262K prompt. The existing
+Strata bench prompt set (§22.1/§22.2) is the base corpus for those runs; log VRAM/RAM-free lines per §25.2 #8.
 
 ## 23. Refreshed coding plan — detailed phase list (2026-12-26; after §20-§22 scans)
 
@@ -1611,7 +1626,7 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 |---|---|---|---|---|
 | 1.1 | **Activation contract fixed: q8_1 everywhere** (docs §16.1, §17; `quantize_act` rules; parity test style = tests/prefill `prefill_ws_parity`) + **loader metadata-contract test vs `fn_ista_iq3_s.json.gz` fixture (§18.6 — no raw GGUF opens)**; + settings-register generator+test with the first ULTRA_* switches (§18.5 #4)| DONE-decision (contract pinned in §17); test PARTIAL | zero-cost correctness lock; unblocks 1.2/2.1 mixing CPU/GPU experts | `src/kernels/cuda/quantize_act.cu` + `quantize_act_parity.cpp`; `src/prefill/moe_ws.cu` (activation blocks) |
 | 1.2 | **Prefill MoE = streamed walk + grouped IQ kernel** (`moe_grouped_layer` port, staged/streamed walk §16.1; reuse tests/cuda `prefill_fused_iq/grouped`, tests/prefill) | PARTIAL: mmq_kernels ported + probe PASS (494/496); moe_grouped port NOT-STARTED | prefill 18.6 → 500-900 @4K (published 3060 box: 569-803; our GPU ≈2× its dense class) | `src/prefill/prefill.cpp` (orchestrator), `src/prefill/moe_fused_iq.cu`, `src/kernels/cuda/native_moe.cu` (grouped), `include/strata/prefill/routed_stream.hpp` |
-| 1.3 | **Chunk policy auto** — port `switch_point/stream_floor/equal_cut/loan/share` rules + THEIR unit tests (§20) | NOT-STARTED (rules fully transcribed §16.1) | long-prompt 900-1800 @32K (3060 820; 2×4060Ti 1917; chunk IS the 8GB lever §21); port their built-in constants verbatim as our starting values: lend cap 85% (`PREFILL_LEND_PCT`), layer-major margin 96 MiB (`PREFILL_LM_MARGIN_MIB`), kv-grow init 16384 (`KV_GROW_INIT`) | `include/strata/prefill/{switch_point,stream_floor,equal_cut,loan,share_own,plain_floor,staged_fo,staged_group,fit_out}_rule.hpp` + `tests/prefill/` |
+| 1.3 | **Chunk policy auto + layer-major walk** — port `switch_point/stream_floor/equal_cut/loan/share` rules AND the `lm_run` layer-major walk rule (their small-cache-card default = our card class — owner 2026-12-27: NOT optional, see §24.1 wording) + THEIR unit tests (§20) | NOT-STARTED (rules fully transcribed §16.1) | long-prompt 900-1800 @32K (3060 820; 2×4060Ti 1917; chunk IS the 8GB lever §21); port their built-in constants verbatim as our starting values: lend cap 85% (`PREFILL_LEND_PCT`), layer-major margin 96 MiB (`PREFILL_LM_MARGIN_MIB`), kv-grow init 16384 (`KV_GROW_INIT`) | `include/strata/prefill/{switch_point,stream_floor,equal_cut,loan,share_own,plain_floor,staged_fo,staged_group,fit_out}_rule.hpp` + `tests/prefill/` |
 | 1.4 | **VRAM budget for chunks**: head-alias during prefill (PREFILL_HEAD_ALIAS §21) + NV chunk ceiling review (their sm_86 allows 32K chunks §15) | NOT-STARTED | +30-100% prefill on long prompts by chunk size alone (their table §21) | `src/prefill/prefill.cpp` (chunk sizing), `src/program/generate.cpp` (`--prefill-head-alias`, VRAM probe), `src/core/graph.cpp` (allocations) |
 | 2.1 | **Decode experts GPU-first**: resident-first scheduling + transport overlap + `EXPERTDEC` shared-mem activation staging + CPU_IQ_ALL_EXACT1 CPU twin; **pool wake protocol + host-core pinning + shared activation = §7.3 item 5 (deep-scan `pool.cpp`)** | PARTIAL: P11-C GPU-priority decode done (30.5); staged-activation kernel NOT-STARTED | decode 30.5 → 35-38 (AVX2-box evidence +14.8% §22.2; extra verify row 60%→<10% §21 EXPERTDEC) | `src/kernels/cuda/iq_kernels.cu` (`expdec_gu_kernel`), `src/kernels/cpu/native_expert.cpp`, `src/kernels/cuda/native_moe.cu`, `src/core/expert_source.cpp` |
 | 2.2 | **sm_86 default switch set ported** (§15 nv_defaults table): SIDE_MIXER, ATTN_DAILY, GR_UP75, GU_SWIGLU fused epilogue, QSA_ROWS, B6_MMVQ_ROWS | NOT-STARTED (each = measured kernel, files+parity tests listed in §15) | +14.6% decode stack (their 3060 measurement; each switch drop-one-verified) | `src/core/nv_defaults.cpp` (table) + impls: `src/kernels/cuda/qsa_select.cu` (QSA_ROWS), `qsa_decode_attn.cu` (ATTN_DAILY), `iq_kernels.cu:2874` (GU_SWIGLU), `gr.cu`/`native_moe.cu` (GR_UP75/SIDE_MIXER), `native_mmvq.cu` (B6 rows) |
@@ -1674,16 +1689,23 @@ box (method = §22) before entering any phase. None may violate §1/§2. Links k
   cards — keeps expectations honest for any W8A8 experiment we try.
   Link: https://github.com/syv-ai/HyperQwen/issues/62
 
-- **Layer-major prefill (super-chunk; their `lm_run`, full scan 2026-12-27)** — read a super-chunk
+- **Layer-major prefill (super-chunk; their `lm_run`, full scan 2026-12-27) — PLAN CORE, ported in row 1.3
+  (owner 2026-12-27: not a candidate — their engine runs this walk BY DEFAULT for small-cache cards, which is
+  our class: Appendix A "small expert cache … from two chunks, the layer-major walk (chunk 1536 tokens)"; the
+  1,416–1,530 t/s prompt lines were produced this way. Parity baseline = Strata's own outputs, which use LM
+  for big prompts; chunk-major stays our internal A/B reference only.** Mechanics below — what row 1.3
+  implements:
+- **Layer-major mechanics (super-chunk; their `lm_run`, full scan 2026-12-27)** — read a super-chunk
   (default 8K, rule-on 32K) LAYER BY LAYER: per layer, prefetch all non-resident expert blobs on
   host threads while the sub-chunks' attention halves run, run attention+router+shared for every
   sub-chunk (FFN write deferred into the accumulator), then run that layer's experts ONCE for the
   whole super-chunk: each expert blob crosses PCIe exactly once per layer instead of once per chunk
   (8× traffic cut at 8K/1K), one host grouping over all rows, results scattered per token
   (`moe_scatter_add` + weighted tables); super-chunk R rows live in pinned host (ping-pong on the
-  copy stream) or VRAM when they fit. NOT bit-identical to chunk-major (expert sums in group order,
-  FP32) — would need our §11 parity gate as its own decision. Strongest known lever for the 26K/18.6→
-  gap once V9-1 works; keep chunk-major as the parity reference path. Full digest: deep_scan prefill.cpp.
+  copy stream) or VRAM when they fit. Expert sums accumulate in group order (FP32) — their normal behavior,
+  matches their outputs; our internal chunk-major↔LM A/B must only explain deltas, not gate LM itself.
+  What remains CANDIDATE here is tuning beyond their shipped defaults: super-chunk size beyond their
+  defaults, R-in-VRAM thresholds beyond the rule. Full digest: deep_scan prefill.cpp.
 - **Routed stream (copy-on-demand for streamed experts, `STRATA_PREFILL_ROUTED_STREAM`)** — issuer keeps
   ≤16 copies queued ahead of the link; each layer's host grouping publishes its counts; entries not yet
   issued that NO token of the chunk routes to are dropped before copying (same bits, less PCIe). Needs
@@ -1884,9 +1906,10 @@ https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/discussions/68 — read i
 4. **Spec method ranking on THIS model** (their data): MTP draft = strongest (×1.9-2.1 at 131-262k;
    `n_max` 5-7 optimal); plain n-gram/ngram-map spec only helps repetitive copy (+14%) and is ZERO on
    code/prose turns. The MTP draft asset is already on disk (§18 `mtp/`: shared-Q8 2.8 GB / full 4.1 GB).
-   PROPOSAL (owner decision): after §23 row 3.1 lands, evaluate the MTP draft as a second drafter behind
-   the §8 interface — highest-value V9-X candidate per external evidence; VRAM cost on the 8 GB card must be
-   budgeted against §7.4 (shared-Q8 variant first).
+   OWNER VERDICT (2026-12-27): MTP stays PARKED at V9-X — accuracy-vs-speed risk and the repeating-loop
+   failure mode (§8); an accurate base engine comes first and early MTP would disturb its debugging. If ever
+   taken up: evaluate as a second drafter behind the §8 interface after row 3.1 is verified, VRAM cost priced
+   against §7.4 (shared-Q8 variant first).
 5. **Chunk/ubatch scaling**: ik PP +42% from ubatch 256→1024; mainline sweet spot ub 768 (OOM at 1024).
    V9-1 chunk rules: tune chunk/ub UP toward VRAM limit; our 1536→2048 idea (V9-1) is in this direction.
 6. **PLE (the ~27-29 GB n-gram table) must stay RAM/mmap and out of VRAM** — llama.cpp needed a dedicated

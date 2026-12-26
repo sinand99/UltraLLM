@@ -34,14 +34,20 @@ source of task order and per-row status. Do not restate the plan here — append
   changes tokens only counts where the row explicitly allows it (e.g. layer-major would be its own decision).
 - **Acceptance = Strata's own numbers on this box, measured with their harness definitions** (§22: standard-v1
   prompts, their timing formulas, §22.3 tables per phase). Bars: prefill 900–1800, decode 30–37 base. The
-  AGENTS goals (2000+ prefill, 45+ decode, 60–70 served) are what the SAME engine reaches AFTER row 3.1/3.2
-  (spec ×1.5–2.5) + the cache climb (4.1) — the plan's own end state, not a fantasy margin.
+  AGENTS goals (2000+ prefill, 45+ decode, 60–70 served) are END-GAME targets (owner 2026-12-27): the state
+  after the full port + the §24 candidate queue is worked through — possibly higher from the web-sweep set;
+  they are not row gates. Long-context runs start only after base bars are met, in OMP-conversation shape,
+  never one synthetic 262K prompt (§22.3).
 - **BEATING Strata comes AFTER the parity engine exists, as a ranked, gated queue.** Tier 1 free: the sm_86
   default switch stack (§10.1 — 8 switches, +14.6% measured on our card class) — ported as part of the rows,
-  each kept only by drop-one A/B. Tier 2 = §24 candidates in priority order (layer-major prefill,
-  routed-stream, elastic-KV/VMM, MoE audit + importance-seeded admission, few-row MMQ, INT8 prompt attention,
-  Zen3 repack panels, graphs with conditional nodes): each starts as a ktest micro, then a §22 A/B;
-  wins merge, losses stay in §24 with the measurement.
+  each kept only by drop-one A/B. Tier 2 = §24 candidates in priority order (routed-stream, elastic-KV/VMM,
+  MoE audit + importance-seeded admission, few-row MMQ, INT8 prompt attention, Zen3 repack panels, graphs
+  with conditional nodes; layer-major is NOT here — it is plan core in row 1.3, owner 2026-12-27): each
+  starts as a ktest micro, then a §22 A/B; wins merge, losses stay in §24 with the measurement.
+- **MTP stays parked (owner 2026-12-27):** accuracy-for-speed risk + the repeating-loop failure mode; OMP's
+  guards are not always enough. v9 builds the ACCURATE BASE engine first — an early MTP would disturb its
+  debugging. The 60–70+ served target is end-game; base decode (45+) is the target that must be reached
+  without it.
 - **Legitimate ways we can exceed Strata on THIS box** (already inside the plan): 262K preset + the Q8 PLE
   table (their config runs 200K with the smaller one), the §1.1b single-registration memory layout, and the
   OMP-specific server behavior (§9.1–9.3 — the real product surface; their conversation cache is generic).
@@ -53,6 +59,8 @@ source of task order and per-row status. Do not restate the plan here — append
 - **Execution rhythm per row (unchanged, now binding for every phase):** finish the row's feature → build
   via build.md → autopilot bats only (test_short/test_long/test_prefill) → §22.3 table + token parity →
   update §23 status + commit with summary. Never between-edits builds; never a reverted perf line.
+**Below-bar rule (owner 2026-12-27):** a completed row that misses its expected effect is investigated and
+debugged; NO next row until the gate is met or the owner accepts "as is".
 - **What changes when §23 is done:** the tree holds an architectural twin of Strata at this box's limits;
   from that day the work is pure optimization science — one variable at a time, A/B + parity gate, §24 as the
   ledger. Speed beyond Strata is then a queue to burn down, not a design question.
