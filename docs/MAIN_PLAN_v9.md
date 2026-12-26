@@ -194,7 +194,7 @@ Strata side (verified in source):
 | Contract | Where | Detail |
 |---|---|---|
 | Expert quants are **per-layer different** | `Strata-data/packs/iq3_s/native_experts.txt` v3: `layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard]` | L0 = types 18/20, L1 = 22/42 … six GGML types across the model (GSQ-RCO). Total ~50.3 GB of expert quants (matches the 50,295,996,416 B arena in §1.1; the "5.03" in earlier notes was a decimal error), offsets absolute in the GGUF or named shard beside it |
-| Expert blob | `core/expert_source.cpp` + `native_experts.txt` per-line `blob_bytes` | blob = native repack (gate\|up\|down contiguous) — the unit DMA/cache slots move. Their constant `BLOB = 1,382,400 B` holds ONLY for their uniform-type native pack (24,576 x that = the 33.97 GB in their load rules). **For OUR mixed-type file the blob size differs per layer — the cache pool must be sized in BYTES with per-layer slot sizes, never one max-slot** (paper F8: +13% decode from per-layer sizing; IQ3-range blobs span 1.3-2.3 MB) |
+| Expert blob | `core/expert_source.cpp` + `native_experts.txt` per-line `blob_bytes` | blob = native repack (gate\|up\|down contiguous) — the unit DMA/cache slots move. Their constant `BLOB = 1,382,400 B` holds ONLY for their uniform-type native pack (24,576 x that = the 33.97 GB in their load rules). **For OUR mixed-type file the blob size differs per layer — the cache pool must be sized in BYTES with per-layer slot sizes, never one max-slot** (paper F8 claims +13% decode from per-layer sizing — secondary claim; the authoritative per-layer sizes are the `blob_bytes` values in native_experts.txt, verify before coding row 2.1) |
 | Dense activations | `core/layer.hpp` docstring | **three formats, not one**: `attn_qkv/attn_gate/ssm_out` = K-quants read via **Q8_K activations** (`s2_gemv_q8.cu`), `ssm_alpha/ssm_beta` = **BF16** (`bf16_gemv.cu`). One format for all = 0.3–0.6% error (their parity tests `s_gemv_q8k_parity`, `bf16_gemv_parity`) |
 | Expert activations | `kernels/cuda/quantize_act.cu`, `expert_source.hpp` | **q8_1**, one pinned buffer per layer (2560 elems, 0.3 ms/layer budget); the SAME buffer feeds GPU `i8_expert.cuh`/`native_mmvq.cu` and CPU `cpu_oracle_q8_0` (quant/x86) — identical int8 contract on both sides |
 | KV | `kernels/cuda/kv_q8.cu`, `kv_q4.cu`, `kv_stream.cu` | product config `--kv int8`; Q4 V is gated, low-bit K rejected at GQA≥6 (ours is 12) — v7 §7c.7 table stands |
@@ -398,7 +398,10 @@ Expected: 3–5× (stage 60.7 ms gone, CPU rows int8 ~2×, hit-rate work in V9-6
 
 ### 7.4 Phase V9-4 — Decode orchestration = their shape (TWO graphs per layer, split at the router)
 
-Anti-patterns + confirmations from `docs/Strata-Paper.pdf` (read fully 2026-12-26; findings F1-F13):
+Source discipline (applies to everything below): `docs/Strata-Paper.pdf` is a September-2026 writeup about
+an RTX 5070 box and earlier model naming — its numbers are SECONDARY. Where paper and code/Appendix-A
+measurements differ, CODE + MEASURED LOGS win; paper claims are kept only as design warnings or corroboration.
+(read fully 2026-12-26; findings F1-F13):
 - **F5 (do NOT try):** splitting a verify window into two token-groups so one group's CPU experts overlap the
   other's GPU work — exact but ~7% SLOWER (dense weights read twice, fewer shared experts per group).
   Their paid alternative: move a SHARE of misses to the copy engine (F9, 55% for i-quants = +10-16%) and
