@@ -1626,6 +1626,31 @@ box (method = §22) before entering any phase. None may violate §1/§2. Links k
   §11 ordering and warns against over-tuning accept-rate on toy prompts.
   Link: https://arxiv.org/abs/2601.11580
 
+### 24.7 TinyInfer mechanisms (code-read earlier; now also the author's blog — same content, better numbers)
+Link: https://aadithya.hashnode.dev/how-i-built-an-llm-inference-engine-from-scratch-in-cuda-235-tokens-s-on-a-6-gb-laptop-gpu
+(= the Medium/`Tiny_Infer.pdf` article). RTX 3050 Laptop (sm_80, 168 GB/s) — same Ampere family as ours;
+TinyLlama-1.1B 4-bit, 235 t/s = **77% of the bandwidth ceiling**, one-token decode path only (no prefill, no MoE).
+Existence proofs + our status:
+- **Ceiling-first method**: tokens/s = BW / weight-bytes-per-token, then measure every kernel as % of that.
+  (Adopt for C.x: our ceiling calc already exists in §3 — the per-kernel % harness is the missing part.)
+- **Autotuned multi-row GEMV (R at load)**: +17..27 pts of kernel bandwidth on short-wide shapes; measured
+  choices: R=2 for down-proj, R=1 most others, R=4 rarely. **We already have this** (r_pick + table) — verified.
+- **Scale-hoist integer GEMV + 2^23-mantissa trick**: **already ours**. One-row-per-warp + one padding float per
+  32 in smem: standard; keep.
+- **Device argmax + whole-token graph**: **already ours** (T4 done); blog re-proves one-launch/token on Windows.
+- **GQA attention variant rule (NEW for our §15 attention work)**: tiled flash-decode (64-step K/V tile in smem,
+  ONE LANE PER TIMESTEP, rows padded +1 element for banks, softmax = 2 warp-reductions per TILE not per step)
+  beats per-head 3.6x at 2048 ctx — but LOSES to the naive per-head kernel at 128 ctx, and pure split-K was
+  WORSE at short ctx due to latency chains (8 heads x 5 dependent shuffles per step), not bytes.
+  => decode attention must pick variant by (G, ctx-length), not one kernel for all. Our G=12, HD=256 — tile in
+  smem needs 64 x (256+pad) x 2B ~ 33 KB: fits dynamic smem on sm_86. ktest before any §15 swap.
+- **Correctness layering to copy into §20**: CPU reference engine -> HF logits compare -> EVERY kernel vs CPU
+  ref at ODD shapes (33x11008, G=1/3/4/8, contexts crossing tile boundaries) -> whole-engine --verify N ->
+  tokenizer ids exact. Our ktest + parity suite = same shape; adopt the odd-shape mandate explicitly.
+- **Fusion of qkv/gate-up at load (row concat)**: fewer launches + better small-matrix utilization; inside our
+  graphs launch cost is moot, but the small-K/V-matrix merge into the QKV row block still helps utilization —
+  check our dense layout in row 2.2 (we have fused GU kernels already; QKV concat = verify then do).
+
 ## 25. "Fastest engine for Qwen3.8-Flash-Next" — external engine data + platform tips (web sweep 2026-12-26; details + links)
 
 Source of record: a full measured tuning study on THIS exact model (Unsloth dynamic GGUFs of
