@@ -1202,6 +1202,37 @@ Engine *operational* data, not weights. Four items we must replicate or adopt; e
    row 1.1, when the first switches land — before they multiply.
 Plus: `ggml-fingerprints.json` (model identity fingerprints — loader guard against wrong/wrong-version GGUF,
 one line per §17); `dflash2-tuned/` = LICENSE/NOTICE only (weights are the Strata-data ones, §18).
+### 18.6 `tools/` Python utilities + `qwen4_intake_fixtures/` — model-info ground truth & tool patterns (scan 2026-12-26)
+**`tools/qwen4_intake_fixtures/fn_ista_iq3_s.json.gz` — OUR model's authoritative info file.** It pins:
+HF repo + commit `ed59f920…`, exact shard sizes, alignment 32, and the COMPLETE GGUF metadata dump (67 keys)
+for our exact IQ3_S file — every `qwen4exp.*` value §4/§17 contract against (head counts, indexer top_k 2048,
+HC count 4/low_rank 320, full_attention_interval 4, per-layer compress_ratios list, RoPE sections [64]+[100000]
+sections, ALL PLE arrays incl. `head_offsets`/`head_vocab_sizes`/`image_token_id`, EOS/BOS ids, tokenizer
+hashes, imatrix provenance). This fixture IS our loader's parity oracle: row 1.1 loads real model metadata
+against this file (no need to open the GGUF in tests), and intake = repo+rev+size+digest check (their
+`qwen4_intake.py` pattern). Siblings exist for every model variant they support (ds4/ud/q36/mmproj…) — the
+pattern, not all files, is what we adopt.
+Tools worth mirroring (Python, no ggml dep — ours will mirror the same split):
+- `gguf_reader.py`/`gguf_writer.py` (+ `test_gguf_reader_malformed.py`, `test_gguf_paths.py`) — standalone
+  GGUF header reader/writer; doc note: gguf-py can't even type 42 — keep our reader dependency-free.
+- `quant_formats.py` + `gen_strata_quant_tables.py` — machine tables of every quant format's block math;
+  generate OUR C++ header from the same idea => §17 stays code, not prose.
+- `q4geo_synth.py` — SYNTHETIC tiny qwen4exp GGUF generator for unit tests; adopt for ktest/loader tests
+  (real model never needed in unit tests).
+- `make_profile.py`/`make_profile_mix.py` + tests — expert-profile builders (§18.5 item 1's producers); reuse
+  format for ours.
+- `check_cuda_spills.py` + `cuda_spill_baseline.json` — PTX/register-spill regression gate over kernels.
+  Directly relevant: sm_86 + our K-rows; adopt as CI check in §22.
+- `build_standard_corpus.py`, `strata_bench.py`, `agent_turns_bench.py`, `conversation_cache_*` suite
+  (disabled/isolation/soak/restore-speed), `early_close_test.py`, `batch_interleave_test.py` — the server-layer
+  bench+CI suite; structure of our §22 bench+CI for rows V9-6/7.
+- `force_check.py` — token-force harness (drives the verify's forced-decode path; §16.8 note: second graph
+  shape exists for this).
+- `settings_register.py` (see §18.5 item 4), `check_isa_guard.py` (ISA-guard check), `release_manifest.py`
+  (release file manifest+digests), `bench_host.py` (bench result index).
+Actions: §4 loader contract cites the fixture as the metadata oracle; §20 adds intake-style metadata check +
+synthetic-model unit tests; §22 adopts the spill gate + the conversation-cache test suite shapes; row 1.1's
+parity test uses the fixture metadata, not raw GGUF opens.
 ## 19. Vision encoder — `tools/vision/` (scan 2026-12-26) → Phase V9-8 (final)
 
 Note: `src/image/` is the Qwen-Image **generation** pipeline (DiT + Wan VAE + flow sampler + Qwen3-VL text

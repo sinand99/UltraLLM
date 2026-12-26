@@ -4211,3 +4211,7 @@ window. Mapped our 5 P11-H failure modes onto these rules. §23 row 2.3 now cite
 - §18.5 added: Strata `data/` folder scan — expert-profile*.bin (VRAM tier pre-load + save, coder profile; row 2.1 adopts),
   draft_vocab*.bin (drafter vocab subsets; row 3.1 full-vocab parity first), quant_quality/v1 corpus (reused by our §20 gate),
   settings-register.json (1071-entry auto register + test; adopt mechanism in row 1.1), ggml-fingerprints (loader guard).
+- §18.6 added: tools/ scan + qwen4_intake_fixtures/fn_ista_iq3_s.json.gz = complete authoritative metadata
+  contract for our exact model (67 keys, repo+rev pin). Adopt: dependency-free gguf reader, machine quant
+  tables, q4geo_synth synthetic models for unit tests, make_profile format, check_cuda_spills PTX spill gate
+  into §22, intake metadata check in row 1.1.
