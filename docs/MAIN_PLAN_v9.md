@@ -555,6 +555,50 @@ Grounded in `generate.cpp` (anchors); ultrallm.exe must ship the same semantics 
   24/24 identical); its −1% cost is accepted. All are "exact" (parity-preserving); we port each as
   an A/B-gated switch — any that doesn't win a census A/B on our box doesn't ship.
   [spread across V9-3/4/5/6]
+#### 10.1 How Strata implements each sm_86 default switch (implementation detail for our port, code-read 2026-12-26)
+We implement ALL of these and enable them by default (same "exact or it does not ship" rule). Mechanics:
+- **SIDE_MIXER=2** (`verify.cpp:259-278,1373-1384`; forks 34a35db+b063c13): mode 1 puts the mixer's
+  input-only work (GDN gates, QSA indexer) on **branches of the window graph** (side stream `side_`,
+  event fork/join via `branch()`); mode 2 additionally branches the GDN gate PROJECTIONS and the QSA
+  queries. Outputs bitwise identical; side stream is only created when mode>=1; interacts with
+  GRAPH_PRIO (high-priority branch). Our port = graph branch split AFTER row 2.3 windows exist.
+- **ATTN_DAILY** (`qsa_decode_attn.cu:862-885`; parity: `qsa_merge_daily_parity`): the fork's decode
+  attention on every CUDA card = `attn_chunk_kernel_pre75<M,2,false>` — line-for-line the chunk kernel
+  (NC=2, reduce12 score butterflies, cell-major probabilities, four-cell value fold) except `spt` shares
+  `sq` storage; bit-identical partials vs the default kernel; `ATTN_PRE75=0` keeps the old one.
+- **GR_UP75** (`fused_gr.cu:554-566,1546-1566`; bench `fused_gr_bench`): HC up-projection with the
+  latency removed from the warp chain: all 8 rows/warp of w_up pre-loaded before any dot (two batches of
+  4 in flight), activations staged to smem once for all 8 rows, the 8 xor-reductions INTERLEAVED
+  (independent shuffles per stage instead of 5-deep chains per row), each row's last 8 chunks packed
+  4-rows-per-uint4 and their dots shuffled to the owning lane so per-lane sum ORDER is unchanged.
+  Bitwise == `gr_up_multi_kernel`; requires LR==320 tail (our model has exactly 320) and runs only for
+  T>=3 (the multi-row verify widths). Measured: T3 27.3->24.6us, T4 33.2->28.7, T6 46.6->36.6.
+- **GU_SWIGLU** (`iq_kernels.cu:2874-2880,4251-4257`): one launch = gate+up rows (16-lane
+  `row_dot_80_sub16`, same NVFP4 tail scale) + SwiGLU + q8_1 quantization: a block owns 32 consecutive
+  hidden columns, each sub-warp computes gate row r and up row r, warp k quantizes its 32 entries with
+  `q8_1_store`. Bit-identical `hq`; saves the gate/up memory round-trip + one launch/layer. (already
+  implemented on our side — keep the parity test name mirrored).
+- **QSA_ROWS** (`qsa_select.cu:1067-1075`, docs/QSAROWS.md; bench `qsa_rows_bench`): indexer block-scores
+  for NQ<=4 (verify-window rows): the per-lane query slices (4 heads x 4 floats) live in REGISTERS for the
+  whole kernel; the four heads' products are reduce-scattered with xor pairing (16,8 then 4,2,1: 6
+  shuffles for all four heads) + 3 gathers to lane 0 — vs 20 shuffles + 4x LDS.128 per (block,query) in
+  the multi kernel, which is ISSUE-bound (~+20 us per call per window row on 2080Ti+3060). Same adds in
+  the same order at the same level => bitwise.
+- **B6_MMVQ_ROWS** (`native_mmvq.cu:1225-1233,1383-1385`; bench `b6_mmvq_bench`, table from
+  `mmvq_il_parity --emit-table`): exact multi-column layout where each column's ACTIVATION FRAGMENT is
+  loaded ONCE per weight block and reused across ROWS rows (the default reloads it per row; K-quant scales
+  once per column); thread-to-block mapping kbx=tid/T keeps fragments hot. Mode read at FIRST USE so the
+  nv_defaults value is honored; the tuned per-shape rows table (`kIL`) must be GENERATED FOR OUR CARD —
+  that generation step is part of row 3.2, not an afterthought.
+- **CPU_IQ_ALL_EXACT1** (`cpu/native_expert.cpp:476-499`): on AVX2-only CPUs (flavour avx2, no AVX-512 —
+  our box): for a SINGLE-token i-quant expert row pair where the multi-token rule (#152 mt_min) does not
+  apply, use `iq256_gu_rows_exact_one` (own AVX2 exact-rows kernel for gu types 16/17/18/21/22 = our
+  per-layer types) instead of calling into ggml-cpu; bit-identical to ggml's AVX2 single-token dot, and
+  requires our ggml-equivalent also be AVX2-built (flavour guard, #2215). "ALL" = all i-quant gu types,
+  "EXACT1" = exact single-token rows.
+- Parity mirrors to create in ktest: daily-merge, fused_gr, gu-swiglu, qsa-rows, mmvq-il (table gen),
+  cpu exact-one rows — all must be zero-diff, then the drop-one A/B per §22 decides ship/keep on OUR box.
+
 - **Native fused router** (`router_top10.cu`): port + A/B; v8 already measured host→device move as
   neutral for the tiny work — deprioritized, do not spend more there until MoE transport matches.
 - **Numerical gates (v7 §19b carried verbatim)**: KL yardstick + top-1/top-20 overlap gates +
