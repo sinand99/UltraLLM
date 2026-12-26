@@ -1019,6 +1019,36 @@ This ledger records them once, with file:line anchors, so porting phases cannot 
 - Multi-device ownership (1600-1633): each device-part owns dense weights copy + cache + window + prompt
   path; drafter lives on the head's device. Reference only (single GPU now).
 
+### 16.8 Verify-width capture + commit graph — structure scan (2026-12-26)
+Why: our P11-H attempt (verify graphs for T=2/4/8) failed. Strata ships exactly this; this is the structure that
+makes it tractable — a DESIGN correction to §7.3/§8, not new phases. Anchors in `src/core/verify.cpp`.
+1. ONE window ceiling, single source of truth (`include/strata/kernels/window_limits.hpp`): `kWindowMaxT`
+   (build-time 8/12/16) sizes every per-row array, pool table and plan block. Rule: windows <= 8 rows keep the
+   old instantiations exactly; wider code only at 9..16. We copy this: one constant, nothing derives T limits.
+2. ONE buffer set sized at `MT = max_t_` (909,1358), allocated BEFORE any capture, shared by all T variants
+   (strides `MT * C`, 2960-2975). Graphs differ only in node count, never storage. (P11-H bug class: per-T
+   buffers.)
+3. Graph table `[variant][T]` (2766,3216): capture ON DEMAND at first use of a T (2764-2767 early-return if it
+   exists), never eagerly for all T at start; hard errors for out-of-range T (3216,3276,4601
+   `min(max_t_, kWindowMaxT)`). Caution #871: sampler-variant doubling (`exec_nr_`, `sel_long_`) multiplies the
+   graph set — we keep exactly ONE variant.
+4. `instantiate_evicting` (2913): graph execs cost VRAM; instantiation reports the cost and EVICTS older execs
+   when the card is tight. On our 12 GB this WILL trigger — the eviction rule must exist from day one.
+5. Nothing dynamic is baked: positions from pinned host arrays (`h_pos_`, `pk`/`pi` at 3072); sampler draws come
+   from a per-launch device counter ("a captured sampler would bake the draws", 2642,3605-3615); accepted-prefix
+   table `h_commit_[2 + t]` written per window on host with **-1 terminators** (3897,4384), read by the commit
+   graph from pinned memory.
+6. TWO graphs per window by design: `capture(T)` = the forward; `capture_commit()` (2930) = the state-commit
+   graph (batched GDN commit + QSA tail-restore/indexer append, 2960-3058). Third shape `capture_batch()`
+   (4027) = multi-slot windows over the shared `CB = 2 + max_t_` row format (4003). P11-H folded commit into the
+   window graph -> the accepted prefix could never be re-staged. Keep them separate.
+7. Next stage's `capture(T)` runs on the host thread while the current window executes (3291-3297): capture
+   latency hidden under compute, not eliminated.
+
+P11-H failure map (all five were ours): (a) per-T storage -> VRAM blowup; (b) eager capture of every T; (c) no
+separate commit graph -> no accepted-prefix re-stage; (c) baked positions/sampler -> wrong tokens; (d) no pinned
+`-1`-terminated row format -> OOB reads. §23 row 2.3: rebuild on this structure, ktest gate §22 before wiring.
+
 ## 17. `third_party/strata-ggml` — the format ground truth (read 2026-12-26)
 
 Content: ggml frozen at pin `3cf03257f219…` (llama.cpp, 20 Sep 2026): ggml-base + ggml-cpu (x86/Arm) + ONLY the

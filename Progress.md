@@ -4197,3 +4197,10 @@ implementation after MMQ works. FNX_MG_DIRECT default=off until then.
 - ik_llama.cpp added as REFERENCE ENGINE #2 in plan header (mine AFTER engine complete; benchmark bar until then) + §23 row 7.1 tracks the post-completion mining pass.
 - §9 expanded with 9.1 (how OMP works: full-context re-send per turn, spilling+auto-compaction, session TREES, roles/subagents concurrency) + 9.2 exact compat checklist (real context window in /v1/models, SSE+usage-in-stream, tool calling strictness, compat field tolerance, keep-alive). Sources: omp.sh/docs/how-it-works, /context, /custom-models.
 - §16.7 EDGE-CASE LEDGER added (user: extract the under-specified subsystems): PLE reader edges (2*PAGE jobs, 8-way row cache, sticky error+drain, keep-alive edges, stats ring), verify/spec edge semantics (position-keyed Philot RNG invariant, accepted-prefix pinned validation, accepted-rows-only state commit + batched commit launches, two commit graph shapes, VRAM-resident hard check), generate.cpp driver map (positional-vs-recurrent state split, checkpoint pool+park budgets, ADAPT_LAG race rule, iGPU early-fail, per-request VRAM once). Anchored with file:line; files stay authoritative.
+## 2026-12-26 (2) §16.8 scan: verify-width capture + commit graph (Strata verify.cpp)
+Scanned because our P11-H (T=2/4/8 verify graphs) failed. Structure added to plan §16.8: single kWindowMaxT
+constant (window_limits.hpp; <=8 rows keep old instantiations); ONE MT-sized buffer set for all T allocated before
+capture; graph table [variant][T] captured ON DEMAND; instantiate_evicting (graphs are VRAM, evict); two graphs
+per window (forward + commit) + batch shape with CB=2+max_t_ rows, pinned h_commit_ with -1 terminators; positions
+and sampler counters NEVER baked (device draw counter, pinned pos arrays); next-stage capture hidden in current
+window. Mapped our 5 P11-H failure modes onto these rules. §23 row 2.3 now cites §16.8 + ktest gate.
