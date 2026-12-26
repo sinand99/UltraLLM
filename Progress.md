@@ -4208,3 +4208,6 @@ window. Mapped our 5 P11-H failure modes onto these rules. §23 row 2.3 now cite
   (four end states stop/length/cancel/nonfinite, flag-based cancel at window boundaries, cancelled prompt KEEPS
   read KV, nonfinite end state, window watchdog). Verified against Strata generate.cpp 10373,13427-13431,15998.
   All other areas confirmed covered (§1-25 map). Declaring v9 feature-complete; coding still awaits GO.
+- §18.5 added: Strata `data/` folder scan — expert-profile*.bin (VRAM tier pre-load + save, coder profile; row 2.1 adopts),
+  draft_vocab*.bin (drafter vocab subsets; row 3.1 full-vocab parity first), quant_quality/v1 corpus (reused by our §20 gate),
+  settings-register.json (1071-entry auto register + test; adopt mechanism in row 1.1), ggml-fingerprints (loader guard).

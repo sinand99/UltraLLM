@@ -1181,6 +1181,27 @@ their int8-LUT decode are the reference. Not a v9 phase.
    GGUF (Q8_0 count = 1, not HC) — so adopting HC-Q8 means Strata's OTHER branch: "a Q8_0 copy quantized at
    load" (native_dense.cpp:46). VRAM/BW win applies to the 48×(2×6.55 MB up/down + injects) HC set.
 
+### 18.5 `G:\AI\Text\Apps\Strata\data` — the engine data folder (scan 2026-12-26; 3.3 MB, no GGUFs)
+Engine *operational* data, not weights. Four items we must replicate or adopt; each maps to a phase.
+1. **`expert-profile*.bin` (96/196 KB: default + coder + sycl)** — pre-learned VRAM expert tier:
+   `--expert-profile P` pre-loads the resident set instead of a cold cache (generate.cpp:1357);
+   `--expert-profile-save` persists what --serve learned (#477: on idle/quit + every N min, default 10);
+   profile format is versioned, cross-release mismatch is a hard error (expert_cache.cpp:204); a coder
+   workload profile exists. => §7.4/row 2.1: cache profile preload + periodic save is part of the cache
+   design from day one; our OMP steady state starts warm, never cold.
+2. **`draft_vocab*.bin` (162-427 KB: full, en, cyrillic, french, latin)** — pruned token subsets the drafter
+   head samples over (`sampler.cu:803` sub_to_id mapping); mtp.cpp:572,770 keep the full-vocab reference head
+   to MEASURE the subset's accept-rate cost. => row 3.1: parity on full vocab first; subset vocab is a gated
+   §24-style optimization after, never the parity baseline.
+3. **`quant_quality/v1/`** — quant-quality corpus: 5 domain prompt files + `set.ids.json` (pre-tokenized ids),
+   consumed by `tools/quant_quality.py` + trellis tools (make_corpus, run_parts, swap_compare). Our §20
+   quant-quality gate reuses THIS corpus (same corpus = comparable numbers vs Strata); we write our own runner.
+4. **`settings-register.json` (1 MB)** — machine-generated register of ALL 1071 STRATA_* settings: every read
+   site (file:line), parse form, doc status, lifecycle, first commit; kept honest by a test
+   (tools/settings_register.py + test_settings_register.py). => adopt the mechanism for our ULTRA_* surface in
+   row 1.1, when the first switches land — before they multiply.
+Plus: `ggml-fingerprints.json` (model identity fingerprints — loader guard against wrong/wrong-version GGUF,
+one line per §17); `dflash2-tuned/` = LICENSE/NOTICE only (weights are the Strata-data ones, §18).
 ## 19. Vision encoder — `tools/vision/` (scan 2026-12-26) → Phase V9-8 (final)
 
 Note: `src/image/` is the Qwen-Image **generation** pipeline (DiT + Wan VAE + flow sampler + Qwen3-VL text
