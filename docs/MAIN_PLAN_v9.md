@@ -1113,7 +1113,7 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 | 1.4 | **VRAM budget for chunks**: head-alias during prefill (PREFILL_HEAD_ALIAS §18) + NV chunk ceiling review (their sm_86 allows 32K chunks §12) | NOT-STARTED | +30-100% prefill on long prompts by chunk size alone (their table §18) | `src/prefill/prefill.cpp` (chunk sizing), `src/program/generate.cpp` (`--prefill-head-alias`, VRAM probe), `src/core/graph.cpp` (allocations) |
 | 2.1 | **Decode experts GPU-first**: resident-first scheduling + transport overlap + `EXPERTDEC` shared-mem activation staging + CPU_IQ_ALL_EXACT1 CPU twin | PARTIAL: P11-C GPU-priority decode done (30.5); staged-activation kernel NOT-STARTED | decode 30.5 → 35-38 (AVX2-box evidence +14.8% §19.2; extra verify row 60%→<10% §18 EXPERTDEC) | `src/kernels/cuda/iq_kernels.cu` (`expdec_gu_kernel`), `src/kernels/cpu/native_expert.cpp`, `src/kernels/cuda/native_moe.cu`, `src/core/expert_source.cpp` |
 | 2.2 | **sm_86 default switch set ported** (§12 nv_defaults table): SIDE_MIXER, ATTN_DAILY, GR_UP75, GU_SWIGLU fused epilogue, QSA_ROWS, B6_MMVQ_ROWS | NOT-STARTED (each = measured kernel, files+parity tests listed in §12) | +14.6% decode stack (their 3060 measurement; each switch drop-one-verified) | `src/core/nv_defaults.cpp` (table) + impls: `src/kernels/cuda/qsa_select.cu` (QSA_ROWS), `qsa_decode_attn.cu` (ATTN_DAILY), `iq_kernels.cu:2874` (GU_SWIGLU), `gr.cu`/`native_moe.cu` (GR_UP75/SIDE_MIXER), `native_mmvq.cu` (B6 rows) |
-| 2.3 | **Two graphs per layer at the router** (P11-D finish §4.4) | PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) | `src/core/session.cpp:226` (graph capture point), `src/core/graph.cpp`, `src/core/layer.cpp` (per-layer flow) |
+| 2.3 | **Two graphs per layer at the router** (P11-D finish §4.4) | PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) | `src/core/session.cpp:226` (two-graph capture), `include/strata/core/graph.hpp` + `src/core/graph.cpp`, `host_graph_launch.hpp`, `src/core/verify.cpp` (window graph + doorbell/zero-doorbell), doorbell kernels `src/kernels/cuda/elementwise.cu`; full rules §22 REQUIRED |
 | 3.1 | **Spec: suffix drafter + controller + window rules** — port `src/spec` (suffix_drafter.cpp, controller.cpp, draft_policy.cpp, window_rule) + their tests (§13.3) | NOT-STARTED | ×1.5-2.5 served decode (their 35.7 on our GPU with spec 4, 25/55 accepted) | `src/spec/suffix_drafter.cpp`, `controller.cpp`, `draft_policy.cpp`, `draft_policy_test.cpp`, `window_rule_test.cpp`; accept path in `src/core/verify.cpp` |
 | 3.2 | **Verify-window kernels multi-row**: B6_MMVQ rows table for OUR card (`b6_mmvq_bench` + `mmvq_il_parity --emit-table` §18), EXPERTDEC verify rows, conv-state rollback slots (§1d) | NOT-STARTED (method fully documented) | makes drafts nearly free; reaches 60-70 target with 3.1 | `src/kernels/cuda/native_mmvq.cu` (`kIlRowsShared` table), `src/kernels/b6_mmvq_bench.cpp`, `src/kernels/mmvq_il_parity.cpp`, GDN conv rollback: `src/prefill/gdn_chunk.cu` + qwen4exp §1d |
 | 4.1 | **Cache policy fidelity**: adaptive admission every-turn + page-cache cap + ADAPT_LAG=2 semantics (no NOWAIT) + hit-rate logging | PARTIAL: P11-Adapt E2 adaptive exists; lag/cap/logging missing | hit-rate 36%→48% (their 36.5% log Appendix A vs F10 target §4.5) → +2-5 t/s | `src/core/expert_cache.cpp` (adaptive+lag+logging), `src/core/expert_source.cpp`, `include/strata/core/auto_cache.hpp`, `page_cache_drop.hpp`, `pcie_share_rule.hpp`; memory/arena rules = §21 (`pinned.cu`, `pin_budget.hpp`) — CRITICAL |
@@ -1125,6 +1125,8 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 | 0.x | **Cross-cutting, run continuously**: §19.3 bench tables per phase (standard-v1 prompts §19.1); parity-first test reuse (§17); Progress.md notes | harness PARTIAL (bats exist; bench md tables + standard-v1 feed NOT-STARTED) | measurable acceptance every step | `bench/prompts/standard-v1/` + `bench/bench_vs_llama.py` (method); `tests/` per subsystem (§17 map) |
 
 Dependency edges: 1.1→1.2→1.3→1.4 (prefill line); 1.2 kernels → 2.1 → 2.2 → 2.3 (decode line); 2.2+2.3 → 3.1→3.2; 2.1 → 4.1→4.3; 1.3+4.x → 5.1→5.2; 2.3 (graphs stable) → 6.1.
+GLOBAL CONSTRAINTS applying to EVERY row above: §21 arena-pinning rules (reserve order, no alloc after pin) and
+§22 **ALL CODE IS CAPTURE-SAFE** (every kernel/launcher must be graph-capturable; parity tests run in captured form).
 Owner decisions already made: V9-8 is final; ESP/control vector, MTP/DFlash2, pack format, VMM KV stay parked (V9-X).
 
 ## 21. CRITICAL — Expert-arena pinning (read before touching ANY memory code)
@@ -1186,6 +1188,67 @@ bandwidth. `PinnedArena` lifecycle, in strict order:
   readers/copies only read `registered_bytes`/`pin_ranges` to decide DMA-vs-copy paths.
 - Reproduce-exhaustion knob: their `STRATA_TEST_PIN_BUDGET_MIB=N` simulates the WDDM ceiling in any test —
   copy the idea for our own unit tests.
+
+## 22. REQUIRED & CRITICAL — The CUDA Graph system (every kernel must be capture-safe)
+
+Where the code is: `include/strata/core/graph.hpp` + `src/core/graph.cpp` (GraphRegistry / CapturedGraph),
+`include/strata/core/host_graph_launch.hpp` (launch off-thread), `src/core/session.cpp` (the layer loop:
+capture ~line 226, doorbell loop from ~592), `src/core/verify.cpp` (the verify-window graph: zero-doorbell
+all-resident mode vs doorbell mode, ~line 1270-1407, 2193-2270), doorbell kernels in
+`src/kernels/cuda/elementwise.cu` (`doorbell_ring/publish/wait`), tests: `tests/core/host_graph_launch_test.cu`,
+`src/kernels/decode_cluster_parity.cpp` and the `*_parity.cpp` kernel tests run in captured form.
+Their three interface facts come from a micro-benchmark written to prove them (`bench/micro/graph_capture.cu`,
+cited in graph.hpp; file since cleaned from the tree) — "verify on the installed CUDA version with a minimal
+test before building on it".
+
+### 22.1 How Strata does it (verified from source)
+- **Shape: TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER** (session.cpp:226). `pre` graph = everything up to and
+  including the router + a DOORBELL ring (device publishes ids_/weights to pinned host memory and bumps a seq);
+  the host expert pool then runs on what the doorbell published; `post` graph = MoE combine + rest, using THIS
+  layer's weights. A single whole-layer graph is impossible because `moe_combine` needs the pool's answer and
+  the pool needs the router's output. (When experts are 100% VRAM-resident, verify.cpp switches to a
+  ZERO-DOORBELL all-resident window graph - one graph, no host round trip.)
+- **GraphRegistry** (`graph.hpp`): capture-once-replay-many keyed by `(layer_type, n_tokens)`; static input/
+  output buffers at fixed addresses; `record()` runs the callable exactly once (on capture); a capture that
+  produced ZERO nodes is an error ("wiring mistake", never replayed happily).
+- **Completion without stream-sync**: each graph records a done-event; the host uses `wait_ms` (poll the
+  DRIVER's event, never a memory spin — a memory-only spin starves the WDDM batched submission: measured
+  5,907 spins with the flag never flipping until any driver call). Timeouts = hard failures ("a hang, not
+  'probably fine'"). Zero `cudaStreamSynchronize` inside the layer loop.
+- **`HostGraphLaunch`**: a graph containing device doorbell-waits can block the launching thread inside the
+  instrumented launch; therefore the graph is launched on a helper thread while the service thread keeps
+  servicing doorbells; the launcher joins after, and an early failure first releases the GPU's mapped waits.
+- **Device-side waits inside graphs**: `doorbell_wait` (spin on the pinned doorbell flag), the PLE-ready flag
+  wait (verify.cpp: "the zero-doorbell window graph has one host wait, the PLE flag…") — the graph itself
+  waits for host-produced data instead of ending and re-launching.
+- **Warmup of every shape**: the registry records on first use of each `(layer_type, n_tokens)` key; window
+  sizes are a fixed small set (tokens-per-window ∈ spec window sizes), never per-step dynamic.
+
+### 22.2 REQUIRED & CRITICAL rules for UltraLLM
+- **ALL CODE IS CAPTURE-SAFE. This is a whole-project rule.** Every kernel/launcher added in any phase must
+  be safe to run inside `cudaStreamBeginCapture(ThreadLocal)`: no `cudaStreamSynchronize`/`cudaDeviceSync`/
+  event-sync/`cudaMemcpy` (blocking) inside a captured body — their instantiate error literally names this
+  ("a synchronous call in the layer?"); no host reads of device data mid-body; no lazy allocation; no host
+  control flow that depends on device values. Host-decides/launches-per-op code (our current CUDAGraph node
+  replay) does not qualify; the body must ONLY LAUNCH.
+- **Anything that changes per step lives in DEVICE memory, never in kernel arguments**: token positions, M-RoPE
+  indices, sequence offsets, window ids, expert ids (args are baked at capture; buffer CONTENTS are re-read at
+  replay — that is exactly what makes two-graph replay work). Our existing per-token position rule generalizes
+  to ALL variable data.
+- **Fixed addresses forever**: every buffer a captured body touches is allocated before capture (during init,
+  §21 order) and never reallocated/moved; the graph owns no memory. Combined with §21: allocation plan is
+  final before any capture.
+- **Host<->graph handoffs are explicit and only two kinds**: (a) DOORBELL (device publishes to pinned mapped
+  memory + seq; host polls the seq, runs the pool, post-graph consumes results) or (b) DEVICE WAIT KERNEL
+  inside the graph on a pinned flag (PLE-ready, expert-ready). Never end-and-sync mid-layer; never assume a
+  host memory spin will observe device writes (poll a driver event for graph completion).
+- **Graph shape set is closed and small**: keyed by (layer type, token count); new shapes only via explicit
+  capture, with zero-node capture treated as a bug. Warmup run before first replay of a shape; capture errors
+  abort startup, never fall back silently.
+- **Graph-launched-but-waiting patterns go through the out-of-thread launcher** (HostGraphLaunch) when the
+  same thread must service doorbells; the launching thread must never be the one the doorbell service needs.
+- Testing rule (copy theirs): kernel parity tests run in graph-captured form, not just direct-launched, so a
+  kernel that breaks capture fails CI immediately.
 
 ## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 
