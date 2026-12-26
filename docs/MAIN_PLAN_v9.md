@@ -6,9 +6,16 @@ plan's engineering detail that v8 dropped (ranked gains, machine facts, rejected
 TinyInfer/llamAmpere items, OMP integration); (c) the measured 2026-12-25 census from both engines
 on this box. Owner rule: speed is the top priority; full faithful port; no invented architecture.
 
-Reference engine: https://github.com/Niko1221/Strata — local clone `G:/AI/Text/Apps/Strata`
-(176k non-test lines). Our target model: Qwen3.8-Flash-Next-GSQ-RCO IQ3_S (2-shard GGUF,
+Reference engine #1: https://github.com/Niko1221/Strata — local clone `G:/AI/Text/Apps/Strata`
+(176k non-test lines) — the design + implementation authority for everything in this plan.
+Our target model: Qwen3.8-Flash-Next-GSQ-RCO IQ3_S (2-shard GGUF,
 architecture `qwen4exp`, 48 layers = **12 QSA + 36 GDN**, 512 experts/layer, top-10 + shared).
+
+Reference engine #2 (owner decision 2026-12-26): https://github.com/ikawrakow/ik_llama.cpp — the
+fastest off-the-shelf engine for this exact model (§25.1). Mining it for optimizations is scheduled
+AFTER the UltraLLM engine is complete: compare our finished CPU expert tier, GDN kernels, and spec
+verify path against its fused CPU-MoE / fused delta-net / Q8_K_R8 repack / MTP implementations and
+port what still wins. Until then it is a BENCHMARK BAR (§25.1 numbers), not a design source.
 
 ---
 
@@ -1247,6 +1254,7 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 | 5.3 | KVA option evaluation (state-only late layers; needs accuracy gate + owner) | PARKED-V9-X candidate | big cold-TTFT lever if accuracy passes | `src/prefill/kva_test.cpp` + KVA branch in `src/prefill/prefill.cpp` (`STRATA_KVA*`) |
 | 6.1 | **ultrallm-vision helper** (port tools/vision own-tower §19; SVE1; mrope table; GENI splice) | NOT-STARTED (design+assets complete §18/§19) | image Q&A feature; zero text-path cost | `tools/vision/strata_vision.cpp` + `tools/vision/own/` (§19.2 file list); engine hooks: `src/program/generate.cpp` (`--vision`, GENI), `include/strata/kernels/mrope.hpp` + `src/kernels/cuda/rope.cu` (position table read by rope kernels) |
 | 0.x | **Cross-cutting, run continuously**: §22.3 bench tables per phase (standard-v1 prompts §22.1); parity-first test reuse (§20); Progress.md notes | harness PARTIAL (bats exist; bench md tables + standard-v1 feed NOT-STARTED) | measurable acceptance every step | `bench/prompts/standard-v1/` + `bench/bench_vs_llama.py` (method); `tests/` per subsystem (§20 map) |
+| 7.1 | **AFTER engine complete: mine ik_llama.cpp (reference engine #2, header)** — fused CPU-MoE kernels, fused delta-net, Q8_K_R8-style repack, MTP verify path — port ONLY what still beats our finished code | NOT-STARTED (post-par by design) | unknown; expected CPU-tier + spec leftovers (bars in §25.1) | https://github.com/ikawrakow/ik_llama.cpp PRs #1315 (delta-net), #531/#533 (CPU PP repack), #2369 (MTP); ours: kernels/cpu/*, spec verify path |
 
 Dependency edges: 1.1→1.2→1.3→1.4 (prefill line); 1.2 kernels → 2.1 → 2.2 → 2.3 (decode line); 2.2+2.3 → 3.1→3.2; 2.1 → 4.1→4.3; 1.3+4.x → 5.1→5.2; 2.3 (graphs stable) → 6.1.
 GLOBAL CONSTRAINTS applying to EVERY row above: §1 arena-pinning rules (reserve order, no alloc after pin) and
