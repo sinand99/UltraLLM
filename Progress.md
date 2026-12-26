@@ -4204,3 +4204,7 @@ capture; graph table [variant][T] captured ON DEMAND; instantiate_evicting (grap
 per window (forward + commit) + batch shape with CB=2+max_t_ rows, pinned h_commit_ with -1 terminators; positions
 and sampler counters NEVER baked (device draw counter, pinned pos arrays); next-stage capture hidden in current
 window. Mapped our 5 P11-H failure modes onto these rules. §23 row 2.3 now cites §16.8 + ktest gate.
+- Feature-completeness audit (user asked): found ONE real gap — request lifecycle edges — added §9.3
+  (four end states stop/length/cancel/nonfinite, flag-based cancel at window boundaries, cancelled prompt KEEPS
+  read KV, nonfinite end state, window watchdog). Verified against Strata generate.cpp 10373,13427-13431,15998.
+  All other areas confirmed covered (§1-25 map). Declaring v9 feature-complete; coding still awaits GO.

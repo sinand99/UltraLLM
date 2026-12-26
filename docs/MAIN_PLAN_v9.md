@@ -486,6 +486,20 @@ policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
 - Their docs warn small local models fail the TOOL LOOP, not chat. Our differentiator: a model that CAN
   drive the tool loop; therefore JSON-strict tool-call emission is a correctness requirement — one malformed
   call = their client re-sends the whole context = our TTFT ×2.
+### 9.3 Request lifecycle edge semantics — the one area §9.2 did not cover (scan of Strata driver, 2026-12-26)
+Grounded in `generate.cpp` (anchors); ultrallm.exe must ship the same semantics — they are user-visible:
+- **Terminal states are exactly four**: `stop | length | cancel | nonfinite` (generate.cpp 10303 note;
+  15998,16224,16434). Map to API: stop token→`finish_reason=stop`, cap→`length`, client cancel→`cancel`,
+  NaN logits→`nonfinite` (log + end, never a NaN into the stream).
+- **Cancellation is flag-based, checked at window/chunk boundaries only** (`sl.stop`, 15998+): a running graph
+  window is never killed mid-window; the flag ends the loop at the next boundary. Our verify windows = the
+  scheduling quantum; nothing preempts mid-window.
+- **A cancelled or failed PROMPT keeps what it already read** (13427-13431: the position the prompt pass read
+  up to is what a cancelled request preserves). Cancel != discard: the KV/prefix stays warm and reusable.
+- **Non-finite output handling exists as a first-class end state** — sampler guards NaN/Inf (our sampler must
+  too; it is in the four-state closure above).
+- Watchdog/stall reports reference Appendix A stall lines (#2065: VRAM-at-request-start logged; a card that
+  full is the named cause of a never-finishing window) — our server logs the same on any window >1 s.
 
 ## 10. Cross-cutting
 
