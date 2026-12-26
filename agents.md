@@ -8,8 +8,6 @@ Project's current local location: D:\dev\proj\personal\UltraLLM
 
 In docs folder:
 - Read docs/MAIN_PLAN_v9.md file to learn the details (v9 is the single plan of record; §23 = task order & status).
-- Read ARCHITECTURE_ANALYSIS.md for architecture comparison of UltraLLM and Strata.
-- Read Strata_Arch_Prefill.md, Strata_Arch_Decode.md, Strata_Arch_Memory.md and Strata_Arch_Ref.md to learn about Strata's architecture.
 - Read Model_README.md file to learn about the model.
 - Read Strata_Engine_DETAILS.md to learn how Strata works.
 
