@@ -967,6 +967,58 @@ tokens silently.
 - Cross: quant-arithmetic-contract discipline for any CPU/GPU mixed path (one flavour, exact-row selfcheck);
   PLE issue/collect overlap shape; gpu_report-style allocation-failure report.
 
+### 16.7 Edge-case ledger — the three under-specified subsystems, extracted from code (2026-12-26)
+Purpose: these areas exist in the plan only at design level; their EDGE semantics live only in code.
+This ledger records them once, with file:line anchors, so porting phases cannot silently miss them.
+(Not full specs — the files remain authoritative; re-read code at phase time before coding.)
+
+16.7.1 PLE / n-gram reader (`src/ngram/ple_reader.cpp`, 625 ln) — edges:
+- Reads only whole pages; a table row straddling a page boundary issues a `2*PAGE` job (line 82).
+- Row cache: 8-way set-associative, hash-mix of row index, round-robin replace INSIDE a set, bounded by
+  construction (34-70). Deterministic; copy verbatim.
+- One dedicated IO thread owns the file handle; caller `issue()` only builds jobs (hot-loop cleanliness,
+  103-130). Jobs bounded by `max_inflight` slots; a reader ERROR is sticky and `cancel_queued()` drains
+  pending work (143,269).
+- Tickets = per-token batch completion; slots map rows to destinations — our reader needs the same
+  ticket contract (the PLE consume side waits per ticket).
+- Keep-alive reads stop the SSD sleeping; a keep-alive failure disables keep-alive, NOT the reader (165,218);
+  rows past the table end and short reads inside the table are errors (201,242).
+- Stats: latency ring (65536 samples) + percentile() — copy the observability; we debugged without it.
+
+16.7.2 Verify/spec edge semantics (`src/core/verify.cpp`, 5476 ln) — edges:
+- RNG discipline: draw = Philox(seed, POSITION) — tied to token position, never to window partitioning
+  (a captured graph would replay baked args forever); a REJECTED row's draw is DISCARDED; no kept decision
+  depends on a reused draw. Same seed ⇒ same text regardless of draft layout. Hard invariant for our
+  multi-row verify + graphs (~3605-3615).
+- Accepted-prefix count per slot lives in PINNED memory read by the graph at run time; an out-of-range count
+  ("accepted prefix outside slot group") is a hard error, never a clamp (4373-4390, 4847-4853).
+- State commit ONLY for accepted rows: GDN commit is one batched launch across GDN layers (~2960-2985),
+  QSA tail-restore + indexer append one launch per window; a rejected draft row must NEVER enter GDN state,
+  KV tail, or the indexer (4273, 4390 — PLE host-side commit also accepted-rows-only).
+- Two commit shapes: capture path vs replay-from-saved-rows (accepted prefixes from `commitd_`, 4273-4380) —
+  our verify needs both (force-checker/batch admission use the second).
+- "Expert expected resident is not resident" aborts the window loudly (3599) — never silently re-stage
+  inside a graph (matches §2 rule).
+
+16.7.3 `generate.cpp` driver map (23k ln — map only, do NOT port wholesale):
+- `main()` at file end (23127); `engine_main` (3534); per-request VRAM-free snapshot read ONCE at request
+  start (#2065 stall reporting, 1864) — never per step; signal/crash handlers (348-385).
+- **State-split rule** (2398+): a sequence's residue splits into POSITIONAL state (KV cells — per-position,
+  cheap slot copy incl. KV-only variant, line 184) and RECURRENNT state (GDN/conv/PLE — the only part a
+  checkpoint copies). Our §5.1/§9 session design must implement exactly this split; it is what makes
+  checkpoint/restore 30 ms-class.
+- CheckpointPool (2484-2548): dropped checkpoints' buffers recycled (cap `STRATA_CKPT_POOL`), marks cleared
+  on give, taken empty when none; `ParkPoolsBudget` shrinks idle memory — segment pool first, checkpoints
+  second (2550+). Memory edge for long serve sessions on 64 GB.
+- `STRATA_CKPT_THREADS` job fan-out for checkpoint saves (2560+).
+- iGPU pre-flight probe (2088-2110): stream+fill+wait attempted BEFORE reading any prompt → fail early.
+  Pattern applies to our start-up OOM checks even though we have no iGPU.
+- Adaptive-cache vs in-flight window race: a window takes the cache's swaps only when ≥N windows old,
+  otherwise waits for their copies (`STRATA_ADAPT_LAG`, 2150-2157) — the exact race our P11-Adapt E2/E3
+  hit; their rule is the reference.
+- Multi-device ownership (1600-1633): each device-part owns dense weights copy + cache + window + prompt
+  path; drafter lives on the head's device. Reference only (single GPU now).
+
 ## 17. `third_party/strata-ggml` — the format ground truth (read 2026-12-26)
 
 Content: ggml frozen at pin `3cf03257f219…` (llama.cpp, 20 Sep 2026): ggml-base + ggml-cpu (x86/Arm) + ONLY the
