@@ -1,0 +1,111 @@
+hc combine selftest: PASS (max abs 1.53e-05, max rel 3.99e-07)
+graph step selftest: PASS (4097-node graph, in-graph host-flag wait, helper-thread launch, early-release drain)
+doorbell selftest: PASS
+inline step graph selftest: PASS (4 nodes, 2 inline bodies, monotonic mapped flag served post-launch, A observed while B held, 2 replays)
+verify step graph: PASS (7 nodes, mapped copy + ring gates 1/3 + publish, A served while B held, 2 replays)
+  gdn selftest: max_abs=4.470e-08 RMS=1.016e-08 (fp32 butterfly vs fp64 serial) OK
+  gdnT selftest: T=4 v_stride=10240 max_abs=5.960e-08 RMS=1.197e-08 OK
+gdn_dev: 1 layers | state 0.1 MB hist 0.0 MB wT 0.0 MB const 0.00 MB scratch 22.63 MB | total 22.7 MB
+  qsa selftest: enter
+  qsa selftest: kernel done
+  qsa head selftest: split_norm BIT-EXACT PASS
+qsa pool dev: reserved 12 layers x 1025 rows (6.6 MB)
+  qsa pool dev: device pool mirror active
+  qsa pool selftest: PASS (36 rows x 4 arms)
+  qsa idx dev: indexer chain on-device active
+  qsa idx chain selftest: PASS (144 tokens x 4 arms)
+  vw conv selftest: BIT-EXACT PASS
+  vw step_TR selftest: BIT-EXACT PASS
+  vw argmax_rows selftest: PASS
+  vw chain rowoff selftest: BYTE-EXACT PASS
+  vw_selftest: ALL PASS
+fastmath probe (sm_86, project flags): max|w-ref| proj=1.023e-06 __expf=1.023e-06 __fdividef=1.023e-06 | max rel|x|<=20 proj=2.281e-06 __expf=2.281e-06 __fdividef=2.281e-06
+gdn ab: dot bit-exact over 10 lengths x 256 rows: PASS
+gdn ab: math probe 2097152 samples: sig mism=475772 splus mism=525280 (first x=-12.5919 dev=3.39937196e-06 host=3.39937264e-06)
+mmq-probe: enter
+mmq-probe: pool ok
+mmq-probe: begin IQ3_XXS 640x2560
+  hy0 meta: f32 d0=0.00786672  half d=-947.5 s=1
+mmq-probe: IQ3_XXS (98 B/blk) 640x2560: max abs vs q8_1-ref 1.831e-04, vs exact-x 3.739e+00 -> OK
+mmq-probe: IQ3_XXS tab1 vs plain: bit-exact
+mmq-probe: IQ3_XXS tab2 two-expert: max abs e0=1.831e-04 e1=1.526e-04 -> OK
+mmq-probe: IQ3_XXS tab3 scatter: max abs s0=1.831e-04 s1=1.526e-04 -> OK
+mmq-probe: IQ3_XXS tab4 pad-skip: max abs p0=1.831e-04 untouched-max=0 -> OK
+mmq-probe: IQ3_XXS 640x2560 x1: 18.07 us/launch (0.6 MiB weights)
+mmq-probe: begin IQ2_S 640x2560
+  hy0 meta: f32 d0=0.00721249  half d=108.625 s=0.990234
+mmq-probe: IQ2_S (82 B/blk) 640x2560: max abs vs q8_1-ref 6.104e-05, vs exact-x 1.521e+00 -> OK
+mmq-probe: IQ2_S tab1 vs plain: bit-exact
+mmq-probe: IQ2_S tab2 two-expert: max abs e0=7.629e-05 e1=6.866e-05 -> OK
+mmq-probe: IQ2_S tab3 scatter: max abs s0=7.629e-05 s1=6.866e-05 -> OK
+mmq-probe: IQ2_S tab4 pad-skip: max abs p0=7.629e-05 untouched-max=0 -> OK
+mmq-probe: IQ2_S 640x2560 x1: 18.31 us/launch (0.5 MiB weights)
+mmq-probe: begin IQ3_S 640x2560
+  hy0 meta: f32 d0=0.0072501  half d=-0.000765324 s=0.990723
+mmq-probe: IQ3_S (110 B/blk) 640x2560: max abs vs q8_1-ref 1.831e-04, vs exact-x 3.777e+00 -> OK
+mmq-probe: IQ3_S tab1 vs plain: bit-exact
+mmq-probe: IQ3_S tab2 two-expert: max abs e0=1.831e-04 e1=1.526e-04 -> OK
+mmq-probe: IQ3_S tab3 scatter: max abs s0=1.831e-04 s1=1.526e-04 -> OK
+mmq-probe: IQ3_S tab4 pad-skip: max abs p0=1.831e-04 untouched-max=0 -> OK
+mmq-probe: IQ3_S 640x2560 x1: 18.81 us/launch (0.7 MiB weights)
+mmq-probe: begin IQ4_XS 640x2560
+  hy0 meta: f32 d0=0.00753777  half d=nan s=0.995117
+mmq-probe: IQ4_XS (136 B/blk) 640x2560: max abs vs q8_1-ref 4.395e-03, vs exact-x 3.828e+01 -> OK
+mmq-probe: IQ4_XS tab1 vs plain: bit-exact
+mmq-probe: IQ4_XS tab2 two-expert: max abs e0=4.395e-03 e1=2.563e-03 -> OK
+mmq-probe: IQ4_XS tab3 scatter: max abs s0=4.395e-03 s1=2.563e-03 -> OK
+mmq-probe: IQ4_XS tab4 pad-skip: max abs p0=4.395e-03 untouched-max=0 -> OK
+mmq-probe: IQ4_XS 640x2560 x1: 16.53 us/launch (0.8 MiB weights)
+mmq-probe: begin IQ4_NL-down 2560x640
+  hy0 meta: f32 d0=0.00744375  half d=-3452 s=0.993652
+mmq-probe: IQ4_NL-down (18 B/blk) 2560x640: max abs vs q8_1-ref 3.433e-05, vs exact-x 8.981e-01 -> OK
+mmq-probe: IQ4_NL-down tab1 vs plain: bit-exact
+mmq-probe: IQ4_NL-down tab2 two-expert: max abs e0=6.104e-05 e1=4.578e-05 -> OK
+mmq-probe: IQ4_NL-down tab3 scatter: max abs s0=6.104e-05 s1=4.578e-05 -> OK
+mmq-probe: IQ4_NL-down tab4 pad-skip: max abs p0=6.104e-05 untouched-max=0 -> OK
+mmq-probe: IQ4_NL-down 2560x640 x1: 14.65 us/launch (0.9 MiB weights)
+mmq-probe: begin Q2_0-down 2560x640
+  hy0 meta: f32 d0=0.00777896  half d=-1703 s=0.999023
+mmq-probe: Q2_0-down (18 B/blk) 2560x640: max abs vs q8_1-ref 7.153e-07, vs exact-x 1.994e-02 -> OK
+mmq-probe: Q2_0-down tab1 vs plain: bit-exact
+mmq-probe: Q2_0-down tab2 two-expert: max abs e0=7.153e-07 e1=7.153e-07 -> OK
+mmq-probe: Q2_0-down tab3 scatter: max abs s0=7.153e-07 s1=7.153e-07 -> OK
+mmq-probe: Q2_0-down tab4 pad-skip: max abs p0=7.153e-07 untouched-max=0 -> OK
+mmq-probe: Q2_0-down 2560x640 x1: 14.30 us/launch (0.4 MiB weights)
+mmq-probe: PASS
+act_q81: IQ3_S/D4 normal identity: ok
+act_q81: IQ3_S/D4 normal perm    : ok
+act_q81: IQ3_S/D4 scatter/perm: ok
+act_q81: IQ3_S/D4 scatter/dup: ok
+act_q81: IQ3_XXS/D4 normal identity: ok
+act_q81: IQ3_XXS/D4 normal perm    : ok
+act_q81: IQ3_XXS/D4 scatter/perm: ok
+act_q81: IQ3_XXS/D4 scatter/dup: ok
+act_q81: Q5_K/DS4 normal identity: ok
+act_q81: Q5_K/DS4 normal perm    : ok
+act_q81: Q5_K/DS4 scatter/perm: ok
+act_q81: Q5_K/DS4 scatter/dup: ok
+act_q81: Q4_K/DS4 normal identity: ok
+act_q81: Q4_K/DS4 normal perm    : ok
+act_q81: Q4_K/DS4 scatter/perm: ok
+act_q81: Q4_K/DS4 scatter/dup: ok
+act_q81: Q2_K/D2S6 normal identity: ok
+act_q81: Q2_K/D2S6 normal perm    : ok
+act_q81: Q2_K/D2S6 scatter/perm: ok
+act_q81: Q2_K/D2S6 scatter/dup: ok
+act_q81: PASS
+vdot iq3xxs scattered FP32: 488.8 us/expert (0.35 GB/s)
+vdot iq3xxs scattered q8  : 279.5 us/expert (0.61 GB/s)
+vdot iq3xxs-gateup act-quant: 9.03 us per 2560-col x
+vdot iq3xxs-gateup FP32 cold: 0.37 us/row(2560), 2.63 GB/s (acc=nan)
+vdot iq3xxs-gateup q8 cold: 0.21 us/row(2560), 4.65 GB/s (acc=nan)
+vdot iq3xxs-gateup q8 hot : 0.21 us/row(2560), 4.69 GB/s (acc=nan)
+vdot iq3s-2560 act-quant: 8.49 us per 2560-col x
+vdot iq3s-2560 FP32 cold: 0.43 us/row(2560), 2.56 GB/s (acc=-nan)
+vdot iq3s-2560 q8 cold: 0.31 us/row(2560), 3.51 GB/s (acc=-nan)
+vdot iq3s-2560 q8 hot : 0.29 us/row(2560), 3.73 GB/s (acc=-nan)
+vdot iq4nl-down act-quant: 1.88 us per 640-col x
+vdot iq4nl-down FP32 cold: 0.06 us/row(640), 5.54 GB/s (acc=-nan)
+vdot iq4nl-down q8 cold: 0.06 us/row(640), 5.55 GB/s (acc=-nan)
+vdot iq4nl-down q8 hot : 0.06 us/row(640), 5.74 GB/s (acc=-nan)
+ktest: PASS (0 failed)

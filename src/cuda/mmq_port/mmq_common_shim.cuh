@@ -1028,10 +1028,13 @@ struct ggml_cuda_device_info {
     std::array<float, GGML_CUDA_MAX_DEVICES> default_tensor_split = {};
 };
 
-const ggml_cuda_device_info & ggml_cuda_info();
+// ADAPTED: static - two TUs of one app may include this shim (ktest links
+// mmq_probe.cu + act_q81_parity.cu). Single-GPU box: the per-TU copy is the
+// same state, so per-TU internal linkage is safe and avoids LNK2005.
+static const ggml_cuda_device_info & ggml_cuda_info();
 
-void ggml_cuda_set_device(int device);
-int ggml_cuda_get_device();
+static void ggml_cuda_set_device(int device);
+static int ggml_cuda_get_device();
 
 // VERBATIM: common.cuh:1207-1257 (ggml_cuda_pool + ggml_cuda_pool_alloc)
 struct ggml_cuda_pool {
@@ -1106,7 +1109,7 @@ struct ggml_cuda_pool_alloc {
     abort();
 }
 
-// ADAPTED: ggml_cuda_info() (llama: ggml-cuda.cu, multi-device init). Same
+// ADAPTED: ggml_cuda_info() static (see fwd-decl note). (llama: ggml-cuda.cu, multi-device init). Same
 // struct layout (verbatim above); single device filled from device attrs.
 const ggml_cuda_device_info & ggml_cuda_info() {
     static ggml_cuda_device_info info = [] {

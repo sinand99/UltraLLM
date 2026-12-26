@@ -2,7 +2,11 @@
 // Depends only on log.h from fnx_core; parses the GGUF header directly so it
 // does not couple to the GgufFile API.
 //
-//   fnx_meta <shard1.gguf> [shard2.gguf] [--all-tensors]
+//   fnx_meta <shard1.gguf> [shard2.gguf] [--all-tensors] [--json FILE]
+//
+// --json writes a machine-readable dump (ALL kv values in full, tensor table)
+// for the §23 row-1.1 metadata-contract check vs the pinned model-info fixture
+// (tools/meta_fixture_check.py consumes it). Never logged, never truncated.
 //
 // Default output: header, every KV value (big arrays truncated), type census,
 // non-block tensors, blk.0 + blk.1 in full, per-layer suffix census, and any
@@ -26,7 +30,7 @@ static bool g_ok = true;
 // Raw chat template, captured before any escaping or truncation. Jinja
 // indentation is semantic, so the display path must never be the source.
 static std::string g_chat_template;
-static std::string g_tpl_out, g_tpl_cmp;
+static std::string g_tpl_out, g_tpl_cmp, g_json_out;
 
 static uint8_t  rd_u8 (FILE* f){ uint8_t  v=0; if(fread(&v,1,1,f)!=1) g_ok=false; return v; }
 static uint16_t rd_u16(FILE* f){ uint16_t v=0; if(fread(&v,2,1,f)!=1) g_ok=false; return v; }
@@ -406,6 +410,118 @@ static bool dump_file(const std::string& path, bool all_tensors){
     return true;
 }
 
+// ------------------------------------------------------------------ json dump
+// Second, independent parse pass for the row-1.1 metadata-contract check:
+// machine-readable JSON, ALL kv values in full (never truncated).
+// Consumed by tools/meta_fixture_check.py against the pinned model fixture.
+
+static bool jw_scalar(FILE* f, FILE* o, uint32_t t){
+    switch(t){
+        case 0:  fprintf(o,"%u",(unsigned)rd_u8(f)); break;
+        case 1:  fprintf(o,"%d",(int)(int8_t)rd_u8(f)); break;
+        case 2:  fprintf(o,"%u",(unsigned)rd_u16(f)); break;
+        case 3:  fprintf(o,"%d",(int)(int16_t)rd_u16(f)); break;
+        case 4:  fprintf(o,"%u",rd_u32(f)); break;
+        case 5:  fprintf(o,"%d",(int32_t)rd_u32(f)); break;
+        case 6:  fprintf(o,"%.9g",(double)rd_f32(f)); break;
+        case 7:  fputs(rd_u8(f)?"true":"false",o); break;
+        case 10: fprintf(o,"%llu",(unsigned long long)rd_u64(f)); break;
+        case 11: fprintf(o,"%lld",(long long)(int64_t)rd_u64(f)); break;
+        case 12: fprintf(o,"%.17g",rd_f64(f)); break;
+        default: g_ok=false; break;
+    }
+    return g_ok;
+}
+static void jw_str(FILE* f, FILE* o){
+    uint64_t n = rd_u64(f);
+    std::string s(n ? std::string() : std::string());
+    s.resize((size_t)n);
+    if(n && fread(&s[0],1,(size_t)n,f)!=(size_t)n) g_ok=false;
+    fputc('"',o);
+    for(unsigned char c : s){
+        switch(c){
+            case '"':  fputs("\\\"",o); break;
+            case '\\': fputs("\\\\",o); break;
+            case '\n': fputs("\\n",o);  break;
+            case '\r': fputs("\\r",o);  break;
+            case '\t': fputs("\\t",o);  break;
+            default:
+                if(c<0x20) fprintf(o,"\\u%04x",c); else fputc((int)c,o);
+        }
+    }
+    fputc('"',o);
+}
+static bool jw_value(FILE* f, FILE* o, uint32_t t){
+    if(t==8){ jw_str(f,o); return g_ok; }
+    if(t==9){
+        uint32_t et = rd_u32(f); uint64_t n = rd_u64(f);
+        fprintf(o,"{\"elem_type\":%u,\"count\":%llu,\"items\":[",
+                (unsigned)et,(unsigned long long)n);
+        for(uint64_t i=0;i<n && g_ok;i++){ if(i) fputc(',',o); if(!jw_value(f,o,et)) return false; }
+        fputs("]}",o); return g_ok;
+    }
+    return jw_scalar(f,o,t);
+}
+static void jw_lit(FILE* o, const std::string& s){
+    // JSON-escape an in-memory string (same escaping as jw_str, no file read)
+    fputc('"',o);
+    for(unsigned char c : s){
+        switch(c){
+            case '"':  fputs("\\\"",o); break;
+            case '\\': fputs("\\\\",o); break;
+            case '\n': fputs("\\n",o);  break;
+            case '\r': fputs("\\r",o);  break;
+            case '\t': fputs("\\t",o);  break;
+            default:
+                if(c<0x20) fprintf(o,"\\u%04x",c); else fputc((int)c,o);
+        }
+    }
+    fputc('"',o);
+}
+static bool dump_json_file(FILE* o, const std::string& path){
+    g_ok = true;
+    FILE* f = fopen(path.c_str(),"rb");
+    if(!f){ LOGE("json: cannot open %s", path.c_str()); return false; }
+    char magic[4];
+    bool okh = fread(magic,1,4,f)==4 && memcmp(magic,"GGUF",4)==0;
+    if(!okh){ LOGE("json: bad magic %s", path.c_str()); fclose(f); return false; }
+    uint32_t version = rd_u32(f);
+    uint64_t n_tensors = rd_u64(f), n_kv = rd_u64(f);
+    uint64_t fsize = 0;
+    { _fseeki64(f,0,SEEK_END); fsize=(uint64_t)_ftelli64(f); _fseeki64(f,24,SEEK_SET); }
+    fprintf(o,"{\"path\":"); jw_lit(o, path);
+    fprintf(o,",\"size\":%llu,\"gguf_version\":%u", (unsigned long long)fsize, (unsigned)version);
+    fprintf(o,",\"kv\":[");
+    for(uint64_t k=0;k<n_kv && g_ok;k++){
+        std::string key = rd_str(f);
+        uint32_t vt = rd_u32(f);
+        if(!g_ok) break;
+        if(k) fputc(',',o);
+        fprintf(o,"["); jw_lit(o,key); fprintf(o,",%u,", (unsigned)vt);
+        if(!jw_value(f,o,vt)) break;
+        fprintf(o,"]");
+    }
+    fprintf(o,"],\"tensors\":[");
+    for(uint64_t i=0;i<n_tensors && g_ok;i++){
+        std::string name = rd_str(f);
+        uint32_t nd = rd_u32(f);
+        if(nd>8){ LOGE("json: bad n_dims %u", (unsigned)nd); g_ok=false; break; }
+        uint64_t ne[8]={0};
+        for(uint32_t d=0;d<nd;d++) ne[d]=rd_u64(f);
+        uint32_t ttype = rd_u32(f);
+        uint64_t offs  = rd_u64(f);
+        if(!g_ok) break;
+        if(i) fputc(',',o);
+        fprintf(o,"["); jw_lit(o,name); fprintf(o,",[");
+        for(uint32_t d=0;d<nd;d++) fprintf(o,"%s%llu", d?",":"", (unsigned long long)ne[d]);
+        fprintf(o,"],%u,%llu]", (unsigned)ttype, (unsigned long long)offs);
+    }
+    fputs("]}",o);
+    fclose(f);
+    if(!g_ok){ LOGE("json: parse failed %s", path.c_str()); return false; }
+    return true;
+}
+
 int main(int argc, char** argv){
     Log::inst().open("meta");
     if(argc<2){
@@ -420,10 +536,29 @@ int main(int argc, char** argv){
         if (strcmp(argv[i], "--all-tensors") == 0) all = true;
         else if (strcmp(argv[i], "--chat-template") == 0 && i + 1 < argc) g_tpl_out = argv[++i];
         else if (strcmp(argv[i], "--compare-template") == 0 && i + 1 < argc) g_tpl_cmp = argv[++i];
+        else if (strcmp(argv[i], "--json") == 0 && i + 1 < argc) g_json_out = argv[++i];
         else files.push_back(argv[i]);
     }
     int rc = 0;
     for (const auto& p : files) if (!dump_file(p, all)) rc = 2;
+
+    if(!g_json_out.empty()){
+        FILE* o = nullptr; fopen_s(&o, g_json_out.c_str(), "wb");
+        if(!o){ LOGE("cannot write %s", g_json_out.c_str()); rc = 5; }
+        else {
+            fputs("{\"tool\":\"fnx_meta\",\"version\":1,\"files\":[", o);
+            bool jok = true;
+            for(size_t i=0;i<files.size();i++){
+                if(i) fputc(',',o);
+                if(!dump_json_file(o, files[i])) jok=false;
+            }
+            fputs("]}",o);
+            fclose(o);
+            LOGI("json: %s (%zu files, %s)", g_json_out.c_str(), files.size(),
+                 jok?"complete":"INCOMPLETE (see errors)");
+            if(!jok) rc = 5;
+        }
+    }
 
     if (!g_tpl_out.empty()) {
         if (g_chat_template.empty()) { LOGE("no tokenizer.chat_template found"); rc = 3; }

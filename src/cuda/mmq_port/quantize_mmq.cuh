@@ -111,8 +111,10 @@ static __global__ void quantize_mmq_q8_1(
 }
 
 
+// ADAPTED: static (llama keeps this in one quantize.cu TU; our header may be
+// included by several TUs of the same app, e.g. ktest) - internal linkage.
 // VERBATIM: quantize.cu:575-635
-void quantize_mmq_q8_1_cuda(
+static void quantize_mmq_q8_1_cuda(
         const float * x, const int32_t * ids, void * vy, const ggml_type type_src0,
         const int64_t ne00, const int64_t s01, const int64_t s02, const int64_t s03,
         const int64_t ne0, const int64_t ne1, const int64_t ne2, const int64_t ne3, cudaStream_t stream) {
@@ -143,7 +145,8 @@ void quantize_mmq_q8_1_cuda(
 }
 
 // scatter=true reuses the quant kernel: grid over tokens, ids = inverse map (token slot -> compact row)
-void quantize_scatter_mmq_q8_1_cuda(
+// ADAPTED: static - same multi-TU note as above.
+static void quantize_scatter_mmq_q8_1_cuda(
         const float * x, const int32_t * ids_src1_inv, void * vy, const ggml_type type_src0,
         const int64_t ne00, const int64_t stride_token, const int64_t ne0,
         const int64_t n_tokens, const int64_t nrows_dst, const int n_expert_used, cudaStream_t stream) {

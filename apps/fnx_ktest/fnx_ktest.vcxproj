@@ -52,8 +52,21 @@
     <ClCompile Include="..\..\src\vendor\ggml\ggml_stubs.c" />
     <CudaCompile Include="probe.cu" />
     <CudaCompile Include="probe.cuh" />
-    <CudaCompile Include="mmq_probe.cu" />
+    <CudaCompile Include="mmq_probe.cu">
+      <!-- Contract rule (row 1.1): the VERBATIM-ported quantize_mmq_q8_1
+           assumes llama/Strata math (IEEE div, no FTZ). The solution-wide
+           FastMath=true (fnx.common.props) turns its 127.0f/amax and
+           1.0f/d_inv into MUFU.RCP approximates (SASS verified 2026-12-27),
+           breaking the q8_1 bit contract. Same override gdn_ab uses
+           (fnx_core.vcxproj). Any future engine TU compiling this port MUST
+           carry the same options. -->
+      <AdditionalOptions>-prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
     <CudaCompile Include="mmq_probe.cuh" />
+    <CudaCompile Include="act_q81_parity.cu">
+      <AdditionalOptions>-prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="act_q81_parity.cuh" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\core\fnx_core.vcxproj">
