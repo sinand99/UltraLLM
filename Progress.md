@@ -16,6 +16,47 @@ source of task order and per-row status. Do not restate the plan here — append
 - Baseline (2026-12-25, verified): prefill 18.6 t/s @512; decode 6.9 t/s. Strata bar on this
   box: 922-934 prefill / 35.7 decode (Appendix A). Judge every phase against §3 + §22.
 
+## Big-picture plan (v9 strategy; every detail stays in MAIN_PLAN_v9 — this is the shape, not a restatement)
+
+- **The engine will end up mostly identical to Strata — that is the point of v9.** The whole §23 line
+  (1.1→1.2→1.3→1.4, then 2.1→2.2→2.3→3.1→3.2→4.1→4.3→5.1→5.2→6.1) ports Strata's verified machinery
+  one-for-one: q8_1 activation contract, streamed-walk + grouped MMQ prefill, auto-chunk rules, three-tier
+  expert supply (VRAM cache / PCIe-direct / CPU int8 pool), two-graphs-per-layer with doorbells, spec
+  controller + suffix drafter, adaptive cache admission, conversation/prefix cache, vision last. No invented
+  architecture; every mechanism ships in Strata today on this exact GPU class (Appendix A log).
+- **Why faithful-first is the fastest path:** our entire measured gap (§3: prefill 18.6, decode 6.9 vs
+  Strata 922 / 35.7 on the same box) is explained component-by-component by machinery we lack, not by
+  anything we do better. Closing that gap with Strata's exact designs is arithmetic; inventing our own is
+  the P11-D/P11-H failure mode (both failure classes are already structurally fixed in §7.4/§16.8 — do not
+  re-litigate them).
+- **Two absolute gates on every row:** §1 arena/pin discipline (one monolithic 44 GiB registration on this
+  driver — §1.1b) and §2 capture-safety (whole-project rule). Plus the ids/KL parity gate: a number that
+  changes tokens only counts where the row explicitly allows it (e.g. layer-major would be its own decision).
+- **Acceptance = Strata's own numbers on this box, measured with their harness definitions** (§22: standard-v1
+  prompts, their timing formulas, §22.3 tables per phase). Bars: prefill 900–1800, decode 30–37 base. The
+  AGENTS goals (2000+ prefill, 45+ decode, 60–70 served) are what the SAME engine reaches AFTER row 3.1/3.2
+  (spec ×1.5–2.5) + the cache climb (4.1) — the plan's own end state, not a fantasy margin.
+- **BEATING Strata comes AFTER the parity engine exists, as a ranked, gated queue.** Tier 1 free: the sm_86
+  default switch stack (§10.1 — 8 switches, +14.6% measured on our card class) — ported as part of the rows,
+  each kept only by drop-one A/B. Tier 2 = §24 candidates in priority order (layer-major prefill,
+  routed-stream, elastic-KV/VMM, MoE audit + importance-seeded admission, few-row MMQ, INT8 prompt attention,
+  Zen3 repack panels, graphs with conditional nodes): each starts as a ktest micro, then a §22 A/B;
+  wins merge, losses stay in §24 with the measurement.
+- **Legitimate ways we can exceed Strata on THIS box** (already inside the plan): 262K preset + the Q8 PLE
+  table (their config runs 200K with the smaller one), the §1.1b single-registration memory layout, and the
+  OMP-specific server behavior (§9.1–9.3 — the real product surface; their conversation cache is generic).
+- **Test reuse over test writing:** Strata's tests/ (every rule + kernel has one, §20) and bench/
+  (frozen corpus, §22.1) are our acceptance harness first; we write new tests only where we are NOT a port.
+- **External bar, second reference engine:** ik_llama.cpp is the fastest off-the-shelf engine for this model
+  (§25.1). It stays a numbers-only bar until engine-complete; row 7.1 mines it afterwards, porting only what
+  still beats our finished code.
+- **Execution rhythm per row (unchanged, now binding for every phase):** finish the row's feature → build
+  via build.md → autopilot bats only (test_short/test_long/test_prefill) → §22.3 table + token parity →
+  update §23 status + commit with summary. Never between-edits builds; never a reverted perf line.
+- **What changes when §23 is done:** the tree holds an architectural twin of Strata at this box's limits;
+  from that day the work is pure optimization science — one variable at a time, A/B + parity gate, §24 as the
+  ledger. Speed beyond Strata is then a queue to burn down, not a design question.
+
 ## Next action (single line, keep updated)
 
 - AWAIT GO -> §23 row 1.1 (q8_1 contract + fixture metadata test).
