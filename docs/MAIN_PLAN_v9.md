@@ -96,6 +96,15 @@ is NOT portable code for us — port their *bookkeeping*, never their slicing). 
   readers/copies only read `registered_bytes`/`pin_ranges` to decide DMA-vs-copy paths.
 - Reproduce-exhaustion knob: their `STRATA_TEST_PIN_BUDGET_MIB=N` simulates the WDDM ceiling in any test —
   copy the idea for our own unit tests.
+- **RAM decisions are ORDERED and MUTUAL (deep-scan 2026-12-27):** the PLE-table lock policy must price in the
+  expert arena still to be filled (their 64 GB PC: table admitted, arena then failed with quota error 1453);
+  and a held table lock is GIVEN BACK when what it would grow is worth more (their #4518: conversation cache
+  1.1 s park vs 30 s re-read > measured 2–3% prompt speed from the lock). Verdicts are an explicit ladder —
+  load / fall-back-to-file-reads / warn / refuse (container limit) — never "try it and hope" (`ple_residency.hpp`).
+- **Windows counts mapped model-file pages in OUR working set (deep-scan):** their complement copy periodically
+  `VirtualUnlock`s the just-read mapped layers (pages -> standby, data unchanged) and trims after the copy;
+  without it available RAM fell 19 -> 0.44 GiB mid-load (#467/R5070). Any bulk read through our GGUF mappings
+  needs the same trim.
 
 ## 2. REQUIRED & CRITICAL — The CUDA Graph system (every kernel must be capture-safe)
 
@@ -157,6 +166,19 @@ test before building on it".
   same thread must service doorbells; the launching thread must never be the one the doorbell service needs.
 - Testing rule (copy theirs): kernel parity tests run in graph-captured form, not just direct-launched, so a
   kernel that breaks capture fails CI immediately.
+- **Capture-safety AUDIT per entry point (deep-scan, `qsa.hpp`):** before capturing any body, list its arguments
+  that CHANGE PER TOKEN (their list: pos, n_kv, n_bid, selection width) and move ALL of them into ONE small
+  device step-state buffer (`step[0]=pos, step[1]=n_kv, step[2]=n_bid, step[3]=width`) — args become constant,
+  the buffer is updated once per token. The uncaptured failure is not a crash: every token at position 0,
+  attention over one cell — "finite, plausible, and indistinguishable from 'the model has no context'".
+- **Why graphs, in their numbers (deep-scan, `session.hpp`):** the engine is LAUNCH-BOUND, not bandwidth-bound —
+  every kernel measured ~0.028 ms including a 48-element one (that is the null-stream launch cost); replaying
+  the 43-node layer graph: 1.585 ms vs 2.393 ms launched directly = 1.51x pure launch overhead. This is our
+  §3 host-overhead cause, quantified on a comparable driver.
+- **Stuck-flag watchdog (deep-scan, verify.cpp #267):** any window/graph whose spin-kernel waits can get stuck —
+  on give-up raise EVERY flag word past any ring value (UINT32_MAX) so waiting kernels exit, wait a bounded
+  time, then refuse further work on that verifier. Without it a stuck graph stays resident and the GPU is dead
+  until power cycle. Copy this into our doorbell/flag design from day one.
 
 
 ## 3. Measured baseline (2026-12-25, same box, same model) — this plan is judged against it
@@ -283,6 +305,14 @@ v9 tasks:
 - 2a. Keep startup sequence; re-verify pin-by-need covers the pcie-direct working set (V9-3 dep).
 - 2b. VMM/elastic KV so expert-cache and KV do not fight for the last MB at 262K [parked until V9-5;
   v7 §7e segmented cache is the design, vmm.cpp is the mechanism].
+- 2c. **(deep-scan) Loader read path: never read tensors through `std::ifstream`.** MSVC splits ifstream reads
+  into 4095-byte pieces — their expert load ran at 0.44 GB/s that way (their #230); use `FILE*`/ReadFile with
+  multi-MB reads (and `FILE_FLAG_NO_BUFFERING` 4 KiB-aligned windows, 16-expert chunks, when the file cache
+  cannot keep the bytes — `expert_source.cpp` load paths).
+- 2d. **(deep-scan) Pre-load validation of every expert tensor BEFORE any allocation** — their `check_experts_gguf`
+  checklist is the contract test: tensor present in the named shard, GGUF type == expected per role, shape
+  [cols, rows, n_expert], payload bytes per expert match, `data_start+offset` == expected, run stays inside the
+  shard (catches truncated shards and wrong packs as a message, not as 44 GB of plausible wrong experts).
 
 ## 6. PREFILL — the biggest gap (18.6 → 900+ t/s)
 
@@ -392,6 +422,19 @@ by us, does not exist in Strata. Float activations. Host top-k (prefill) / small
     verbatim (constants above; our pool R and link L already measured: 25 GB/s, pool ~5 GB/s/core)
     + PcieAuto probe windows + DMA share from the CPU thread (already built); no staged uploads.
 4. `B6_MMVQ_ROWS`-style row reuse where our GEMVs read the same activation (dense + future verify).
+5. **Pool wake protocol = theirs (deep-scan `pool.cpp/.hpp` — this is the direct fix for our
+   "pool: slow wake 2–20 ms" bottleneck):** a wake is ONE `fetch_add` on an epoch word; worker claims are a
+   CAS on one 64-bit word `epoch | njobs | index`, so a late-waking worker's claim fails automatically
+   (their issue #29: a woken sleeper still counted as parked → `done != n` could never end: the host must
+   wait for `done == n` **AND** parked, and the epoch makes the race moot). The wait loop: check the epoch
+   every iteration, read the clock only every 1024 pauses, and NO shared atomic counter in the wait loop
+   (their removed `pauses_` counter: workers ping-ponging a line the host also writes). cv-sleep only after
+   the spin-before-sleep timeout. **The host thread must be pinned and joins the drain** — measured 26.9 vs
+   36.3 GB/s when an unpinned spinning host lands on a worker core (placement alone = 1.35x). One worker per
+   PHYSICAL core (SMT siblings halve the DRAM bandwidth the expert kernel is bound by); the host's core is
+   excluded from the pool. Activation quantized ONCE per layer and shared across the batch (saves 480
+   conversions/token); zero allocations in the token path; the done-wait has a progress-reset stall timer
+   that prints pool diagnostics and aborts rather than hanging.
 Gate: census `stage≈0`, new `direct` counter + `pcie_bytes`; arrive≈work; unspec'd ≥ 20 t/s
 (interim), V9-4 gate below. Parity: §7 gates + dense GEMV parity vs Q8_K/BF16 split.
 Expected: 3–5× (stage 60.7 ms gone, CPU rows int8 ~2×, hit-rate work in V9-6 adds more).
@@ -423,6 +466,26 @@ is pinned memory (`h_x_f` host-mapped, ring kernel + host probe, `cpu_relax` spi
 land in a baked-in `parts` address the post-graph reads. This makes the CPU pool start while the GPU is
 already on the next layer — the exact thing our whole-step graph cannot do (our P11-D failure mode). This *is* P11-D's intent, done structurally instead of patched;
 v7 §16 already rejected per-GEMV graphs (+9 ms) — per-LAYER graphs are what Strata runs.
+**Deep-scan guards when building this loop (full read of `expert_source.cpp`, 2026-12-27 — every one is a
+bug class Strata already paid for; we must not rediscover them):**
+- The GPU/CPU split is decided EXACTLY ONCE, in the `Launch` phase, on THIS layer's ids; the pool consumes
+  that decision and decides nothing itself (their R4.2c: deciding on the pool side fed the previous layer's
+  ids into this layer's rows — mean KL 9.69e-02 → 1.03e+00).
+- The GPU hit path and the CPU pool use the SAME activation quantizer — same rule, fp32 scales. The stock
+  Q8 quantizer (fp16 `d`) differed from the pool's scaled rule in 80/80 chunks, up to 4.76e-04 relative:
+  a hit silently ≠ a miss (their R4.2h; `bench/micro/act_quant_parity` is the model for our parity test).
+- Re-quantize the activation EVERY layer: `x_f` is one fixed pinned buffer — anything keyed on its pointer is
+  layer 0's activation used 48 times.
+- Zero hit rows before the GPU writes them (a row that hit last layer and misses this one is summed as-is —
+  "finite, plausible, wrong"); skip the zeroing ONLY where a device kernel already zeroes those rows.
+- Run activation quantization only for tokens that actually have CPU rows (all-GPU token → no CPU activation,
+  their #578).
+- Publish the expert plan BEFORE starting CPU work; the copy-engine DMA then runs beside the pool. One
+  `cudaEventQuery` on the hit event after launch ("hit_poke") is what lets WDDM enter the driver and start
+  the GPU work while the host is still in the pool — same effect as our §2.1 5,907-spin observation; and
+  measure `hit_ready` vs `hit_late` (did the GPU finish while the pool ran?) as a first-class counter.
+- For verify windows later: per-entry kind (vram/pcie/peer/cpu/skip), dedupe distinct experts, split jobs at
+  MAXT tokens, per-row weighted combine stays the GPU's — the pool answer is NEVER weighted.
 Gate: eager-vs-graph parity line gone (graph strictly faster); wall ≈ GPU body 1.25–1.65 ms/layer
 group → unspec 25–37 t/s; this closes P11-D and P10d's verify-width capture need (widths 1,2,3,4,
 5,6,12 per theirs).
@@ -458,6 +521,15 @@ Prerequisite found 2026-12-26 (§4d): recurrent-state **rollback slot layout**
 (`TAG_RECURRENT_ROLLBACK_SPLITS`, qwen4exp.cpp) — conv histories in `n_rs_seq+1` slots, slot s =
 tail s tokens earlier; verify-reject = read slot s. Our conv-state buffers need this before V9-5.
 
+MTP protocol facts (deep-scan `mtp.cpp/.hpp`, for when V9-X picks it up): the draft layer's attention is
+DENSE over every cell it has seen — below 2,051 cells that is identical to the model's sparse selection —
+so draft/rejected cells never touch indexer state and are simply overwritten when their position is redone
+(no draft-KV rollback). All 512 draft experts (~708 MB at IQ3_S) are VRAM-resident; during a prompt that
+block is LENT to the prefill ring IN PLACE (the graphs baked its address; reclaim copies back — never moved,
+never re-captured) and no draft step runs while lent. Probe acceptance baseline: 0.89/0.86/0.85 at draft
+steps 1–3 (`tools/mtp_probe.py`). Catch-up window = accepted+1 rows (a rejected row's K/V is never replayed —
+no later read reaches past the drafted cell). Draft head may run over a vocabulary subset (shipped language
+heads 40–60K rows; OOM error names a smaller one), and its rows are shared with DFlash2 when bytes identical.
 UltraLLM status: MC verify GEMV built (P10d, default ON); verify-width capture exists; **no drafter,
 no controller** (P11-F shelved mid-flight when vw-selftests stalled — the selftests must be redone
 against `verify_kernels.cu`/`spec_verify_parity.cpp` behavior, not re-derived).
@@ -1506,6 +1578,10 @@ are reusable as-is (OpenAI request shape).
 
 ## 23. Refreshed coding plan — detailed phase list (2026-12-26; after §20-§22 scans)
 
+**Deep-scan appendix:** full-code digests of Strata's 13 core `.cpp` files + the header sweep live in
+`docs/deep_scan.md` (read 2026-12-26/27). Its CRITICAL findings are already woven into §1, §2, §2.2, §5,
+§7.3–§7.4, §8 and the rows below; the appendix holds the rest and does NOT extend this plan.
+
 Single source of truth for task order and status. Ordered by dependency (each row unblocks the next).
 Detailed specs stay in the sections named. All work follows the execution rules (§11 footer). Status legend:
 DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STARTED = analysis done, code not written.
@@ -1516,10 +1592,10 @@ DONE = committed & verified; PARTIAL = exists, needs the listed change; NOT-STAR
 | 1.2 | **Prefill MoE = streamed walk + grouped IQ kernel** (`moe_grouped_layer` port, staged/streamed walk §16.1; reuse tests/cuda `prefill_fused_iq/grouped`, tests/prefill) | PARTIAL: mmq_kernels ported + probe PASS (494/496); moe_grouped port NOT-STARTED | prefill 18.6 → 500-900 @4K (published 3060 box: 569-803; our GPU ≈2× its dense class) | `src/prefill/prefill.cpp` (orchestrator), `src/prefill/moe_fused_iq.cu`, `src/kernels/cuda/native_moe.cu` (grouped), `include/strata/prefill/routed_stream.hpp` |
 | 1.3 | **Chunk policy auto** — port `switch_point/stream_floor/equal_cut/loan/share` rules + THEIR unit tests (§20) | NOT-STARTED (rules fully transcribed §16.1) | long-prompt 900-1800 @32K (3060 820; 2×4060Ti 1917; chunk IS the 8GB lever §21); port their built-in constants verbatim as our starting values: lend cap 85% (`PREFILL_LEND_PCT`), layer-major margin 96 MiB (`PREFILL_LM_MARGIN_MIB`), kv-grow init 16384 (`KV_GROW_INIT`) | `include/strata/prefill/{switch_point,stream_floor,equal_cut,loan,share_own,plain_floor,staged_fo,staged_group,fit_out}_rule.hpp` + `tests/prefill/` |
 | 1.4 | **VRAM budget for chunks**: head-alias during prefill (PREFILL_HEAD_ALIAS §21) + NV chunk ceiling review (their sm_86 allows 32K chunks §15) | NOT-STARTED | +30-100% prefill on long prompts by chunk size alone (their table §21) | `src/prefill/prefill.cpp` (chunk sizing), `src/program/generate.cpp` (`--prefill-head-alias`, VRAM probe), `src/core/graph.cpp` (allocations) |
-| 2.1 | **Decode experts GPU-first**: resident-first scheduling + transport overlap + `EXPERTDEC` shared-mem activation staging + CPU_IQ_ALL_EXACT1 CPU twin | PARTIAL: P11-C GPU-priority decode done (30.5); staged-activation kernel NOT-STARTED | decode 30.5 → 35-38 (AVX2-box evidence +14.8% §22.2; extra verify row 60%→<10% §21 EXPERTDEC) | `src/kernels/cuda/iq_kernels.cu` (`expdec_gu_kernel`), `src/kernels/cpu/native_expert.cpp`, `src/kernels/cuda/native_moe.cu`, `src/core/expert_source.cpp` |
+| 2.1 | **Decode experts GPU-first**: resident-first scheduling + transport overlap + `EXPERTDEC` shared-mem activation staging + CPU_IQ_ALL_EXACT1 CPU twin; **pool wake protocol + host-core pinning + shared activation = §7.3 item 5 (deep-scan `pool.cpp`)** | PARTIAL: P11-C GPU-priority decode done (30.5); staged-activation kernel NOT-STARTED | decode 30.5 → 35-38 (AVX2-box evidence +14.8% §22.2; extra verify row 60%→<10% §21 EXPERTDEC) | `src/kernels/cuda/iq_kernels.cu` (`expdec_gu_kernel`), `src/kernels/cpu/native_expert.cpp`, `src/kernels/cuda/native_moe.cu`, `src/core/expert_source.cpp` |
 | 2.2 | **sm_86 default switch set ported** (§15 nv_defaults table): SIDE_MIXER, ATTN_DAILY, GR_UP75, GU_SWIGLU fused epilogue, QSA_ROWS, B6_MMVQ_ROWS | NOT-STARTED (each = measured kernel, files+parity tests listed in §15) | +14.6% decode stack (their 3060 measurement; each switch drop-one-verified) | `src/core/nv_defaults.cpp` (table) + impls: `src/kernels/cuda/qsa_select.cu` (QSA_ROWS), `qsa_decode_attn.cu` (ATTN_DAILY), `iq_kernels.cu:2874` (GU_SWIGLU), `gr.cu`/`native_moe.cu` (GR_UP75/SIDE_MIXER), `native_mmvq.cu` (B6 rows) |
-| 2.3 | **Two graphs per layer at the router** (P11-D finish §7.4) — REBUILD per §16.8 (why P11-H failed): one kWindowMaxT constant, ONE `MT`-sized buffer set for all T, on-demand capture of `[variant][T]` (ONE variant), `instantiate_evicting`, two graphs + `CB=2+MT` pinned row format, nothing baked, next-stage capture hidden| PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) | `src/core/session.cpp:226` (two-graph capture), `include/strata/core/graph.hpp` + `src/core/graph.cpp`, `host_graph_launch.hpp`, `src/core/verify.cpp` (window graph + doorbell/zero-doorbell), doorbell kernels `src/kernels/cuda/elementwise.cu`; full rules §2 REQUIRED |
-| 3.1 | **Spec: suffix drafter + controller + window rules** — port `src/spec` (suffix_drafter.cpp, controller.cpp, draft_policy.cpp, window_rule) + their tests (§16.3); hard rules: position-keyed RNG (§16.7.2), full-vocab draft sampler first (subset = later §24 gate, §18.5 #2); do NOT port SPEC_ADAPT/SPEC_COST as defaults — on sm_86 they are OPT-IN ONLY (0.2.15 A/B did not reproduce their gains, nv_defaults.cpp:196-200); `window_rule` dprob gating is what we port| NOT-STARTED | ×1.5-2.5 served decode (their 35.7 on our GPU with spec 4, 25/55 accepted) | `src/spec/suffix_drafter.cpp`, `controller.cpp`, `draft_policy.cpp`, `draft_policy_test.cpp`, `window_rule_test.cpp`; accept path in `src/core/verify.cpp` |
+| 2.3 | **Two graphs per layer at the router** (P11-D finish §7.4) — REBUILD per §16.8 (why P11-H failed): one kWindowMaxT constant, ONE `MT`-sized buffer set for all T, on-demand capture of `[variant][T]` (ONE variant), `instantiate_evicting`, two graphs + `CB=2+MT` pinned row format, nothing baked, next-stage capture hidden; **§7.4 deep-scan guards apply (decision-once-in-Launch, scale-matched hit quantizer, zeroed hit rows, hit_poke, stuck-flag watchdog)** | PARTIAL: GDN/conv/norm/HC graphs exist; router-session graph NOT-STARTED | remove ~19 ms/token host overhead → 35-37 unspec'd decode (their GPU: 35.7 Appendix A) | `src/core/session.cpp:226` (two-graph capture), `include/strata/core/graph.hpp` + `src/core/graph.cpp`, `host_graph_launch.hpp`, `src/core/verify.cpp` (window graph + doorbell/zero-doorbell), doorbell kernels `src/kernels/cuda/elementwise.cu`; full rules §2 REQUIRED |
+| 3.1 | **Spec: suffix drafter + controller + window rules** — port `src/spec` (suffix_drafter.cpp, controller.cpp, draft_policy.cpp, window_rule) + their tests (§16.3); hard rules: position-keyed RNG (§16.7.2), full-vocab draft sampler first (subset = later §24 gate, §18.5 #2); the MTP-vs-lookup chooser is `draft_policy.cpp` (expected-committed-tokens-per-ms learner) — also port its FIXED-COST-TABLE pattern (their measured-cost EMA changes window choice between runs, i.e. changes tokens; a frozen table keeps runs reproducible); do NOT port SPEC_ADAPT/SPEC_COST as defaults — on sm_86 they are OPT-IN ONLY (0.2.15 A/B did not reproduce their gains, nv_defaults.cpp:196-200); `window_rule` dprob gating is what we port| NOT-STARTED | ×1.5-2.5 served decode (their 35.7 on our GPU with spec 4, 25/55 accepted) | `src/spec/suffix_drafter.cpp`, `controller.cpp`, `draft_policy.cpp`, `draft_policy_test.cpp`, `window_rule_test.cpp`; accept path in `src/core/verify.cpp` |
 | 3.2 | **Verify-window kernels multi-row**: B6_MMVQ rows table for OUR card (`b6_mmvq_bench` + `mmvq_il_parity --emit-table` §21), EXPERTDEC verify rows, conv-state rollback slots (§4d); row format per §16.8 #5: `CB=2+MT` pinned, `-1`-terminated; state commit accepted-rows-only| NOT-STARTED (method fully documented) | makes drafts nearly free; reaches 60-70 target with 3.1 | `src/kernels/cuda/native_mmvq.cu` (`kIlRowsShared` table), `src/kernels/b6_mmvq_bench.cpp`, `src/kernels/mmvq_il_parity.cpp`, GDN conv rollback: `src/prefill/gdn_chunk.cu` + qwen4exp §4d |
 | 4.1 | **Cache policy fidelity**: adaptive admission every-turn + page-cache cap + ADAPT_LAG=2 semantics (no NOWAIT) + hit-rate logging; + expert-profile pre-load & periodic save (§18.5 #1, `make_profile.py` format, version mismatch = hard error); ADAPT_LAG rule = §16.7.3 reference| PARTIAL: P11-Adapt E2 adaptive exists; lag/cap/logging missing | hit-rate 36%→48% (their 36.5% log Appendix A vs F10 target §7.5) → +2-5 t/s | `src/core/expert_cache.cpp` (adaptive+lag+logging), `src/core/expert_source.cpp`, `include/strata/core/auto_cache.hpp`, `page_cache_drop.hpp`, `pcie_share_rule.hpp`; memory/arena rules = §1 (`pinned.cu`, `pin_budget.hpp`) — CRITICAL |
 | 4.3 | **KV sizing decision with data**: kv-resident cell count vs the OVERFLOW line (84% hit, 8.8 GiB from RAM at 4096 cells §Appendix A); VRAM_ELASTIC pattern for co-tenants | NOT-STARTED | removes long-context decode cliff (19→35 t/s range seen when starved) | `src/kernels/cuda/kv_stream.cu`, `include/strata/core/kv_grow_rules.hpp`, `src/core/session.cpp`; elastic pattern: `src/program/generate.cpp` (`--vram-elastic`) |
