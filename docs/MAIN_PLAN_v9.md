@@ -193,8 +193,8 @@ Strata side (verified in source):
 
 | Contract | Where | Detail |
 |---|---|---|
-| Expert quants are **per-layer different** | `Strata-data/packs/iq3_s/native_experts.txt` v3: `layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard]` | L0 = types 18/20, L1 = 22/42 … six GGML types across the model (GSQ-RCO). Total 5.03 GB of expert quants, offsets absolute in the GGUF or named shard beside it |
-| Expert blob | `core/expert_source.cpp` contract header | per-expert blob for the cache = native repack, `BLOB = 1,382,400` B (gate|up|down contiguous) — the unit DMA/cache slots move |
+| Expert quants are **per-layer different** | `Strata-data/packs/iq3_s/native_experts.txt` v3: `layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard]` | L0 = types 18/20, L1 = 22/42 … six GGML types across the model (GSQ-RCO). Total ~50.3 GB of expert quants (matches the 50,295,996,416 B arena in §1.1; the "5.03" in earlier notes was a decimal error), offsets absolute in the GGUF or named shard beside it |
+| Expert blob | `core/expert_source.cpp` + `native_experts.txt` per-line `blob_bytes` | blob = native repack (gate\|up\|down contiguous) — the unit DMA/cache slots move. Their constant `BLOB = 1,382,400 B` holds ONLY for their uniform-type native pack (24,576 x that = the 33.97 GB in their load rules). **For OUR mixed-type file the blob size differs per layer — the cache pool must be sized in BYTES with per-layer slot sizes, never one max-slot** (paper F8: +13% decode from per-layer sizing; IQ3-range blobs span 1.3-2.3 MB) |
 | Dense activations | `core/layer.hpp` docstring | **three formats, not one**: `attn_qkv/attn_gate/ssm_out` = K-quants read via **Q8_K activations** (`s2_gemv_q8.cu`), `ssm_alpha/ssm_beta` = **BF16** (`bf16_gemv.cu`). One format for all = 0.3–0.6% error (their parity tests `s_gemv_q8k_parity`, `bf16_gemv_parity`) |
 | Expert activations | `kernels/cuda/quantize_act.cu`, `expert_source.hpp` | **q8_1**, one pinned buffer per layer (2560 elems, 0.3 ms/layer budget); the SAME buffer feeds GPU `i8_expert.cuh`/`native_mmvq.cu` and CPU `cpu_oracle_q8_0` (quant/x86) — identical int8 contract on both sides |
 | KV | `kernels/cuda/kv_q8.cu`, `kv_q4.cu`, `kv_stream.cu` | product config `--kv int8`; Q4 V is gated, low-bit K rejected at GQA≥6 (ours is 12) — v7 §7c.7 table stands |
@@ -397,6 +397,21 @@ Gate: census `stage≈0`, new `direct` counter + `pcie_bytes`; arrive≈work; un
 Expected: 3–5× (stage 60.7 ms gone, CPU rows int8 ~2×, hit-rate work in V9-6 adds more).
 
 ### 7.4 Phase V9-4 — Decode orchestration = their shape (TWO graphs per layer, split at the router)
+
+Anti-patterns + confirmations from `docs/Strata-Paper.pdf` (read fully 2026-12-26; findings F1-F13):
+- **F5 (do NOT try):** splitting a verify window into two token-groups so one group's CPU experts overlap the
+  other's GPU work — exact but ~7% SLOWER (dense weights read twice, fewer shared experts per group).
+  Their paid alternative: move a SHARE of misses to the copy engine (F9, 55% for i-quants = +10-16%) and
+  next-layer prediction (paper §7; our §24 DAOP candidate). Consistent with §3's "overlap, not throughput".
+- **F1 balance is the target, not a defect:** at 4K/Q2_0 the round is ~14.6 ms GPU + ~13.4 ms CPU waiting on
+  each other; "no single upgrade doubles speed" — set expectations for §11 acceptance accordingly.
+- **F8 cache sizing:** bytes-per-layer slots (see §4 contract above), not uniform slots, not slot counts.
+- **F11 confirms row 1.2:** their prefill was bound by per-expert kernel launches + fp16 dequant (only ~7 of
+  26 GB/s PCIe used) — the grouped/fused prefill kernel, not PCIe, is the lever. Matches §6.
+- **F12 confirms §4.3:** at 262K, KV pressure removes ~2,900 cached experts (4,500 -> 1,600) and acceptance
+  drops; 95 -> 56 t/s. Our long-context cliff plan is the same problem.
+- Free hardware knobs they name (paper §7): RAM at rated speed (EXPO/XMP ON — owner to verify our box), keep
+  the display off the inference GPU, WDDM launch overhead >> Linux — another reason graphs are mandatory for us.
 Replace the whole-step graph attempt with their design, verified in `core/session.cpp:226`:
 **"TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER. `pre` ends with the doorbell rung; the host then runs
 the pool on the bytes the doorbell published… then the `post` graph."** Graphs keyed by
