@@ -27,3 +27,8 @@ source of task order and per-row status. Do not restate the plan here — append
 - Any new ULTRA_* switch -> register it in plan §14 AND the settings-register (row 1.1 onward).
 - Numeric changes never ship without the ids/KL gate (plan §20).
 - Compaction recovery: read this file + MAIN_PLAN_v9.md §23 + latest engine log.
+- Deep env/flag survey of prefill.cpp+generate.cpp vs plan (446 switches): found & added: KV_HOST_DMA unstage
+  rule (CUDA default; §4 KV row + row 5.2), §9.3 concurrency scope decision (queue + warm slots; BATCH_* out),
+  row 3.1 SPEC_ADAPT/SPEC_COST opt-in-only warning, §24.2 FS_SLOTS foresight candidate, row 1.3 constants
+  (LEND_PCT 85 / LM_MARGIN 96 / KV_GROW_INIT 16384). sm_86 nv_defaults table re-verified == plan §10 (8 switches,
+  ADAPT_NOWAIT not default).
