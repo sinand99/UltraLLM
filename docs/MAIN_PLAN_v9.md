@@ -447,6 +447,46 @@ Strata on this box (their log: "conversation cache off: not enough free RAM").
 Phase V9-7: port conversation cache + async checkpoint (single-batched 37 D2H — v7 7a.10) + prefix
 policy. Gate: second identical prompt TTFT ≤ 2.5 s; no decode-path regression.
 
+### 9.1 How OMP actually drives our server (from the official docs — read https://omp.sh/docs/how-it-works , https://omp.sh/docs/context , https://omp.sh/docs/custom-models )
+- **Every turn = one full-context re-send over an OpenAI-compatible chat API.** Context = system prompt +
+  project files (AGENTS.md/RULES.md loaded every session) + full tool definitions + conversation turns +
+  tool results. Nothing is incremental at the protocol level → our value is 100% in KV reuse
+  (conversation/prefix cache, §9 design above). A stable system-prompt handling + chat template is a hard
+  requirement: if our template or tool-schema rendering changes between turns, our prefix cache never hits.
+- **Client-side context management**: output spilling (long tool outputs replaced by summaries; full text in
+  local:// files — these come back as our `read` results) and **auto-compaction near the window edge**:
+  older turns are replaced by a summary checkpoint. At compaction the prefix CHANGES (legit cache miss for
+  the summarized region) — our checkpoint/session logic must treat a post-compact turn as a new prefix, not
+  a bug. Their auto-compact fires at window-minus-reserve → with our advertised 262k we will see a compact
+  cycle in long sessions; checkpoints must make the post-compact re-prefill cheap too.
+- **Sessions are TREES** (`/tree` rewind, `/fork`, `/wt`): one client conversation = many branch variants
+  re-sent with common prefixes; keep-alive + per-conversation ownership + tail checkpoints (the Strata model)
+  is exactly the right structure; never global LRU-eject the main conversation when any other context arrives.
+- **Roles + subagents**: OMP routes model ROLES (default/smol/slow/task/commit/...) — pointed at our one
+  local model, all roles hit OUR endpoint, and `task` subagents run **concurrently with fresh contexts**.
+  `--parallel 1` would serialize them (correct but slow); the real requirement is a session slot table
+  (main + a few subagent contexts co-resident, §9 park/checkpoint) or user-side config: single role, no
+  subagents. Decide at V9-7 with measurements (KV size per role, 262k budget).
+
+### 9.2 Exact server compatibility checklist for ultrallm.exe (from https://omp.sh/docs/custom-models )
+- `/v1/models` must report the REAL context window (262148) and max output — OMP meters context and
+  auto-compacts from what we advertise; wrong numbers = premature compaction or overflow errors.
+- Discovery: act like the llama.cpp engine (auto-probed at `:8080`, then `:8989`) or be added via
+  `~/.omp/agent/models.yml` with `api: openai-completions`, `auth: none`.
+- MUST support: SSE streaming; OpenAI tool/function calling (OMP always sends full tool schemas); tool-result
+  message rounds; **token usage inside the stream** (final chunk `usage`, incl. cached tokens) — their
+  fallback `compat.supportsUsageInStreaming:false` exists for engines that skip it; we should send it.
+- Field tolerance (their `compat` switches tell us exactly what older servers get asked about): accept both
+  `max_completion_tokens` and `max_completion_tokens`; accept or 400-doc `developer` role; support
+  `tool_choice` or they disable it; ignore `reasoning_effort`; if emitting thinking, use the
+  `reasoning_content` field (qwen-chat-template convention).
+- Robustness: never 400 on unknown request fields (ignore them); correct 404 shape; graceful "context
+  overflow" error (their compactor retries); keep session KV warm across idle (approvals/tool runs take
+  minutes — keep_alive + parked conversations, §9 design).
+- Their docs warn small local models fail the TOOL LOOP, not chat. Our differentiator: a model that CAN
+  drive the tool loop; therefore JSON-strict tool-call emission is a correctness requirement — one malformed
+  call = their client re-sends the whole context = our TTFT ×2.
+
 ## 10. Cross-cutting
 
 - **sm_86 default-on switches (`nv_defaults.cpp`, exact table read 2026-12-26)**: ADAPT_LAG=2,
