@@ -12,6 +12,130 @@ architecture `qwen4exp`, 48 layers = **12 QSA + 36 GDN**, 512 experts/layer, top
 
 ---
 
+> **READ FIRST (CRITICAL): §21 arena pinning and §22 CUDA-graph capture-safety are placed at the top of this plan deliberately — every phase below is gated by them.**
+
+## 21. CRITICAL — Expert-arena pinning (read before touching ANY memory code)
+
+Where the code is: `include/strata/core/pinned.hpp` + `src/core/pinned.cu` (the arena),
+`include/strata/core/pin_budget.hpp` (the reserves), `pinned_ring.hpp`; tests: `pin_budget_test.cpp`,
+`pinned_alias_test.cpp`, `pinned_shared_test.cpp`, `memory_test.cpp`. Their startup line in Appendix A
+("pinned-memory headroom: holding 800 MiB…") is this system.
+
+### 21.1 How Strata does it (verified from source)
+The host arena holding ALL expert weights (~34 GB) must be page-locked or the copy engine never reaches full
+bandwidth. `PinnedArena` lifecycle, in strict order:
+1. **RESERVE FIRST (`pin_budget.hpp`)**: on Windows/WDDM a process may page-lock only ~half of RAM (the shared
+   memory segment). Before the arena pins anything the engine takes a SOFT reserve (640 MiB) and a HARD reserve
+   (160 MiB = quarter of soft). Soft is released right after the arena is placed; hard stays held until the
+   first post-arena pinned allocation (verify staging, KV copy tables) — that allocation uses
+   `host_allocator` and succeeds by drawing on it. A reserve that can't be taken is shrunk, then skipped:
+   pinning NEVER fails a start. (Linux: off — the NVIDIA driver pins past RLIMIT_MEMLOCK, no ceiling.)
+2. **Back the arena with large pages when possible** (Linux `MAP_HUGETLB`, Windows
+   `VirtualAlloc(MEM_LARGE_PAGES)` — needs SeLockMemoryPrivilege AND size = exact multiple of the large-page
+   size). 4 KB pages cost 8.3M TLB entries → TLB misses on every expert matvec. **The fallback to normal
+   pages is the common case, not an error — but it MUST be reported in the startup line, never silent.**
+3. **`cudaHostRegister` BEFORE any page is touched** (pinned.cu:795: "Register with CUDA BEFORE any page is
+   touched: cudaHostRegister pins what is resident now"). Never interleave touching and registering.
+4. **Full-arena registration, then SLICED fallback**: if the whole-arena register is refused, register
+   slice-by-slice from the start until the driver refuses; the pinned prefix (`registered_bytes`) is visible so
+   copies that stay inside one slice use DMA directly. Cap via `STRATA_ARENA_PIN_GIB` = N GiB / 0 (whole) /
+   unset (engine decides) / `auto`: auto = GPU shared-memory budget − used − **4 GiB kept free for allocations
+   after the arena** (`sliced_pin_limit`).
+5. **Unregistered remainder stays resident via the working-set lock** (lock_resident/unlock_resident; partial
+   locks unlock region-by-region in the destructor; unlock of never-locked pages is harmless).
+6. **Pin-by-need variant** (`STRATA_PIN_BY_NEED=1`): register only the hot byte-ranges, order = engine's
+   hotness; stop at the first driver refusal ("the WDDM budget is not something we can raise; we choose WHAT
+   to pin"); the holes get the working-set lock instead. Registered before touching, as always.
+7. **Deferred registration** (#285): reserve, then register slices on a worker thread while readers fill the
+   already-registered ones, publishing a `ready` counter — one 33 GiB registration costs ~2.5 s otherwise.
+8. **Windows/HIP GPU alias bookkeeping** (#3431): every registered range gets a second (GPU) address; main
+   holds address-space reservations (`set_held_address_space`, `alias_claims`, `set_idle_thread_stack`) so the
+   aliases always land in known, held windows.
+9. UMA/iGPU special case: arena is NOT registered at all (a userptr eviction resets the GPU queues mid-kernel);
+   working-set lock only. Linux exit path: `unregister_arena_ranges()` before process teardown.
+10. The arena always REPORTS: backing chosen + why, GiB pinned + slices + cap reason, reserves held — these
+    exact lines are the debugging surface (see Appendix A "pinned-memory headroom" line).
+
+### 21.2 CRITICAL rules for UltraLLM (obey everywhere, every phase)
+- **NO allocation after the pin without a pre-taken reserve.** Every pinned/mapped allocation that can happen
+  after arena setup goes through the guarded path (soft/hard reserve protocol, `host_allocator`-style retry).
+  This is why their old bug killed startup on a PC with 64 GB free RAM.
+- **Reserve → back → register → touch → use → unlock, in that order, always**; the destructor reverses it
+  exactly. No lazy allocation anywhere near the arena (existing plan rule, now with its reason).
+- **Register before touching pages. Never touch, then register.**
+- Treat the Windows pinned budget as ~½ RAM and never assume it: sliced/pin-by-need + caps; **pinning must
+  never fail engine start** — every failure path degrades to working-set lock and CONTINUES, with a log line.
+- **Always log what we got** (backing, pinned bytes, slices, refusal reason, reserves) — these lines are the
+  only way this system is debuggable; silence = bug.
+- Keep large-page usage opportunistic (privilege may be missing); a normal-page fallback is correct behavior,
+  a silent fallback is a bug.
+- One owner for the arena (expert_cache); the pin state (prefix, slices, locks) is its private bookkeeping —
+  readers/copies only read `registered_bytes`/`pin_ranges` to decide DMA-vs-copy paths.
+- Reproduce-exhaustion knob: their `STRATA_TEST_PIN_BUDGET_MIB=N` simulates the WDDM ceiling in any test —
+  copy the idea for our own unit tests.
+
+## 22. REQUIRED & CRITICAL — The CUDA Graph system (every kernel must be capture-safe)
+
+Where the code is: `include/strata/core/graph.hpp` + `src/core/graph.cpp` (GraphRegistry / CapturedGraph),
+`include/strata/core/host_graph_launch.hpp` (launch off-thread), `src/core/session.cpp` (the layer loop:
+capture ~line 226, doorbell loop from ~592), `src/core/verify.cpp` (the verify-window graph: zero-doorbell
+all-resident mode vs doorbell mode, ~line 1270-1407, 2193-2270), doorbell kernels in
+`src/kernels/cuda/elementwise.cu` (`doorbell_ring/publish/wait`), tests: `tests/core/host_graph_launch_test.cu`,
+`src/kernels/decode_cluster_parity.cpp` and the `*_parity.cpp` kernel tests run in captured form.
+Their three interface facts come from a micro-benchmark written to prove them (`bench/micro/graph_capture.cu`,
+cited in graph.hpp; file since cleaned from the tree) — "verify on the installed CUDA version with a minimal
+test before building on it".
+
+### 22.1 How Strata does it (verified from source)
+- **Shape: TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER** (session.cpp:226). `pre` graph = everything up to and
+  including the router + a DOORBELL ring (device publishes ids_/weights to pinned host memory and bumps a seq);
+  the host expert pool then runs on what the doorbell published; `post` graph = MoE combine + rest, using THIS
+  layer's weights. A single whole-layer graph is impossible because `moe_combine` needs the pool's answer and
+  the pool needs the router's output. (When experts are 100% VRAM-resident, verify.cpp switches to a
+  ZERO-DOORBELL all-resident window graph - one graph, no host round trip.)
+- **GraphRegistry** (`graph.hpp`): capture-once-replay-many keyed by `(layer_type, n_tokens)`; static input/
+  output buffers at fixed addresses; `record()` runs the callable exactly once (on capture); a capture that
+  produced ZERO nodes is an error ("wiring mistake", never replayed happily).
+- **Completion without stream-sync**: each graph records a done-event; the host uses `wait_ms` (poll the
+  DRIVER's event, never a memory spin — a memory-only spin starves the WDDM batched submission: measured
+  5,907 spins with the flag never flipping until any driver call). Timeouts = hard failures ("a hang, not
+  'probably fine'"). Zero `cudaStreamSynchronize` inside the layer loop.
+- **`HostGraphLaunch`**: a graph containing device doorbell-waits can block the launching thread inside the
+  instrumented launch; therefore the graph is launched on a helper thread while the service thread keeps
+  servicing doorbells; the launcher joins after, and an early failure first releases the GPU's mapped waits.
+- **Device-side waits inside graphs**: `doorbell_wait` (spin on the pinned doorbell flag), the PLE-ready flag
+  wait (verify.cpp: "the zero-doorbell window graph has one host wait, the PLE flag…") — the graph itself
+  waits for host-produced data instead of ending and re-launching.
+- **Warmup of every shape**: the registry records on first use of each `(layer_type, n_tokens)` key; window
+  sizes are a fixed small set (tokens-per-window ∈ spec window sizes), never per-step dynamic.
+
+### 22.2 REQUIRED & CRITICAL rules for UltraLLM
+- **ALL CODE IS CAPTURE-SAFE. This is a whole-project rule.** Every kernel/launcher added in any phase must
+  be safe to run inside `cudaStreamBeginCapture(ThreadLocal)`: no `cudaStreamSynchronize`/`cudaDeviceSync`/
+  event-sync/`cudaMemcpy` (blocking) inside a captured body — their instantiate error literally names this
+  ("a synchronous call in the layer?"); no host reads of device data mid-body; no lazy allocation; no host
+  control flow that depends on device values. Host-decides/launches-per-op code (our current CUDAGraph node
+  replay) does not qualify; the body must ONLY LAUNCH.
+- **Anything that changes per step lives in DEVICE memory, never in kernel arguments**: token positions, M-RoPE
+  indices, sequence offsets, window ids, expert ids (args are baked at capture; buffer CONTENTS are re-read at
+  replay — that is exactly what makes two-graph replay work). Our existing per-token position rule generalizes
+  to ALL variable data.
+- **Fixed addresses forever**: every buffer a captured body touches is allocated before capture (during init,
+  §21 order) and never reallocated/moved; the graph owns no memory. Combined with §21: allocation plan is
+  final before any capture.
+- **Host<->graph handoffs are explicit and only two kinds**: (a) DOORBELL (device publishes to pinned mapped
+  memory + seq; host polls the seq, runs the pool, post-graph consumes results) or (b) DEVICE WAIT KERNEL
+  inside the graph on a pinned flag (PLE-ready, expert-ready). Never end-and-sync mid-layer; never assume a
+  host memory spin will observe device writes (poll a driver event for graph completion).
+- **Graph shape set is closed and small**: keyed by (layer type, token count); new shapes only via explicit
+  capture, with zero-node capture treated as a bug. Warmup run before first replay of a shape; capture errors
+  abort startup, never fall back silently.
+- **Graph-launched-but-waiting patterns go through the out-of-thread launcher** (HostGraphLaunch) when the
+  same thread must service doorbells; the launching thread must never be the one the doorbell service needs.
+- Testing rule (copy theirs): kernel parity tests run in graph-captured form, not just direct-launched, so a
+  kernel that breaks capture fails CI immediately.
+
+
 ## 0. Measured baseline (2026-12-25, same box, same model) — this plan is judged against it
 
 | Metric | Strata (`strata-iq3_s.log`) | UltraLLM (`fnx_fwd_20261225_194037.log`) | Gap cause (measured, not theory) |
@@ -1128,127 +1252,6 @@ Dependency edges: 1.1→1.2→1.3→1.4 (prefill line); 1.2 kernels → 2.1 → 
 GLOBAL CONSTRAINTS applying to EVERY row above: §21 arena-pinning rules (reserve order, no alloc after pin) and
 §22 **ALL CODE IS CAPTURE-SAFE** (every kernel/launcher must be graph-capturable; parity tests run in captured form).
 Owner decisions already made: V9-8 is final; ESP/control vector, MTP/DFlash2, pack format, VMM KV stay parked (V9-X).
-
-## 21. CRITICAL — Expert-arena pinning (read before touching ANY memory code)
-
-Where the code is: `include/strata/core/pinned.hpp` + `src/core/pinned.cu` (the arena),
-`include/strata/core/pin_budget.hpp` (the reserves), `pinned_ring.hpp`; tests: `pin_budget_test.cpp`,
-`pinned_alias_test.cpp`, `pinned_shared_test.cpp`, `memory_test.cpp`. Their startup line in Appendix A
-("pinned-memory headroom: holding 800 MiB…") is this system.
-
-### 21.1 How Strata does it (verified from source)
-The host arena holding ALL expert weights (~34 GB) must be page-locked or the copy engine never reaches full
-bandwidth. `PinnedArena` lifecycle, in strict order:
-1. **RESERVE FIRST (`pin_budget.hpp`)**: on Windows/WDDM a process may page-lock only ~half of RAM (the shared
-   memory segment). Before the arena pins anything the engine takes a SOFT reserve (640 MiB) and a HARD reserve
-   (160 MiB = quarter of soft). Soft is released right after the arena is placed; hard stays held until the
-   first post-arena pinned allocation (verify staging, KV copy tables) — that allocation uses
-   `host_allocator` and succeeds by drawing on it. A reserve that can't be taken is shrunk, then skipped:
-   pinning NEVER fails a start. (Linux: off — the NVIDIA driver pins past RLIMIT_MEMLOCK, no ceiling.)
-2. **Back the arena with large pages when possible** (Linux `MAP_HUGETLB`, Windows
-   `VirtualAlloc(MEM_LARGE_PAGES)` — needs SeLockMemoryPrivilege AND size = exact multiple of the large-page
-   size). 4 KB pages cost 8.3M TLB entries → TLB misses on every expert matvec. **The fallback to normal
-   pages is the common case, not an error — but it MUST be reported in the startup line, never silent.**
-3. **`cudaHostRegister` BEFORE any page is touched** (pinned.cu:795: "Register with CUDA BEFORE any page is
-   touched: cudaHostRegister pins what is resident now"). Never interleave touching and registering.
-4. **Full-arena registration, then SLICED fallback**: if the whole-arena register is refused, register
-   slice-by-slice from the start until the driver refuses; the pinned prefix (`registered_bytes`) is visible so
-   copies that stay inside one slice use DMA directly. Cap via `STRATA_ARENA_PIN_GIB` = N GiB / 0 (whole) /
-   unset (engine decides) / `auto`: auto = GPU shared-memory budget − used − **4 GiB kept free for allocations
-   after the arena** (`sliced_pin_limit`).
-5. **Unregistered remainder stays resident via the working-set lock** (lock_resident/unlock_resident; partial
-   locks unlock region-by-region in the destructor; unlock of never-locked pages is harmless).
-6. **Pin-by-need variant** (`STRATA_PIN_BY_NEED=1`): register only the hot byte-ranges, order = engine's
-   hotness; stop at the first driver refusal ("the WDDM budget is not something we can raise; we choose WHAT
-   to pin"); the holes get the working-set lock instead. Registered before touching, as always.
-7. **Deferred registration** (#285): reserve, then register slices on a worker thread while readers fill the
-   already-registered ones, publishing a `ready` counter — one 33 GiB registration costs ~2.5 s otherwise.
-8. **Windows/HIP GPU alias bookkeeping** (#3431): every registered range gets a second (GPU) address; main
-   holds address-space reservations (`set_held_address_space`, `alias_claims`, `set_idle_thread_stack`) so the
-   aliases always land in known, held windows.
-9. UMA/iGPU special case: arena is NOT registered at all (a userptr eviction resets the GPU queues mid-kernel);
-   working-set lock only. Linux exit path: `unregister_arena_ranges()` before process teardown.
-10. The arena always REPORTS: backing chosen + why, GiB pinned + slices + cap reason, reserves held — these
-    exact lines are the debugging surface (see Appendix A "pinned-memory headroom" line).
-
-### 21.2 CRITICAL rules for UltraLLM (obey everywhere, every phase)
-- **NO allocation after the pin without a pre-taken reserve.** Every pinned/mapped allocation that can happen
-  after arena setup goes through the guarded path (soft/hard reserve protocol, `host_allocator`-style retry).
-  This is why their old bug killed startup on a PC with 64 GB free RAM.
-- **Reserve → back → register → touch → use → unlock, in that order, always**; the destructor reverses it
-  exactly. No lazy allocation anywhere near the arena (existing plan rule, now with its reason).
-- **Register before touching pages. Never touch, then register.**
-- Treat the Windows pinned budget as ~½ RAM and never assume it: sliced/pin-by-need + caps; **pinning must
-  never fail engine start** — every failure path degrades to working-set lock and CONTINUES, with a log line.
-- **Always log what we got** (backing, pinned bytes, slices, refusal reason, reserves) — these lines are the
-  only way this system is debuggable; silence = bug.
-- Keep large-page usage opportunistic (privilege may be missing); a normal-page fallback is correct behavior,
-  a silent fallback is a bug.
-- One owner for the arena (expert_cache); the pin state (prefix, slices, locks) is its private bookkeeping —
-  readers/copies only read `registered_bytes`/`pin_ranges` to decide DMA-vs-copy paths.
-- Reproduce-exhaustion knob: their `STRATA_TEST_PIN_BUDGET_MIB=N` simulates the WDDM ceiling in any test —
-  copy the idea for our own unit tests.
-
-## 22. REQUIRED & CRITICAL — The CUDA Graph system (every kernel must be capture-safe)
-
-Where the code is: `include/strata/core/graph.hpp` + `src/core/graph.cpp` (GraphRegistry / CapturedGraph),
-`include/strata/core/host_graph_launch.hpp` (launch off-thread), `src/core/session.cpp` (the layer loop:
-capture ~line 226, doorbell loop from ~592), `src/core/verify.cpp` (the verify-window graph: zero-doorbell
-all-resident mode vs doorbell mode, ~line 1270-1407, 2193-2270), doorbell kernels in
-`src/kernels/cuda/elementwise.cu` (`doorbell_ring/publish/wait`), tests: `tests/core/host_graph_launch_test.cu`,
-`src/kernels/decode_cluster_parity.cpp` and the `*_parity.cpp` kernel tests run in captured form.
-Their three interface facts come from a micro-benchmark written to prove them (`bench/micro/graph_capture.cu`,
-cited in graph.hpp; file since cleaned from the tree) — "verify on the installed CUDA version with a minimal
-test before building on it".
-
-### 22.1 How Strata does it (verified from source)
-- **Shape: TWO GRAPHS PER LAYER, SPLIT AT THE ROUTER** (session.cpp:226). `pre` graph = everything up to and
-  including the router + a DOORBELL ring (device publishes ids_/weights to pinned host memory and bumps a seq);
-  the host expert pool then runs on what the doorbell published; `post` graph = MoE combine + rest, using THIS
-  layer's weights. A single whole-layer graph is impossible because `moe_combine` needs the pool's answer and
-  the pool needs the router's output. (When experts are 100% VRAM-resident, verify.cpp switches to a
-  ZERO-DOORBELL all-resident window graph - one graph, no host round trip.)
-- **GraphRegistry** (`graph.hpp`): capture-once-replay-many keyed by `(layer_type, n_tokens)`; static input/
-  output buffers at fixed addresses; `record()` runs the callable exactly once (on capture); a capture that
-  produced ZERO nodes is an error ("wiring mistake", never replayed happily).
-- **Completion without stream-sync**: each graph records a done-event; the host uses `wait_ms` (poll the
-  DRIVER's event, never a memory spin — a memory-only spin starves the WDDM batched submission: measured
-  5,907 spins with the flag never flipping until any driver call). Timeouts = hard failures ("a hang, not
-  'probably fine'"). Zero `cudaStreamSynchronize` inside the layer loop.
-- **`HostGraphLaunch`**: a graph containing device doorbell-waits can block the launching thread inside the
-  instrumented launch; therefore the graph is launched on a helper thread while the service thread keeps
-  servicing doorbells; the launcher joins after, and an early failure first releases the GPU's mapped waits.
-- **Device-side waits inside graphs**: `doorbell_wait` (spin on the pinned doorbell flag), the PLE-ready flag
-  wait (verify.cpp: "the zero-doorbell window graph has one host wait, the PLE flag…") — the graph itself
-  waits for host-produced data instead of ending and re-launching.
-- **Warmup of every shape**: the registry records on first use of each `(layer_type, n_tokens)` key; window
-  sizes are a fixed small set (tokens-per-window ∈ spec window sizes), never per-step dynamic.
-
-### 22.2 REQUIRED & CRITICAL rules for UltraLLM
-- **ALL CODE IS CAPTURE-SAFE. This is a whole-project rule.** Every kernel/launcher added in any phase must
-  be safe to run inside `cudaStreamBeginCapture(ThreadLocal)`: no `cudaStreamSynchronize`/`cudaDeviceSync`/
-  event-sync/`cudaMemcpy` (blocking) inside a captured body — their instantiate error literally names this
-  ("a synchronous call in the layer?"); no host reads of device data mid-body; no lazy allocation; no host
-  control flow that depends on device values. Host-decides/launches-per-op code (our current CUDAGraph node
-  replay) does not qualify; the body must ONLY LAUNCH.
-- **Anything that changes per step lives in DEVICE memory, never in kernel arguments**: token positions, M-RoPE
-  indices, sequence offsets, window ids, expert ids (args are baked at capture; buffer CONTENTS are re-read at
-  replay — that is exactly what makes two-graph replay work). Our existing per-token position rule generalizes
-  to ALL variable data.
-- **Fixed addresses forever**: every buffer a captured body touches is allocated before capture (during init,
-  §21 order) and never reallocated/moved; the graph owns no memory. Combined with §21: allocation plan is
-  final before any capture.
-- **Host<->graph handoffs are explicit and only two kinds**: (a) DOORBELL (device publishes to pinned mapped
-  memory + seq; host polls the seq, runs the pool, post-graph consumes results) or (b) DEVICE WAIT KERNEL
-  inside the graph on a pinned flag (PLE-ready, expert-ready). Never end-and-sync mid-layer; never assume a
-  host memory spin will observe device writes (poll a driver event for graph completion).
-- **Graph shape set is closed and small**: keyed by (layer type, token count); new shapes only via explicit
-  capture, with zero-node capture treated as a bug. Warmup run before first replay of a shape; capture errors
-  abort startup, never fall back silently.
-- **Graph-launched-but-waiting patterns go through the out-of-thread launcher** (HostGraphLaunch) when the
-  same thread must service doorbells; the launching thread must never be the one the doorbell service needs.
-- Testing rule (copy theirs): kernel parity tests run in graph-captured form, not just direct-launched, so a
-  kernel that breaks capture fails CI immediately.
 
 ## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 
