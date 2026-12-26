@@ -29,8 +29,10 @@ Where the code is: `include/strata/core/pinned.hpp` + `src/core/pinned.cu` (the 
 ("pinned-memory headroom: holding 800 MiB…") is this system.
 
 ### 1.1 How Strata does it (verified from source)
-The host arena holding ALL expert weights (~34 GB) must be page-locked or the copy engine never reaches full
-bandwidth. `PinnedArena` lifecycle, in strict order:
+The host arena holding ALL expert weights — for OUR model ~50 GB (Strata's run: arena 50,295,996,416 B; whole-arena
+`cudaHostRegister` FAILS on this box; 45 slices = **43 GiB pinned** + working-set lock for the rest — Appendix A;
+we pin 44 GB today, same posture) — must be page-locked or the copy engine never reaches full bandwidth.
+`PinnedArena` lifecycle, in strict order:
 1. **RESERVE FIRST (`pin_budget.hpp`)**: on Windows/WDDM a process may page-lock only ~half of RAM (the shared
    memory segment). Before the arena pins anything the engine takes a SOFT reserve (640 MiB) and a HARD reserve
    (160 MiB = quarter of soft). Soft is released right after the arena is placed; hard stays held until the
