@@ -4215,3 +4215,6 @@ window. Mapped our 5 P11-H failure modes onto these rules. §23 row 2.3 now cite
   contract for our exact model (67 keys, repo+rev pin). Adopt: dependency-free gguf reader, machine quant
   tables, q4geo_synth synthetic models for unit tests, make_profile format, check_cuda_spills PTX spill gate
   into §22, intake metadata check in row 1.1.
+- §23 rows updated from new data: 1.1 fixture-metadata contract test + settings-register start; 2.3 explicit
+  §16.8 rebuild spec; 3.1 RNG hard rule + full-vocab-first; 3.2 CB=2+MT pinned -1 row format; 4.1 profile
+  pre-load/save; 5.1 §9.3 lifecycle + state split; 0.x test infra (spill gate, corpus, synth tests).
