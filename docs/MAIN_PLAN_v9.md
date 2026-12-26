@@ -1253,8 +1253,150 @@ GLOBAL CONSTRAINTS applying to EVERY row above: §1 arena-pinning rules (reserve
 §2 **ALL CODE IS CAPTURE-SAFE** (every kernel/launcher must be graph-capturable; parity tests run in captured form).
 Owner decisions already made: V9-8 is final; ESP/control vector, MTP/DFlash2, pack format, VMM KV stay parked (V9-X).
 
-## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
+## 24. Optimization candidates found on the web (2026-12-26 web sweep; details + links for later visits)
 
+RULE OF USE: everything here is a CANDIDATE, not plan-core. Each must pass a `ktest` micro-bench A/B on this
+box (method = §22) before entering any phase. None may violate §1/§2. Links kept for later deep visits.
+
+### 24.1 Prefill (prompt processing)
+- **Few-row MMQ for small M (verify windows, small GEMMs)** — llama.cpp merged "CUDA: few-row MMQ for BS
+  2-24" (Nov 2026): int8 tensor-core MMQ path extended down to tiny batch sizes instead of falling back to
+  per-row kernels. Exactly the shape of our multi-row verify windows (B=2..8) and HC small matmuls; pairs with
+  our §16.6 few-row `mmvq_moe` plan. Related: sglang "use MMQ from 2 rows" routing rule (PR #43427) — their
+  threshold logic for choosing GEMV vs MMQ per row count, worth copying as our kernel-selection table.
+  Candidate AFTER the single-row `mmvq_moe` is parity-clean.
+  Links: https://github.com/ggml-org/llama.cpp/pull/31533 , https://github.com/sgl-project/sglang/pull/43427
+- **i-quant → Q8-tile MMQ is the right shape (third-party proof + a MoE MMQ to study)** — sglang issue
+  #35019: engines WITHOUT an MMQ-equivalent for i-quants run prefill 4-6x slower on the same weights
+  (matches our §3 18.6 vs 922 gap exactly); sglang then ported llama.cpp's MMQ for EIGHT i-quant types
+  INCLUDING dense + MoE paths (PR #36122) — a second, recent implementation of exactly our `mmvq_moe`
+  problem; worth skimming for their MoE MMQ organization vs ours. llama.cpp's own path started with
+  IQ4/IQ2/IQ3 MMQ (PR #8278) and MMVQ coverage (PR #14858).
+  Links: https://github.com/sgl-project/sglang/issues/35019 ,
+  https://github.com/sgl-project/sglang/pull/36122 , https://github.com/ggml-org/llama.cpp/pull/8278 ,
+  https://github.com/ggml-org/llama.cpp/pull/15504
+- **Kernel-fusion campaign + concurrent streams (ordering reference)** — the llama.cpp CUDA token-generation
+  campaign (discussion #17621 + fusion PRs: add-chain fusion, add+RMSNorm fusion, general GEMV bias/GLU
+  fusion): their biggest TG wins came from fusing CHAINS (norm+add+activation into the GEMV epilogue) and
+  from independent-stream concurrency, with the caveat that fusion gains shrink as you approach the bandwidth
+  wall. Matches our §15 epilogization doctrine; use their ORDER (adds→norm→GLU fusion first).
+  Links: https://github.com/ggml-org/llama.cpp/discussions/17621 ,
+  https://github.com/ggml-org/llama.cpp/pull/16715 , https://github.com/ggml-org/llama.cpp/pull/15631
+- **INT8 prefill attention (SageAttention line)** — INT8 QK^T with per-row/per-block requant gives ~2× the
+  FP16 MMA rate on Ampere consumer cards (their bench suite covers RTX 3090; on sm_86 the Triton kernel is
+  the supported path). At 262K context prefill attention is a large slice of PP time; our `attention_causal`
+  is FP16 flash-style. CANDIDATE: INT8-QK prefill attention behind strict parity (this is logits — must clear
+  the §11 parity yardstick; keep FP16 fallback). Related: a FlashAttention-style kernel that reads **INT8 KV in
+  place** on sm86 (Ampere/Ada) — would pair with the Q8-KV plan (V9-5, §7.3).
+  Links: https://github.com/thu-ml/SageAttention/blob/main/bench/README.md ,
+  https://github.com/noon-at-cgn/pth-flash-attn , https://ollie.academy/curated/flash-attention/sageattention-int8-fp8
+- **W4A8/W8A8 prefill field report on RTX 3090 (sm_86, WSL2)** — confirms int8-activation stacks help on our
+  exact GPU class but modestly (+6.3% e2e measured; +9-13% on Q4/Q6 paths), vs much larger gains on datacenter
+  cards — keeps expectations honest for any W8A8 experiment we try.
+  Link: https://github.com/syv-ai/HyperQwen/issues/62
+
+### 24.2 Decode + MoE cache
+- **llama.cpp MoE cache = independent convergence on Strata's design** — their current `-cmoe`/`--moe-cache-*`
+  system (hot experts resident for decode+spec; cold uploads; new HYBRID mode: profiled-hot on GPU, cold
+  computed on CPU; plus a `--moe-cache-audit` JSONL recording hit rates, resident ids, transfer cost per run).
+  Two things to COPY: (a) the hybrid mode's split matches our V9-3 targets; (b) the AUDIT JSONL artifact — a
+  machine-readable per-run cache report beats log-scraping for our §22-style A/B harness.
+  Links: https://github.com/ggml-org/llama.cpp/blob/master/docs/moe-cache.md ,
+  https://github.com/ggml-org/llama.cpp/pull/30594 , https://github.com/ggml-org/llama.cpp/pull/30966
+- **DAOP: predictive expert pre-calculation** — overlaps the NEXT layer's expert transfer one layer early
+  (choose-and-prefetch one layer ahead, hide transfer behind current compute). Our V9-3 overlap only covers the
+  CURRENT layer. CANDIDATE after V9-3: one-layer-early router prediction (cheap on device; risk: wrong
+  prediction evicts something hot — needs the §14 admission stats to guard).
+  Link: https://arxiv.org/abs/2501.10375
+- **HybriMoE: importance-based residency instead of frequency-only** — keeps experts resident by offline-profiled
+  IMPORTANCE (activation magnitude), not just hit frequency; big simulated gains on hybrid boxes. We have the
+  asset already (`moe_expert_importance.npz`, §14). CANDIDATE experiment for §23 row 4.1: seed the cache
+  admission policy with the importance profile for the first N turns, then let frequency-LRU adapt.
+  Link: https://arxiv.org/abs/2504.05897
+- **KTransformers (paper + code)** — the CPU/GPU hybrid MoE design: GPU keeps attention + shared experts,
+  CPU computes routed experts with repacked q4_K_8x8×q8_K GEMM (AVX-512 on Xeon). Transferable = the POLICY
+  (what stays where, prefill splitting, overlap); their CPU kernels need ISA we do not have, but the repack
+  panel shape matches 24.4 item 1.
+  Links: https://arxiv.org/abs/2508.00673 , https://github.com/kvcache-ai/KTransformers
+
+### 24.3 CUDA graphs
+- **Conditional graph nodes (CUDA 12.4+)** — IF/WHILE/SWITCH-style conditional nodes: the 48-layer loop and
+  router-dependent branches can live INSIDE one device-side graph, removing per-layer graph launches AND the
+  doorbell round-trips for device-decidable branches. This is the endgame form of our V9-4 session graph.
+  MUST verify sm_86 support on our installed driver in ktest before designing on it (docs gate on CUDA 12.4+;
+  the blog demos CUDA 12.4-12.8).
+  Links: https://developer.nvidia.com/blog/dynamic-control-flow-in-cuda-graphs-with-device-graph-launch/ ,
+  https://developer.nvidia.com/blog/dynamic-control-flow-in-cuda-graphs-with-device-graph-launch/ (conditional
+  nodes section) , https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#graph-conditional-nodes
+- **Graph launch cost vs graph size — two directly relevant findings** — (a) NVIDIA: newer CUDA/driver does
+  CONSTANT-TIME launch for straight-line graphs (and faster instantiation); (b) llama.cpp "chunk graphs to
+  amortize graph launch" (ORippler idea, merged): launch cost scales with graph node count, so chunked
+  per-layer graphs beat one mega-graph for TG. Our §2 two-graphs-per-layer choice matches (b); run our own
+  launch-vs-size micro (their style) to pick chunk granularity for 48×48. NOTE: their numbers say multi-GPU
+  unchanged — relevant only if split-KV ever lands.
+  Links: https://developer.nvidia.com/blog/constant-time-launch-for-straight-line-cuda-graphs-and-other-performance-enhancements/ ,
+  https://github.com/ggml-org/llama.cpp/pull/30804 , https://github.com/ggml-org/llama.cpp/issues/6763
+- **Device-graph launch (half host launch overhead)** — launching a graph from device code ≈2× cheaper launch
+  than host, but device-graph management constraints (stream, upload) are strict. Only worth revisiting if the
+  §22 doorbell structure ever moves fully on-device (see conditional nodes). Note only.
+  Link: https://developer.nvidia.com/blog/enabling-dynamic-control-flow-in-cuda-graphs-with-device-graph-launch/
+
+### 24.4 CPU (Ryzen 5000 = Zen 3: AVX2 + BMI2, no AVX-512, no AVX-VNNI)
+- **8x4 repacked-panel GEMV/GEMM for AVX2 (top CPU candidate)** — llama.cpp PR #35890 "add AVX2 q4_K_8x4 and
+  q8_K_4x4 repack kernels" (opened Dec 2026; the 8x8 repack infra it builds on is upstream in
+  `ggml/src/ggml-cpu/repack.h/.cuh` — see also the VNNI upgrade #33343): interleaved 8xN weight panels remove
+  per-subblock shuffle work from the inner loop on plain AVX2. Directly transferable to our `iq3_gemm`/CPU-tier
+  GEMV (IQ3_S = superblocks of subweights; same nibble/8-bit unpack structure). Must dump-and-verify against
+  current `ggml_vec_dot_iq3_s_q8_K` output (FMA order!).
+  Links: https://github.com/ggml-org/llama.cpp/pull/35890 ,
+  https://github.com/ggml-org/llama.cpp/pull/33343 ,
+  https://github.com/ggml-org/llama.cpp/pull/35845 (separate PR: kills `vpsignb` in the AVX2 Q4_K GEMM via
+  amortized shifted-sum, their title claims +6-17% PP — same class of instruction diet for our kernels)
+- **BMI `pdep` is microcoded and slow on AMD Zen before Zen4** — llama.cpp hit exactly this in the IQ1_S
+  AVX2 dot (`_pdep_u64` for grid-index extraction = microcoded on Zen), and special-cased AMD. AUDIT ACTION
+  for us: grep our AVX2 i-quant kernels for `_pdep_u64`/`_pext_u64` — IQ3_S code uses the same bit-trick
+  style; if present, replace with table-based decode on Zen targets.
+  Link: https://github.com/ggml-org/llama.cpp/pull/33293
+- **i-quant AVX2 GEMM panel (`block_iqp_x8`)** — llama.cpp's AVX2 i-quant GEMM path uses 8-row weight panels
+  with per-row float dequant factors + int32 bias (`ggml/src/ggml-cpu/llamafile/sgemm.cpp`, `block_iqp_x8`) —
+  same structure we should mirror for CPU-tier expert GEMM when B>1 (multi-row verify on CPU). Start reading
+  from that file's `block_iqp_x8` / `iq3_mm` code rather than an issue thread.
+  Link: https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+- **Decode CPU thread discipline** — community baseline + thread-flag docs agree: beyond physical cores (or
+  ~4-8 threads on small cores) bandwidth-bound decode REGRESSES; prefill scales further with more threads.
+  Rule for us: separate thread counts for CPU-tier decode workers vs CPU prefill participation; pin to cores
+  (we have no SMT here, but workers compete with the main thread — same lesson).
+  Links: https://www.multigrid.ai/learn/llamacpp-threads-flag ,
+  https://github.com/MrLordCat/llama.cpp-rdna-lab/blob/master/docs/research/cpu-perf/D078_CPU_BASELINE_AND_HOTSPOTS.md
+
+### 24.5 GEMM vs GEMV doctrine (external confirmation + one paper to read)
+- **Flat-GEMM/GEMV doctrine page** — clean statement of what §15 already encodes: decode kernels are judged by
+  achieved memory bandwidth while streaming W; M=1 needs no tensor cores; multi-row only matters when we
+  deliberately grow B (verify windows, drafts). Good citation for the plan's kernel-selection table.
+  Link: https://mseyfi.github.io/llm-vlm/inference/linear-operators-gemm-gemv-and-flat-gemm.html
+- **Quantized GEMV via tensor cores (journal paper)** — dequant→int8 MMA GEMV designs incl. Ampere
+  mma.int8 analysis — same mechanism as our `mmvq`/`mmq`; useful for the "when does tensor-core GEMV beat
+  CUDA-core GEMV" crossover question (their crossover: model must not be fully L2-resident).
+  Link: https://link.springer.com/article/10.1007/s11227-025-06993-6
+
+### 24.6 Speculative decoding
+- **EAGLE-3 (NeurIPS 2025)** — feature-level drafter with multi-layer feature fusion + "training-time test";
+  the strongest published drafter line to date (their paper reports up to ~6.5× over vanilla decode on
+  favorable workloads). NOT free for us: requires a trained head on this model — V9-X material ONLY (same
+  slot as MTP/DFlash2). If a compatible head ever exists, plug it into the §8 drafter interface, nothing else.
+  Links: https://arxiv.org/abs/2503.01840 ,
+  https://proceedings.neurips.cc/paper_files/paper/2025/hash/c7b5a35ea35ee5a24262654427770575-Abstract-Conference.html
+- **"Far, Not Long" — spec acceptance collapses at long context** (Dec 2026): measures why draft acceptance
+  falls off on long contexts and fixes it ("FreeLong") — EAGLE 1.7→2.0× recovered. CRITICAL for us: our OMP
+  use is 262K context; §23 row 3.1 acceptance targets MUST be measured at long context, not 4K. Candidate
+  technique: anchor draft selection to far/recent structure rather than plain n-gram recency.
+  Link: https://arxiv.org/abs/2612.03576
+- **"Speculative Decoding: Reality or Illusion?"** — end-to-end study: on real interactive workloads the
+  speedup is far below paper numbers when prompts dominate; supports our "prefill speed first, spec second"
+  §11 ordering and warns against over-tuning accept-rate on toy prompts.
+  Link: https://arxiv.org/abs/2601.11580
+
+## Appendix A — Recorded log of one Strata run (verbatim copy of G:/AI/Text/Apps/Strata/strata_log.txt, added 2026-12-26)
 Same GPU as our box (RTX 3070 Ti, sm_86), same model/quant (IQ3_S native pack), sm_86 perf switches ON by default, vision reader active, spec 4, control-vector projection. Use as the reference log shape + default set for every V9 phase comparison.
 
 ```text
