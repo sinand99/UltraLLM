@@ -43,6 +43,17 @@ source of task order and per-row status. Do not restate the plan here — append
   quantizer 80/80-chunk divergence, zeroed hit rows, plan-before-CPU, hit_poke), §8 (MTP dense-attention
   <2051 cells = no indexer state for draft cells; prompt-room in-place lend; 0.89/0.86/0.85 probe baseline),
   §23 rows 2.1/2.3/3.1 updated with the new implementation guards.
+- Deep-scan EXTENDED (2026-12-26/27): FULL read of `prefill/prefill.cpp` (9053 ln) + `program/generate.cpp`
+  (23145 ln, all engine-relevant regions). Digests appended to `docs/deep_scan.md` (2 new sections). Woven
+  into the plan: §6.3 item 3 (group-gather/one-wait/one-event, issuer thread, quantize_scatter — from their
+  measured WDDM costs), §7.4 guards (window warm-up capture at startup; zero per-token allocs), §10 new
+  "WDDM event/wait discipline" rule (event record ~80us / wait ~45us / per-expert bubble ~10us — batch per
+  GROUP, sparse events, dedupe), §24.1 candidates (layer-major super-chunk prefill ~8× PCIe cut — NOT
+  bit-identical, own parity decision; routed-stream drop), §24.2 candidates (elastic K/V via VMM taking
+  cache slots, addresses stable for graphs; fill-is-policy + per-layer admission + coverage-curve math;
+  routing-trace off-by-one guard for our profile tool). Also verified already-planned items against source:
+  FNX_MQ_DIRECT == STRATA_MMQ_DIRECT incl. slot-guard; F-2 fused write+next-norm; union scratch region;
+  XN_F16 write-FP16-direct; CPU-share auto-balance (alt-arms + prime probes) matches §9 gate intent.
 - §10.1 added: per-switch implementation mechanics for the whole sm_86 default set (SIDE_MIXER graph branches
   mode1/2, ATTN_DAILY pre75 chunk kernel, GR_UP75 latency-removed HC up-proj (LR=320, T>=3), GU_SWIGLU fused
   epilogue, QSA_ROWS register-resident NQ<=4 scoring, B6_MMVQ_ROWS activation-fragment reuse + kIL table gen for

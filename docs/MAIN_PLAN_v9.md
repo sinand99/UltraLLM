@@ -350,7 +350,13 @@ prefill rows to CPU); no direct-in-place reads; MMQ kernels ported and probe-ver
    ids/bounds per group incl. bounds pad-skip (probe tab3/tab4 PASS); device-side dst.
 2. Group-scratch + sub-range semantics (`FNX_MQ_CAP` rows cap; bounds sub-tables) — their exact
    bounded-pipeline shape.
-3. Gather-ahead: ping-pong pools + copy stream; delete the inter-group sync.
+3. Gather-ahead: ping-pong pools + copy stream; delete the inter-group sync. Per the
+   prefill.cpp full scan (deep_scan): copy the WHOLE group's blobs in ONE gather launch,
+   wait ONCE on the group's last streamed copy (copy stream is in-order), release all the
+   group's ring slots with ONE event (slot→event indirection); keep a dedicated pinned
+   host ISSUER thread for all ring copies so the kernel-launching thread never blocks
+   behind host blob reads; activations via `quantize_scatter` = quantize each token ONCE,
+   scatter its K row copies.
 4. Direct-in-place for resident experts: 16-param host table + select chain (`mul_mat_q_tab_case`),
    zero gather; `FNX_MQ_DIRECT=1`.
 5. Prefill keeps all rows on device (no CPU split).
@@ -484,8 +490,14 @@ bug class Strata already paid for; we must not rediscover them):**
   `cudaEventQuery` on the hit event after launch ("hit_poke") is what lets WDDM enter the driver and start
   the GPU work while the host is still in the pool — same effect as our §2.1 5,907-spin observation; and
   measure `hit_ready` vs `hit_late` (did the GPU finish while the pool ran?) as a first-class counter.
-- For verify windows later: per-entry kind (vram/pcie/peer/cpu/skip), dedupe distinct experts, split jobs at
-  MAXT tokens, per-row weighted combine stays the GPU's — the pool answer is NEVER weighted.
+ - For verify windows later: per-entry kind (vram/pcie/peer/cpu/skip), dedupe distinct experts, split jobs at
+   MAXT tokens, per-row weighted combine stays the GPU's — the pool answer is NEVER weighted.
+ - Capture every window width BEFORE serving: one dummy window per allowed width at
+   startup, then `session_zero` the state (Strata's window warm-up — capture paid inside
+   the first real request cost them +60 ms mid-request); and the token path allocates
+   NOTHING at steady state — per-token `cudaHostAlloc/cudaFreeHost` is a hidden
+   device-wide sync (their P2.T10; scratch + pins made once). Both from the generate.cpp
+   scan, deep_scan.
 Gate: eager-vs-graph parity line gone (graph strictly faster); wall ≈ GPU body 1.25–1.65 ms/layer
 group → unspec 25–37 t/s; this closes P11-D and P10d's verify-width capture need (widths 1,2,3,4,
 5,6,12 per theirs).
@@ -627,6 +639,15 @@ Grounded in `generate.cpp` (anchors); ultrallm.exe must ship the same semantics 
   24/24 identical); its −1% cost is accepted. All are "exact" (parity-preserving); we port each as
   an A/B-gated switch — any that doesn't win a census A/B on our box doesn't ship.
   [spread across V9-3/4/5/6]
+- **WDDM event/wait discipline (prefill.cpp full scan, 2026-12-27 — measured in their comments)**:
+  under WDDM `cudaEventRecord` ≈ 80 us and a cross-stream `cudaStreamWaitEvent` ≈ 45 us PER
+  SUBMISSION (vs ~3/~0 us on Linux); one gather+wait+record per streamed expert ≈ 10 us GPU
+  bubble each — 226 ms of their 32K prompt. Rules for every host-orchestrated section we run
+  (prompt path above all): batch per GROUP (one gather launch, one wait on the group's last
+  copy, one release event covering all group slots via an event-index indirection); sparse
+  copied-events (record every Nth, consumer waits the first recorded entry ≥ needed — copy
+  stream is in-order) + wait dedupe (same release event ⇒ skip); never per-op timing events —
+  dedupe same-phase marks. Their defaults are exactly this; our §6.3/§7.4 wording follows it.
 #### 10.1 How Strata implements each sm_86 default switch (implementation detail for our port, code-read 2026-12-26)
 We implement ALL of these and enable them by default (same "exact or it does not ship" rule). Mechanics:
 - **SIDE_MIXER=2** (`verify.cpp:259-278,1373-1384`; forks 34a35db+b063c13): mode 1 puts the mixer's
@@ -1653,6 +1674,22 @@ box (method = §22) before entering any phase. None may violate §1/§2. Links k
   cards — keeps expectations honest for any W8A8 experiment we try.
   Link: https://github.com/syv-ai/HyperQwen/issues/62
 
+- **Layer-major prefill (super-chunk; their `lm_run`, full scan 2026-12-27)** — read a super-chunk
+  (default 8K, rule-on 32K) LAYER BY LAYER: per layer, prefetch all non-resident expert blobs on
+  host threads while the sub-chunks' attention halves run, run attention+router+shared for every
+  sub-chunk (FFN write deferred into the accumulator), then run that layer's experts ONCE for the
+  whole super-chunk: each expert blob crosses PCIe exactly once per layer instead of once per chunk
+  (8× traffic cut at 8K/1K), one host grouping over all rows, results scattered per token
+  (`moe_scatter_add` + weighted tables); super-chunk R rows live in pinned host (ping-pong on the
+  copy stream) or VRAM when they fit. NOT bit-identical to chunk-major (expert sums in group order,
+  FP32) — would need our §11 parity gate as its own decision. Strongest known lever for the 26K/18.6→
+  gap once V9-1 works; keep chunk-major as the parity reference path. Full digest: deep_scan prefill.cpp.
+- **Routed stream (copy-on-demand for streamed experts, `STRATA_PREFILL_ROUTED_STREAM`)** — issuer keeps
+  ≤16 copies queued ahead of the link; each layer's host grouping publishes its counts; entries not yet
+  issued that NO token of the chunk routes to are dropped before copying (same bits, less PCIe). Needs
+  our grouping to run before the copy walk passes that layer — natural once §6.3 ordering lands. Candidate
+  census after V9-1 (their gate metric: `experts_streamed` MB drop at equal tokens).
+
 ### 24.2 Decode + MoE cache
 - **llama.cpp MoE cache = independent convergence on Strata's design** — their current `-cmoe`/`--moe-cache-*`
   system (hot experts resident for decode+spec; cold uploads; new HYBRID mode: profiled-hot on GPU, cold
@@ -1681,6 +1718,22 @@ box (method = §22) before entering any phase. None may violate §1/§2. Links k
   ring so the expert look-ahead prefetch ALSO works for experts that are pinned-RAM-resident (not just cached
   ones): gathers land in FS slots instead of racing the arena. Cheap memory, hides pread latency ahead of the
   router. Gate against our look-ahead gather in row 2.1 with ktest/bench before adopting.
+- **Elastic K/V via VMM borrowing cache slots (their `--kv-grow`, generate.cpp scan 2026-12-27)** — the
+  262K-context K/V pools (≈3.35 GiB at int8 incl. drafter) reserve VRAM the cache needs; instead map
+  physical VMM chunks only for cells a request reaches; growth takes whole chunks from the expert
+  cache's cool slots below the prompt loan (floor 128 slots, 8192-cell steps, heat-ranked swap keeps the
+  hotter expert), short requests hand chunks back and slots refill from the profile. Addresses NEVER move,
+  so captured graphs stay valid — direct fit for §7.4 + §9.1 and the long-context cliff noted there.
+  Same machinery also gives runtime cache resize between requests (`VRAM [mib]`, segments; evicted slots
+  become ordinary CPU misses).
+- **Cache sizing math + fill policy (their driver scan)** — (a) admission FILL is the policy: rank-order
+  fill once at startup until full, PER-LAYER admission so one hot layer cannot starve the rest; advise/
+  read-ahead 256 pairs, unbuffered reads batched 64; (b) held-fraction coverage model H(f)=1−(1−f)^3
+  fits their measured hit mass vs slots (power-law fits are rig-specific — reuse the CURVE, not their
+  numbers) to price cache-vs-KV-vs-buffers trades; (c) after fill, release VRAM-held pairs' pages from an
+  mmap arena and prefetch the non-held ones. Our profile tooling (row 5.x) must guard their trace
+  off-by-one: the pool adapter advances `layers` as it consumes — capture the layer index BEFORE the
+  dispatch consumes it, or bounds-check.
 
 ### 24.3 CUDA graphs
 - **Conditional graph nodes (CUDA 12.4+)** — IF/WHILE/SWITCH-style conditional nodes: the 48-layer loop and
