@@ -7,7 +7,7 @@ Project's Github repository: https://github.com/sinand99/UltraLLM
 Project's current local location: D:\dev\proj\personal\UltraLLM
 
 In docs folder:
-- Read MAIN_PLAN_v8.md file to learn the details.
+- Read docs/MAIN_PLAN_v9.md file to learn the details (v9 is the single plan of record; §23 = task order & status).
 - Read ARCHITECTURE_ANALYSIS.md for architecture comparison of UltraLLM and Strata.
 - Read Strata_Arch_Prefill.md, Strata_Arch_Decode.md, Strata_Arch_Memory.md and Strata_Arch_Ref.md to learn about Strata's architecture.
 - Read Model_README.md file to learn about the model.
@@ -43,7 +43,7 @@ Our main goal is the catch up and then beat Strata. Reaching maximum speed witho
 
 ## Status
 
-- The project is not fully completed yet. Current phase in the plan: V9-1 (docs/MAIN_PLAN_v9.md)
+- The project is not fully completed yet. Plan v9 is frozen/feature-complete; coding not started yet — awaiting owner GO for §23 row 1.1.
 - CUDA graph Infrastructure partially done (GDN + HC + Router). Whole-step graph is to be implemented.
 - Main engine exe is ultrallm.exe (in ultrallm folder). It is a OpenAI API compatible http server.
 - There are various tools in apps folder for inference testing, metadata extracting, dump comparing, benchmarking etc.
