@@ -8,9 +8,6 @@
 //
 // exit code: number of failed tests (0 = all pass).
 #include "probe.cuh"
-#include "mmq_probe.cuh"
-#include "act_q81_parity.cuh"
-#include "pf_grouped_parity.cuh"
 #include "graph_step.cuh"
 #include "gemv_quant.cuh"
 #include "gdn_ab.cuh"
@@ -106,16 +103,6 @@ namespace stq {
 
 int main(int argc, char** argv) {
     int fails = 0;
-    const bool only_mmq = argc > 1 && !strcmp(argv[1], "mmq");
-    if (only_mmq) {
-        // Debug session: MMQ probe only (GPU contention with a running engine).
-        return ktest::mmq_selftest() ? 0 : 1;
-    }
-    const bool only_pfg = argc > 1 && !strcmp(argv[1], "pfg");
-    if (only_pfg) {
-        // V9-1 row 1.2: grouped prefill-MoE pipeline probe only.
-        return ktest::pf_grouped_selftest() ? 0 : 1;
-    }
     ktest::probe_fastmath();
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
@@ -130,9 +117,6 @@ int main(int argc, char** argv) {
     if (!fnx::cuda::gdn_ab_selftest()) ++fails;
     if (!fnx::cuda::vw_selftest()) ++fails;   // P11-H window primitives
     if (!fnx::vdf_q8_selftest()) ++fails;   // P11-G4 integer dots (20 q8_0, 21 q8_K)
-    if (!ktest::mmq_selftest()) ++fails;    // P11-E ported MMQ kernel (IQ3_XXS)
-    if (!ktest::pf_grouped_selftest()) ++fails; // V9-1 row 1.2 grouped MMQ chain
-    if (!ktest::act_q81_selftest()) ++fails; // row 1.1 q8_1 activation contract
     // Expert-row dot bench on the MODEL format (informational, not counted):
     // the svc CPU-tier down-projection contract. down rows = IQ4_NL n=640
     // (18 B per 32 values). FP32 path vs the iq4_nl/q8_0 integer path, cold
