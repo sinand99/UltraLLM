@@ -67,7 +67,10 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- AWAIT GO -> §23 row 1.1 (q8_1 contract + fixture metadata test).
+- 2026-12-27 REVERT (owner): ALL 1.2 prefill-MoE/MMQ work removed - src/cuda/mmq_port/,
+  moe_mq.*, ktest mmq probes (mmq_probe, pf_grouped_parity, act_q81_parity) deleted; tree
+  back to pre-1.1 engine code (solution build verified green). Row 1.2 = NOT-STARTED again.
+- AWAIT GO -> re-plan row 1.2 from §11/§23 with owner before ANY porting.
 
 ## Rules that live HERE (operational, not in the plan)
 
@@ -116,7 +119,10 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
   our card, CPU_IQ_ALL_EXACT1 AVX2 exact single-token rows). We will implement all and enable by default with
   drop-one A/B + parity mirrors in ktest.
 
-## §23 row 1.1 DONE (2026-12-27) — three test deliverables, zero engine-code change
+## §23 row 1.1 PARTIAL after revert (2026-12-27) — deliverable history
+- REVERT NOTE: the act_q81_parity test files and all of src/cuda/mmq_port/ were DELETED on
+  owner instruction 2026-12-27 (1.2 restart). The metadata fixture checker, settings register
+  and their tools remain and are still valid. Original PASS records below are historical.
 - **A. q8_1 activation contract test** `apps/fnx_ktest/act_q81_parity.{cu,cuh}` (called from fnx_ktest.cpp):
   host scalar reference reproduces quantize_mmq_q8_1 BYTE-FOR-BYTE: d_inv=127/amax, q=(char)roundf(x*d_inv),
   d=1/d_inv; all 3 ds-layouts via the types that select them (IQ3_S/IQ3_XXS→D4, Q5_K/Q4_K→DS4, Q2_K→D2S6);
@@ -158,77 +164,3 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
   INSIDE the ktest project first, with a selftest function; it is integrated into the engine ONLY
   after it passes all ktest tests. (row 1.2 step A follows exactly this.)
 
-## §23 row 1.2 — coding plan (GO 2026-12-27): prefill MoE = MMQ grouped pipeline (V9-1)
-AUDIT (what "PARTIAL" actually is, verified in code):
-- Live prefill MoE GPU path = our own `fnx::cuda::moe_grouped_layer` (src/cuda/gemv_quant.cu:9908+):
-  FP16-dequant engine (X half planes, NG=16 G/U/D staging rings, gr_rb for raw types 18/22/21/23 gu +
-  20/42 dn), default ON (FNX_MOE_PF_GPU), device reduce moe_reduce_kernel, scratch = slab borrow
-  (GlRegions, moe_scratch_alloc — §1-compliant, no cudaMalloc after pin). This is §16.1's "FP16 dequant
-  path = last resort" — hence 18.6 t/s.
-- MMQ assets ported + green (ktest 2026-12-27 run: 0 failed): mul_mat_q (+tab variant), moe_mmq_tab
-  pointer-table launch, mmq-probe tab3 (scatter ids) + tab4 (bounds pad-skip) PASS at model shapes,
-  quantize_mmq_q8_1 + quantize_scatter launchers, act_q81 q8_1 contract PASS. Strata's run_tab admits
-  exactly our model's types (Q2_0/IQ2_*/IQ3_XXS/IQ3_S/IQ4_NL/IQ4_XS/Q8_0, moe_mmq.cu:154) — our tab
-  instances must be extended to the same list (check moe_mmq_tab.cuh instances first).
-- NOT started = the row: MMQ branch + q8_1 activation plane (quantize_scatter currently called by
-  nobody) + device-side dst/SwiGLU chain + per-group ids/bounds tables + gather-ahead/ISSUER +
-  direct-in-place for residents + removing residual CPU row split in prefill.
-STEPS (each committed after verification):
-  A. ktest grouped probe FIRST (apps/fnx_ktest, new pf_grouped or extend mmq_probe): the full grouped
-     sequence at model shapes L0/L47 types: quantize_scatter(cur,ids) -> gate/up mul_mat_q_tab ->
-     device SwiGLU -> quantize H -> down mul_mat_q_tab -> device reduce; vs CPU fused vec_dot reference.
-     Correctness + per-stage timings. Locks the pipeline contract off-engine. §2 discipline: every launch
-     capture-safe (ids/bounds/counts in device buffers only; no sync/memcpy in body).
-  B. Engine: add MMQ branch INSIDE moe_grouped_layer (same signature; forward.cpp:4432 dispatch
-     unchanged), selected by FNX_MOE_PF_MMQ (default ON when run_tab admits the layer's types; FP16
-     branch kept as fallback). New GlRegions members: XQ q8_1 plane (T rows, scatter fan-out ids),
-     Yg/Yu (reuse), H q8_1, bounds/ids device tables, dst device-side (moe_reduce_kernel path reused).
-     Sizes bounded by g_planned_chunk(512): reserve up-front via slab borrow only (§1 order).
-  C. Pipeline per §6.3-3: ONE gather launch per expert group on a dedicated copy stream; single wait
-     after last copy of the group; single release (bounds sub-tables, pad-skip semantics tab4);
-     FNX_MQ_CAP sub-range table; pinned HOST ISSUER thread owns all blob uploads so the launch thread
-     never blocks; direct-in-place: resident experts (P11-C cache) go straight into mmq_x_tab, zero
-     gather, FNX_MQ_DIRECT=1.
-  D. Item 5: no CPU row split for prefill rows once MMQ branch is up (CPU path stays only for
-     non-admitting types/Verify phase; count and report).
-  GATES: §6.3: phase census aligned (gather+wait-copy <15% of MoE section; gemm visible); prefill ≥400
-     t/s on test_long, push toward 900; §7 parity: KL < 0.080 prefill, ids non-garbage. Numeric
-     yardstick = KL (int path not bit-equal to FP16/CPU — same stance as P6e note at forward.cpp:4331).
-  COMPILE RULE: every new .cu touching mmq_port carries -prec-div=true -prec-sqrt=true -ftz=false
-  (§23 header note). act_q81_selftest stays green.
-DATA/CODE AVAILABILITY: model GGUF + pack profile ok; Strata refs local: prefill.cpp (orchestrator,
-full-read digest in deep_scan.md), moe_mmq.cu (run_tab/chain), moe_mmq_tab.{cuh,hpp} (already ported),
-moe_fused_iq.cu (fallback target if MMQ misses the bar — 3383 ln, only if below-bar rule triggers);
-ktest harness + CPU reference vec_dot exist. Chunk auto-policy/streamed-walk floor = V9-2, not here.
-RISKS: WDDM pinned budget for new planes (use §1 reserve protocol; measure GlRegions growth at 512);
-ISSUER thread + WDDM submission (§10 WDDM rule: batch, sparse events); V9-4 graph-capture later is the
-reason A must be capture-clean from day one.
-
-### Row 1.2 step A RESULT — grouped MMQ pipeline probe: PASS (2026-12-27)
-- apps/fnx_ktest/pf_grouped_parity.cu(+.cuh) added (fnx_ktest.vcxproj with the IEEE compile rule,
-  fnx_ktest.cpp default suite + `pfg` flag). ktest.exe pfg = PASS.
-- What it verifies (all model type pairs IQ3_XXS/IQ2_S/IQ3_S/IQ4_XS x IQ4_NL/Q2_0, single group,
-  bounds = per-expert column windows over pair rows, ids = pair->dst row, quantize_scatter Xq plane,
-  gate/up as ONE 1280-row table launch, swiglu, quantize(H), down, combine):
-  gu & down rows vs CPU dots on the GPU's own q8_1 planes: <=4.6e-7 relative; Hq vs host q8_1
-  quantizer: BYTE-EXACT (270/480-block mismatch was the probe's own bug, see below); swiglu 4e-7 rel;
-  table-pointing-at-resident vs table-pointing-at-gather-slab: BIT-IDENTICAL; reruns bit-stable;
-  sentinel pre-zero: zero unwritten cells.
-- Timing (64-token chunk, 16-expert group, 26.2 MiB weights): FULL group 1.11 ms
-  (quant_act .13 / gu .39 / swiglu .13 / quant_h .14 / dn .18 / combine .14 ms) - small-chunk launch-
-  bound cost, engine chunks amortize; not a gate.
-- DEBUG LESSONS (root cause of the long tail): the "garbage/NaN/stream-k" scare was a PROBE bug -
-  quantize_mmq_q8_1's non-scatter form takes ids[pair] -> SOURCE ROW; I passed the (t,s)->pair map as
-  that table, so it read rows past the 6-token x plane. Always use quantize_scatter (Strata's default).
-  Second real trap: absolute error gates are meaningless for random-byte weights (outputs O(1e7));
-  gates are RELATIVE to plane magnitude. Third: MSBuild "succeeded" while NOT relinking after edits -
-  always `touch src; msbuild; ls -l exe; run` in one command.
-- Pipeline contract for step B is now pinned exactly as Strata's (prefill.cpp 6073-6135):
-  bounds_host = absolute cumulative rows per expert (order-sorted), bounds[n]=rows_local; per-group
-  RELATIVE bounds for down at bounds_host[n+1+g*(MG+1)+i]; ids = identity with margin
-  roundup(maxr,128)+128 (mmq_ids_margin.hpp); Xq = one quantize_scatter per layer; dn xq = quantize(H)
-  over the group's H rows. Engine walk must produce exactly these tables.
-NEXT: step B - MMQ branch inside moe_grouped_layer (gemv_quant.cu:9908) per the plan:
-  FNX_MOE_PF_MMQ gate, GlRegions planes (Xq/Hq q8_1, bounds/ids device tables), gather-ahead per
-  group (copy stream, single wait/release), residents via table->cache pointers (FNX_MQ_DIRECT),
-  device reduce unchanged; then D (no CPU rows) + engine tests (test_prefill/test_long, KL).

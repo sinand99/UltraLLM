@@ -157,6 +157,7 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 6. New plan has been saved to "docs/MAIN_PLAN_v9.md" (faithful Strata port, speed first; supersedes v8) Follow it strictly. Do NOT deviate from the plan!
 7. If you can't figure out how to implement a feature, scan Strata's code and directly port their code (copy verbatim if compatible).
 8. Never invent new things from your memory. If you are unsure about something, search the web. Do not use shortcuts or workarounds. Always double check your code. Numerical bugs will break token parity, so be extra careful with kernel / math codes.
+9. Use detailed commenting. ALWAYS write what the code does and also critical info and warnings as comments over the code.
 
 ## Testing:
 
@@ -174,6 +175,7 @@ Critical Constraint: Must work with CUDA Graph capture → no dynamic kernel lau
 - Use subagents sparingly and ONLY if it is absolutely necessary. They are slow and inefficient.
 - Do not blindly copy code from Strata. Confirm if it is actually used by the engine by tracing and scanning the code files. Strata support multiple models. We only work with Qwen3.8 Flash Next. (internal name is qwen4exp. Other names like qwen35 and q36 are NOT our engine) So only take the code that runs that model. Read the docs\strata_files.txt
 - For technical and coding rules, read coding_rules.md in the root folder.
+- NEVER start a task before reading docs/MAIN_PLAN_v9.md and every document it references for that task (§ sections, deep_scan.md, Progress.md status). Reading the plan is step zero of every task. (owner, 2026-12-27)
 - All logs and outputs must go to logs folder.
 - Do not delete any files from the root folder without my approval.
 - Do not litter the root folder. Always delete temp files after usage..
