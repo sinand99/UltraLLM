@@ -67,10 +67,54 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- 2026-12-27 REVERT (owner): ALL 1.2 prefill-MoE/MMQ work removed - src/cuda/mmq_port/,
-  moe_mq.*, ktest mmq probes (mmq_probe, pf_grouped_parity, act_q81_parity) deleted; tree
-  back to pre-1.1 engine code (solution build verified green). Row 1.2 = NOT-STARTED again.
-- AWAIT GO -> re-plan row 1.2 from §11/§23 with owner before ANY porting.
+- 2026-12-27 OWNER GO: §23 starts with row 1.1 completion, then 1.2. Owner rulings:
+  (a) COPY STRATA MMQ CODE VERBATIM (formats, all kernels, invocation code); filter out
+  code for other model types + other hardware (Blackwell, non-Ampere, unused types).
+  (b) 1.2 REPLACES the current prefill MoE (WMMA moe_grouped_layer) with the MMQ path —
+  full restructure, old form retired, not mix-and-match.
+  (c) NEVER copy code from the reverted commits (d9773bb / 2236d39 side) — broken.
+
+## §23 LOCAL EXECUTION PLAN (2026-12-27; survives compaction; plan-of-record stays MAIN_PLAN_v9)
+
+### Source of truth for the MMQ port (verified 2026-12-27)
+- Engine ggml = `G:/AI/Text/Apps/Strata/third_party/strata-ggml` (cmake/strata_ggml.cmake:
+  vendored default; UPSTREAM.md "the ggml sources Strata's engine builds", pin 3cf03257f219).
+  Its mmq.cuh/quantize.cu/mmq-config-ampere/mmq-load-tiles/mmq-vec-dot/vecdotq are
+  byte-identical to the strata-llama copies; `third_party/llama.cpp` = upstream reference,
+  not built; `strata-llama` = model-math oracle (§4d) only.
+- Port source files (verbatim, filtered):
+  strata-ggml/ggml/src/ggml-cuda/{mmq.cuh, mmq-config-ampere.cuh, mmq-load-tiles.cuh,
+  mmq-vec-dot.cuh, vecdotq.cuh, quantize.cu(q8_1 part only), common.cuh-shims, mma.cuh} +
+  template-instances/mmq-instance-{iq3_xxs,iq3_s,iq2_s,iq2_xs,iq4_nl,iq4_xs,q2_0}.cu +
+  invocation: Strata src/prefill/{moe_mmq.cu, moe_mmq_tab.cuh, moe_mmq_tab.hpp,
+  mmq_tab_instance.cu.in, include/strata/prefill/moe_mmq.hpp}.
+- Our expert type IDs (verified gemv_quant.cuh:653 + ktest bench lines): IQ3_XXS=18,
+  IQ4_NL=20, IQ3_S=21, IQ2_S=22, Q2_0=42 (+IQ4_XS path exists; full per-layer list from
+  the loader at 1.2 time). Per mmq_get_q8_1_ds_layout all of these map to D4.
+- Destination (OWNER RULING 2026-12-27, supersedes src/cuda/mmq_port): ALL GGML code lives in
+  `src/vendor/ggml/` — headers at root, CUDA code under `src/vendor/ggml/ggml-cuda/`
+  (include path added to fnx.common.props). EVERY TU that instantiates these kernels carries
+  per-CudaCompile `-prec-div=true -prec-sqrt=true -ftz=false` (gdn_ab pattern).
+  MSBuild CUDA task does NOT inherit the project's IncludePath or CppLanguageStandard: each
+  vendor CudaCompile item needs `<AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;...`
+  and `--std=c++20` in AdditionalOptions (verified 2026-12-27).
+
+### Row 1.1 status: DONE (2026-12-27, this session — see "row 1.1 DONE" log block below).
+### (The implementation list that was here is superseded by the DONE block; the deliverable
+### was the same: verbatim act_q8_1 port + byte-exact selftest wired into fnx_ktest.)
+
+### Row 1.2 (after 1.1): prefill MoE = streamed walk + grouped IQ (MMQ) — REPLACE
+- Port the MMQ kernel family above into src/cuda/mmq_port/, filtered to the 7 x-type
+  instances + AMPERE configs only; invocation = Strata moe_mmq/moe_mmq_tab (16-param host
+  table + select chain, FNX_MQ_DIRECT=1), q8_1 planes via quantize_scatter_mmq_q8_1
+  (ids = row->token), group-scratch cap FNX_MQ_CAP + sub-range bounds tables, gather-ahead
+  ping-pong + copy stream + ONE event per group (§10 WDDM discipline), prefill keeps all
+  rows on device. moe_grouped_layer (WMMA f16) retired from the prefill walk (kept
+  unreferenced until parity passes, then deleted).
+- Register new FNX_MQ_*/ULTRA_* switches via tools/settings_register.py before commit.
+- Gates: §22.3 census (gather/wait small), prefill >= 400 t/s interim on test_long,
+  prefill parity top20>=18/20 & KL<0.060 (test_prefill/test_short), decode ids parity.
+  Commit per verified step.
 
 ## Rules that live HERE (operational, not in the plan)
 
@@ -154,6 +198,38 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 - Verified end-to-end under autopilot only (test_meta.bat, removed after use): logs/ktest_actq81.txt
   (act_q81 PASS, ktest 0 failed), logs/meta_json.txt (2 files complete). Plan §23 row 1.1 → DONE.
 - NEXT: row 1.2 (prefill MoE streamed walk + grouped IQ kernel) per §23 — await owner GO.
+
+## §23 row 1.1 DONE (2026-12-27, second pass after revert)
+- Vendor copy (owner ruling: all ggml in src/vendor/ggml): from strata-ggml took common.cuh,
+  mma.cuh, mmq.cuh, quantize.cu/.cuh, vecdotq.cuh, mmq-load-tiles.cuh, mmq-vec-dot.cuh,
+  mmq-config-tiles.cuh, mmq-config-table-common.cuh, mmq-config-impl-common.cuh,
+  mmq-config-define-*.cuh, mmq-config-ampere.cuh ONLY (all other arch config files deleted),
+  template-instances/{iq3_xxs,iq2_s,iq3_s,iq4_nl,iq4_xs,q2_0}.cu (7 x-types arrive with 1.2),
+  vendors/cuda.h, ggml-cuda.h, ggml-backend.h, ggml-alloc.h, gguf.h.
+  FILTERED per owner: PASCAL/HIP/Blackwell/MMP code paths removed from mmq.cuh (get_config =
+  AMPERE only), quantize.cu, mmq-load-tiles.cuh, mmq-vec-dot.cuh (SASS-probe: no arch macro
+  in the p00000 generated code = dead even at compile; PASCAL branches would not compile here).
+- Build: quantize.cu compiled into fnx_core (CudaCompile item, IEEE flags + --std=c++20 +
+  AdditionalIncludeDirectories — MSBuild CUDA task inherits neither). Standalone nvcc pass of
+  quantize.cu + all 6 vendored template-instances (sm_86) verified before wiring.
+- Contract test `apps/fnx_ktest/act_q81_selftest.{cuh,cpp}` (host-ref vs device, BYTE-EXACT):
+  D4/IQ3_S + DS4/Q4_K + D2S6/Q2_K full-row x 20 blocks, ids row-indirection, scatter K=10 +
+  untouched-rows 0xAA check; rows: pow2-ties, lcg, zero-subblocks, 5e-38 (subnormal d),
+  5e-39 (FTZ probe). RESULT: PASS, ktest exit 0 (logs/ktest_actq81.txt).
+- NEW CONTRACT FACT (found by the test, first run): out-of-range q is NOT 0 — CUDA converts
+  via SATURATING cvt.rzi: NaN->0, +inf->(int8_t)0x7F=-1, -inf->0. Only reachable when amax
+  is 0/subnormal (d_inv=inf); reference models it, test pins it.
+- FastMath guard PROVEN (owner question): rebuilt with the IEEE flags REMOVED from the item ->
+  act_q81 FAILS with 18 mismatches (d off by 1-2 ulp = MUFU.RCP; subnormal halves flushed to
+  0) — logs/ktest_fastmath_probe.txt. Flags restored -> PASS again. The claim in the earlier
+  session was correct; the test is now the standing guard.
+- B (meta fixture checker) untouched by this line; needs a fresh fnx_meta dump to re-run
+  (logs/meta_json.txt removed in working tree by owner). C (settings-register) re-run: PASS,
+  register refreshed to current tree (177 names — reverted mmq_port names dropped).
+- Row 1.2 head start: mmq.cuh + load-tiles + vec-dot + iq3_xxs/iq2_s/iq3_s/iq4_nl/iq4_xs/
+  q2_0 instance TUs already vendored and nvcc-verified; 1.2 = add x-type instances
+  (q4_0/q4_1/q5_0/q5_1/q6_0/k-quants as the census needs), mmq_get_instance select chain +
+  invocation tables (Strata src/prefill/moe_mmq.cu pattern), and the forward-walk swap.
 
 ## Standing practice (owner, 2026-12-27)
 - BEFORE starting coding on ANY §23 row: (1) write the concrete coding plan into this file (survives

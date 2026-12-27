@@ -8,6 +8,7 @@
 //
 // exit code: number of failed tests (0 = all pass).
 #include "probe.cuh"
+#include "act_q81_selftest.cuh"
 #include "graph_step.cuh"
 #include "gemv_quant.cuh"
 #include "gdn_ab.cuh"
@@ -104,6 +105,7 @@ namespace stq {
 int main(int argc, char** argv) {
     int fails = 0;
     ktest::probe_fastmath();
+    if (!ktest::act_q81_selftest()) ++fails;   // §23 row 1.1 q8_1 activation contract
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;

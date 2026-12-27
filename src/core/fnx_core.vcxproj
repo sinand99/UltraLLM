@@ -70,6 +70,17 @@
     <CudaCompile Include="..\cuda\moe_graph.cu" />
     <CudaCompile Include="..\cuda\moe_graph.cuh" />
     <CudaCompile Include="..\cuda\hc_fused.cuh" />
+    <!-- §23 row 1.1: vendor GGML MMQ q8_1 activation quantizer. The per-CudaCompile
+         IEEE options are MANDATORY (q8_1 bit contract; FastMath lowers 127.0f/amax and
+         1.0f/d_inv to MUFU.RCP and flushes subnormal d - act_q81_selftest guards it). -->
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\quantize.cu">
+      <!-- The MSBuild CUDA task does not inherit the project IncludePath or the props
+           CppLanguageStandard for this item; pass them explicitly (common.cuh uses C++17
+           structured bindings + needs the vendored ggml headers on the include path). -->
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <None Include="..\vendor\ggml\ggml-cuda\quantize.cuh" />
     <ClInclude Include="expert_arena.h" />
     <ClInclude Include="fnx_conv.h" />
     <ClInclude Include="fnx_dump.h" />
