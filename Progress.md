@@ -103,18 +103,72 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 ### (The implementation list that was here is superseded by the DONE block; the deliverable
 ### was the same: verbatim act_q8_1 port + byte-exact selftest wired into fnx_ktest.)
 
-### Row 1.2 (after 1.1): prefill MoE = streamed walk + grouped IQ (MMQ) — REPLACE
-- Port the MMQ kernel family above into src/cuda/mmq_port/, filtered to the 7 x-type
-  instances + AMPERE configs only; invocation = Strata moe_mmq/moe_mmq_tab (16-param host
-  table + select chain, FNX_MQ_DIRECT=1), q8_1 planes via quantize_scatter_mmq_q8_1
-  (ids = row->token), group-scratch cap FNX_MQ_CAP + sub-range bounds tables, gather-ahead
-  ping-pong + copy stream + ONE event per group (§10 WDDM discipline), prefill keeps all
-  rows on device. moe_grouped_layer (WMMA f16) retired from the prefill walk (kept
-  unreferenced until parity passes, then deleted).
-- Register new FNX_MQ_*/ULTRA_* switches via tools/settings_register.py before commit.
-- Gates: §22.3 census (gather/wait small), prefill >= 400 t/s interim on test_long,
-  prefill parity top20>=18/20 & KL<0.060 (test_prefill/test_short), decode ids parity.
-  Commit per verified step.
+### Row 1.2 (after 1.1): prefill MoE = grouped IQ (MMQ) — REPLACE the WMMA path
+Owner rule (2026-12-27): COPY Strata's invocation files VERBATIM (only necessary changes),
+test in ktest FIRST, then swap the engine call site, then autopilot. Engine code = flat in
+src/cuda (NO new directories, NOT vendor). Plan locked:
+- Port verbatim into src/cuda/: moe_mmq.hpp, moe_mmq_helpers.cu (from moe_helpers.cu),
+  moe_mmq.cu, moe_mmq_tab.cuh/.hpp + 6 tab-instance TUs, mmq_ids_margin.hpp. Namespace
+  strata::prefill::mmq kept.
+  FILTER OUT (not our model/hw): NVFP4, trellis TQ*, K-quants, Q5_0, IQ2_XXS/IQ2_XS/Q8_0,
+  iq4_w4a8, swiglu_quant (SM60-exp), scale_gu_rows/scale_down_rows/swiglu_scaled/
+  down_row_scales (NVFP4-only), gather_strata_q2 (Strata pack), f16_to_f32/set_bounds (HIP).
+  NECESSARY changes only: matrix_bytes/q8_bytes via ggml.h sizes (Strata uses its own type
+  table); STRATA_* -> FNX_* env names; supported()/run switch = our 6 types (gu: 18/21/22/23,
+  dn: 20/42). mul_mat_q_case instances = the vendored template-instances (added to fnx_core
+  with the IEEE-flag pattern).
+- Engine driver src/cuda/moe_mmq_layer.cu (ours): EXACT moe_grouped_layer contract (host
+  in/out: gbase/ubase/dbase host ptrs + strides, ex/T/tok/ncr, part_out, rowmap/sw/NU/acc).
+  Internals: Cu/Tk upload -> quantize_scatter (D4, all 6 types) -> per group<=16: H2D raw
+  GGUF blocks into [gate|up]+down group buffers, bounds abs(gu)/rel(dn), ids identity +
+  mmq_ids_table_rows margin -> Product gu -> swiglu(split) -> quantize H -> Product dn ->
+  Yd -> the existing D2H + moe_reduce finish. Buffers from the same moe_scratch slab borrow
+  as the WMMA driver (G/U/D 16*matrix_bytes, xq=q8_bytes(ncr,E), GU ncr*2FE*4, H ncr*FE*4,
+  HQ=q8_bytes(ncr,FE), Yd ncr*E*4, Cu/Tk/B/ids).
+- Call site forward.cpp ~4344: moe_grouped_layer -> moe_mmq_layer (same type gate);
+  FNX_MQ=0 restores the WMMA path until owner approves its deletion.
+- ktest FIRST: fnx_mmq_selftest — (1) Product vs host dequant+f32 ref all 6 types (int8 tol);
+  (2) tab vs gathered BIT-EXACT (Strata prefill_mmq_tab_test rule); (3) quantize_scatter vs
+  quantize through the same product BIT-EXACT; (4) moe_mmq_layer vs CPU-expert reference
+  within tolerance. act_q81 must stay PASS (flag guard).
+- Register FNX_MQ_* via tools/settings_register.py before commit.
+
+#### Row 1.2 implementation status (2026-12-27, session 3)
+- PORT DONE + nvcc-verified (IEEE flags, standalone probe, ALL-PORT-COMPILE-OK):
+  src/cuda/{moe_mmq.hpp, moe_mmq.cu, moe_mmq_helpers.cu, moe_mmq_tab.cuh/.hpp,
+  mmq_tab_instance_{iq3_xxs,iq2_s,iq3_s,iq4_nl,iq4_xs,q2_0}.cu, mmq_ids_margin.hpp,
+  ggml_cuda_host.cu}. Filters per the list above applied; quantize.cuh include added to
+  moe_mmq.cu (Strata gets it transitively; we need it explicit).
+- moe_mmq_tab.cuh: upstream's two mul_mat_q_process_tile/stream_k_fixup signature
+  static_asserts REMOVED with a comment - nvcc 13.4 + MSVC host: std::is_same against the
+  decltype of any __device__ function with __restrict__ params is FALSE even vs itself
+  (proved standalone). Not a signature drift: our vendored mmq.cuh is byte-identical to the
+  pin the copy was verified against; the real net is the call sites in the same header.
+- Engine driver (locked design, mirrors Strata prefill.cpp ~6849-6900 non-direct walk):
+  src/cuda/moe_mmq_layer.cu, EXACT moe_grouped_layer signature (gemv_quant.cuh:692).
+  Sequence: H2D cur/tok/cstart -> mmq::quantize(cur, ids=tok, Xq, gu_ty) [cr-order rows] ->
+  iota identity table (mmq_ids_table_rows margin) -> per group NG=16: H2D gate|up contig
+  into G (expert_bytes=2*FE*rb), down into D, bounds=B+j0 GLOBAL for gu / group-RELATIVE
+  small array for dn (Hq is r0-based) -> Product gu (dst=GU+global rows, ids=identity) ->
+  swiglu(interleaved=false: native [gate;up] blocks) -> quantize(H+r0*FE)->Hq ->
+  Product dn (dst=Dm+r0*E, ids=identity-local) -> moe_reduce combine (rowmap/sw/acc,
+  same contract as moe_grouped_layer) -> D2H. NO WeightTab/direct in v1 (experts stream,
+  nothing resident); FNX_MQ_DIRECT plumbing stays ported but unused.
+- OWNER RULE confirmed: prefill borrowing MUST NOT break. The driver borrows the SAME
+  moe_scratch slab as the WMMA driver (moe_scratch_alloc/reset, g_gl_ready keyed by
+  ncr/eb like gemv_quant.cu:9938), NO new cudaMalloc after the 44 GiB pin. EXCEPTION:
+  mmq::Context's ggml pool cudaMallocs small fixup buffers on first use -> Context is
+  constructed at engine init BEFORE the pin (moe_mmq_init(), called from the same place as
+  the existing pre-pin reservations), never lazily.
+- Sizes (ncr=T*NU rows): G=16*2*FE*rb_gu, D=16*E*rb_dn, Xq=q8_bytes(ncr,E),
+  GU=ncr*2FE*4, H=ncr*FE*4, Hq=q8_bytes(ncr,FE), Dm=ncr*E*4, B=(n_experts+1)*4,
+  ids table = mmq_ids_table_rows(ncr,T) ints. ~same order as the WMMA driver's regions.
+- fnx_core.vcxproj: add the 8 ported TUs + 6 tab instances with the per-CudaCompile
+  IEEE flags + AdditionalIncludeDirectories pattern (like quantize.cu at :76-80). The
+  vendored ggml-cuda/template-instances/mmq-instance-*.cu are NOT added: moe_mmq.cu's
+  switch implicitly instantiates mul_mat_q_case for exactly the 6 types (header-defined
+  template) - the instance TUs would be duplicate work. ktest adds ggml-quants.c
+  (host dequant refs) for the selftest.
 
 ## Rules that live HERE (operational, not in the plan)
 
@@ -240,3 +294,52 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
   INSIDE the ktest project first, with a selftest function; it is integrated into the engine ONLY
   after it passes all ktest tests. (row 1.2 step A follows exactly this.)
 
+
+## §23 row 1.2 STATUS (2026-12-28): MMQ prefill path LIVE; speed gate NOT met — analysis below
+What shipped (all engine-side, verified by test_long 3416 tok, logs/test_3416.txt):
+- moe_mmq_layer.cu: strata-mmq gu/dn group pipeline replaces grouped WMMA completely.
+  WMMA call removed from forward.cpp (owner rule); MMQ failure = abort(), NO CPU fallback.
+- ROOT CAUSE of the old "mmq stream-k launch FAIL" + PC stall: NOT stream-k, NOT VRAM.
+  (1) async H2D from PAGEABLE arena memory (above the 44.00 GiB WDDM pin budget) fails
+      with cudaErrorInvalidValue on this process; (2) the vendor tiling early-return path
+      had no error check, so the stale error surfaced at the NEXT launch. Fixed: pinned
+      gather staging (per-parity cudaHostAlloc, PRE-PIN, groups outside get_pinned_limit()
+      memcpy to staging + 2 bulk copies) + error checks on EVERY vendor launch path.
+- QSA (owner: "fix the qsa score failure"): root cause = ws_mark_pinned() post-pin policy
+    refuses qs_buf growth; the rw block sizes qsa scratch for DECODE only (no T dim).
+    Fixed: cuda::qsa_reserve(T=maxchunk, nv=maxctx, IH, ID, top_pool) called from
+    gpu_reserve_all (PRE-PIN). Result: qsa topk now runs FULL DEVICE ("FUSED
+    score+tau+pick dev-scalar T=512 nv=640 np=512"). The "qsa score: GPU path failed"
+    WARN was a stale-flag false alarm (qs_done never set when a device pick arm ran) —
+    guard fixed at forward.cpp:7330.
+- x4/b4 CPU-MoE self-checks: gated with !pf_done (they verified the CPU prefill fallback,
+    which MMQ makes unreachable; they were logging in PREFILL for nothing).
+- CPROF instrumentation added in run_layers (temporary, remove with row 1.3 cleanup):
+    proves run_layers wall == chunk wall (4.06-4.57 s per 512-tok chunk), maxLayerGap
+    ~210 ms @L1 in every chunk.
+MEASURED (clean, no trace): prefill 3416 tok = 109.9 tk/s (was 56 with WMMA); decode
+unchanged 6-7 tk/s; greedy ids identical to the pre-fix run (meaningful, stable).
+
+### Why 500 tk/s is NOT reachable by row 1.2 alone (investigation, owner request)
+Evidence stack:
+1. ktest (pure MMQ, weights already in VRAM): FULL group (16 experts, 26.2 MiB) = 0.241 ms
+   -> 32 groups = 7.7 ms/layer -> ~0.37 s/chunk MoE. The KERNELS are fast enough.
+2. Engine: moe phase counter = 1.56 s/chunk (33 ms/layer) — 4x the pure-kernel cost; the
+   difference is WEIGHT GATHERING: chunk-major walks each layer once per 512-tok chunk, so
+   ~480 distinct experts x 2.66 MB = ~1.3 GB of expert bytes must reach VRAM PER LAYER PER
+   CHUNK. Physics: 48 x 1.3 GB = 61 GB per 512-tok chunk = 120 MB/token; at the measured
+   25.3 GB/s PCIe that is ~4.8 ms/token = ~200 tk/s HARD CEILING for chunk-major, before
+   any kernel time. Our 110 tk/s is inside a factor 2 of that ceiling.
+3. The remaining ~2.3 s/chunk is unaccounted host time inside the loop (step counters
+   cover only 2.3 of 4.6 s; 124 syncs/token per the old bottleneck note) — launch/sync
+   overhead that the plan's graph + batched-upload rows remove.
+4. Strata on THIS GPU (strata-iq3_s.log): cold 497 tok = 286 tk/s, 3679 tok = 459 tk/s,
+   but 82179 tok = 1507 tk/s via "layer-major (layers 0..48): 17169 tokens in 3 super-
+   chunks of up to 6144... 142354 MB streamed, 428 resident" = 8.3 MB/token (vs our 120
+   MB/token). Layer-major + super-chunks amortize the expert stream across thousands of
+   tokens; that IS plan row 1.3 ("layer-major = plan core", §23 audit note).
+CONCLUSION: 500-900 tk/s @4K needs row 1.3 (layer-major prefill + super-chunk batching +
+resident experts), exactly the plan's order. Row 1.2 delivered the MMQ kernels + contract
++ engine wiring it requires; do NOT stop the project here, do NOT expect the gate from 1.2.
+NEXT (row 1.3, owner approval required — architectural): layer-major prefill driver over
+super-chunks, keeping the frozen row-1.2 MMQ kernels and combine contract unchanged.

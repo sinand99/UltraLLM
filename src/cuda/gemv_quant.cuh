@@ -645,6 +645,10 @@ namespace fnx {
         void    moe_slab_release();
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
+        /// Read back the registered host range (see set_pinned_limit). Callers that
+        /// stage H2D copies MUST use this: async copies from pageable host memory
+        /// fail on this process (working set fully locked).
+        void    get_pinned_limit(const void** base, size_t* bytes);
         bool    moe_down_gate_test();
         int64_t moe_down_gpu_calls();
         void    moe_down_shutdown();
@@ -698,6 +702,20 @@ namespace fnx {
             const uint64_t* rowmap = nullptr, const float* sw = nullptr,
             int64_t NU = 0, float* acc_io = nullptr);
 
+        // §23 row 1.2: prefill MoE through the ported strata::prefill::mmq (llama.cpp
+        // MMQ). EXACT moe_grouped_layer contract; replaces it when supported+enabled.
+        bool moe_mmq_supported(int gu_ty, int dn_ty, int64_t E, int64_t FE);
+        bool moe_mmq_reserve(int64_t E, int64_t FE);   // Context/pool + streams, PRE-PIN
+        void moe_mmq_free();
+        bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
+            const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
+            int64_t gstride, int64_t ustride, int64_t dstride,
+            const int32_t* experts, int n_experts, const int32_t* cstart,
+            const float* cur, int T, const int32_t* tok, int64_t ncr,
+            float* part_out,
+            const uint64_t* rowmap = nullptr, const float* sw = nullptr,
+            int64_t NU = 0, float* acc_io = nullptr);
+
         uint64_t moe_grp_bytes();
         uint64_t moe_grp_experts();
         void     moe_grp_reset();
@@ -720,6 +738,11 @@ namespace fnx {
             int T, int64_t n_vis, uint32_t n_head, uint32_t dim, float scale,
             int64_t pos_start, uint32_t kpool, float* s_out);
         void qsa_score_free();
+        // Pre-pin reserve of the score/top-k/pick scratch for the worst prefill
+        // shape (T x nv scores, T x top_pool picks). Run BEFORE ws_mark_pinned:
+        // post-pin growth is refused by design (row 1.2, 2026-12-28).
+        bool qsa_reserve(int T, int64_t nv_max, uint32_t n_head, uint32_t dim,
+            uint32_t top_pool);
 
         bool fa2_prefill_q8(const float* q, const uint8_t* K8, const uint8_t* V8,
             int row_bytes, const uint8_t* mk, int T, int n_kv, int Hq, int Hkv,

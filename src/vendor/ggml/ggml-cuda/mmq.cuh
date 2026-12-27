@@ -4,6 +4,7 @@
 
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 
 #define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
 #define MMQ_ITER_K             256
@@ -1404,15 +1405,53 @@ static void launch_mul_mat_q(ggml_backend_cuda_context & ctx, const mmq_args & a
          sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
          ntx_fd);
 
+    {   // FNX: the tiling-mode return path had NO error check - a failed launch there
+        // surfaces at the NEXT checked call and gets misattributed. Check here.
+        const cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "mmq stream-k launch FAIL type=%d J=%d I=%d Kv=%d nthr=(%u,%u,%u) smem=%llu "
+                         "blocks=%u ntx=%d nty=%d ntzw=%d err=%s\n",
+                         (int) type, config.J, config.I, config.K_vram,
+                         block_dims.x, block_dims.y, block_dims.z, (unsigned long long) nbytes_shared,
+                         block_nums_stream_k.x, ntx, nty, ntzw, cudaGetErrorName(err));
+            std::fflush(stderr);
+        }
+        CUDA_CHECK(err);
+    }
     if (!fixup_needed) {
         return;
     }
 
-    CUDA_CHECK(cudaGetLastError());
+    {   // FNX: full launch parameters on failure - the bare CHECK hides which arg is bad
+        const cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "mmq stream-k launch FAIL type=%d J=%d I=%d Kv=%d nthr=(%u,%u,%u) smem=%llu "
+                         "blocks=%u fixup=(%u,%u,1) ntx=%d nty=%d ntzw=%d nrows_x=%lld ncols_x=%lld nrows_dst=%lld "
+                         "ncols_dst=%lld stride_row_x=%lld s1=%lld s2=%lld s3=%lld id=%d err=%s\n",
+                         (int) type, config.J, config.I, config.K_vram,
+                         block_dims.x, block_dims.y, block_dims.z, (unsigned long long) nbytes_shared,
+                         block_nums_stream_k.x, block_nums_fixup.x, block_nums_fixup.y,
+                         ntx, nty, ntzw, (long long) args.nrows_x, (long long) args.ncols_x,
+                         (long long) args.nrows_dst, (long long) args.ncols_dst, (long long) args.stride_row_x,
+                         (long long) args.stride_channel_x, (long long) args.stride_channel_y,
+                         (long long) args.stride_channel_dst, id, cudaGetErrorName(err));
+            std::fflush(stderr);
+        }
+        CUDA_CHECK(err);
+    }
     mul_mat_q_stream_k_fixup<type, J, fallback><<<block_nums_fixup, block_dims_fixup, 0, stream>>>
         (args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr, blocks_per_ne00_fd, args.nrows_x, args.ncols_dst,
          args.nrows_dst, nchannels_y_fd, args.stride_channel_dst, nsamples_y_fd, args.stride_sample_dst,
          ntx_fd);
+    {   // FNX: same for the fixup kernel launch
+        const cudaError_t err = cudaGetLastError();
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "mmq fixup-kernel FAIL type=%d J=%d fixup=(%d,%d,1) err=%s\n",
+                         (int) type, config.J, block_nums_fixup.x, block_nums_fixup.y, cudaGetErrorName(err));
+            std::fflush(stderr);
+        }
+        CUDA_CHECK(err);
+    }
 }
 
 template <ggml_type type, bool fallback>

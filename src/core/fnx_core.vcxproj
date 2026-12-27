@@ -81,6 +81,84 @@
       <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
     </CudaCompile>
     <None Include="..\vendor\ggml\ggml-cuda\quantize.cuh" />
+    <!-- §23 row 1.2: prefill MoE MMQ path (verbatim Strata src/prefill port, §23-local copy
+         rules). Same per-CudaCompile IEEE options as quantize.cu: the q8_1 activation bit
+         contract runs through these TUs too (act_q81_selftest guards their presence). -->
+    <!-- §23 row 1.2: the ggml.c symbols the MMQ port references (type size/block tables,
+         ggml_abort, type names). Same file fnx_ktest already compiles. -->
+    <ClCompile Include="..\vendor\ggml\ggml_stubs.c" />
+    <CudaCompile Include="..\cuda\moe_mmq.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\moe_mmq_helpers.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\ggml_cuda_host.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <!-- mmq.cuh declares `extern template void mul_mat_q_case<T>` for every type, so
+         moe_mmq.cu's switch needs the vendored per-type instantiation TUs. -->
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-iq3_xxs.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-iq2_s.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-iq3_s.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-iq4_nl.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-iq4_xs.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\vendor\ggml\ggml-cuda\template-instances\mmq-instance-q2_0.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_iq3_xxs.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_iq2_s.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_iq3_s.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_iq4_nl.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_iq4_xs.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <CudaCompile Include="..\cuda\mmq_tab_instance_q2_0.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <None Include="..\cuda\moe_mmq_tab.cuh" />
+    <!-- §23 row 1.2: the prefill MoE layer driven through strata::prefill::mmq.
+         IEEE flags mandatory: it reaches the q8_1 quantize kernels (act_q81 contract). -->
+    <CudaCompile Include="..\cuda\moe_mmq_layer.cu">
+      <AdditionalIncludeDirectories>$(SolutionDir)src\vendor\ggml;$(SolutionDir)src\vendor\ggml\ggml-cuda;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>--std=c++20 -prec-div=true -prec-sqrt=true -ftz=false %(AdditionalOptions)</AdditionalOptions>
+    </CudaCompile>
+    <None Include="..\cuda\moe_mmq.hpp" />
+    <None Include="..\cuda\moe_mmq_tab.hpp" />
+    <None Include="..\cuda\mmq_ids_margin.hpp" />
     <ClInclude Include="expert_arena.h" />
     <ClInclude Include="fnx_conv.h" />
     <ClInclude Include="fnx_dump.h" />

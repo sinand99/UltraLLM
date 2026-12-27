@@ -1430,6 +1430,12 @@ struct FnxTrc {
         // FNX_STAGE=1: the GDN stage-fingerprint staging must come from the
         // reserve phase (pre-pin rule) so BOTH the eager and graph arms have it.
         if (!cuda::mg_stage_reserve(err)) { LOGW("stage: %s", err.c_str()); err.clear(); }
+        // qsa score/top-k scratch: post-pin growth is REFUSED (ws_mark_pinned),
+        // which silently pushed qsa scoring to CPU on long prompts (2026-12-28).
+        if (!cuda::qsa_reserve(max_core_chunk, max_ctx_for_reserve,
+                (uint32_t)m.hp.idx_heads, (uint32_t)m.hp.idx_head_dim,
+                m.hp.idx_top_pool()))
+            LOGW("qsa: scratch reserve failed - qsa scoring will fall to CPU");
 
         size_t fb = 0, tb = 0;
         if (!cuda::native_mem_info(fb, tb)) { err = "gpu_reserve_all: mem_info"; return false; }
@@ -4429,13 +4435,31 @@ struct FnxTrc {
                             for (size_t j = 0; j < active.size(); ++j)
                                 cs[j + 1] = cs[j] + (int32_t)bucket[active[j]].size();
                             for (int64_t k = 0; k < ncr; ++k) tk[(size_t)k] = cr[(size_t)k].t;
-                            run_ok = cuda::moe_grouped_layer(gty, dty, E, FE,
+                            // §23 row 1.2: the MMQ path REPLACES the grouped WMMA path
+                            // completely (owner rule 2026-12-28): WMMA must not run at
+                            // all, and a prefill-MoE failure is FATAL - no silent CPU
+                            // fallback (it hides the bug and prints plausible tokens).
+                            const bool mq_ok = cuda::moe_mmq_supported(gty, dty, E, FE);
+                            if (!mq_ok) {
+                                fprintf(stderr, "FATAL: prefill MoE (%d/%d) not MMQ-capable - "
+                                        "WMMA path is disabled (row 1.2)\n", gty, dty);
+                                fflush(stderr);
+                                abort();
+                            }
+                            run_ok = cuda::moe_mmq_layer(gty, dty, E, FE,
                                 m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
                                 (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
                                 (int64_t)E * tdn->row_bytes,
                                 ex.data(), (int)ex.size(), cs.data(),
                                 cur.at(0), (int)T, tk.data(), ncr, part.at(0),
                                 rowmap.data(), sw.data(), NU, acc.at(0));
+                            if (!run_ok) {
+                                cuda::moe_mmq_free();  // drop stale borrow
+                                fprintf(stderr, "FATAL: moe_mmq_layer failed (T=%d ncr=%lld) - "
+                                        "prefill MoE has no fallback (row 1.2)\n", T, (long long)ncr);
+                                fflush(stderr);
+                                abort();
+                            }
                         }
                         if (false) {
                             const int64_t np = T * NU;
@@ -4502,7 +4526,10 @@ struct FnxTrc {
                     const char* e = getenv("FNX_MOE_X4");
                     return !(e && e[0] == '0');
                     }();
-                bool x4on = x4want && fused_g && fused_u && ncr >= 4 &&
+                // !pf_done REQUIRED (like b4on below): with the MMQ path (row 1.2)
+                // the prefill CPU MoE phases never run, so the x4 verify would
+                // just read weights and log for nothing.
+                bool x4on = x4want && !pf_done && fused_g && fused_u && ncr >= 4 &&
                     vec_dot_fused_x4_supported(tg->type, E) &&
                     vec_dot_fused_x4_supported(tu->type, E);
                 if (x4on) {
@@ -4624,7 +4651,7 @@ struct FnxTrc {
                     const char* e = getenv("FNX_MOE_DN4");
                     return !(e && e[0] == '0');
                     }();
-                bool b4on = b4want && fused_d && ncr >= 4 && !pf_done &&
+                bool b4on = b4want && !pf_done && fused_d && ncr >= 4 &&
                     vec_dot_fused_dn4_supported(tdn->type, FE);
                 // !pf_done is REQUIRED: the verify reads hb.at(k), which only
                 // phase A writes. With the GPU path replacing phase A, hb is
@@ -5776,13 +5803,20 @@ struct FnxTrc {
             const bool trc_on = fnx_trc_on() && T == 1; // decode/walk only, no prefill spam
             if (trc_on) fprintf(stderr, "[TRC] > run_layers L=%d..%d mode=%d cap=%d\n",
                 L0, L1, mode, (int)cuda::step_capture_active());
+            // CPROF (row 1.2 debug): wall of this call + slowest single layer.
+            const auto _rl_t0 = std::chrono::steady_clock::now();
+            double _rl_max = -1.0; uint32_t _rl_maxL = 0;
         // ---- layer loop ----
         int64_t _ll_prev = 0;
         for (uint32_t L = (uint32_t)L0; L < (uint32_t)L1; ++L) {
             const int64_t _ll_now = (int64_t)std::chrono::duration_cast<
                 std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (_ll_prev) g_ns_layerloop.fetch_add(_ll_now - _ll_prev);
+            if (_ll_prev) {
+                g_ns_layerloop.fetch_add(_ll_now - _ll_prev);
+                const double _ll_d = (double)(_ll_now - _ll_prev) / 1e6;
+                if (_ll_d > _rl_max) { _rl_max = _ll_d; _rl_maxL = L - 1; }
+            }
             _ll_prev = _ll_now;
             const bool full = hp.is_full_attn(L);
             if (trc_on) fprintf(stderr, "[TRC] layer %u\n", L);
@@ -7288,7 +7322,12 @@ struct FnxTrc {
                                         1.0f / std::sqrt((float)ID), pos_start,
                                         (uint32_t)KP, sbuf.data());
                                 }
-                                if (!qs_done) {
+                                // Only a REAL host-score failure: when a device
+                                // pick arm ran (pick_done/pick_dev) the host
+                                // score buffer is never needed and qs_done
+                                // stays false by design (2026-12-28: this
+                                // warned next to a SUCCESSFUL dev-scalar arm).
+                                if (!qs_done && !pick_done && !pick_dev) {
                                     static bool said = false;
                                     if (!said) { said = true; LOGW("qsa score: GPU path failed, CPU"); }
                                 }
@@ -8177,6 +8216,13 @@ struct FnxTrc {
             out.layers_run = (int)L + 1;
         }
             if (trc_on) fprintf(stderr, "[TRC] < run_layers done L=%d..%d\n", L0, L1);
+            // CPROF: attribute the prefill wall (row 1.2). Only long runs log;
+            // decode steps (<100 ms per call) stay silent.
+            if (const double _rl_w = std::chrono::duration_cast<
+                    std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _rl_t0).count() / 1e6;
+                _rl_w > 100.0)
+                LOGI("CPROF run_layers L=%d..%d mode=%d wall=%.1f maxLayerGap=%.1f@L%u",
+                    L0, L1, mode, _rl_w, _rl_max, _rl_maxL);
             return true;
         };
 

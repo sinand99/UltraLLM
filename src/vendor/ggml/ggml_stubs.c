@@ -95,3 +95,23 @@ GGML_NORETURN void ggml_abort(const char * file, int line, const char * fmt, ...
     va_end(args);
     abort();
 }
+
+/* Names for the type-name printer in the MMQ port (moe_mmq.cu error paths).
+ * Only the types this build can reach get real names; everything else prints
+ * as its numeric id (the caller prints "(int)type" alongside). */
+const char * ggml_type_name(enum ggml_type type) {
+    switch (type) {
+    case GGML_TYPE_F32:    return "f32";
+    case GGML_TYPE_F16:    return "f16";
+    case GGML_TYPE_BF16:   return "bf16";
+    case GGML_TYPE_Q2_0:   return "q2_0";
+    case GGML_TYPE_Q8_0:   return "q8_0";
+    case GGML_TYPE_Q8_1:   return "q8_1";
+    case GGML_TYPE_IQ2_S:  return "iq2_s";
+    case GGML_TYPE_IQ3_XXS: return "iq3_xxs";
+    case GGML_TYPE_IQ3_S:  return "iq3_s";
+    case GGML_TYPE_IQ4_NL: return "iq4_nl";
+    case GGML_TYPE_IQ4_XS: return "iq4_xs";
+    default: return "unknown";
+    }
+}

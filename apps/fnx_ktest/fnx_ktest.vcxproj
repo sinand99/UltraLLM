@@ -47,15 +47,17 @@
   <Import Project="$(SolutionDir)fnx.common.props" />
   <ItemGroup>
     <ClCompile Include="fnx_ktest.cpp" />
-    <!-- P11-E: the MMQ templates reference GGML_ABORT (vendor ggml.h); the
-         vendor stub file supplies ggml_abort. -->
-    <ClCompile Include="..\..\src\vendor\ggml\ggml_stubs.c" />
+    <!-- P11-E: the MMQ templates reference GGML_ABORT (vendor ggml.h); ggml_stubs.c
+         is now compiled into fnx_core (§23 row 1.2) and linked from there. -->
     <CudaCompile Include="probe.cu" />
     <CudaCompile Include="probe.cuh" />
     <!-- §23 row 1.1: q8_1 activation contract test (host reference; the kernels under
          test are in fnx_core: src/vendor/ggml/ggml-cuda/quantize.cu). -->
     <ClCompile Include="act_q81_selftest.cpp" />
     <None Include="act_q81_selftest.cuh" />
+    <!-- §23 row 1.2: grouped IQ MMQ path contract (strata::prefill::mmq in fnx_core). -->
+    <ClCompile Include="mmq_selftest.cpp" />
+    <None Include="mmq_selftest.cuh" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\core\fnx_core.vcxproj">

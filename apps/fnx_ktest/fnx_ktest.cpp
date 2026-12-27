@@ -9,6 +9,7 @@
 // exit code: number of failed tests (0 = all pass).
 #include "probe.cuh"
 #include "act_q81_selftest.cuh"
+#include "mmq_selftest.cuh"
 #include "graph_step.cuh"
 #include "gemv_quant.cuh"
 #include "gdn_ab.cuh"
@@ -17,6 +18,7 @@
 #include "../../src/cpu/iq_grids.h"
 
 #include <cstdio>
+#include <cstring>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -104,8 +106,11 @@ namespace stq {
 
 int main(int argc, char** argv) {
     int fails = 0;
+    const bool mmq_only = argc > 1 && !strcmp(argv[1], "--mmq");
+    if (mmq_only) return ktest::mmq_selftest() ? 0 : 1;
     ktest::probe_fastmath();
     if (!ktest::act_q81_selftest()) ++fails;   // §23 row 1.1 q8_1 activation contract
+    if (!ktest::mmq_selftest()) ++fails;       // §23 row 1.2 grouped IQ MMQ path
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
     if (!fnx::cuda::graph_step_selftest()) ++fails;
     if (!fnx::cuda::doorbell_selftest()) ++fails;

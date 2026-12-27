@@ -2831,6 +2831,9 @@ static bool fnx_trc_on() {
         // with 46 x 980 MiB slices: 13 layers fell back to CPU, cache 26 experts,
         // self-check 1e30. If slicing is re-enabled this must become a per-slice
         // boundary table, not one outer range.
+        void get_pinned_limit(const void** base, size_t* bytes) {
+            *base = g_pin_lo; *bytes = g_pin_n;
+        }
         void set_pinned_limit(const void* base, size_t bytes, int objects) {
             g_pin_lo = (const uint8_t*)base; g_pin_n = bytes; g_pin_objs = objects;
             if (objects > 1)
@@ -12606,6 +12609,7 @@ static bool rope_dev_selftest() {
 
         static float* g_qsS2 = nullptr; static size_t g_qsS2c = 0;
         static float* g_qsT2 = nullptr; static size_t g_qsT2c = 0;
+
         bool qsa_topk_tau(const float* s, int T, int nv, int np, float* tau_out) {
             if (!s || !tau_out || T < 1 || nv < 1 || np < 1 || np >= nv) return false;
             if (!g_natS) return false;
@@ -12818,6 +12822,25 @@ static bool rope_dev_selftest() {
         // float* because qs_buf's signature is (float*&, size_t&, size_t).
         // Used as ni*4 raw bytes holding uint32 indices; cast at the kernel.
         static float* g_qsI = nullptr; static size_t g_qsIc = 0;
+
+        // RESERVE (pre-pin rule, 2026-12-28): qsa score/top-k/pick scratch must
+        // exist BEFORE the ws-pin gate closes; growth after the pin is refused by
+        // design (MEASURED: "ws: post-pin allocation refused (qs_buf)" x8 at
+        // pos>=2048 -> pick arms and qsa score fell to CPU). The startup rw
+        // block sizes these for DECODE (n_head=32, n_vis=ctx/kpool+1, no T);
+        // the prefill shape (T x nv) needs its own worst-case reserve.
+        bool qsa_reserve(int T, int64_t nv_max, uint32_t n_head, uint32_t dim,
+                         uint32_t top_pool) {
+            if (T < 1 || nv_max < 1 || n_head < 1 || dim < 1 || top_pool < 1) return false;
+            const size_t nq = (size_t)T * n_head * dim;
+            const size_t nk = (size_t)nv_max * dim;
+            const size_t ns = (size_t)T * (size_t)nv_max;
+            const size_t ni = (size_t)T * top_pool;      // pick indices (g_qsI)
+            return qs_buf(g_qsQ, g_qsQc, nq) && qs_buf(g_qsK, g_qsKc, nk) &&
+                   qs_buf(g_qsS, g_qsSc, ns) && qs_host(ns > ni ? ns : ni) &&
+                   qs_buf(g_qsS2, g_qsS2c, ns) && qs_buf(g_qsT2, g_qsT2c, (size_t)T) &&
+                   qs_buf(g_qsI, g_qsIc, ni);
+        }
         // Fused score -> tau -> pick, entirely on device. Only T*np indices
         // return. Removes the T*nv D2H, the host memcpy, the T*nv H2D, the CPU
         // O(nv) scan and the CPU O(np log np) sort in one step.
@@ -14367,6 +14390,17 @@ static bool rope_dev_selftest() {
                 if (!vw_hash_reserve((int)E)) return false;
             }
             if (!g_rdev_reserve()) return false;
+
+            // §23 row 1.2: create the mmq Context and warm its stream-k fixup
+            // pool NOW - a cudaMalloc after the 44 GiB arena pin can fail. Not
+            // fatal: the WMMA grouped path stays available. FNX_MQ=0 opts out.
+            const char* mqenv = getenv("FNX_MQ");
+            if (!mqenv || *mqenv != '0') {
+                // type ids are GGUF/ggml enum values (fixture: 18=IQ3_XXS, 20=IQ4_NL)
+                if (moe_mmq_supported(18, 20, E, FE)) {
+                    if (!moe_mmq_reserve(E, FE)) fprintf(stderr, "cuda: moe_mmq_reserve FAILED (mmq off)\n");
+                }
+            }
 
             probe_state("reserve_workspaces end (PRE-pin)");
             fprintf(stderr, "cuda: workspaces reserved maxT=%d max_kv=%lld "
