@@ -466,3 +466,54 @@ P2/P3 DESIGN DECISIONS (2026-12-28, after code audit of the ws statics):
 - Decode step-drift between identical builds exists (step ~18 flip) - pre-existing, decode path
   not touched by this task.
 - NEXT: P2 prefill_region.cu (whole-layer GPU staging, Strata prefill.cpp:9384-10390).
+
+## P2 RESULT (2026-12-29, PASS - prefill region borrow works, dormant at chunk<=512 by design)
+- Implemented as ws_region_bytes/ws_region_acquire/ws_region_release INSIDE gemv_quant.cu
+  (not a separate prefill_region.cu - same subsystem, avoids new project wiring). Count mode
+  mirrors the exact carve list; acquire swaps backing for gt X/Y, fa Q/O/M, d_cur, rd dev,
+  ht chain, gdn scr (+gdn layout rebuild + gdcgT graph-cache invalidate); release restores
+  every pointer/cap. A FAILED acquire restores pointers AND rewinds slab segment cursors
+  (used0 snapshot) - leaves nothing carved. ktest `--region` PASS: count monotonic,
+  count==carve exact, failed-acquire full restore, swapped-buffer data-correct.
+- forward.cpp hook: acquire right after moe_slab_release, release before cache refill;
+  only when chunk_fixed>0 && chunk>512 (else no-op). T=53 short test: NO region lines,
+  prefill ids identical to pre-P2 runs -> zero behavior change at 512.
+- CONFIRMED again: decode step-drift between IDENTICAL binaries (23:47 vs 23:54 runs):
+  ids match to step 2 then diverge - graph-MoE atomic accumulation order. Pre-existing,
+  not P2. Prefill ids are bit-stable across runs.
+- ktest main temporarily runs ONLY region test (others commented out per owner, for fast
+  isolated iteration). MUST uncomment all selftests before the P2 commit (full PASS gate).
+- OPEN P2.4b: host pinned staging is sized by the SAME maxT as device ws in
+  reserve_workspaces (g_gd.pin_in/out, moe_pin g_mx_stgh/g_mx_y, rd_host, ht_host).
+  P3 ladder (chunk 2048+) needs: device ws stays 512-sized (region covers the rest),
+  pinned-host sized to ladder ceiling 4096 (RAM only, no VRAM cost). Split the sizing.
+- NEXT: P2.4b split host/device sizing -> P3.1 ladder from region_bytes+mmq_borrow.
+
+## P2.4b RESULT (2026-12-29, PASS - pinned staging follows the PLAN, not the ceiling)
+- First attempt sized pinned host staging (ht_host, fa_host, GDN pin_in/out) to
+  the ladder ceiling RUNGS[0]=4096 at startup. MEASURED COST: WDDM pin budget
+  counts pinned host allocations -> arena pin target dropped 43.97 -> 43.55 GiB
+  (0.42 GB less pinned model data) and test_long prefill fell 111.1 -> 103.8
+  tk/s (-7%). REVERTED that design.
+- Final design: cuda::reserve_pinned_staging(E, rows) in gemv_quant.cu -
+  grow-only, called by forward.cpp ONCE right after g_planned_chunk is decided
+  and before the arena pin (forward.cpp:1629). rows = planned chunk; explicit
+  single-pass (chunk_fixed==0) uses max_ctx_for_reserve. Device ws unchanged
+  (rung-sized, region covers above). g_gd.pin_rows tracks GDN pin rows.
+- Verified: test_long 111.0 tk/s (baseline 111.1), arena pin 43.97 GiB restored,
+  log line "pinned staging: sized to planned chunk 512 rows". ktest full PASS.
+- P3 NOTE: when the P3 planner raises the chunk, pinned staging follows
+  automatically (it reads g_planned_chunk). Watch the arena-pin interaction:
+  pinned ws at chunk 2048 = ~450 MB -> arena loses ~0.45 GB pin (more pageable
+  model reads). P3 budget math must account for pinned ws, not just device ws.
+
+## LOG QUIET (2026-12-29, owner)
+- Removed `set FNX_DIAG=1` / `set FNX_TRACE=1` from test_short/long/prefill bats.
+  FNX_TRACE stays available for graph-debug only (owner rule).
+- Gated on fnx_trc_on(): gemv prereg, native_site_report, gdn chainT capture,
+  gemv rate. New fnx_diag_on() (FNX_DIAG env): gemv multi merge decision.
+  Commented out: all "qsa dev: stage/enter/engaged" per-call prints.
+- test_short test53.txt: 672 -> ~370 lines; only single-line diagnostics remain.
+- Owner rules re-stated: never set AP_TO yourself (always 180 per autopilot.md);
+  invoke as `cmd /c autopilot.bat <test.bat>`; do NOT build or run engine tests
+  for log-only changes; build/test only after feature implementations.
