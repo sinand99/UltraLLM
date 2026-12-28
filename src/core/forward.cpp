@@ -1441,14 +1441,11 @@ struct FnxTrc {
         if (!cuda::native_mem_info(fb, tb)) { err = "gpu_reserve_all: mem_info"; return false; }
         // Grouped pool scales ~253 KB/token (MEASURED 44.7 MiB @53, 330.5 MiB @1368).
         const size_t pool = (size_t)max_core_chunk * 262144 + (16ull << 20);
-        // The RESERVE floor: same meaning and same knob as in moe_cache_build
-        // -- what WDDM needs so the desktop cannot evict our segments. Do
-        // not lower it to buy experts.
-        size_t floor_b = 768ull << 20;
-        if (const char* r = getenv("FNX_VRAM_RESERVE_MIB")) {
-            const long v = atol(r);
-            if (v >= 256 && v <= 4096) floor_b = (size_t)v << 20;
-        }
+        // The RESERVE floor: same meaning as in moe_cache_build -- what
+        // Windows 11 (DWM + desktop) needs so it cannot evict our segments.
+        // Owner 2026-12-27: FIXED constant at 600 MB (was 768); NOT an
+        // env-tunable variable. Change only with owner approval.
+        const size_t floor_b = 600ull << 20;
         const size_t SEG = 256ull << 20;
         if (fb <= pool + floor_b + SEG) {
             err = "gpu_reserve_all: VRAM too small for pool + floor + one segment";
@@ -1567,7 +1564,15 @@ struct FnxTrc {
                 if (!cuda::native_mem_info(fb2, tb)) return false;
                 const size_t avail = fb2 > floor_b ? fb2 - floor_b : 0;
                 size_t nseg = avail / SEG;                    // ROUND DOWN
-                if (nseg > 12) nseg = 12;                     // 3072 MB, as moe_cache_build
+                // HARD CAP 10 segs (2684 MB), 2026-12-28: the 600 MB Windows
+                // floor made 'avail' big enough for 11 segs (2953 MB) and the
+                // engine HUNG in the first dense GEMV (test_short, twice):
+                // slab + ws + 44 GB pinned overruns the WDDM working set and
+                // everything starts paging. The freed ~440 MB is deliberately
+                // left for the prefill region (plan v9 P2/P3), NOT the slab.
+                // Owner: slab shrink beyond this is forbidden; 10 is the known
+                // good geometry (f05188a, 110.3 tk/s test_long).
+                if (nseg > 10) nseg = 10;
                 if ((size_t)nseg * SEG < slab_min) return false;
                 if ((size_t)nseg * SEG < slab_keep) return false;   // cache first
                 slab_out = (size_t)nseg * SEG;
@@ -1575,7 +1580,12 @@ struct FnxTrc {
                 // CEIL, matching moe_down_init's nseg (p10d2 baseline arm).
                 // P6c borrow: the grouped pool is taken FROM the slab, so
                 // the pool is NOT subtracted.
-                slab_out = ((fb - floor_b + SEG - 1) / SEG) * SEG;
+                // 10-seg HARD CAP applies here too (see auto_slab comment:
+                // 11 segs = WDDM thrash hang, 2026-12-28).
+                size_t avail2 = fb > floor_b ? fb - floor_b : 0;
+                size_t nseg2 = (avail2 + SEG - 1) / SEG;      // CEIL as before
+                if (nseg2 > 10) nseg2 = 10;
+                slab_out = nseg2 * SEG;
             }
             return true;
         };
@@ -1964,12 +1974,11 @@ struct FnxTrc {
         // Flash-Next Windows measurement: 1 GiB headroom + browser open = 4.6
         // tok/s; 1.5 GiB = 90.0; 4 GiB = 79.6 (less cache). Pinned mapped host
         // memory AMPLIFIES the collapse, and we hold ~9 GB of it.
-        // Do not lower this to buy experts: 12 segs would need a 179 MB floor.
-        size_t reserve = (size_t)768 * 1024 * 1024;
-        if (const char* r = getenv("FNX_VRAM_RESERVE_MIB")) {
-            const long v = atol(r);
-            if (v >= 256 && v <= 4096) reserve = (size_t)v * 1024 * 1024;
-        }
+        // Owner 2026-12-27: FIXED at 600 MB (was 768) -- this is the
+        // Windows 11 desktop (DWM) residency floor, NOT a flexible runtime
+        // variable. Same value as the floor in gpu_reserve_all; change
+        // only with owner approval.
+        const size_t reserve = 600ull * 1024 * 1024;
         // The slab may ALREADY be reserved by gpu_reserve_all(), before the arena
         // pin. Free VRAM afterwards is small by design, so re-deriving a budget
         // from it refused a slab that was sitting empty: MEASURED "skipped, free
@@ -1993,7 +2002,13 @@ struct FnxTrc {
         // (2684.35 MB) but vramFree fell 0.60 -> 0.00 GB, head GEMV went to CPU
         // (9.8 -> 435 ms) and fallback=2 appeared. budget feeds more than nseg,
         // and which consumer changed the outcome is not yet known.
+        // 10-seg (2684 MB) hard cap, 2026-12-28: 11 segs overruns the WDDM
+        // working set with the 44 GB arena pinned (hang in first dense GEMV,
+        // reproduced twice). pre is already capped upstream; this guards the
+        // no-pre fallback so it can never reintroduce 11 segs.
         size_t budget = pre ? pre : fb - reserve;
+        { const size_t slab_max = 10ull << 28;   // 10 x 256 MiB
+          if (budget > slab_max) budget = slab_max; }
         // P11-G: with the graph MoE the streaming ring has no consumer (its
         // slots feed the host path's misses only), and the user's budget
         // order is explicit: experts get as much of the slab as possible.

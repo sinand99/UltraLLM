@@ -13,11 +13,15 @@
 //                                   while the PREVIOUS group's products run on the compute
 //                                   stream (Strata's gather-ahead; the WMMA driver never
 //                                   overlapped - a main reason for the 56 t/s floor)
-//     gate/up Product (xq -> GU, global row ids=identity, bounds=Bfull+j0)
+//     sub-ranges: a group wider than the scratch cap runs as row slices
+//       (PF_GROUP_SCRATCH, Strata prefill.cpp:2131-2166/6109-6116): GU/H/Hq hold
+//       ONE slice's rows, not the chunk's; xq base shifts, bounds/dst ids are
+//       slice-relative. Dm keeps every cr row (two borrow segments at big T).
+//     gate/up Product (xq base+rs -> GU local rows, slice bounds, ids=identity)
 //     swiglu split (native GGUF: gate rows then up rows -> interleaved=false)
-//     quantize(H rows -> Hq)         dn Product (Hq -> Dm at cr rows, local bounds)
-//   finish: moe_reduce combine into acc (same kernel/semantics as the grouped driver) or
-//   plain D2H of Dm into part_out.
+//     quantize(H rows -> Hq)         dn Product (Hq -> Dm slab at cr rows)
+//   finish: moe_reduce combine into acc (same kernel/semantics as the grouped
+//   driver, run per Dm slab - same per-element order) or plain D2H of Dm.
 //
 // Buffers come from the SAME prefill borrow as the grouped driver (moe_scratch_alloc,
 // keyed/reset like moe_grouped_layer) - the slab is only free while the cache is lent.
@@ -51,6 +55,7 @@ constexpr int MQ_IQ3_XXS = 18;
 namespace {
 
 constexpr int MQ_NG = 16;   // experts per group (= kGatherGroupMax; matches the WMMA driver's NG)
+constexpr int MQ_MAXE = 1023; // host expert-table capacity (same bound the entry check uses)
 
 // ---- per-process state ------------------------------------------------------
 mmq::Context* g_mq_ctx = nullptr;          // created in moe_mmq_reserve() (PRE-PIN)
@@ -66,17 +71,24 @@ bool g_mq_ev_created = false;
 struct MqRegions {
     uint8_t* G[2] = {};      // NG x [gate|up] blocks
     uint8_t* D[2] = {};      // NG x down blocks
-    int32_t* Bh[2] = {};     // (NG+1) group-relative down bounds
+    int32_t* Bh[2] = {};     // (NG+1) bounds relative to the CURRENT down part
+                             // (down reads the part's own Hq)
+    int32_t* Bfull = nullptr;// ABSOLUTE cstart table (n_experts+1 ints): gate/up
+                             // reads the FULL Xq and indexes rows absolutely
     float* Cu = nullptr;     // T x E activations (host copy)
     int32_t* Tk = nullptr;   // tok[ncr]
     int32_t* Slot = nullptr; // slot[t*NU+j] = cr row of token t's j-th row (inverse of tok)
-    int32_t* Bfull = nullptr;// cstart[n_experts+1] (device)
     int32_t* IDT = nullptr;  // identity table, ids_rows entries
-    uint8_t* Xq = nullptr;   // q8_bytes(ncr, E)
-    float* GU = nullptr;     // ncr x 2FE
-    float* H = nullptr;      // ncr x FE
-    uint8_t* Hq = nullptr;   // q8_bytes(ncr, FE)
-    float* Dm = nullptr;     // ncr x E, cr order
+    uint8_t* Xq = nullptr;   // q8_bytes(ncr, E) - EVERY row (Strata prefill.cpp:2255:
+                             // "Xq keeps every row (gate/up reads the layer's rows)")
+    float* GU = nullptr;     // cap x 2FE  (PF_GROUP_SCRATCH: one group's rows)
+    float* H = nullptr;      // cap x FE
+    uint8_t* Hq = nullptr;   // q8_bytes(cap, FE)
+    float* Dm = nullptr;     // rows_a x E, cr order. Dm keeps the FULL row count
+                             // (Strata :7098 keeps ONE combine); the SEGMENT split:
+                             // the borrow cannot serve > 256 MB in one segment, so
+                             // rows >= rows_a live in DmB and reduce runs per slab.
+    float* DmB = nullptr;    // (ncr - rows_a) x E, or null
     float* RdA = nullptr;    // T x E acc staging (combine)
     uint64_t* RdR = nullptr; // T*NU rowmap
     float* RdW = nullptr;    // T*NU weights
@@ -85,6 +97,24 @@ MqRegions g_mq;
 bool g_mq_ready = false;
 int64_t g_mq_T = -1, g_mq_ncr = -1, g_mq_ebg = -1, g_mq_ebd = -1;
 int64_t g_mq_idt_rows = 0;
+int64_t g_mq_cap = 0;        // group-scratch row cap (group_cap_rows below)
+int64_t g_mq_dm_a = 0;       // Dm rows in slab A (slab B holds ncr - g_mq_dm_a)
+
+// PF_GROUP_SCRATCH row cap. VERBATIM port of Strata prefill.cpp:2156-2162:
+//   "the rows one group's scratch holds: T (a single expert's most) plus three
+//   times a group's average". avg uses the LAYER'S ACTIVE expert count (their
+//   m.g->n_expert, :2802) - we see it as n_experts at first borrow. Groups
+//   that still exceed the cap run as sub-ranges (:6109-6116), so a too-small
+//   cap costs launches, never correctness. STRATA_PF_GROUP_CAP test knob ->
+//   FNX_MQ_CAP here (owner rule: port, don't invent).
+int64_t group_cap_rows(int64_t T, int n_experts, int NU) {
+    static const int64_t forced = [] {
+        const char* v = std::getenv("FNX_MQ_CAP"); return v ? (int64_t)std::atoll(v) : 0;
+    }();
+    if (forced > 0) return std::max<int64_t>(forced, T);
+    const int64_t avg = T * (int64_t)NU * MQ_NG / std::max<int>(n_experts, 1);
+    return (T + 3 * avg + 63) / 64 * 64;
+}
 
 // host staging for the combine D2H (host memory; no VRAM)
 float* g_mq_host = nullptr;
@@ -152,18 +182,25 @@ bool mq_stream_ev() {
 // moe_reduce_kernel equivalent (gemv_quant.cu:9842): acc[t] += sum_k sw[t*NU+k] * Yd[rowmap[t*NU+k]]
 // Duplicated here because the original is file-static in gemv_quant.cu; SAME arithmetic
 // (__fmul_rn/__fadd_rn) so the combine is bit-identical to the WMMA path.
+// [r0,r1) = the cr-row range Yd covers. Dm can exceed one 256 MB borrow segment
+// (gemv_quant.cu:5919 caps regions at MOE_SEG_SIZE), so rows split into slabs
+// A/B and this runs once per slab. The per-(t,e) k-loop order is UNCHANGED
+// (range is tested, terms are not reordered) => bit-identical to one pass.
 __global__ void mq_reduce_kernel(const float* __restrict__ Yd,
         const uint64_t* __restrict__ rm, const float* __restrict__ sw,
-        float* __restrict__ acc, int64_t T, int64_t E, int64_t NU) {
+        float* __restrict__ acc, int64_t T, int64_t E, int64_t NU,
+        int64_t r0, int64_t r1) {
     const int64_t total = T * E;
     for (int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
         i < total; i += (int64_t)gridDim.x * blockDim.x) {
-        const int64_t t = i / E, e = i - t * E;
+        const int64_t t = i / E, e = i % E;
         float o = acc[i];
         for (int64_t k = 0; k < NU; ++k) {
             const int64_t sl = t * NU + k;
+            const int64_t r = (int64_t)rm[sl];
+            if (r < r0 || r >= r1) continue;
             const float w = sw[sl];
-            const float s = Yd[rm[sl] * (size_t)E + e];
+            const float s = Yd[(r - r0) * (size_t)E + e];
             o = __fadd_rn(o, __fmul_rn(w, s));
         }
         acc[i] = o;
@@ -243,7 +280,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     }
     if (n_experts <= 0 || ncr <= 0 || T <= 0 || NU <= 0) return false;
     if (!cur || !tok || !part_out || !experts || !cstart) return false;
-    if (n_experts > 1023) return false;   // Bfull capacity (NX=512 always below)
+    if (n_experts > 1023) return false;   // host expert-table capacity (NX=512 always below)
     if (!moe_mmq_supported(gu_ty, dn_ty, E, FE)) return false;
 
     const size_t eb_g = (size_t)mmq::matrix_bytes(gu_ty, 2 * FE, E);   // gate|up blocks
@@ -270,19 +307,30 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * eb_d);
         r.Bh[0] = (int32_t*)tkk((MQ_NG + 1) * 4);
         r.Bh[1] = (int32_t*)tkk((MQ_NG + 1) * 4);
+        r.Bfull = (int32_t*)tkk((MQ_MAXE + 1) * 4);
         r.Cu = (float*)tkk((size_t)T * E * 4);
         r.Tk = (int32_t*)tkk((size_t)ncr * 4);
         r.Slot = (int32_t*)tkk((size_t)ncr * 4);
         // fixed capacity: the active-expert count varies per layer; never
         // re-borrow just because a later layer routes more experts (<= NX).
-        r.Bfull = (int32_t*)tkk(1024 * 4);
         const int64_t idt_rows = (int64_t)mmq::mmq_ids_table_rows((uint64_t)ncr, (uint64_t)maxr_global_guess);
         r.IDT = (int32_t*)tkk((size_t)idt_rows * 4);
         r.Xq = (uint8_t*)tkk(mmq::q8_bytes(ncr, E));
-        r.GU = (float*)tkk((size_t)ncr * (2 * FE) * 4);
-        r.H = (float*)tkk((size_t)ncr * FE * 4);
-        r.Hq = (uint8_t*)tkk(mmq::q8_bytes(ncr, FE));
-        r.Dm = (float*)tkk((size_t)ncr * E * 4);
+        // PF_GROUP_SCRATCH (Strata prefill.cpp:2131-2162): GU/H/Hq hold ONE
+        // group's rows (cap), not the chunk's. Xq keeps every row.
+        // WORST-CASE n_experts (MQ_MAXE): the smallest cap over all layers, so
+        // the once-sized GU/H/Hq always fit the ranges this layer builds.
+        const int64_t cap = group_cap_rows(T, MQ_MAXE, (int)NU);
+        r.GU = (float*)tkk((size_t)cap * (2 * FE) * 4);
+        r.H = (float*)tkk((size_t)cap * FE * 4);
+        r.Hq = (uint8_t*)tkk(mmq::q8_bytes(cap, FE));
+        // Dm keeps ALL ncr rows (Strata keeps ONE combine, :7098) but the
+        // borrow serves at most one 256 MB segment per region, so rows split
+        // into slabs A (cr < dm_a) + B. mq_reduce runs per slab, same order.
+        const int64_t seg_rows = (int64_t)((256ull << 20) / ((size_t)E * 4));
+        const int64_t rows_a = std::min<int64_t>(ncr, seg_rows);
+        r.Dm = (float*)tkk((size_t)rows_a * E * 4);
+        r.DmB = ncr > rows_a ? (float*)tkk((size_t)(ncr - rows_a) * E * 4) : nullptr;
         r.RdA = (float*)tkk((size_t)T * E * 4);
         r.RdR = (uint64_t*)tkk((size_t)T * NU * 8);
         r.RdW = (float*)tkk((size_t)T * NU * 4);
@@ -294,6 +342,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         g_mq = r;
         g_mq_T = T; g_mq_ncr = ncr; g_mq_ebg = (int64_t)eb_g; g_mq_ebd = (int64_t)eb_d;
         g_mq_idt_rows = idt_rows;
+        g_mq_cap = cap;      // the range loop's row cap: MUST match the scratch sizing
+        g_mq_dm_a = rows_a;  // Dm slab A rows: part split + combine ranges
         g_mq_ready = true;
     }
     if (!mq_host_stage((size_t)std::max<int64_t>((int64_t)T * E, ncr * E))) return false;
@@ -325,10 +375,15 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         cudaMemcpyAsync(g_mqr.Cu, cur, (size_t)T * E * 4, cudaMemcpyHostToDevice, g_mq_C) == cudaSuccess &&
         cudaMemcpyAsync(g_mqr.Tk, tok, (size_t)ncr * 4, cudaMemcpyHostToDevice, g_mq_C) == cudaSuccess &&
         cudaMemcpyAsync(g_mqr.Slot, slot_h.data(), (size_t)ncr * 4, cudaMemcpyHostToDevice, g_mq_C) == cudaSuccess &&
-        cudaMemcpyAsync(g_mqr.Bfull, cstart, ((size_t)n_experts + 1) * 4, cudaMemcpyHostToDevice, g_mq_C) == cudaSuccess;
+        true;
     ok = ok && cudaEventRecord(evStart, g_mq_C) == cudaSuccess &&
          cudaStreamWaitEvent(g_mq_S, evStart, 0) == cudaSuccess;
 
+    if (ok) {
+        // the ABSOLUTE bounds table: gate/up indexes the full Xq with it
+        ok = cudaMemcpyAsync(g_mqr.Bfull, cstart, (size_t)(n_experts + 1) * 4,
+                             cudaMemcpyHostToDevice, g_mq_C) == cudaSuccess;
+    }
     if (ok) {
         mmq::iota(g_mqr.IDT, g_mq_idt_rows, g_mq_S);
         mmq::quantize_scatter(g_mqr.Cu, g_mqr.Slot, g_mqr.Tk, g_mqr.Xq, gu_ty, (int)E, (int)E,
@@ -401,12 +456,6 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
                 if (er != cudaSuccess)
                     fprintf(stderr, "mmq.copy: staged D gi=%d: %s\n", gi, cudaGetErrorString(er));
             }
-        // GROUP-relative bounds: this product's xq (Hq) and dst (Dm + r0*E) are
-        // indexed from the group's first cr row, unlike the gu product above.
-        const int32_t r0h = cstart[(size_t)j0];
-        for (int i = 0; i <= nx; ++i) bh[(size_t)i] = cstart[(size_t)j0 + (size_t)i] - r0h;
-        er = cudaMemcpyAsync(g_mqr.Bh[par], bh.data(), ((size_t)nx + 1) * 4, cudaMemcpyHostToDevice, s);
-        if (er != cudaSuccess) fprintf(stderr, "mmq.copy: bounds gi=%d: %s\n", gi, cudaGetErrorString(er));
         er = cudaEventRecord(g_mq_ev[par], s);
         if (er != cudaSuccess) fprintf(stderr, "mmq.copy: record gi=%d: %s\n", gi, cudaGetErrorString(er));
     };
@@ -419,40 +468,95 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         const int par = gi & 1;
         ok = cudaStreamWaitEvent(g_mq_S, g_mq_ev[par], 0) == cudaSuccess;
         if (!ok) break;
-        const int64_t r0 = cstart[(size_t)j0];
-        const int64_t nr = cstart[(size_t)j0 + (size_t)nx] - r0;
-        int64_t maxr = 0;
-        for (int i = 0; i < nx; ++i)
-            maxr = std::max(maxr, (int64_t)cstart[(size_t)j0 + (size_t)i + 1] - (int64_t)cstart[(size_t)j0 + (size_t)i]);
-        if (nr <= 0 || maxr <= 0) continue;
+        const int64_t g_first = (int64_t)cstart[(size_t)j0];
+        const int64_t g_last = (int64_t)cstart[(size_t)j0 + (size_t)nx];
+        if (g_last <= g_first) continue;
 
-        mmq::Product pgu;
-        pgu.w = g_mqr.G[par]; pgu.type = gu_ty; pgu.w_rows = 2 * FE; pgu.w_cols = E;
-        pgu.expert_bytes = eb_g; pgu.n = nx; pgu.xq = g_mqr.Xq;
-        pgu.bounds = g_mqr.Bfull + j0;          // global cr-row bounds into Xq
-        pgu.ids = g_mqr.IDT;                    // identity: GU rows = cr rows
-        pgu.total_rows = ncr; pgu.max_rows = maxr;
-        pgu.dst = g_mqr.GU; pgu.ld_dst = 2 * FE;
-        g_mq_ctx->run(pgu, g_mq_S);
-
-        mmq::swiglu(g_mqr.GU + (size_t)r0 * (2 * FE), g_mqr.H + (size_t)r0 * FE, nr, FE,
-                    false, g_mq_S);                        // native GGUF layout: gate|up blocks
-
-        mmq::quantize(g_mqr.H + (size_t)r0 * FE, nullptr, g_mqr.Hq, dn_ty, (int)FE, (int)FE,
-                      nr, g_mq_S, nullptr);
-
-        mmq::Product pdn;
-        pdn.w = g_mqr.D[par]; pdn.type = dn_ty; pdn.w_rows = E; pdn.w_cols = FE;
-        pdn.expert_bytes = eb_d; pdn.n = nx; pdn.xq = g_mqr.Hq;
-        pdn.bounds = g_mqr.Bh[par];                       // group-relative (Hq is local)
-        pdn.ids = g_mqr.IDT;                              // identity: Dm rows = cr rows
-        pdn.total_rows = nr; pdn.max_rows = maxr;
-        pdn.dst = g_mqr.Dm + (size_t)r0 * E; pdn.ld_dst = E;
-        g_mq_ctx->run(pdn, g_mq_S);
+        // PF_GROUP_SCRATCH ranges (Strata prefill.cpp:6109-6116 + 6807-6850,
+        // and ktest case E which pins this exact pattern): a group wider than
+        // the scratch cap runs as ranges that WHOLE-PACK experts (an expert is
+        // never split by the cap; cap >= T >= every expert's rows).
+        //  * gate/up: xq stays at the FULL Xq base - the q8_1 buffer is
+        //    column-block-major, a base shift is not a legal re-base - with
+        //    ABSOLUTE bounds (Bfull + j0 + a), total_rows = ncr, and the
+        //    WEIGHT BASE moves with the range (eo * eb_g); GU is re-based
+        //    (dst = GU - ra*ld) so the kernel's absolute id rows land local.
+        //  * down: reads the range's own local Hq (relative bounds), dst is
+        //    re-based into the Dm slab holding [p0, p1). Only the Dm slab
+        //    boundary splits an expert (two parts, each with its own clamped
+        //    rel bounds and a re-quantized Hq window - H is row-major, that
+        //    re-base IS legal).
+        for (int a = 0; a < nx; ) {
+            int b = a + 1;
+            while (b < nx && (int64_t)cstart[(size_t)j0 + (size_t)b + 1] -
+                              (int64_t)cstart[(size_t)j0 + (size_t)a] <= g_mq_cap) ++b;
+            const int nr = b - a;
+            const int64_t ra = (int64_t)cstart[(size_t)j0 + (size_t)a];
+            const int64_t rb = (int64_t)cstart[(size_t)j0 + (size_t)b];
+            if (rb > ra) {
+                int32_t maxr = 0;
+                for (int i = a; i < b; ++i)
+                    maxr = std::max<int32_t>(maxr, cstart[(size_t)j0 + (size_t)i + 1] -
+                                             cstart[(size_t)j0 + (size_t)i]);
+                if (maxr > 0) {
+                    mmq::Product pgu;
+                    pgu.w = g_mqr.G[par] + (size_t)a * eb_g;   // range's first expert
+                    pgu.type = gu_ty; pgu.w_rows = 2 * FE; pgu.w_cols = E;
+                    pgu.expert_bytes = eb_g; pgu.n = nr;
+                    pgu.xq = g_mqr.Xq;                          // full base, absolute rows
+                    pgu.bounds = g_mqr.Bfull + ((size_t)j0 + (size_t)a);
+                    pgu.ids = g_mqr.IDT;                        // id row = absolute row
+                    pgu.total_rows = ncr; pgu.max_rows = maxr;
+                    pgu.dst = g_mqr.GU - (size_t)ra * (2 * FE);  // re-based: rows land local
+                    pgu.ld_dst = 2 * FE;
+                    g_mq_ctx->run(pgu, g_mq_S);
+                    ok = cudaGetLastError() == cudaSuccess;
+                }
+                if (!ok) break;
+                if (maxr > 0)
+                    mmq::swiglu(g_mqr.GU, g_mqr.H, rb - ra, FE,
+                                false, g_mq_S);                // native layout: gate|up blocks
+                // down parts: split only at the Dm slab boundary
+                const int64_t cuts[3] = { ra,
+                    (ra < g_mq_dm_a && rb > g_mq_dm_a) ? g_mq_dm_a : rb, rb };
+                for (int pi = 0; pi < 2 && ok; ++pi) {
+                    const int64_t p0 = cuts[pi], p1 = cuts[pi + 1];
+                    if (p1 <= p0) continue;
+                    if (maxr <= 0) break;
+                    // part-relative bounds: the range's bounds clamped to the part
+                    for (int i = 0; i <= nr; ++i) {
+                        int64_t v = (int64_t)cstart[(size_t)j0 + (size_t)(a + i)];
+                        v = v < p0 ? p0 : (v > p1 ? p1 : v);
+                        bh[(size_t)i] = (int32_t)(v - p0);
+                    }
+                    mmq::quantize(g_mqr.H + (size_t)(p0 - ra) * FE, nullptr, g_mqr.Hq,
+                                  dn_ty, (int)FE, (int)FE, p1 - p0, g_mq_S, nullptr);
+                    if (cudaMemcpyAsync(g_mqr.Bh[par], bh.data(), ((size_t)nr + 1) * 4,
+                                        cudaMemcpyHostToDevice, g_mq_S) != cudaSuccess) {
+                        fprintf(stderr, "mmq.range: bounds a=%d: %s\n", a, cudaGetErrorString(cudaGetLastError()));
+                        ok = false; break;
+                    }
+                    mmq::Product pdn;
+                    pdn.w = g_mqr.D[par] + (size_t)a * eb_d;  // same weight offset
+                    pdn.type = dn_ty; pdn.w_rows = E; pdn.w_cols = FE;
+                    pdn.expert_bytes = eb_d; pdn.n = nr; pdn.xq = g_mqr.Hq;
+                    pdn.bounds = g_mqr.Bh[par];               // part-relative (Hq is local)
+                    pdn.ids = g_mqr.IDT;                      // id row = part-local row
+                    pdn.total_rows = p1 - p0; pdn.max_rows = maxr;
+                    pdn.dst = (p0 < g_mq_dm_a) ? g_mqr.Dm + (size_t)p0 * E
+                                               : g_mqr.DmB + (size_t)(p0 - g_mq_dm_a) * E;
+                    pdn.ld_dst = E;
+                    g_mq_ctx->run(pdn, g_mq_S);
+                    ok = ok && cudaGetLastError() == cudaSuccess;
+                }
+                if (!ok) break;
+            }
+            a = b;
+        }
 
         // group's weights are consumed: release the parity buffer to the copies
         cudaEventRecord(g_mq_done[par], g_mq_S);
-        ok = cudaGetLastError() == cudaSuccess;
+        ok = ok && cudaGetLastError() == cudaSuccess;
     }
 
     // ---- finish: same combine as the grouped driver --------------------------
@@ -462,8 +566,12 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
              cudaMemcpyAsync(g_mqr.RdW, sw, (size_t)T * NU * 4, cudaMemcpyHostToDevice, g_mq_S) == cudaSuccess;
         if (ok) {
             const int nb = (int)std::min<int64_t>(((int64_t)T * E + 255) / 256, 65535);
+            // per Dm slab, in cr order: same per-(t,e) k-order as one pass
             mq_reduce_kernel<<<nb, 256, 0, g_mq_S>>>(g_mqr.Dm, g_mqr.RdR, g_mqr.RdW, g_mqr.RdA,
-                                                     T, E, NU);
+                                                     T, E, NU, 0, g_mq_dm_a);
+            if (g_mqr.DmB)
+                mq_reduce_kernel<<<nb, 256, 0, g_mq_S>>>(g_mqr.DmB, g_mqr.RdR, g_mqr.RdW, g_mqr.RdA,
+                                                         T, E, NU, g_mq_dm_a, ncr);
             ok = cudaGetLastError() == cudaSuccess;
         }
         if (ok) ok = cudaMemcpyAsync(g_mq_host, g_mqr.RdA, (size_t)T * E * 4,
@@ -471,7 +579,13 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         if (ok) ok = cudaStreamSynchronize(g_mq_S) == cudaSuccess;
         if (ok) memcpy(acc_io, g_mq_host, (size_t)T * E * 4);
     } else if (ok) {
-        ok = cudaMemcpyAsync(g_mq_host, g_mqr.Dm, (size_t)ncr * E * 4, cudaMemcpyDeviceToHost, g_mq_S) == cudaSuccess;
+        // part_out = every cr row in order: Dm slab A then slab B
+        ok = cudaMemcpyAsync(g_mq_host, g_mqr.Dm, (size_t)g_mq_dm_a * E * 4,
+                             cudaMemcpyDeviceToHost, g_mq_S) == cudaSuccess;
+        if (ok && g_mqr.DmB)
+            ok = cudaMemcpyAsync(g_mq_host + (size_t)g_mq_dm_a * E, g_mqr.DmB,
+                                 (size_t)(ncr - g_mq_dm_a) * E * 4,
+                                 cudaMemcpyDeviceToHost, g_mq_S) == cudaSuccess;
         if (ok) ok = cudaStreamSynchronize(g_mq_S) == cudaSuccess;
         if (ok) memcpy(part_out, g_mq_host, (size_t)ncr * E * 4);
     }

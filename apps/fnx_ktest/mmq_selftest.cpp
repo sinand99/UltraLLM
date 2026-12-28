@@ -308,6 +308,228 @@ bool case_d(int t, mmq::Context& ctx, int64_t MAXR, int32_t GRP) {
     return ok;
 }
 
+// ---- E: PF_GROUP_SCRATCH range parity (the engine slice-loop contract) ----
+// Ports the exact launch pattern of Strata prefill.cpp:6807-6850 as the engine
+// driver will use it:
+//  * ranges pack WHOLE experts (an expert is never split by the cap; the cap
+//    is >= T so every expert fits alone);
+//  * gate/up keeps xq at the FULL chunk base with ABSOLUTE bounds and
+//    total_rows = chunk rows: the q8_1_mmq buffer is column-block-major, a
+//    base shift is NOT a legal re-base - the OUTPUT is rebased instead
+//    (dst = GU - ra*ld), GU/H/Hq stay cap-sized scratch;
+//  * down uses range-RELATIVE bounds on the range's own local Hq and
+//    dst = Dm + ra*ld;
+//  * a range whose Dm rows straddle the 256 MB slab boundary runs as two
+//    parts with clamped bounds and a re-quantized Hq window per part (the
+//    float H window IS row-major, so that re-base is legal there).
+// Checks: every output row written exactly once (NaN prefill), and every
+// range result equals the whole-group launch within the int8-pipeline
+// tolerance (the whole-group launch is validated vs a host reference by A).
+// gate/up runs at a gu type, down at a down type, at the engine shapes -
+// the pairing the engine launches (matrix_bytes rejects the other pairing).
+bool case_e(int tg, int td, mmq::Context& ctx, int cap, int64_t dm_a) {
+    const int64_t WROWS_G = 1280, WCOLS_G = 2560;            // gate/up [2*FE, E]
+    const int64_t FE = 640;
+    const int64_t WROWS_D = 2560, WCOLS_D = 640;             // down [E, FE]
+    const int NEXP = 5;
+    const int64_t NCR = 30;
+    const int32_t bnd[NEXP + 1] = {0, 7, 7, 20, 21, 30};    // e1 EMPTY, e2 13 rows straddles dm_a
+    const size_t eb_g = mmq::matrix_bytes(tg, WROWS_G, WCOLS_G);
+    const size_t eb_d = mmq::matrix_bytes(td, WROWS_D, WCOLS_D);
+    if (!eb_g || !eb_d) { std::printf("mmq E: matrix_bytes(%d,%d)=0\n", tg, td); return false; }
+    auto ck = [tg](cudaError_t e, const char* w) {
+        if (e != cudaSuccess) { std::printf("mmq E t=%d: %s: %s\n", tg, w, cudaGetErrorString(e)); return false; }
+        return true;
+    };
+    void *G = nullptr, *DW = nullptr, *XQ = nullptr, *Hq = nullptr, *HF = nullptr, *GU_F = nullptr,
+         *GU_S = nullptr, *HS = nullptr, *DM_F = nullptr, *DM_A = nullptr, *DM_B = nullptr,
+         *BND = nullptr, *REL = nullptr, *IDT = nullptr, *X = nullptr;
+    bool ok = ck(cudaMalloc(&G, eb_g * NEXP), "G") && ck(cudaMalloc(&DW, eb_d * NEXP), "DW")
+        && ck(cudaMalloc(&XQ, mmq::q8_bytes(NCR, WCOLS_G)), "XQ")
+        && ck(cudaMalloc(&Hq, mmq::q8_bytes(NCR, FE)), "Hq") && ck(cudaMalloc(&HF, mmq::q8_bytes(NCR, FE)), "HqF")
+        && ck(cudaMalloc(&GU_F, (size_t)NCR * WROWS_G * 4), "GUF") && ck(cudaMalloc(&GU_S, (size_t)NCR * WROWS_G * 4), "GUS")
+        && ck(cudaMalloc(&HS, (size_t)NCR * FE * 4), "HS")
+        && ck(cudaMalloc(&DM_F, (size_t)NCR * WROWS_D * 4), "DMF")
+        && ck(cudaMalloc(&DM_A, (size_t)dm_a * WROWS_D * 4), "DMA")
+        && ck(cudaMalloc(&DM_B, (size_t)(NCR - dm_a) * WROWS_D * 4), "DMB")
+        && ck(cudaMalloc(&BND, (NEXP + 1) * 4), "BND") && ck(cudaMalloc(&REL, (NEXP + 1) * 4), "REL")
+        && ck(cudaMalloc(&IDT, NCR * 4), "IDT") && ck(cudaMalloc(&X, (size_t)NCR * WCOLS_G * 4), "X");
+    if (ok) ok = ck(cudaMemset(GU_S, 0xFF, (size_t)NCR * WROWS_G * 4), "GUS nan")
+              && ck(cudaMemset(DM_A, 0xFF, (size_t)dm_a * WROWS_D * 4), "DMA nan")
+              && ck(cudaMemset(DM_B, 0xFF, (size_t)(NCR - dm_a) * WROWS_D * 4), "DMB nan");
+    // NOT random bytes: IQ4_NL/Q2_0 carry fp16 scales in the block bytes, and
+    // random bits give NaN/Inf scales (measured: full launch 54% non-finite).
+    // Per-expert constant small bytes: every scale stays tiny and finite, and
+    // different experts hold different values (a row-mixing bug must show).
+    uint64_t st = 0x51ED2761933C18D1ull ^ (uint64_t)tg * 0x9E3779B1ull ^ (uint64_t)cap;
+    std::vector<uint8_t> wg((size_t)eb_g * NEXP), wd((size_t)eb_d * NEXP);
+    for (int e = 0; e < NEXP; ++e) {
+        const uint8_t bg = (uint8_t)(0x11 + e * 0x0B), bd = (uint8_t)(0x13 + e * 0x07);
+        std::fill(wg.begin() + (size_t)e * eb_g, wg.begin() + (size_t)(e + 1) * eb_g, bg);
+        std::fill(wd.begin() + (size_t)e * eb_d, wd.begin() + (size_t)(e + 1) * eb_d, bd);
+    }
+    std::vector<float> x((size_t)NCR * WCOLS_G);
+    for (auto& f : x) f = (float)((double)(xs(st) % 100000) / 50000.0 - 1.0);
+    if (ok) ok = ck(cudaMemcpy(G, wg.data(), wg.size(), cudaMemcpyHostToDevice), "H2D G")
+              && ck(cudaMemcpy(DW, wd.data(), wd.size(), cudaMemcpyHostToDevice), "H2D DW")
+              && ck(cudaMemcpy(X, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "H2D X")
+              && ck(cudaMemcpy(BND, bnd, sizeof bnd, cudaMemcpyHostToDevice), "H2D BND");
+    if (ok) mmq::iota((int32_t*)IDT, NCR, nullptr);
+    ok = ok && ck(cudaGetLastError(), "iota E");
+
+    // ---- whole-group baseline (the launch A already validated vs host ref) ----
+    if (ok) mmq::quantize((const float*)X, nullptr, XQ, tg, WCOLS_G, WCOLS_G, NCR, nullptr);
+    ok = ok && ck(cudaGetLastError(), "quantize E");
+    if (ok) {
+        mmq::Product gu;
+        gu.w = G; gu.type = tg; gu.w_rows = WROWS_G; gu.w_cols = WCOLS_G; gu.expert_bytes = eb_g;
+        gu.n = NEXP; gu.xq = XQ; gu.bounds = (const int32_t*)BND; gu.ids = (const int32_t*)IDT;
+        gu.total_rows = NCR; gu.max_rows = 13; gu.dst = (float*)GU_F; gu.ld_dst = WROWS_G;
+        ctx.run(gu, nullptr);
+        ok = ck(cudaGetLastError(), "run gu E-full");
+    }
+    if (ok) {
+        mmq::swiglu((const float*)GU_F, (float*)HS, NCR, FE, false, nullptr);
+        mmq::quantize((const float*)HS, nullptr, HF, td, (int)FE, (int)FE, NCR, nullptr);
+        ok = ck(cudaGetLastError(), "swiglu/quant E-full");
+    }
+    if (ok) {
+        mmq::Product dn;
+        dn.w = DW; dn.type = td; dn.w_rows = WROWS_D; dn.w_cols = WCOLS_D; dn.expert_bytes = eb_d;
+        dn.n = NEXP; dn.xq = HF; dn.bounds = (const int32_t*)BND; dn.ids = (const int32_t*)IDT;
+        dn.total_rows = NCR; dn.max_rows = 13; dn.dst = (float*)DM_F; dn.ld_dst = WROWS_D;
+        ctx.run(dn, nullptr);
+        ok = ck(cudaGetLastError(), "run dn E-full");
+    }
+    ok = ok && ck(cudaDeviceSynchronize(), "sync E-full");
+    if (ok) {
+        std::vector<float> gd((size_t)NCR * WROWS_G);
+        if (ck(cudaMemcpy(gd.data(), GU_F, gd.size() * 4, cudaMemcpyDeviceToHost), "D2H GUF diag")) {
+            size_t nn = 0;
+            for (float v : gd) if (!std::isfinite(v)) ++nn;
+            if (nn) std::printf("mmq E t=%d DIAG: full GU %zu/%zu non-finite\n", tg, nn, gd.size());
+        }
+    }
+
+    // ---- ranges: whole-expert packing under the cap (Strata :6113-6119) ----
+    struct Rng { int a, b; };
+    std::vector<Rng> ranges;
+    for (int a = 0; a < NEXP; ) {
+        int b = a + 1;
+        while (b < NEXP && (int64_t)bnd[b + 1] - bnd[a] <= cap) ++b;
+        ranges.push_back({ a, b });
+        a = b;
+    }
+    std::vector<float> guf((size_t)NCR * WROWS_G), gus((size_t)NCR * WROWS_G);
+    std::vector<float> dmf((size_t)NCR * WROWS_D);
+    std::vector<float> dma((size_t)dm_a * WROWS_D), dmb((size_t)(NCR - dm_a) * WROWS_D);
+    if (ok) ok = ck(cudaMemcpy(dmf.data(), DM_F, dmf.size() * 4, cudaMemcpyDeviceToHost), "D2H DMF");
+    for (const Rng& r : ranges) {
+        if (!ok) break;
+        const int64_t ra = bnd[r.a], nra = (int64_t)bnd[r.b] - ra;
+        const int nx = r.b - r.a;
+        if (nra <= 0) continue;
+        int32_t maxr = 0;
+        for (int i = r.a; i < r.b; ++i) maxr = std::max<int32_t>(maxr, bnd[i + 1] - bnd[i]);
+        // gate/up: xq stays at the full base, bounds ABSOLUTE, total = chunk rows, dst rebased
+        {
+            mmq::Product gu;
+            // weights offset to the range's first expert (Strata's
+            // `gu.w = m.grp_gu + eo * mmq_gub`): bounds index the FULL xq,
+            // w index the gathered group - both must move together.
+            gu.w = (const uint8_t*)G + (size_t)r.a * eb_g; gu.type = tg;
+            gu.w_rows = WROWS_G; gu.w_cols = WCOLS_G; gu.expert_bytes = eb_g;
+            gu.n = nx; gu.xq = XQ; gu.bounds = (const int32_t*)BND + r.a; gu.ids = (const int32_t*)IDT;
+            gu.total_rows = NCR; gu.max_rows = maxr;
+            gu.dst = (float*)GU_S - (size_t)ra * WROWS_G; gu.ld_dst = WROWS_G;
+            ctx.run(gu, nullptr);
+            if (!ck(cudaGetLastError(), "run gu E-rng")) { ok = false; break; }
+        }
+        // check the range's GU rows equal the baseline's, and GU_S window is all written
+        if (!ck(cudaMemcpy(guf.data(), GU_F, guf.size() * 4, cudaMemcpyDeviceToHost), "D2H GUF")
+         || !ck(cudaMemcpy(gus.data(), GU_S, (size_t)nra * WROWS_G * 4, cudaMemcpyDeviceToHost), "D2H GUS")) {
+            ok = false; break;
+        }
+        for (int64_t i = 0; i < nra; ++i) {
+            for (int64_t c = 0; c < WROWS_G; ++c) {
+                const float got = gus[(size_t)i * WROWS_G + c], ref = guf[(size_t)(ra + i) * WROWS_G + c];
+                if (!(std::fabs(got - ref) <= 1e-3 * (std::fabs(ref) + 1.0))) {
+                    std::printf("mmq E t=%d cap=%d: GU row %lld out %lld ref %.6f got %.6f\n",
+                                tg, cap, (long long)(ra + i), (long long)c, ref, got);
+                    ok = false; break;
+                }
+            }
+            if (!ok) break;
+        }
+        if (!ok) break;
+        mmq::swiglu((const float*)GU_S, (float*)HS, nra, FE, false, nullptr);
+        if (!ck(cudaGetLastError(), "swiglu E-rng")) { ok = false; break; }
+        // down parts: split the range at the Dm slab boundary, clamped bounds,
+        // per-part Hq window (row-major float re-base is legal)
+        const int64_t hi = ra + nra;
+        const int64_t cuts[3] = { ra, (ra < dm_a && hi > dm_a) ? dm_a : hi, hi };
+        int nparts = (cuts[1] < cuts[2]) ? 2 : 1;
+        for (int pi = 0; pi < nparts; ++pi) {
+            const int64_t p0 = cuts[pi], p1 = cuts[pi + 1];
+            if (p1 <= p0) continue;
+            mmq::quantize((const float*)HS + (size_t)(p0 - ra) * FE, nullptr, Hq, td, (int)FE, (int)FE,
+                          p1 - p0, nullptr);
+            if (!ck(cudaGetLastError(), "quantize E-part")) { ok = false; break; }
+            int32_t relb[NEXP + 1];
+            int32_t maxrp = 0;
+            for (int i = 0; i <= nx; ++i) {
+                int64_t v = bnd[r.a + i] < p0 ? p0 : (bnd[r.a + i] > p1 ? p1 : bnd[r.a + i]);
+                relb[i] = (int32_t)(v - p0);
+            }
+            for (int i = 0; i < nx; ++i) maxrp = std::max<int32_t>(maxrp, relb[i + 1] - relb[i]);
+            if (maxrp <= 0) continue;
+            if (!ck(cudaMemcpy(REL, relb, (size_t)(nx + 1) * 4, cudaMemcpyHostToDevice), "H2D REL")) { ok = false; break; }
+            mmq::Product dn;
+            dn.w = (const uint8_t*)DW + (size_t)r.a * eb_d; dn.type = td;
+            dn.w_rows = WROWS_D; dn.w_cols = WCOLS_D; dn.expert_bytes = eb_d;
+            dn.n = nx; dn.xq = Hq; dn.bounds = (const int32_t*)REL; dn.ids = (const int32_t*)IDT;   // w offset too
+            dn.total_rows = p1 - p0; dn.max_rows = maxrp;
+            dn.dst = (p0 < dm_a ? (float*)DM_A : (float*)DM_B)
+                   + (size_t)(p0 - (p0 < dm_a ? 0 : dm_a)) * WROWS_D;
+            dn.ld_dst = WROWS_D;
+            ctx.run(dn, nullptr);
+            if (!ck(cudaGetLastError(), "run dn E-part")) { ok = false; break; }
+        }
+        if (!ok) break;
+    }
+    ok = ok && ck(cudaDeviceSynchronize(), "sync E-rng");
+    if (ok) ok = ck(cudaMemcpy(dma.data(), DM_A, dma.size() * 4, cudaMemcpyDeviceToHost), "D2H DMA")
+              && ck(cudaMemcpy(dmb.data(), DM_B, dmb.size() * 4, cudaMemcpyDeviceToHost), "D2H DMB");
+    if (ok) {
+        size_t nbad = 0, nun = 0;
+        for (int64_t k = 0; k < NCR; ++k) {
+            const float* got = (k < dm_a ? dma.data() + (size_t)k * WROWS_D
+                                         : dmb.data() + (size_t)(k - dm_a) * WROWS_D);
+            const float* ref = dmf.data() + (size_t)k * WROWS_D;
+            for (int64_t c = 0; c < WROWS_D; ++c) {
+                if (!std::isfinite(got[c])) { ++nun; continue; }   // never written: coverage bug
+                if (!(std::fabs(got[c] - ref[c]) <= 1e-3 * (std::fabs(ref[c]) + 1.0))) {
+                    if (nbad < 4) std::printf("mmq E t=%d cap=%d: DM row %lld out %lld ref %.6f got %.6f\n",
+                                              tg, cap, (long long)k, (long long)c, ref[c], got[c]);
+                    ++nbad;
+                }
+            }
+        }
+        if (nun || nbad) {
+            std::printf("mmq E t=%d cap=%d dm_a=%lld: %zu unwritten, %zu wrong\n", tg, cap,
+                        (long long)dm_a, nun, nbad);
+            ok = false;
+        } else {
+            std::printf("mmq_selftest: E ok gu=%d dn=%d (cap=%d dm_a=%lld ranges=%zu)\n",
+                        tg, td, cap, (long long)dm_a, ranges.size());
+        }
+    }
+    cudaFree(G); cudaFree(DW); cudaFree(XQ); cudaFree(Hq); cudaFree(HF); cudaFree(GU_F); cudaFree(GU_S);
+    cudaFree(HS); cudaFree(DM_F); cudaFree(DM_A); cudaFree(DM_B); cudaFree(BND); cudaFree(REL);
+    cudaFree(IDT); cudaFree(X);
+    return ok;
+}
+
 bool mmq_selftest() {
     if (!mmq::built()) { std::printf("mmq_selftest: build has no MMQ - FAIL\n"); return false; }
     int ndev = 0;
@@ -329,6 +551,15 @@ bool mmq_selftest() {
         if (!one_type(t, ctx)) ok = false;
         if (!case_d(t, ctx, 320, 5120)) ok = false;          // full-cover group
         if (!case_d(t, ctx, 51, 205)) ok = false;            // small group: J=64 fixup path
+    }
+    // E: gu-type x down-type pairs, the engine's real pairing.
+    {
+        const int eg[] = { GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS };
+        const int ed[] = { GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0 };
+        for (int tg : eg) for (int td : ed) {
+            if (!case_e(tg, td, ctx, 14, 16)) ok = false;    // multi-range + Dm slab straddle
+            if (!case_e(tg, td, ctx, 100, 16)) ok = false;   // whole-group single range
+        }
     }
     std::printf("mmq_selftest: %s\n", ok ? "PASS" : "FAIL");
     return ok;

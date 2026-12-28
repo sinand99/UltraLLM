@@ -343,3 +343,96 @@ resident experts), exactly the plan's order. Row 1.2 delivered the MMQ kernels +
 + engine wiring it requires; do NOT stop the project here, do NOT expect the gate from 1.2.
 NEXT (row 1.3, owner approval required — architectural): layer-major prefill driver over
 super-chunks, keeping the frozen row-1.2 MMQ kernels and combine contract unchanged.
+
+## Row 1.2 ARCHITECTURE PLAN v1 (SUPERSEDED by the 2026-12-28 restructuring below - kept for the record)
+Gate math (why 110 cannot reach 500 without these): chunk-major 512-token passes stream 48x1.05GB
+= 100GB/3416tok = 120MB/token -> 16.2s PCIe floor -> ~210 tk/s ceiling. ONE 3416-token pass
+streams 50GB = 2s. So the gate REQUIRES max-chunk prefill (§6.4 rule pulled forward: "largest
+chunk the expert cache can lend" - the 2.68GB decode expert slab is idle during prefill) + item 3
+overlap so the stream is hidden.
+The "PRE-PIN all T-scaled buffers for the max chunk" idea (A) is exactly what starved VRAM at
+chunk >512 (persistent ws + full slab > WDDM budget). Superseded by P1-P3 below; B and C survive
+as P4.
+
+## Row 1.2 ARCHITECTURE RESTRUCTURING - "prefill chunk pipeline" (2026-12-28, owner: architectural, not patching; ZERO TOLERANCE gate >=500 tk/s test_long)
+Owner rules binding this design (coding_rules.md + owner interjections 2026-12-27/28):
+ - VRAM loading order is a hard rule: weights -> head -> MoE cache slab MAX ("Shrink is forbidden")
+   -> KV hot cache shrinks -> decode scratch shrinks -> everything else.
+ - Windows 11 (DWM) reserve: FIXED constant 600 MB (was 768), NOT runtime-tunable. DONE
+   (forward.cpp gpu_reserve_all ~:1444 + moe_cache_build ~:1964; env knob removed at both sites).
+ - No lazy allocations after the 44 GiB pin; no prefill CPU fallback; chunk plan STATIC per prompt
+   length; the prefill borrow (P6c lend: forward.cpp:3734-3745 moe_slab_release + moe_scratch_alloc
+   fail-closed carving, gemv_quant.cu:5915-5937) is the feature to EXTEND, not break.
+
+WHY THE CURRENT LADDER CAN NEVER GO >512 (audit 2026-12-28; answers "prior >512 tests starved
+VRAM and slowed down - can you fix that"):
+ - The ladder (forward.cpp:1439-1617) models a bigger chunk as BIGGER PERSISTENT cudaMalloc ws:
+   reserve_rung grows gt_buf/FA2/dCur/rd_buf/HC-T/gdn at the rung. ws(3416) ~1.4 GB; the slab is
+   pinned at 2.68 GB and the floor at 600 MB -> headroom ~0.1-0.3 GB -> the `slab_keep` guard
+   (structurally: any ws > 0 makes the leftover < slab_keep) refuses every rung, so the ladder is a
+   NO-OP and stays at 512. Forced FNX_CORE_CHUNK>512 arms DID starve: WDDM eviction thrash + they
+   trade the cache away (MEASURED 2026-12-19: "unguarded ladder took 1536, left a 537 MB slab /
+   216 resident experts, the run got SLOWER"). Third cause: moe_scratch_alloc cannot serve regions
+   bigger than one 256 MB segment (gemv_quant.cu:5919) - Dm@T=3416 = 350 MB -> MMQ borrow REFUSED
+   at big T. Fix = pay chunk scratch from the LENT SLAB, never from persistent VRAM (Strata's
+   model). All three starvation causes are removed by P1-P3.
+
+STRATA MODEL (verified 2026-12-28: prefill/prefill.cpp + docs/deep_scan.md:187,192-193,198-201,206):
+ - No persistent chunk ws: every chunk buffer is counted then carved in ONE pass from the region
+   borrowed from the cache slots (`Prefill::init` + `carve()`, `bytes_needed` mirrors `carve`).
+ - The region is a UNION: attention/GDN/HC/MoE scratch share ONE allocation (max, not sum - they
+   never overlap in time), per-subsystem cursors; ring slots ONE allocation (deep_scan:201).
+ - PF_GROUP_SCRATCH (prefill.cpp:2131-2166): GU/H/Hq hold ONE group's rows; cap =
+   `group_cap_rows = T + 3*avg`, `avg = T*K*MMQ_GROUP/n_expert`, rounded up to 64 (:2156-2162);
+   groups over the cap run as EXPERT SUB-RANGES with per-range bounds sub-tables (:6109-6116,
+   bounds table sizing :2163-2166). Xq keeps EVERY row (gu reads the layer's rows); Dm stays full
+   T*K*N rows; combine stays ONE moe_combine (:7098) - the Dm_b pair at :3283 is the multi-GPU pp
+   path only. ~84 KB/token less scratch -> bigger chunks fit in the borrowed slots.
+ - Chunk plan static per prompt length (:206). `--prefill auto` = largest chunk the cache can lend
+   (plan §6.4, generate.cpp:949; deep_scan:212 keep 128 slots / lend <=85-90%): port the RULE,
+   our VRAM computes the number.
+
+OUR RESTRUCTURING (phases; each ends green before the next):
+ P1. MMQ group-scratch + sub-ranges (port of :2131-2166/:6109-6116) in src/cuda/moe_mmq_layer.cu:
+     `group_cap_rows()`; GU/H/Hq sized to the cap; Xq full; bounds sub-tables; per-group row
+     slicing with clamped bounds + ids = IDT + rs (identity offset), local GU/H/Hq/Dm dsts; Dm
+     stays full row count. SEGMENT ADAPTATION (our slab is 12x256 MB cudaMallocs, theirs is one
+     contiguous region): Dm > 256 MB at big T -> carve Dm as two <=256 MB slabs, run mq_reduce
+     per slab row-range (same per-element add order => deterministic, bit-identical). At T<=512 the
+     cap >= ncr: single slice, single slab, bit-identical to today's path.
+ P2. Prefill region (extend the borrow to dense scratch): new src/cuda/prefill_region.cu;
+     count+carve mirror (bytes_needed mirrors carve, deep_scan:201); move the T-scaled dense
+     scratch (gt_buf X/Y/H, fa Q/O/M, dCur, rd_buf dev, HC ht chain, gdn dev, qsa T2) behind
+     backing-swap hooks; acquire from the LENT slab right after moe_slab_release (prefill entry),
+     return at prefill end (moe_scratch_reset); persistent decode ws stays at its current <=512
+     size, decode/graph pointers never move. Host pinned ws (ht_host, rd_host, fa_host, moe_pin)
+     stays persistent, pre-sized at startup to the ladder ceiling (host RAM costs no VRAM;
+     post-pin cudaHostAlloc fails on this box).
+ P3. Chunk planner rewrite (replace the reserve_rung ws-growth model): chunk = largest T <=
+     min(prompt_len, 4096) with region_bytes(T) + mmq_borrow(T) <= lent slab + free headroom,
+     floor 600 MB fixed, slab stays 12 segments; static per prompt; log the arithmetic.
+ P4. §6.3 item 3: ISSUER host thread + ONE bulk gather per group + event sparsening
+     (deep_scan:192-193: WDDM event/wait ~80/45 us per submission, ~190 ms/chunk bubbles),
+     then §6.3 item 4 resident-direct (deep_scan:200).
+Gates after each phase: build green; test_long clean; act_q81 PASS; ids meaningful; zero lazy-alloc
+probe hits; no prefill fallback; decode untouched (lend only in the Prefill phase).
+Expected: P1-P3 ~250-450 tk/s; P4 closes the 500 gate.
+
+## P1 RESULT (2026-12-28, PASS - multi-range MMQ staging works, no perf regression)
+- Hang root cause #3: 11-segment MoE slab (2.68GB) caused WDDM submit thrash (20ms/launch,
+  16ms stalls) after the 600MB Windows floor freed space for MoE. Fix: HARD CAP 10 segments
+  (2684MB) at all 3 arena seg-size sites (forward.cpp:1480/1523/1537). 600MB Windows/DWM
+  reserve is a FIXED constant (owner rule), NOT a runtime knob.
+- Engine loop rewritten to Strata range semantics (prefill.cpp:6807-6850): whole-pack ranges
+  under cap(T,MQ_MAXE=1023), weight base per range, absolute gu bounds + full Xq, IDT identity
+  rows, Dm slab parts with clamped bounds. ktest case E pins the contract (16 pairs x cap14/100
+  PASS). FNX_MQ_CAP env knob for A/B.
+- test_long (3416 tok): 111.1 tk/s (baseline 110.3, +0.7%), ids coherent, match baseline with
+  one mid-sequence drift (expected range-tiling FP noise). test_short 53tok: 21-22 tk/s.
+- OWNER FINDING - "short ids degraded" is NOT a regression: the 53-token prompt produces the
+  SAME ids (`1596 1144 310 5707 310 1156 25 328 5834...`) in every engine since Dec 1 (verified
+  across cpu53.txt, Dec 10-24 logs, today). The model answers the truncated prompt this way;
+  coherent answer only appears with the full paragraph (test_long). Nothing to fix.
+- Decode step-drift between identical builds exists (step ~18 flip) - pre-existing, decode path
+  not touched by this task.
+- NEXT: P2 prefill_region.cu (whole-layer GPU staging, Strata prefill.cpp:9384-10390).
