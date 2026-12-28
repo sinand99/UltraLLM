@@ -418,6 +418,36 @@ Gates after each phase: build green; test_long clean; act_q81 PASS; ids meaningf
 probe hits; no prefill fallback; decode untouched (lend only in the Prefill phase).
 Expected: P1-P3 ~250-450 tk/s; P4 closes the 500 gate.
 
+P2/P3 DESIGN DECISIONS (2026-12-28, after code audit of the ws statics):
+- Region code lives INSIDE src/cuda/gemv_quant.cu (new section before
+  reserve_workspaces), NOT a new prefill_region.cu: every ws static (gt/rd/fa/
+  qsa/ht/g_gd) is file-static there; a separate TU would need ~20 pointer
+  exports. API in gemv_quant.cuh: ws_region_bytes(T,E,FE,NU,max_kv) (count,
+  mirrors the reserve formulas), ws_region_acquire(...) (carve via
+  moe_scratch_alloc + backing swap with restore list), ws_region_release().
+- SUM, not UNION, semantics: the plan's "max, not sum" sharing is UNSAFE for
+  our buffer set (combine reads Dm while acc/dCur is the accumulator input;
+  Xq is built from dCur) - a real union needs per-pair liveness proof. moe_
+  scratch_alloc is one bump cursor: dense region + MMQ borrow = sum. P3
+  planner budgets the sum; ~3072 max chunk at 2.68 GB slab (T=4096 sums ~2.9
+  GB). Revisit per-pair union later only if the budget binds.
+- Backing swap mechanics: typed helper swaps {ptr,cap} pairs (gt X32/Xf/Y,
+  fa Q/O/M, dCur+g_dCurT, rd A/R/W, qsT2, ht X/N/L/J/U/O, g_gd.scr + offset
+  layout + maxT); restore list unwinds on failure and at prefill end. Pinned
+  HOST ws (gtHy, fa_host, rd_host, ht_host, gdn pin_*, moe_pin) are NEVER
+  swapped - pre-sized at startup to the ladder ceiling (host RAM, pre-pin).
+- gdn chainT CUDA graphs bake scr pointers: ws_region must invalidate the
+  g_gdcgT graph cache on acquire/release (or key it by backing generation).
+  chainT graphs re-capture per prefill otherwise dangle on freed slab memory.
+- P3.4 PARTIAL LEND (owner 2026-12-28, mimic Strata staged walk): replace
+  moe_slab_release() (evicts the whole cache) with moe_slab_lend(bytes):
+  keep the hot head of g_moe_off (cache fills segments in route-rank order),
+  evict only the coldest tail until free >= region+mmq; ws_region_release
+  rewinds to the lend high-water, top-up refill stages only the evicted tail
+  back. Consumer = P4.2 resident-direct (zero gather for cached experts).
+  Slab size untouched (no-shrink rule); short-prompt prefill streams only
+  misses instead of all 48x327 experts (the 14 GB fixed cost of test_short).
+
 ## P1 RESULT (2026-12-28, PASS - multi-range MMQ staging works, no perf regression)
 - Hang root cause #3: 11-segment MoE slab (2.68GB) caused WDDM submit thrash (20ms/launch,
   16ms stalls) after the 600MB Windows floor freed space for MoE. Fix: HARD CAP 10 segments

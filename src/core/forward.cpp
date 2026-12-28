@@ -1533,6 +1533,7 @@ struct FnxTrc {
             // declines -> eager path (fail-closed), no flag needed.
         }
 
+
         // One rung: grow every T-scaled workspace, then size the slab.
         auto reserve_rung = [&](int T, bool auto_slab, size_t& slab_out) -> bool {
             if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
@@ -1624,6 +1625,21 @@ struct FnxTrc {
                 err = "gpu_reserve_all: reserve_workspaces"; return false;
             }
             g_planned_chunk = chunk_fixed >= 0 ? chunk_fixed : T;
+        }
+        // P2.4b: grow the PINNED host staging (ht_host, fa_host, GDN pins)
+        // to the PLANNED chunk - the region borrow covers the device side,
+        // pinned memory has no region twin. Sized to the plan, never the
+        // ladder ceiling: at the ceiling it ate 0.42 GB of the WDDM pin
+        // budget, dropped the arena pin 43.97 -> 43.55 GiB and cost 7%
+        // prefill (measured 2026-12-29). Must run before the arena
+        // cudaHostRegister - this whole function runs before it.
+        {
+            int rows = g_planned_chunk;
+            if (chunk_fixed == 0) rows = (int)max_ctx_for_reserve;  // explicit single pass: T = whole prompt
+            if (rows > 0 && !cuda::reserve_pinned_staging((int64_t)m.hp.n_embd, rows)) {
+                err = "gpu_reserve_all: pinned staging for planned chunk"; return false;
+            }
+            if (rows > 0) LOGI("pinned staging: sized to planned chunk %d rows", rows);
         }
         cuda::vram_mark("after rung reserve");
 
@@ -3761,6 +3777,31 @@ struct FnxTrc {
             cuda::moe_slab_release();
             LOGI("moe lend: released %zu experts for prefill T=%lld (slab kept)",
                 nrel, (long long)T);
+        }
+        // P2 prefill region (row 1.2): the T-scaled dense workspaces are
+        // persistently sized for the default 512-token chunk; their pointers
+        // never move while the arena is pinned. When the planned chunk is
+        // larger, the full buffers for that chunk are carved from the LENT
+        // slab and swapped in for the duration of this prefill (contract:
+        // gemv_quant.cu "P2 prefill region"). At the default 512 every
+        // buffer already fits, so this is a strict no-op and the default
+        // engine path stays bit-identical. Fail-closed: a region that does
+        // not fit aborts the prefill - the P3 planner guarantees fit before
+        // raising the chunk. The scope guard covers every return path.
+        struct RegionScope {
+            bool on = false;
+            ~RegionScope() { if (on) cuda::ws_region_release(); }
+        } regionScope;
+        if (ph == FwdPhase::Prefill) {
+            const int64_t planned = g_planned_chunk;
+            const int64_t walkT = (planned > 0 && planned < T) ? planned : T;
+            if (!cuda::ws_region_acquire((int)walkT, hp.n_embd,
+                hp.n_expert_used, 262144)) {
+                err = "prefill region does not fit the lent slab";
+                LOGE("prefill region: acquire T=%lld FAILED", (long long)walkT);
+                return false;
+            }
+            regionScope.on = true;
         }
 
         // P9c: the device KV window belongs to ONE context and ONE KV history.

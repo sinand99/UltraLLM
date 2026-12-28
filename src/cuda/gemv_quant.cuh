@@ -469,6 +469,10 @@ namespace fnx {
         struct  MgInit;   // defined in moe_graph.cuh; opaque here
         bool    reserve_workspaces(int64_t E, int64_t FE, int64_t NU,
             int maxT, int64_t max_kv, const MgInit* mg = nullptr);
+        // P2.4b: grow the PINNED host staging (ht_host, fa_host, GDN pins)
+        // to the PLANNED chunk rows. Call once per run, after the chunk
+        // plan is decided and before the arena pin. Grow-only.
+        bool    reserve_pinned_staging(int64_t E, int rows);
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d
@@ -643,6 +647,16 @@ namespace fnx {
         bool    moe_scratch_reset();
         bool    moe_scratch_live();
         void    moe_slab_release();
+        // ---- P2 prefill region (row 1.2): chunk scratch carved from the LENT
+        // slab. ws_region_bytes is the count mirror of ws_region_acquire;
+        // acquire swaps the T-scaled ws globals to region buffers for a chunk
+        // of T tokens (requires moe_slab_release first); release restores the
+        // persistent pointers. At T <= the reserved 512 both are strict
+        // no-ops. See gemv_quant.cu for the full contract.
+        bool    prefill_region_selftest();   // ktest: the P2 region contract
+        size_t  ws_region_bytes(int T, int64_t E, int64_t NU, int64_t max_kv);
+        bool    ws_region_acquire(int T, int64_t E, int64_t NU, int64_t max_kv);
+        void    ws_region_release();
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         /// Read back the registered host range (see set_pinned_limit). Callers that

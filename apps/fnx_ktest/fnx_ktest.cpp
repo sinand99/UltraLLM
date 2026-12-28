@@ -108,7 +108,10 @@ int main(int argc, char** argv) {
     int fails = 0;
     const bool mmq_only = argc > 1 && !strcmp(argv[1], "--mmq");
     if (mmq_only) return ktest::mmq_selftest() ? 0 : 1;
+    const bool region_only = argc > 1 && !strcmp(argv[1], "--region");
+    if (region_only) return fnx::cuda::prefill_region_selftest() ? 0 : 1;
     ktest::probe_fastmath();
+    if (!fnx::cuda::prefill_region_selftest()) ++fails;  // P2 region contract
     if (!ktest::act_q81_selftest()) ++fails;   // §23 row 1.1 q8_1 activation contract
     if (!ktest::mmq_selftest()) ++fails;       // §23 row 1.2 grouped IQ MMQ path
     if (!fnx::cuda::hc_combine_selftest()) ++fails;
