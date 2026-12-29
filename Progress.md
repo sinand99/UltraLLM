@@ -808,3 +808,23 @@ FIXES (all three + Strata-comparison audit):
    - their no-fit path halves the chunk, then fatal; ours: LOGW + the MMQ
      borrow fails closed (fatal) - equal in effect at fixed 512 (row 1.3
      owns the chunk policy).
+
+## T6 CRASH #2 (2026-12-29 23:26) ROOT CAUSE + FIX
+Symptom: heap-corruption exit (0xC0000374) at chunk 1 first MoE layer with
+DIRECT=1; the _d0 control (DIRECT=0, cache+lend still live) died with the
+real message: "moe mmq: token 0 routed 9 != NU=10 rows" (stderr buffered,
+lost on abort - the heap code was a secondary fastfail).
+ROOT CAUSE: forward.cpp:4407 P10d resident classification (decode/verify
+GEMV batch path) is NOT phase-gated; with C1 the cache is live DURING the
+prompt (g_moe_on=true), so it moved RESIDENT rows out of cr into
+moe_gu_batch_submit and the MMQ walk got an incomplete row set. Pre-T6 the
+cache never existed mid-prompt, so prefill always saw g_moe_on=false there.
+FIX: mmq_prefill gate (pf_want && ph != Verify && T > 1) -> classification
+stays decode/verify-only; prefill keeps ALL rows for MMQ (row item 5),
+resident ones are served IN PLACE by FNX_MQ_DIRECT (item 4). Same shape as
+Strata: their prefill walk checks cache->device_slot per pair inside the
+walk, the decode batch path never owns prompt rows.
+VERIFIED test_short (23:46, exit=0): pre-fill 1278 BEFORE chunk, manifest
+48 of 48, graph SELF-CHECK exact, "moe lend: 146 pairs loaned (302 MB
+needed 300 MB) keep 1132", "moe refill: 146 slots restored in 13.9 ms",
+greedy ids BYTE-IDENTICAL to the 21:36 baseline (1596 1144 310 ... 12675 0).

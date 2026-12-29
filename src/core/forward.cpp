@@ -4400,9 +4400,24 @@ struct FnxTrc {
                 std::vector<int> gtok;                             // batch idx -> x row (ts for the submit)
                 std::vector<size_t> rowmap((size_t)(T* NU), 0);
                 int guk = -1, dk = -1;
+                // P6e gate (was declared at the P6e block; hoisted 2026-12-29
+                // because the classification below must see it).
+                static const bool pf_want = [] {
+                    const char* e = getenv("FNX_MOE_PF_GPU");
+                    return !(e && e[0] == '0');
+                    }();
+                // T6 (row 1.2 items 4+5): while the prompt runs, the cache IS
+                // live (C1 pre-fill). This DECODE/verify batch classification
+                // must not split resident rows out of cr then: the MMQ driver
+                // owns ALL prefill rows (item 5) and reads resident experts IN
+                // PLACE via FNX_MQ_DIRECT (item 4). MEASURED 2026-12-29 23:26
+                // without this: resident rows vanished from cr and the walk
+                // died on "token 0 routed 9 != NU=10". Verify (T>1 windows)
+                // keeps the batch path; pf_want excludes it.
+                const bool mmq_prefill = pf_want && ph != FwdPhase::Verify && T > 1;
                 // P10d: the batch API takes ts[i] (x row per pair) and nx, so
                 // the resident cache serves k verify rows, not just T=1.
-                if (g_moe_on && tg && tu && tdn && tg->type == tu->type) {
+                if (g_moe_on && !mmq_prefill && tg && tu && tdn && tg->type == tu->type) {
                     guk = moe_gu_kind(tg->type);
                     dk = moe_dn_kind(tdn->type);
                 }
@@ -4650,10 +4665,7 @@ struct FnxTrc {
                 // yardstick, never on a bit-identity claim.
                 // The lent-window precondition was dropped 2026-12-04: the
                 // grouped driver owns its pool. FNX_MOE_PF_GPU=0 restores CPU.
-                static const bool pf_want = [] {
-                    const char* e = getenv("FNX_MOE_PF_GPU");
-                    return !(e && e[0] == '0');
-                    }();
+                // (pf_want itself moved ABOVE the classification - 2026-12-29.)
                 bool pf_done = false;
                 // g_moe_lent dropped 2026-12-04: the grouped driver owns its
                 // pool and needs neither the slab, the cache nor the profile,
