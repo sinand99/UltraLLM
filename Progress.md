@@ -67,10 +67,12 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- 2026-12-29: T4 CODED + ktest PASS; chainT crash = dmask null-read (fixed,
-  see T4 STATUS). Plan fix: row 1.2 item 6 = loan+refill (P3 PLAN v4).
-  Next = test_long/test_short correctness -> commit T4 -> T5 FNX_MQ_CAP ->
-  T6 LOAN+REFILL -> close row 1.2 (500+ gate).
+- 2026-12-29: T4 committed (85bab05) + T5 CLOSED (cap already built).
+  CURRENT = T6 per T6 PLAN v2.1: C0 static ws reserve at gpu_reserve_all,
+  C1 cache pre-fill from calibration profile at first prompt, C2 delete
+  P6c LEND; FNX_MQ_DIRECT default already flipped to 1 (owner). Then build
+  once -> ktest -> test_long (expect direct ACTIVE, >>73 tk/s) ->
+  test_short -> A/B direct=0 leg -> commit closes row 1.2 (500+ gate).
 
 ## §23 LOCAL EXECUTION PLAN (2026-12-27; survives compaction; plan-of-record stays MAIN_PLAN_v9)
 
@@ -174,6 +176,11 @@ src/cuda (NO new directories, NOT vendor). Plan locked:
   owner runs tests; autopilot.bat only; bat files = test_short/test_long/test_prefill only.
 - Any new ULTRA_* switch -> register it in plan §14 AND the settings-register (row 1.1 onward).
 - Numeric changes never ship without the ids/KL gate (plan §20).
+- NEVER start coding/testing for a phase before the local plan in this file
+  is updated. Plan first, always (owner, 2026-12-29).
+- NEVER scrap anything in Strata's mechanism and NEVER change architecture
+  without asking the owner. Hard rule (owner, 2026-12-29). Deviations are
+  decisions for the owner, not for the agent.
 - Never use CUDA_LAUNCH_BLOCKING! It is useless and slows down the engine and Strata.
 - COMPACTION RULE (owner, 2026-12-29, binding): after EVERY compaction, BEFORE any
   tool call that changes code or runs tests, re-read ALL documents: this whole
@@ -525,31 +532,6 @@ mid-prefill and looks like a crash - it is the watchdog (seen 2026-12-29
   invoke as `cmd /c autopilot.bat <test.bat>`; do NOT build or run engine tests
   for log-only changes; build/test only after feature implementations.
 
-## P3 DESIGN NOTES + P4.0 (owner 2026-12-29: "nothing host-side in prefill")
-- FOUND: per-layer host round-trip in the MMQ path. forward.cpp:4505 passes HOST
-  vectors cur/acc/rowmap/sw; moe_mmq_layer.cu:563-581 H2Ds acc, D2Hs the reduced
-  result via malloc'd g_mq_host, and stream-syncs EVERY MoE layer (2 x T*E*4 bytes
-  x 48 layers per chunk). This is the "MoE 88% host / 124 syncs" cost, not just
-  the weight streaming. Strata keeps ALL activations device-resident; only expert
-  blobs cross PCIe. -> NEW P4.0: device-resident MoE I/O (device cur/acc/rowmap/sw;
-  d_cur chain already holds the residual on device; delete per-layer copies+sync;
-  g_mq_host readback gone). Do P4.0 BEFORE P4.1 issuer (overlap is meaningless
-  while every layer walls to host).
-- Ring facts for the record: our streaming ring IS VRAM (G/D ping-pong blocks,
-  2 groups deep). Strata: byte-budget ring ~130 slots + issuer thread <=16 ahead.
-  Deeper ring = extension of P4.1 (ring bytes already counted in the chunk
-  planner budget). g_stage[2] pinned host copy exists ONLY because ~6.3 GB of the
-  expert arena is UNREGISTERED (44 GiB WDDM pin cap); async H2D from pageable
-  fails in this process. Keep it as the pageable-tail fallback only.
-- Strata auto-chunk rule (generate.cpp:10540-10665, port the RULE): budget =
-  min(cache_slots - lend_keep(128), 90% of slots) in BYTES; bisection on a
-  256-token grid (bytes_needed is monotone in T) for the largest T whose
-  buffers fit; ring and chunk share the budget and the ring WINS (measured:
-  ring slot ~0.53 tok/s vs chunk token ~0.05). Our P3.1: budget = lent slab
-  bytes (full-lend today; P3.4 makes it 90%+keep), fit(T)=ws_region_bytes(T)+
-  moe_mmq_borrow_bytes(T) <= budget, same 256-grid bisection, ceiling 4096.
-  g_planned_chunk feeds ws_region + pinned staging + chunk loop automatically.
-
 ## P3 REVERT + FINDINGS (2026-12-29, owner: "revert to clean P2, start P3 over, step by step")
 STATE: all uncommitted P3 code (planner bisection, moe_mmq_borrow_bytes, region
 lifecycle fix, FNX_WS_ARM/FNX_REGION_ONLY/SKIP/GUARD diagnostic knobs) was
@@ -594,153 +576,6 @@ ktest and autopilot in one command; AP_TO default 180):
      then enable auto bisection.
   D. P3.4 partial lend (short-prompt fix), then P4.0 device MoE I/O.
 
-## P3 = ROW 1.2 COMPLETE (2026-12-29 owner order: "implement EVERYTHING in row
-## 1.2. NO inventing." + "port faithfully") - FAITHFUL PLAN + TODO
-Row 1.2 status per §23 (f05188a audit): items (1),(2 partial: FNX_MQ_CAP not
-used),(5) BUILT & VERIFIED. Items (3),(4) NOT BUILT. §6.4 chunk rule PULLED
-FORWARD into 1.2 (owner 2026-12-28). The 500 tk/s gate needs BOTH the item-3
-pipeline AND the chunk rule (§24.1: 512-chunk physics caps chunk-major ~200).
-Root-cause correction (this session): the P2 runtime buffer SWAP is not
-Strata's design - Strata plans the chunk ONCE (generate.cpp:11581-11663),
-carves ALL chunk buffers ONCE at that size (Prefill::init/carve,
-prefill.cpp:2648), pointers stay stable, graphs capture final addresses.
-EVIDENCE: 768-swap ids=0 with ZERO post-pin refusals; forced-rung 768
-(no swap) CORRECT. So the swap is replaced by plan-sized static reserves.
-
-TODO (each step: ktest first where testable, then one autopilot run; commit
-green). ORDER (owner 2026-12-29): P2 was invented -> RE-IMPLEMENT P2 FAITHFULLY
-FIRST (= T1+T2 below: plan-once + carve-once, no runtime swap), THEN the P3
-items T3-T5.
- T1. Replace the runtime region swap with plan-sized static carve:
-     - gemv_quant.cu: ws_region_run/acquire/release/active/unwind/zero +
-       g_ws_sw/g_ws_used0/dc/gdn swap state DELETED; the item list stays as
-       pure count ws_bytes_needed(T,E,NU,max_kv) (= Strata bytes_needed
-       mirror; g_ws_qsa geometry cache kept).
-     - forward.cpp: FNX_TEST_REGION_AT hook + RegionScope (prefill entry/
-       exit) DELETED. All ws getters size from max_core_chunk at startup;
-       qsa_reserve(P), reserve_pinned_staging(P) (P2.4b) unchanged.
-     - ktest F updated: count monotone + bisection picks correctly on
-       synthetic budgets (no acquire semantics).
- T2. Chunk planner = port of generate.cpp:11581-11663 (replaces RUNGS):
-     bisection lo=1 hi=min(4096,prompt)/256; fit(T) = ws_bytes_needed(T)+
-     moe_mmq_borrow(T) <= LEND; LEND = bytes of coldest lent slots with
-     g_lend_keep=128 pairs + kAutoLendPct=85% cap (pinned_share<0.9;
-     deep_scan:392). Full-lend today, 85%+keep = same formula, log the
-     arithmetic (plan static per prompt: prefill.cpp:206).
- T3. §6.3 item 3 gather-ahead (Strata prefill.cpp ring/routed_stream +
-     plan-P4 2026-12-28): DEDICATED pinned-host ISSUER thread; ping-pong
-     pools + copy stream; ONE gather launch per WHOLE group; ONE wait on
-     the group's last streamed copy (copy stream in-order); ONE event
-     release (slot->event indirection); kernel-launching thread never
-     blocks behind host blob reads; event sparsening (deep_scan:192-193,
-     WDDM ~80 us per submission). quantize_scatter: quantize each token
-     ONCE, scatter its K row copies (Strata tests:
-     tests/cuda/prefill_mmq_scatter_test.cpp).
- T4. §6.3 item 4 resident-direct: 16-param host table + select chain
-     (mul_mat_q_tab_case, Strata tests/cuda/prefill_mmq_tab_test.cpp),
-     ZERO gather for resident experts, FNX_MQ_DIRECT=1. First audit the
-     existing src/cuda/moe_mmq_tab.cuh against the spec (predates the
-     1.2 restart).
- T5. FNX_MQ_CAP: wire the group rows cap (prefill.cpp:2131-2166 semantics,
-     already ported in P1 but the cap constant is not used at runtime).
- T6. Reuse Strata tests as ktest cases: prefill_mmq_scatter,
-     prefill_mmq_kquant, prefill_mmq_tab, prefill_fused_group (port from
-     G:/AI/Text/Apps/Strata/tests/cuda).
- GATES (unchanged, Progress.md:417): build green; test_long clean;
- act_q81 PASS; ids meaningful; zero lazy-alloc probe hits; no prefill
- fallback; decode untouched. Perf ladder: T2 ~250-450, T3/T4 close the
- 500+ gate (row target 500-900 @4K).
-
-## P3 PLAN v3 (2026-12-29, CURRENT plan of record for row 1.2/1.3 split)
-## OWNER RULE (2026-12-29): NEVER start coding/testing for a phase before
-## the local plan here is updated. Plan first, always.
-P2 REWORK: DONE (2026-12-29). Delivered: ws_region swap machinery deleted;
-ws_bytes_needed(T) pure count mirror (gemv_quant.cu) + moe_mmq_borrow_bytes
-mirror (moe_mmq.cu); ktest "ws bytes" selftest PASS (count monotone,
-count==alloc, bisection picks 256-grid); engine with the planner ran with
-CORRECT ids (the ids=0 corruption is gone).
-NEW DECISION (owner 2026-12-29, plan §23 dependency order 1.2->1.3):
-- The auto-chunk PLANNER is PARKED at the fixed 512 arm (commented block
-  in gpu_reserve_all). Reason, measured: the §6.4 chunk rule is only HALF
-  of row 1.3's `loan` rule. Strata generate.cpp:977: "the prompt path
-  borrows the top expert-cache slots for its buffers and REFILLS them
-  after the prompt (default)". Without the refill half, any plan >512
-  permanently shrinks the cache: plan 2304 -> 633 pairs -> decode 7.2
-  tk/s (fnx_fwd_20261229_181315.log). Full-mechanism evidence:
-  deep_scan L212 "prompt loan = cache TAIL, keep g_lend_keep=128,
-  auto-lend <=85-90%"; L142 "prompt-path borrows tail VRAM slots, their
-  experts kept in RAM"; L179 "borrowed-cache-room relayout per segment";
-  L216 "addresses NEVER move => captured graphs stay valid"; plan:548
-  "reclaim copies back - never moved, never re-captured"; generate.cpp
-  18304-18370 refill_issue/refill_wait (queued fill_slot_queued into the
-  SAME slots, one sync_queued, residency table restored, res_upload).
-- ROW 1.2 PROCEEDS at chunk 512 (its §6.3 gate is chunk-independent:
-  "the grouped/fused prefill kernel, not PCIe, is the lever" - F11,
-  plan:464-465). P3 = T3 gather-ahead (the 60x lever, §6.3 item 3) ->
-  T4 resident-direct (item 4) -> T5 FNX_MQ_CAP (item 2 runtime wire) ->
-  T6 test ports. Gate: test_long >= 250 tk/s after T3, 500+ after T4/T5.
-- ROW 1.3 OWNS: auto-chunk scan + lend (cache-tail eviction, keep 128,
-  85% cap) + post-prompt REFILL (H2D re-stage from the pinned arena into
-  the same slots + mg_res_upload table restore - our graph-MoE reads
-  device residency tables (forward.cpp:2400 mg_res_upload), so no graph
-  re-capture, matching Strata) + relayout of ws/QSA/pinned at the planned
-  chunk + switch_point/stream_floor/equal_cut/share + layer-major walk
-  (lm_run) + prefill attention TC (qsa_prompt_attn, PROMPT_ATTN_IMMA,
-  radix-select, topk_512). The parked planner + mirrors + ktest bisection
-  are its starting parts.
-- KNOWN FACT for 1.3 design: our ws region is ONE allocation shared by
-  decode graphs and prefill; Strata's prompt buffers live in the borrowed
-  slots and decode never references them. For lend+refill to be safe the
-  prefill-only ws items must be carved from the cache-tail segments and
-  decode graphs must capture only MT-sized core items (deep_scan L216
-  address-stability rule; MTP block precedent plan:548).
-STATUS: next action = T3 audit (read Strata prefill.cpp issuer/ring vs
-our moe_mmq_layer gather path), then code.
-
-## T3 DESIGN v2 (2026-12-29, CORRECTED after the crash - the v1 audit was WRONG)
-LESSON (owner was right): the v1 "audit" claimed Strata's gather kernel
-reads PINNED HOST memory (UVA). FALSE. Verified in Strata sources:
-- prefill.cpp:6568 stage_one: ONE cudaMemcpyAsync per expert from a
-  CONTIGUOUS HOST BLOB (pinned arena `blob_stable`, or the stager's
-  pinned stage pool for GGUF-in-place - deep_scan line 131: "blobs
-  assembled only when needed (stage pool)") into a DEVICE RING SLOT
-  m.stage_dev[sl] on the COPY stream. 16 blobs/group.
-- prefill.cpp:6749/6766: gg.blob[q] = blob_dev = m.stage_dev[...] or
-  cache->device_slot(...) - the gather kernel (gather_native_group,
-  UNCHANGED upstream function) reads DEVICE memory only.
-- Slot release: ONE event per group after the gather read (slot->event
-  indirection, m.used[rel]).
-My gather_gud_group (kernel reading host rows via UVA) was an INVENTION;
-it crashed with an async illegal access surfacing at the first
-cudaFuncSetAttribute (mul_mat_q) right after the L0 chainT capture.
-ktest case_f PROVED the kernel logic itself is byte-exact (device +
-cudaHostAlloc sources) - the failure is the 44 GiB cudaHostRegister'd
-arena vs cudaHostAlloc: a kernel must NEVER read host memory here.
-DESIGN v2 (faithful two-stage, uses Strata's OWN gather_native_group):
-1. HOST blob assembly (stager role) on the ISSUER thread: per expert,
-   3 host memcpy into the pinned pool g_stage[par] in BLOB layout
-   (q*blob_bytes: [gate | up | down], blob_bytes = eb_g + eb_d).
-   Host->host memcpy is always legal (registered or pageable rows).
-2. DEVICE ring pool RS[2] (ping-pong, MQ_NG x blob_bytes each) added to
-   MqRegions + moe_mmq_borrow_bytes + moe_mmq_reserve (pre-pin only).
-   Issuer: ONE cudaMemcpyAsync per expert blob (pinned pool -> RS slot)
-   on the copy stream = the "streamed copies"; ONE event record after
-   the group's LAST copy. Consumer waits that ONE event (copy stream is
-   in-order) - exactly plan §6.3 item 3 wording.
-3. Consumer launches Strata's gather_native_group (RS -> G/D table,
-   up_off = eb_g/2, down_off = eb_g, gu_stride = eb_g, d_stride = eb_d;
-   all sizes are multiples of 16 for every supported type) - ONE launch
-   per group. Then the unchanged range/compute loop.
-4. RS slot release: the existing done[par] event after the group's
-   compute (conservative superset of "after the gather read").
-5. DELETE the invention: copy16_gud_group_kernel + gather_gud_group +
-   the src_registered() branch (staging is now unconditional - the
-   registered/pageable distinction disappears; host memcpy always works).
-   ktest case_f retargets to gather_native_group (device ring -> table
-   byte-exact, subrange untouched slots, misalignment refusal).
-GATE unchanged: ktest PASS; test_long prefill >= 250 tk/s vs 111
-baseline, ids meaningful, no async errors.
-
 ## T3 v2 RESULT (2026-12-29, correctness PASS / perf regression EXPLAINED)
 CODED per DESIGN v2: device ring RS[2] (MQ_NG x blob, via moe_mmq_borrow_bytes +
 mq_reserve, pre-pin), g_stage pinned pool = per-expert BLOB [gate|up|down],
@@ -771,83 +606,6 @@ NEXT (T4, faithful scope): per (layer,expert) residency check in the prefill
 driver; resident -> mul_mat_q_tab_case direct on the cache device slot (ZERO
 gather, ZERO copy); non-resident -> existing ring+gather path. Source:
 moe_mmq_tab.cuh (already ported) + Strata prefill.cpp direct walk.
-
-## T4 PLAN (2026-12-29, resident-direct = §6.3 item 4; audit DONE, facts below)
-AUDIT FACTS (verified in Strata + our tree):
-- Kernel side FULLY PORTED already: moe_mmq_tab.cuh (16-param x0..x15, verbatim),
-  run_tab/mul_mat_q_tab_case (moe_mmq.cu:69-77), WeightTab/GuardTab/prep_group
-  (moe_mmq.cu:52-70,344), Product.tab (Context::run uses the tab path, moe_mmq.cu
-  ~212-224), tab_fits/overread_bytes/whole_tiles, direct_mode()/FNX_MQ_DIRECT +
-  direct_slot_guard()=kSlotGuard=256 (moe_mmq.hpp:138-152).
-- Eligibility rule (Strata prefill.cpp:2070-2093): per layer: tab_fits(gt,kFF2)
-  && tab_fits(dt,N) && overread_bytes(gt,N)==0 && overread_bytes(dt,kFF)<=
-  kSlotGuard && blob is exactly [gate|up|down] in MMQ matrix sizes
-  (up_off==matrix_bytes(gt,kFF2,N)/2, down_off==2*up_off,
-  matrix_bytes(dt,N,kFF)==bytes-down_off). d_over = overread_bytes(dt,kFF).
-  OUR GEOMETRY: cols are 2560/1280, qk=32 -> overread_bytes == 0 for all 6 of
-  our types -> d_over=0, GuardTab stays empty, prep_group returns early, no
-  MMQ_TAIL needed (consistent with our current path passing SELF-CHECK with
-  zero=0 in gather_native_group).
-- Direct walk (Strata prefill.cpp:6609-6763, 6868-6906): per group, expert q:
-  resident (cslot>=0) && ((blob|down_off)%16==0) && slot guard room ->
-  tgu.p[q]=blob, td.p[q]=blob+down_off, gd.p[gd.n++]=slot_tail - NO ring slot,
-  NO gather. Non-resident -> compact c=ns++ in grp buffers via the group gather
-  as now, tgu.p[q]=grp_gu+c*ebg, td.p[q]=grp_d+c*ebd. ONE prep_group launch
-  per group (guards + tails after the last gathered slot), then the SAME
-  Product gu/dn calls with gu.tab=&tgu, dn.tab=&td. Reset tabs after the group.
-  tab == gather is BIT-EXACT by construction (same tile/K order, their test
-  prefill_mmq_tab_test).
-- CRITICAL GAP (why this is a real change): Strata's expert cache stores each
-  expert as ONE contiguous blob [gate|up|down] + slot guard (device_slot/
-  slot_tail API). OUR cache (forward.cpp:2262-2276) allocates gate/up/down as
-  THREE separate moe_down_alloc slots - never a blob -> direct never applies.
-  This is the deviation to fix.
-CHANGES (all engine-side, no kernel edits):
-1. DESIGN REFINEMENT (2026-12-29, after reading EVERY MoeRes consumer -
-   RE-READ THIS AFTER COMPACTION, it supersedes the first draft): MoeRes{g,u,d}
-   stays UNCHANGED. gemv_quant.cu instead gets
-   moe_down_alloc3(gb, ub, db, guard, &sg, &su, &sd): ONE slab region of
-   align256(gb+ub+db+guard) whose g_moe_off gets THREE consecutive entries
-   (base, base+gb, base+gb+ub); invariant su=sg+1, sd=sg+2 documented at the
-   function. moe_down_free3(sg, su, sd, total) recycles the TRIPLE keyed by
-   the total blob size (IDs reused = stable, same discipline as the existing
-   exact-size freelist). All consumers (moe_gu_batch_submit, moe_down_offset,
-   graph mg tables 2390/2397, uploads, decode host paths, adaptive) resolve
-   slots through g_moe_off and need NO edits. forward.cpp cache fill
-   (2262-2277) + adaptive swap (9711-9775) switch to alloc3/free3 only.
-   Ring slots (2157-2176) stay as-is (row 2.1's territory). Segment size and
-   the allocator's layout rules untouched (owner rule).
-   Part offsets are 16B-aligned for our types, but the walk STILL checks
-   ((blob|down_off)%16)==0 per expert like Strata (prefill.cpp:6736) and
-   falls back to gather per-expert - never assumes.
-2. Eligibility once at reserve (mirror Strata's log line: "prompt MMQ reads
-   resident experts in place (FNX_MQ_DIRECT=1): N of M layers"); per-layer
-   direct_ok + d_over computed from the loader's types.
-3. moe_mmq_layer.cu walk: per-group, per-expert residency branch exactly as
-   the Strata lines above; issuer SKIPS staging for direct experts (no host
-   memcpy, no H2D - this is the 69->? lever); consumer fills tgu/td/gd and
-   passes tabs to the existing Product calls; ONE prep_group per group before
-   the gu launch. Ring credit math: direct experts consume NO ring slot; the
-   issuer's per-group count = gathered-only count.
-4. Residency access for the driver: moe_mmq_layer is called from forward.cpp
-   which owns g_moe_res -> extend the call: per-call host array
-   const uint8_t* resident[nx] (blob device ptr or nullptr) built from
-   moe_lookup at the call site (map lookups per layer, cheap) + direct_ok/
-   d_over/down_off. No new state in the driver.
-5. ktest: port tests/cuda/prefill_mmq_tab_test (tab vs gathered BIT-EXACT for
-   our 6 types) as case_g in mmq_selftest.
-CROSS-CHECK (owner rule, done): MAIN_PLAN_v9 §6.1:334 "same slots, read by
-both" = the cache-blob design above; §23 item 4 wording matches; §10:821
-"guard tables per whole group" = per-group GuardTab (as ported). Strata
-expert_cache.hpp:131-136: set_slot_guard + slot_stride=(blob+guard+255)/256*256
-- our moe_down_alloc already 256-aligns, so ONE slot of blob+guard is exact.
-GATE: ktest PASS; engine test_long: direct active (log N of M layers; stats
-"experts in place"), NO async errors, ids BYTE-IDENTICAL to the current run
-(bit-exact path), MoE section cost must drop far below 6.0 ms/tok (18:34
-reference 1.48). Row gate stays §6.3 >=400 after the full row.
-RISK: MoeRes refactor touches decode paths (graph tables, host fallback,
-adaptive) - all consumers listed above must be updated in the same commit;
-test_short guards decode parity (ids byte-identical).
 
 ## T4 STATUS (2026-12-29: CODED per T4 PLAN, ktest PASS, engine crash FIXED; perf gate moved to T6)
 CODED (all edits per the T4 PLAN above, no deviations):
@@ -895,77 +653,158 @@ T5 CLOSED (2026-12-29 audit, NO code needed - item 2 was already built):
   formula identical, MQ_NG=16). Wired at borrow sizing (moe_mmq_layer.cu:275)
   AND walk (457/479); range loop (718+) split real groups during the T3/T4
   test_long runs with correct ids; ktest case E pins the pattern.
-- STRATA FACT FOUND: their shipped config = GROUP_SCRATCH ON + MMQ_DIRECT OFF
-  (absent from strata-iq3_s.json). Their rule prefill.cpp:2146: direct ON
-  FORCES scratch OFF ("guard tables are per whole group"). Our code obeys
-  (cap=ncr when direct). Plan mandates DIRECT=1 -> both paths live; A/B via
-  FNX_MQ_DIRECT/FNX_MQ_CAP at the T6 gate. VRAM note: direct at chunk 2816
-  sizes GU/H/Hq for ncr rows (their 5504-row scratch NOT available then) -
-  the T6 loan budget must cover it.
-## P3 PLAN v4 (2026-12-29, OWNER-APPROVED DEPENDENCY FIX - supersedes the
-## "row 1.2 gate is chunk-independent" claim in P3 PLAN v3, which was WRONG)
-DEPENDENCY AUDIT (owner question 2026-12-29): row 1.2 item 4 needs resident
-experts DURING the prompt; our cache and the MMQ borrow share the one 2684 MB
-slab - full cache (1279 pairs, 2.68 GB) leaves no room for the chunk-512
-borrow (~420 MB) -> either the cache or the borrow is refused. That is why
-P6c deferred the cache build to after the last chunk - which makes item 4
-VACUOUS for single-prompt tests (test_long would never take direct).
-Strata resolves it with the loan rule: prompt borrows cache TAIL slots
-(their log 491->421), refills after the prompt (generate.cpp:977 default,
-refill_issue/refill_wait 18304-18370). Item 4 + loan are ONE mechanism.
-PLAN FIX (applied to MAIN_PLAN_v9 §23 2026-12-29): row 1.2 gains item 6 =
-prompt LOAN + REFILL mechanism (keep 128, <=85%); row 1.3 keeps only the
-auto-policy (when/how much + chunk scan) + lm_run + attention TC.
-NOT circular: 1.2(4) -> loan mechanism -> (1.3 auto-policy decides its size).
-NEW TASK ORDER: T4 code DONE (this block) -> T5 FNX_MQ_CAP -> T6 LOAN+REFILL
-(cache pre-filled from the calibration profile before the first prompt;
-prefill borrows tail segments; refill after the prompt; keeps decode's
-1279-pair cache AND prefill's big borrow - the "no cache shrink" owner goal)
--> close row 1.2 with its §6.3 gate (500+ tk/s test_long). T4's perf gate
-("MoE far below 6.0 ms/tok") MOVES to after T6; until then test_long runs
-all-gathered (69 tk/s state) and direct only engages on SECOND+ prompts.
-IMMEDIATE: test_long after the dmask fix = correctness gate only (no crash,
-ids byte-identical to the 19:42 run, manifest line present) -> test_short
-(decode parity through the blob layout: alloc3 changed the cache layout,
-decode reads it) -> commit T4+T5 -> T6.
-## T3 DESIGN v1 (SUPERSEDED - kept for the audit trail)
-AUDIT FACTS:
-- Strata group gather (moe_helpers.cu:56 copy16_group_kernel, :134
-  gather_native_group): ONE kernel launch per MMQ group copies ALL group
-  experts' gate|up|down (uint4 copies, grid (blocks(work), nx)); the
-  kernel reads PINNED HOST pointers directly (ga.blob[q] = UVA host).
-  Reason (prefill.cpp:4568 comment): under WDDM every cudaMemcpyAsync/
-  event is a submission ~5-80 us; 48 copies/group -> one launch.
-- Strata issuer thread (prefill.cpp:4562+): dedicated host thread issues
-  the copies; consumer/issuer sync via atomics (a_issued/a_consumed);
-  host blob reads (stager) never block the kernel-launching thread.
-- OUR STATE: moe_mmq_layer already has ping-pong G/D + copy stream +
-  one event per group + quantize_scatter. GAPS: (a) copies are 3x
-  cudaMemcpyAsync per expert ON THE LAUNCH THREAD; (b) for unregistered
-  (pageable) sources the ~100 MB/group std::memcpy into pinned staging
-  runs ON THE LAUNCH THREAD - the exact "never blocks behind host blob
-  reads" violation; (c) gather_native_group is ported (moe_mmq_helpers.cu)
-  but NEVER WIRED.
-- WIRING ADAPTATION (not inventing): Strata's blob = one contiguous
-  [gate|up|down] pack; OUR prefill sources are three GGUF tensor rows
-  (m.row) - not one blob. Port keeps the kernel shape and adds three
-  source pointers per expert (gate/up/down) instead of blob+up_off/
-  down_off: gather_gud_group() next to gather_native_group in
-  moe_mmq_helpers.cu, same alignment guard (16B), same fallback.
-DESIGN:
-1. moe_mmq_helpers.cu: gather_gud_group(GroupArgsGUD{gate[],up[],down[]},
-   gu_half_bytes, d_bytes, gu_dst, gu_stride, d_dst, d_stride, first, n,
-   stream) - copy16_group_kernel shape, 3 sources.
-2. moe_mmq_layer.cu group loop: DEDICATED ISSUER THREAD per call:
-   for each group: wait ring credit (atomic consumed + RING=2), for
-   staged groups memcpy blobs into the pinned staging pool (waits only
-   on ITS OWN pool's previous copy - blocks the issuer, never the
-   launcher), launch gather_gud_group on g_mq_C, record ONE copied
-   event per group. Consumer: waitEvent(copied[par]) -> compute ->
-   record done[par] -> consumed++. Join issuer before return.
-   Unaligned/oversized groups: fallback = the current memcpy sequence,
-   still issued by the issuer thread.
-3. Bit-exactness: same stream order, same kernels, same bounds - only
-   WHO issues the copies changes.
-GATE: ktest parity case (mmq path vs saved reference rows unchanged),
-engine test_long: prefill >= 250 tk/s (P ladder gate), ids parity.
+- STRATA FACTS (owner corrected 2026-12-29): STRATA_PF_GROUP_SCRATCH and
+  STRATA_MMQ_DIRECT are BOTH env opt-ins, Strata DEFAULT = both OFF; the
+  GROUP_SCRATCH=1 in strata-iq3_s.json was an earlier owner experiment.
+  prefill.cpp:2146 makes them mutually exclusive (direct ON forces scratch
+  OFF). OWNER DECISION: "always follow Strata defaults" - FNX_MQ_DIRECT
+  default FLIPPED TO 0 in moe_mmq.cu (mechanism kept, env=1 A/Bs it);
+  group-scratch stays as the tested cap mechanism (our cap formula is
+  applied regardless of DIRECT - differs from Strata where cap=ncr unless
+  the env is set; A/B at the T6 gate if the census demands it).
+- RESIDENT-READ PERFORMANCE ANALYSIS (2026-12-29, owner: "make sure we do
+  not miss a perf opportunity" - CONFIRMED the win is REAL for us):
+  * Their code (verified 2026-12-29): the MMQ path has NO D2D gather -
+    resident experts are read IN PLACE, zero-copy, via MMQ_DIRECT (:2070) or
+    MMQ_WS (:1544, whole-resident layers by cache-base offsets). The
+    "resident groups" gather (:320) is the fused/FP16 path, not MMQ. Our T4
+    direct IS this path; it was unusable only because the cache does not
+    exist during a prompt - T6 unlocks it. (Earlier wording "they D2D-gather
+    resident slots" was WRONG, corrected here.)
+  * Physics: staging everything = ~90 MB/token H2D (10 pairs x 7.8 MB
+    IQ3_S) -> PCIe ceiling ~350 tk/s regardless of overlap. Only reading
+    resident pairs from VRAM (direct, or D2D gather) breaks it.
+  * Their trade (cache 491 slots): direct forbids group-scratch (:2146),
+    scratch saves them ~12% of slots -> they keep scratch, direct off.
+    Ours (cache 1279 slots): chunk-2048 buffers ~600 MB ~ 45 slots = 3.5%
+    of cache -> direct covers ~90% of MoE reads; mutual-exclusion cost is
+    10x smaller proportionally.
+  * OWNER DECISION (2026-12-29): FNX_MQ_DIRECT default = 1 (moe_mmq.cu),
+    override of Strata's off default, geometry argument above accepted.
+    T6 gate still runs the =0 leg (group-scratch active there) as the A/B
+    comparison for the record.
+T4 DESIGN CONTRACT (kept from the T4 PLAN; the plan section was pruned):
+- MoeRes{g,u,d} UNCHANGED. gemv_quant.cu moe_down_alloc3(gb,ub,db,guard,
+  &sg,&su,&sd): ONE slab region align256(gb+ub+db+guard); g_moe_off gets
+  THREE consecutive entries (base, base+gb, base+gb+ub); invariant
+  su=sg+1, sd=sg+2. moe_down_free3 recycles the TRIPLE keyed by total blob
+  size (ID reuse = same exact-size discipline). All consumers (mg tables,
+  uploads, decode, adaptive) resolve via g_moe_off - NO edits. Only cache
+  fill + adaptive swap call alloc3/free3. Ring slots + segment rules
+  untouched (owner rule). Part offsets 16B-aligned for our types; the walk
+  still checks (blob|eb_g)%16 before direct.
+## T6 PLAN v3 (2026-12-29, item 6 - FAITHFUL Strata borrow+refill; the
+## "static ws / no lend" idea in v2.1 was WRONG per owner, now corrected)
+AUDIT FACTS (verified in code 2026-12-29; supersedes the v2 text):
+1. The MMQ workspace is allocated from the EXPERT-CACHE SLAB bump allocator
+   at the FIRST moe_mmq_layer call (moe_mmq_layer.cu:435 moe_scratch_alloc)
+   and RE-BORROWED whenever T/ncr change (:421; test_long chunk 2+ does
+   this today). With a resident cache the slab is full: moe_scratch_reset
+   refuses ("cache owns the slab", :423; gemv_quant.cu:5962). The P3 PLAN
+   v4 conflict ("full cache leaves no room for the borrow") IS REAL.
+2. P2's "static reservation at gpu_reserve_all" was ACCOUNTING ONLY (ws
+   getters + 256-grid bisection, keep-128 pairs / 85% cap): the actual
+   allocation stayed lazy on the slab bump. The regions themselves were
+   never reserved there.
+3. What keeps direct off during prompts (policy): P6c LEND clears the whole
+   cache at every prefill entry (forward.cpp:3861), and FNX_MOE_PROFILE_FULL
+   (default ON) defers moe_cache_build to the LAST chunk for prompt-histogram
+   ranking. The calibration profile (P3g STRP loader, data\expert-profile.bin,
+   forward.cpp:1962) is the PRIMARY ranking source when present - with it,
+   the deferral has no purpose.
+=> WHAT WE PORT (owner 2026-12-29: "prefill borrow feature must work
+   exactly like Strata's - it is what makes big chunks possible on small
+   GPUs"): their DYNAMIC loan - prompt borrows the cache's TAIL slots for
+   its buffers, marks those experts non-resident, and REFILLs the same
+   slots after the prompt; keep 128, <=85% (g_lend_keep=128,
+   PREFILL_LEND_PCT=85, generate.cpp:18304-18470). Plus their startup
+   pre-fill from the calibration profile ("pre-fills 491 of 491 slots").
+CHANGES:
+ C1. Startup pre-fill: moe_cache_build at the FIRST prefill entry when the
+   calibration profile loads (probe once, log which path); the last-chunk
+   build stays ONLY as the no-profile histogram fallback (profile_full
+   semantics there unchanged). Do NOT free fa2/grouped pools before this
+   early build (the :9201 preamble belongs to the last-chunk path).
+   Adaptive admission (armed at build) maintains the cache during decode.
+ C2. REPLACE the P6c full-clear LEND (:3849-3870) with a TALEND (their
+   lend rule): need = moe_mmq_borrow_bytes(planned chunk) (the P2 mirror
+   already exists) + grouped pool only if the grouped fallback is live;
+   evict LAST-ALLOCATED cache entries (bump-contiguous tail = lowest
+   priority, fill is rank-ordered) until `need` is freeable; cap = keep
+   >=128 pairs AND evict <=85% of resident (their rule verbatim); record
+   the evicted (expert, blob sizes, offsets) triples; mark non-resident:
+   erase from g_moe_res, upload mg_res (their res_upload); resb at the
+   walk sees them absent automatically. Set the borrow mark at the new
+   bump end - moe_scratch_reset later rewinds to the MARK, never into
+   kept cache. The existing moe_mmq_layer borrow path runs UNCHANGED on
+   the freed tail (per-chunk re-borrow keeps working).
+ C3. REFILL (their refill_issue/refill_wait) at the LAST prefill chunk,
+   after moe_scratch_reset released the MMQ regions: re-allocate the
+   recorded triples at their SAME offsets (bump order reproduces them),
+   re-upload the blobs from the arena (queued copies, ONE sync - their
+   D-304 pattern), re-insert g_moe_res, ONE mg_res upload, log
+   "refilled N slots in X ms" (their trace line). Decode always sees the
+   full cache - the no-shrink rule stays intact.
+ C4. moe_slab_release stays for shutdown/error paths only; the prefill
+   path never frees segments (post-pin allocation rule).
+BIT-EXACTNESS GATE: ktest case_g proved direct == staged BITWISE for the
+same bytes, so ids must stay BYTE-IDENTICAL to the 21:27/21:36 runs for a
+fixed prompt regardless of residency. Verification:
+ - test_long: cache pre-fill + "48 of 48" manifest BEFORE the first chunk,
+   MoE ms/tok far below the 6.0 of the staged path, ids byte-identical,
+   prefill >> 73 tk/s.
+ - test_short: ids byte-identical to the 21:36 baseline.
+ - A/B for the record (owner): FNX_MQ_DIRECT=0 leg = same runs fully
+   staged; compare MoE ms/tok (documents the ~90 MB/tok PCIe cost).
+RISKS: (a) first-prompt +~1-2 s (2.65 GB upload) - Strata pays the same;
+(b) graph MoE arms at the first chunk instead of the last - same code
+path, SELF-CHECK must stay exact; (c) no profile -> behavior = today
+(deferral + histogram), zero risk for that config.
+IMPLEMENTATION NOTES: moe_scratch_reset rewinds the bump to a MARK - the
+talend sets the mark at (kept-cache end) so kept entries stay put while
+MMQ borrows/rewinds inside the lent tail only. Refill re-allocs run
+AFTER the final moe_scratch_reset (bump back at the mark) so recorded
+offsets reproduce; assert each one. moe_slab_release stays shutdown-only.
+
+## T6 CRASH (2026-12-29 22:44) ROOT CAUSE + FIXES (before first T6 test)
+Symptom (owner): "moe mmq: re-borrow REFUSED -> FATAL at T=344; RAM near
+64GB; double load? same class as the MMQ-port problem." Class confirmed,
+mechanism found in our code, NO double load (log: no second 2.68GB upload;
+availPhys delta 0.00 GB at slab init).
+Chain: C1 called moe_cache_build at the FIRST prefill entry; the build
+(1) set g_moe_built=true at ENTRY, (2) required the prompt histogram table
+BEFORE trying the calibration profile (empty at chunk-1 entry) -> returned
+"no routing profile -> skipped" AFTER carving the 26.78 MB KV stage slot
+from the slab. Consequences: cache never built (0 resident), C2 found
+nothing to lend (7x "NO loan" warnings), and the leftover KV-stage slot
+made g_moe_off non-empty -> chunk-7 MMQ re-borrow (T 512->344) refused ->
+FATAL. Same failure CLASS as the MMQ-port era: slab ownership left in a
+half-changed state.
+FIXES (all three + Strata-comparison audit):
+1. moe_cache_build: ranking = profile FIRST (needs no histogram), histogram
+   only where its table exists; "no ranking source yet" returns WITHOUT the
+   built flag (retryable); g_moe_built set only when the fill really starts.
+   Ring + KV-stage borrows made idempotent (retry never carves twice).
+2. kv_stage_borrow (gemv_quant.cu): reuses a still-valid slot; a stale slot
+   id (slab shut down) re-borrows. moe_down_init was already idempotent.
+3. STRATA AUDIT vs generate.cpp:18304-18535 (lend) + refill 18304-18366:
+   - their lend: first = slots - need (TOP/tail slots = lowest rank) = our
+     highest-address-first order. OK.
+   - they mark host_res[i]=kNotResident + res_upload() = our erase from
+     g_moe_res + moe_res_publish. OK.
+   - limits: `need + g_lend_keep > slots` REJECTS (keep-128 hard) AND the
+     auto-lend 85% cap. OUR BUG FOUND: max_take used only the 85% cap ->
+     keep-128 broken for caches < ~853 pairs. FIXED: min(total-128, 85%).
+   - refill: fill_slot_queued + ONE sync_queued, same slots, then
+     res_upload(); runs once per prompt ("given back before a window reads -
+     so the windows always see the whole expert cache"). OUR FIX: refill now
+     uses moe_down_upload_async + moe_down_uploads_sync (one wait), publish
+     after the sync. OK.
+   - reuse: a running loan is NOT re-lent per chunk (want <= lent_chunk
+     continue) = our g_moe_lent.empty() guard. OK.
+   - timing: they pre-fill at engine start; we build at the FIRST prefill
+     entry (plan C1 wording) - identical effect for the prompt; startup-time
+     VRAM ordering untouched.
+   - their no-fit path halves the chunk, then fatal; ours: LOGW + the MMQ
+     borrow fails closed (fatal) - equal in effect at fixed 512 (row 1.3
+     owns the chunk policy).

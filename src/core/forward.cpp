@@ -1958,6 +1958,107 @@ struct FnxTrc {
         auto it = g_moe_res.find(moe_key(L, e));
         return it == g_moe_res.end() ? nullptr : &it->second;
     }
+    // ---- T6 (row 1.2 item 6): the prompt LOAN + REFILL (Strata) ----------
+    // Strata: "the prompt path borrows the top expert-cache slots for its
+    // buffers and refills them after the prompt (default)" (generate.cpp:977,
+    // lend/refill 18304-18470; keep g_lend_keep=128 slots, <=85% lend). Our
+    // counterpart of their slot table is the slab bump: a LENT expert keeps
+    // its slot ids and addresses (g_moe_off is never touched), only the host
+    // residency map and the DEVICE residency tables drop it, and
+    // cuda::moe_slab_rollback makes the freed tail borrowable for the MMQ
+    // regions (mark-based rewind, ktest moe_lend_selftest). REFILL restores
+    // the CONTENTS (the regions overwrote them) into the SAME slots and
+    // re-publishes the tables - graph-MoE address tables never move.
+    struct LentRes { uint32_t L; int32_t e; int sg, su, sd; };
+    static std::vector<LentRes> g_moe_lent;
+    // Blob sizes for one expert pair - the SAME source order as the adaptive
+    // tier: hot arena entry first, else the GGUF tensor row bytes.
+    static bool moe_blob_sizes(const ModelSpec& m, uint32_t L, int32_t e,
+        int64_t& bg, int64_t& bu, int64_t& bd) {
+        const ModelSpec::HotEntry* he = m.hot_find(L, e);
+        if (he) { bg = he->gb; bu = he->ub; bd = he->db; return true; }
+        const ModelSpec::Tensor* tg = m.find(L_name(L, "ffn_gate_exps.weight").c_str());
+        const ModelSpec::Tensor* tu = m.find(L_name(L, "ffn_up_exps.weight").c_str());
+        const ModelSpec::Tensor* td = m.find(L_name(L, "ffn_down_exps.weight").c_str());
+        if (!tg || !tu || !td) return false;
+        bg = (int64_t)m.hp.n_ff_exp * tg->row_bytes;
+        bu = (int64_t)m.hp.n_ff_exp * tu->row_bytes;
+        bd = (int64_t)m.hp.n_embd * td->row_bytes;
+        return true;
+    }
+    // Publish the DEVICE residency tables (their res_upload). Full-table: the
+    // lend/refill happen ONCE per prompt; the patch queue is the adaptive
+    // tier's per-step path and must not be reused for a bulk change.
+    static void moe_res_publish(const ModelSpec& m, const char* why) {
+        if (!cuda::mg_armed()) return;
+        const auto& hp = m.hp;
+        std::vector<uint64_t> hG((size_t)hp.n_layers * hp.n_expert, 0),
+            hU((size_t)hp.n_layers * hp.n_expert, 0),
+            hD((size_t)hp.n_layers * hp.n_expert, 0);
+        for (uint32_t L = 0; L < hp.n_layers; ++L)
+            for (int32_t e = 0; e < (int32_t)hp.n_expert; ++e) {
+                const MoeRes* r = moe_lookup(L, e);
+                if (!r) continue;
+                const size_t i = (size_t)L * hp.n_expert + (size_t)e;
+                hG[i] = (uint64_t)cuda::moe_down_offset(r->g);
+                hU[i] = (uint64_t)cuda::moe_down_offset(r->u);
+                hD[i] = (uint64_t)cuda::moe_down_offset(r->d);
+            }
+        std::string err;
+        if (!cuda::mg_res_upload(hG.data(), hU.data(), hD.data(), err))
+            LOGW("moe res publish (%s): FAILED %s", why, err.c_str());
+    }
+    // T6 C3: the refill (their refill_issue/refill_wait). The MMQ regions
+    // were handed back (moe_scratch_reset -> rewind to the borrow mark)
+    // BEFORE this call; slot addresses are intact, so refill = re-upload
+    // blob contents from the pinned arena, re-admit to the host map, and
+    // publish the tables ONCE. Decode then sees the FULL cache again - the
+    // no-shrink rule holds across prompts (the owner's "large chunk, no
+    // cache shrink" design).
+    static void moe_cache_refill(const ModelSpec& m) {
+        if (g_moe_lent.empty()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t done = 0, failed = 0;
+        for (auto& x : g_moe_lent) {
+            int64_t bg = 0, bu = 0, bd = 0;
+            if (!moe_blob_sizes(m, x.L, x.e, bg, bu, bd)) { ++failed; continue; }
+            // Strata's refill (generate.cpp:18304+): the copies are QUEUED
+            // (fill_slot_queued) and waited ONCE (sync_queued) - one wait
+            // for the whole loan, not one per 2 MB blob.
+            bool ok;
+            const ModelSpec::HotEntry* he = m.hot_find(x.L, x.e);
+            if (he) {   // hot arena keeps [g|u|d] contiguous, pinned
+                ok = cuda::moe_down_upload_async(x.sg, m.hot_base() + he->off, bg + bu + bd);
+            } else {
+                const ModelSpec::Tensor* tg = m.find(L_name(x.L, "ffn_gate_exps.weight").c_str());
+                const ModelSpec::Tensor* tu = m.find(L_name(x.L, "ffn_up_exps.weight").c_str());
+                const ModelSpec::Tensor* td = m.find(L_name(x.L, "ffn_down_exps.weight").c_str());
+                const uint8_t* pg = tg ? m.row(*tg, 0, x.e) : nullptr;
+                const uint8_t* pu = tu ? m.row(*tu, 0, x.e) : nullptr;
+                const uint8_t* pd = td ? m.row(*td, 0, x.e) : nullptr;
+                ok = pg && pu && pd
+                    && cuda::moe_down_upload_async(x.sg, pg, bg)
+                    && cuda::moe_down_upload_async(x.su, pu, bu)
+                    && cuda::moe_down_upload_async(x.sd, pd, bd);
+            }
+            if (!ok) { ++failed; continue; }
+            g_moe_res[moe_key(x.L, x.e)] = MoeRes{ x.sg, x.su, x.sd };
+            ++done;
+        }
+        // The wait belongs to the WHOLE batch (their sync_queued). A copy
+        // that fails at wait time leaves its slot stale; the res map was
+        // already updated, so log the count - it must stay 0.
+        if (!cuda::moe_down_uploads_sync()) {
+            LOGW("moe refill: stream sync FAILED - %zu slots may be stale", done);
+        }
+        g_moe_lent.clear();
+        cuda::moe_slab_unmark();
+        moe_res_publish(m, "refill");
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        LOGI("moe refill: %zu slots restored in %.1f ms%s", done, ms,
+            failed ? " (FAILED some - see res map size below)" : "");
+    }
 
     // ---- P3g: external expert calibration profile (Strata STRP v1) ---------
     // Layout READ from expert_cache.cpp:177-245 and confirmed against the
@@ -2040,7 +2141,15 @@ struct FnxTrc {
 
     static void moe_cache_build(const ModelSpec& m) {
         if (g_moe_built) return;
-        g_moe_built = true;
+        // T6 (2026-12-29): g_moe_built is set ONLY once the attempt is real
+        // (ranking source decided, fill starting) - see below. An early return
+        // (no ranking source yet, VRAM too low, slab refused) stays RETRYABLE.
+        // MEASURED failure of the old entry-set: the C1 entry build found no
+        // routes table (they accumulate only during chunks), returned at the
+        // old routes pre-check AFTER carving the 26.78 MB KV stage from the
+        // slab, and the flag then blocked every later attempt: cache never
+        // built, and chunk 7's MMQ re-borrow hit the leftover slot ->
+        // "re-borrow REFUSED" -> FATAL (log 2026-12-29 22:44).
         // REMOVED 2026-11-24: pinning a main-arena prefix here locked 3.96 GB of
         // the 5.45 GB physical available. The 2.15 GB slab's cudaMalloc succeeded
         // but its uploads and moe_pin_ensure's cudaHostAlloc then failed:
@@ -2154,7 +2263,9 @@ struct FnxTrc {
             RingClass c; c.gb = gb; c.ub = ub; c.db = db;
             g_ring_cls.push_back(c);
         }
-        if (ring_wanted) {
+        // Retry guard: a skipped attempt already carved these slots; never
+        // carve them twice (the KV-stage borrow below has the same guard).
+        if (ring_wanted && !g_ring_ok) {
             size_t ring_bytes = 0; int nslot = 0, ncontig = 0;
             g_ring_ok = !g_ring_cls.empty();
             for (auto& c : g_ring_cls) {
@@ -2195,9 +2306,12 @@ struct FnxTrc {
         }
 
         const int64_t NX = m.hp.n_expert, E = m.hp.n_embd, FE = m.hp.n_ff_exp;
-        if (g_moe_route.size() != (size_t)(m.hp.n_layers * NX)) {
-            LOGI("moe cache: no routing profile -> skipped"); return;
-        }
+        // T6 C1: the calibration profile is the PRIMARY ranking source and
+        // needs NO prompt routing histogram - the cache is built BEFORE the
+        // first chunk (Strata "pre-fills 491 of 491 slots" at startup). The
+        // routes table only exists once chunk 1 accumulated it, so the old
+        // pre-check here made the entry build always skip. The histogram
+        // fallback keeps its requirement, checked where it is used.
         struct Cand { uint32_t cnt; uint32_t L; int32_t e; };
         std::vector<Cand> c;
         // Kept for the hot arena too (P11-C-2): ranking ONLY the VRAM fill by
@@ -2217,6 +2331,10 @@ struct FnxTrc {
                 LOGI("moe cache: calibration profile %zu pairs, %lld slots",
                     prof.size(), (long long)pslots);
             }
+            else if (g_moe_route.size() != (size_t)(m.hp.n_layers * NX)) {
+                LOGI("moe cache: no ranking source yet (no profile, no prompt histogram) -> skipped");
+                return;
+            }
             else {
                 for (uint32_t L = 0; L < m.hp.n_layers; ++L)
                     for (int32_t e = 0; e < NX; ++e) {
@@ -2232,6 +2350,10 @@ struct FnxTrc {
             }
         }
 
+        // The attempt is real from here on (ranking decided, fill starting):
+        // mark built so a successful or upload-failed fill is never retried,
+        // while the pre-ranking returns above stay retryable.
+        g_moe_built = true;
         int ok = 0; size_t used = 0;
         // P3f: a capacity miss on ONE expert must not abort the whole fill.
         // Experts come in 7 size classes; a large one that no longer fits used to
@@ -3846,26 +3968,97 @@ struct FnxTrc {
         LOG_STAGE(ph == FwdPhase::Prefill ? "PREFILL"
             : ph == FwdPhase::Verify ? "VERIFY" : "DECODE");
 
-        // P6c LEND, at prefill ENTRY. The grouped path needs the slab and the
-        // cache owns it after the first build. Without this, every prefill
-        // after the first found all segments full and fell back to CPU on all
-        // 48 layers -- MEASURED nan-sweep 2026-12-13, cases 2..20.
-        // The no-shrink rule is DECODE-only; during prefill the cache may be
-        // swapped freely (Strata lends 776 of 911 slots). Segments are NOT
-        // freed, so there is no post-pin allocation. g_moe_built=false also
-        // re-arms route accumulation (gated on !g_moe_built at the router),
-        // so the rebuild ranks the WHOLE prompt instead of chunk 0 only.
-        // ONE lend per prompt cycle. Decode and Verify keep the cache resident.
-        if (ph == FwdPhase::Prefill && g_moe_built) {
-            const size_t nrel = g_moe_res.size();
-            g_moe_res.clear();
-            g_ring_cls.clear();
-            g_ring_ok = false;
-            g_moe_on = false;
-            g_moe_built = false;
-            cuda::moe_slab_release();
-            LOGI("moe lend: released %zu experts for prefill T=%lld (slab kept)",
-                nrel, (long long)T);
+        // T6 C1 (row 1.2 item 6, Strata startup parity): with a calibration
+        // profile the resident cache is built BEFORE the first chunk - their
+        // engine "pre-fills 491 of 491 slots" from the profile at startup
+        // (strata-iq3_s.log). Without a profile the old prompt-histogram
+        // build at the LAST chunk stays (the moe_cache_build call below,
+        // gated by profile_full) - a chunk-0 histogram build is worse than
+        // nothing, so we do NOT build early in that case.
+        if (ph == FwdPhase::Prefill && use_cache && !g_moe_built &&
+            NL == (int64_t)hp.n_layers) {
+            static int s_prof = -1;    // probe once per process
+            if (s_prof < 0) {
+                std::vector<std::pair<int32_t, int32_t>> pr;
+                int64_t sl = 0; std::string perr;
+                s_prof = moe_profile_load(m, pr, sl, perr) ? 1 : 0;
+            }
+            if (s_prof) moe_cache_build(m);
+        }
+        // T6 C2 (replaces the P6c full-clear LEND, 2026-12-13 design): the
+        // prompt LOANS the cache's TAIL slots for its MMQ regions instead of
+        // dropping the whole cache (Strata generate.cpp:18304+: keep
+        // g_lend_keep=128 slots, lend <=85%). The rest of the cache stays
+        // resident all prompt - FNX_MQ_DIRECT reads it in place (row 1.2
+        // item 4), and the post-prompt REFILL (C3) restores the loaned
+        // contents into the SAME slots, so decode always sees the full
+        // cache ("no cache shrink" - owner design). moe_slab_rollback +
+        // mark-based rewind is ktest-proven (moe_lend_selftest).
+        // ONE lend per prompt cycle; Decode and Verify never lend.
+        if (ph == FwdPhase::Prefill && g_moe_built && g_moe_lent.empty()) {
+            const int64_t E = (int64_t)hp.n_embd, FE = (int64_t)hp.n_ff_exp;
+            const int64_t NUX = (int64_t)hp.n_expert_used;
+            const size_t need = cuda::moe_mmq_borrow_bytes(
+                planned_chunk(), E, FE, NUX);   // exact mirror (P2, ktest)
+            // Loan order = highest device address first (allocation order =
+            // profile rank order, so the tail = least-used experts - their
+            // keep-top-128 rule). Sizes are per-entry (expert quant type
+            // varies per layer, GSQ).
+            std::vector<std::pair<uint64_t, uint64_t>> v;   // (addr, key)
+            v.reserve(g_moe_res.size());
+            for (const auto& kv : g_moe_res) {
+                const int64_t a = cuda::moe_down_offset(kv.second.g);
+                if (a > 0) v.push_back({ (uint64_t)a, kv.first });
+            }
+            std::sort(v.begin(), v.end(),
+                [](const std::pair<uint64_t, uint64_t>& a,
+                   const std::pair<uint64_t, uint64_t>& b) { return a.first > b.first; });
+            // Both Strata limits, exactly as their serve path applies them:
+            // the loan must leave g_lend_keep=128 slots (generate.cpp:18398
+            // `need_p + g_lend_keep > p.cache->slots()` rejects), and the
+            // auto-lend cap PREFILL_LEND_PCT=85% (18419 / the scan's
+            // `k * 100 <= kAutoLendPct * slots`). The 85% cap alone breaks
+            // keep-128 for any cache under ~853 pairs.
+            const size_t total = v.size();
+            const size_t max_take = total > 128
+                ? (std::min)(total - 128, (total * 85) / 100) : 0;
+            const int64_t guard = (int64_t)cuda::moe_mmq_slot_guard();
+            size_t take = 0, acc = 0;
+            while (take < max_take && acc < need) {
+                const uint32_t L = (uint32_t)(v[take].second >> 32);
+                const int32_t e = (int32_t)(uint32_t)v[take].second;
+                int64_t bg = 0, bu = 0, bd = 0;
+                if (!moe_blob_sizes(m, L, e, bg, bu, bd)) break;
+                acc += (size_t)((bg + bu + bd + guard + 255) & ~(int64_t)255);
+                ++take;
+            }
+            if (take > 0 && acc >= need) {
+                const uint64_t floor_addr = v[take - 1].first;  // lowest loaned address
+                for (size_t i = 0; i < take; ++i) {
+                    const uint32_t L = (uint32_t)(v[i].second >> 32);
+                    const int32_t e = (int32_t)(uint32_t)v[i].second;
+                    const MoeRes* r = moe_lookup(L, e);
+                    if (!r) continue;
+                    g_moe_lent.push_back({ L, e, r->g, r->u, r->d });
+                    g_moe_res.erase(moe_key(L, e));   // non-resident during the prompt
+                }
+                if (!cuda::moe_slab_rollback(floor_addr)) {
+                    // Should be impossible (floor_addr came from a live slot).
+                    // Undo the loan: contents were never overwritten yet.
+                    for (auto& x : g_moe_lent)
+                        g_moe_res[moe_key(x.L, x.e)] = MoeRes{ x.sg, x.su, x.sd };
+                    g_moe_lent.clear();
+                    LOGE("moe lend: rollback FAILED - cache stays full, prompt may refuse MMQ");
+                } else {
+                    moe_res_publish(m, "lend");
+                    LOGI("moe lend: %zu pairs loaned (%.0f MB needed %.0f MB) keep %zu; direct serves the rest",
+                        take, (double)acc / 1e6, (double)need / 1e6, total - take);
+                }
+            } else {
+                g_moe_lent.clear();
+                LOGW("moe lend: MMQ needs %.0f MB but keep-128/85%% caps at %.0f MB - NO loan, prompt runs full-cache (MMQ may refuse; P3.4 loan rule is row 1.3)",
+                    (double)need / 1e6, (double)acc / 1e6);
+            }
         }
         // P2 rework: no per-prefill region. The ws was RESERVED once at the
         // planned chunk (gpu_reserve_all); pointers never move, so captured
@@ -9209,6 +9402,13 @@ struct FnxTrc {
         if (cfg.need_logits && ph == FwdPhase::Prefill) {
             cuda::moe_grouped_free();
             if (!step_graph_wanted()) cuda::fa2_free();
+            // T6 C3 (the REFILL half of the loan - Strata refill_issue/
+            // refill_wait): moe_grouped_free just ran moe_scratch_reset,
+            // which with the borrow mark rewinds the bump to the mark and
+            // frees the MMQ regions; the loaned slot CONTENTS were
+            // overwritten by them, so restore the blobs into the SAME slots
+            // and republish the residency tables before decode.
+            if (!g_moe_lent.empty()) moe_cache_refill(m);
         }
         if (use_cache) ctx->n_ctx += T;
 

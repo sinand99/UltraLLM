@@ -105,6 +105,10 @@ struct MqRegions {
 };
 MqRegions g_mq;
 bool g_mq_ready = false;
+// T6: generation of the bump allocator when the regions were carved. A
+// borrow-mark rewind (moe_scratch_reset with the T6 mark, or a slab
+// release) invalidates them -> force a re-borrow on the next call.
+uint64_t g_mq_gen = 0;
 int64_t g_mq_T = -1, g_mq_ncr = -1, g_mq_ebg = -1, g_mq_ebd = -1;
 int64_t g_mq_idt_rows = 0;
 int64_t g_mq_cap = 0;        // group-scratch row cap (group_cap_rows below)
@@ -418,6 +422,9 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     if (ebg_max < eb_g || ebd_max < eb_d) { ebg_max = eb_g; ebd_max = eb_d; }
 
     // ---- borrow (keyed on T/ncr ONLY - eb is worst-cased, see above) ------
+    // T6: the regions may have been freed under us by a borrow-mark rewind
+    // (end-of-chunk hand-back with the prompt mark set) - detect by gen.
+    if (g_mq_ready && moe_scratch_gen() != g_mq_gen) g_mq_ready = false;
     if (g_mq_ready && (g_mq_T != T || g_mq_ncr != ncr)) {
         // Re-borrow takes the bump allocator down: reset the previous
         // borrow first or the slab double-spends.
@@ -479,6 +486,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         g_mq_cap = cap;      // the range loop's row cap: MUST match the scratch sizing
         g_mq_dm_a = rows_a;  // Dm slab A rows: part split + combine ranges
         g_mq_ready = true;
+        g_mq_gen = moe_scratch_gen();   // T6: tie the regions to this bump state
     }
     if (!mq_host_stage((size_t)std::max<int64_t>((int64_t)T * E, ncr * E))) return false;
 

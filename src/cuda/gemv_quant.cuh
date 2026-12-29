@@ -484,6 +484,8 @@ namespace fnx {
         void    moe_down_free3(int sg, int su, int sd, int64_t gb, int64_t ub,
             int64_t db, int64_t guard);
         bool    moe_down_upload(int slot, const void* host, int64_t nbytes);
+        bool    moe_down_upload_async(int slot, const void* host, int64_t nbytes);
+        bool    moe_down_uploads_sync();
         bool    moe_down_batch(int kind, const int* slots, int n,
             int64_t rows, int64_t cols, const float* x, float* y);
         size_t  moe_down_used();
@@ -654,6 +656,16 @@ namespace fnx {
         bool    moe_scratch_reset();
         bool    moe_scratch_live();
         void    moe_slab_release();
+        // T6 (row 1.2 item 6): the Strata lend rule. moe_slab_rollback makes
+        // the released resident tail borrowable and sets the borrow mark;
+        // moe_scratch_reset then rewinds to the MARK (never into kept cache);
+        // moe_slab_unmark ends the prompt (refill completed). moe_scratch_gen
+        // counts rewinds so region holders detect stale pointers.
+        bool    moe_slab_rollback(uint64_t base_addr);
+        void    moe_slab_unmark();
+        bool    moe_slab_marked();
+        uint64_t moe_scratch_gen();
+        bool    moe_lend_selftest();   // T6 allocator contract (ktest)
         // ---- P2 rework (row 1.2/1.3): chunk planning, NOT runtime swap.
         // ws_bytes_needed(T) is the exact count mirror of what the T-scaled
         // ws reserves at chunk T (Strata Prefill::bytes_needed). The planner

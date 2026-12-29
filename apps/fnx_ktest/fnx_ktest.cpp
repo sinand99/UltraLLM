@@ -112,6 +112,7 @@ int main(int argc, char** argv) {
     if (region_only) return fnx::cuda::prefill_region_selftest() ? 0 : 1;
     ktest::probe_fastmath();
     if (!fnx::cuda::prefill_region_selftest()) ++fails;  // P2 region contract
+    if (!fnx::cuda::moe_lend_selftest()) ++fails;        // T6 lend/refill allocator contract
     if (!ktest::act_q81_selftest()) ++fails;   // §23 row 1.1 q8_1 activation contract
     if (!ktest::mmq_selftest()) ++fails;       // §23 row 1.2 grouped IQ MMQ path
     if (!fnx::cuda::hc_combine_selftest()) ++fails;

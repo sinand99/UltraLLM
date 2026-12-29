@@ -325,10 +325,15 @@ bool launch_splits_k(int t, int64_t w_rows, int64_t max_rows, int n_experts) {
     return 100 * ntiles / (nsm * waves) < 90 && ntiles % nsm != 0;
 }
 
-// NOTE (deviation from the verbatim port, plan-mandated): MAIN_PLAN_v9 row
-// 1.2 item 4 lists "FNX_MQ_DIRECT=1" as part of the shipped pipeline, so the
-// default here is ON (Strata's STRATA_MMQ_DIRECT defaults to 0; they enable
-// it by env). FNX_MQ_DIRECT=0 still disables it for A/B testing.
+// OWNER DECISION 2026-12-29: default ON (override of Strata's off-by-default).
+// Ground: Strata reads resident experts IN PLACE via MMQ_DIRECT or MMQ_WS
+// (prefill.cpp:2070/:1544 - no MMQ path stages resident pairs from host), and
+// their DIRECT=0 default only pays because THEIR cache+loan geometry favors
+// PF_GROUP_SCRATCH (mutually exclusive with direct, prefill.cpp:2146). On our
+// 1279-slot cache the scratch-less buffers cost ~3.5% of slots while direct
+// removes ~90% of the prompt's MoE H2D (~90 MB/tok would hit the PCIe wall
+// ~350 tk/s). FNX_MQ_DIRECT=0 keeps their leg for A/B (group-scratch then
+// bounds GU/H/Hq via FNX_MQ_CAP as before).
 int direct_mode() {
     static const int mode = [] {
         const char* e = std::getenv("FNX_MQ_DIRECT");

@@ -5943,6 +5943,10 @@ static bool fnx_diag_on() {
         // Declared HERE, not at gl_pool: moe_scratch_reset must clear it and
         // the grouped code lives 1800 lines below (standing build check #2).
         static bool g_gl_ready = false;
+        // T6 borrow mark state (see moe_slab_rollback / moe_scratch_reset).
+        static bool g_moe_marked = false;
+        static std::vector<size_t> g_moe_mark_used;
+        static uint64_t g_moe_gen = 0;
 
         void* moe_scratch_alloc(size_t bytes) {
             if (bytes == 0 || g_moe_segs.empty()) return nullptr;
@@ -5958,13 +5962,61 @@ static bool fnx_diag_on() {
             return nullptr;                            // fail-closed, no cudaMalloc
         }
 
+        // T6 (row 1.2 item 6, Strata lend rule): with a BORROW MARK set (see
+        // moe_slab_rollback), reset rewinds the bump to the MARK - it frees
+        // ONLY the scratch carved in the lent tail, never the kept cache
+        // entries. Without a mark the old rule stands: reset is legal only
+        // while no cache/ring entry exists. Every rewind bumps g_moe_gen so
+        // region holders (moe_mmq_layer) detect stale pointers and re-borrow.
         bool moe_scratch_reset() {
+            if (g_moe_marked) {
+                for (size_t i = 0; i < g_moe_segs.size(); ++i)
+                    g_moe_segs[i].used = g_moe_mark_used[i];
+                g_moe_scratch_live = false;
+                g_gl_ready = false;
+                ++g_moe_gen;                            // regions below the mark are gone
+                return true;
+            }
             if (!g_moe_off.empty()) return false;      // cache or ring owns the slab
             for (auto& s : g_moe_segs) s.used = 0;
             g_moe_scratch_live = false;
             g_gl_ready = false;
             return true;
         }
+        // ---- T6 borrow mark (Strata: prompt borrows cache TAIL slots) -----
+        // moe_slab_rollback(base_addr): the caller has removed every resident
+        // entry at or above `base_addr` from its residency map; roll the bump
+        // back so that address range becomes borrowable scratch. The segment
+        // holding the base gets used = (base - seg.ptr); every LATER segment
+        // goes to 0 (allocation order is segment order + bump, so all entries
+        // there were released by the caller). Snapshots the mark for
+        // reset-to-mark. One mark at a time; cleared by moe_slab_unmark
+        // (after the post-prompt refill) or moe_slab_release (shutdown).
+        bool moe_slab_rollback(uint64_t base_addr) {
+            if (g_moe_segs.empty() || g_moe_marked) return false;
+            for (size_t i = 0; i < g_moe_segs.size(); ++i) {
+                const uint64_t lo = (uint64_t)g_moe_segs[i].ptr;
+                if (base_addr < lo || base_addr >= lo + MOE_SEG_SIZE) continue;
+                const size_t off = (size_t)(base_addr - lo);
+                if (off <= g_moe_segs[i].used) g_moe_segs[i].used = off;
+                for (size_t k = i + 1; k < g_moe_segs.size(); ++k)
+                    g_moe_segs[k].used = 0;
+                g_moe_mark_used.clear();
+                for (auto& s : g_moe_segs) g_moe_mark_used.push_back(s.used);
+                g_moe_marked = true;
+                ++g_moe_gen;
+                return true;
+            }
+            return false;                               // base not inside any segment
+        }
+        // Refill done: kept + refilled entries own the whole bump again;
+        // back to the no-mark rule (reset refused while the cache lives).
+        void moe_slab_unmark() {
+            g_moe_marked = false;
+            g_moe_mark_used.clear();
+        }
+        bool moe_slab_marked() { return g_moe_marked; }
+        uint64_t moe_scratch_gen() { return g_moe_gen; }
 
         bool moe_scratch_live() { return g_moe_scratch_live; }
 
@@ -5982,6 +6034,9 @@ static bool fnx_diag_on() {
             for (auto& s : g_moe_segs) s.used = 0;
             g_moe_scratch_live = false;
             g_gl_ready = false;
+            g_moe_marked = false;                       // T6: shutdown clears the mark
+            g_moe_mark_used.clear();
+            ++g_moe_gen;
         }
 
         bool moe_down_init(size_t budget) {
@@ -6136,6 +6191,12 @@ static bool fnx_diag_on() {
             return cudaStreamSynchronize(subm_stream()) == cudaSuccess;
         }
 
+        // T6 C3: one wait for a batch of moe_down_upload_async copies -
+        // Strata's fill_slot_queued/sync_queued pair (generate.cpp:18304+).
+        bool moe_down_uploads_sync() {
+            if (g_moe_segs.empty()) return false;
+            return cudaStreamSynchronize(subm_stream()) == cudaSuccess;
+        }
         bool moe_down_upload_async(int slot, const void* host, int64_t nbytes) {
             if (g_moe_segs.empty() || !host || nbytes <= 0) return false;
             if (slot < 0 || (size_t)slot >= g_moe_off.size()) return false;
@@ -11933,6 +11994,14 @@ static bool rope_dev_selftest() {
         // any moe_slab_release(), which clears g_moe_off.
         bool kv_stage_borrow() {
             if (!g_kvStgH || g_kvStgCap < 1 || g_kvStgRb < 1) return false;
+            // T6 retry guard (2026-12-29): moe_cache_build may now be called
+            // more than once (an attempt that finds no ranking source returns
+            // and retries later). A live slot is REUSED, never carved twice;
+            // a slot id that no longer resolves (slab was shut down) falls
+            // through to a fresh borrow. Leftover carving from a skipped
+            // attempt is what made the chunk-7 MMQ re-borrow FATAL on
+            // 2026-12-29 22:44: the slab was "owned" by a slot nobody used.
+            if (g_kvStgSlot >= 0 && moe_down_offset(g_kvStgSlot) >= 0) return true;
             const int64_t need = (int64_t)kv_stage_bytes();
             const int slot = moe_down_alloc(need);
             if (slot < 0) { g_kvStgD = nullptr; g_kvStgSlot = -1; return false; }
@@ -14289,6 +14358,47 @@ static bool rope_dev_selftest() {
         // the count (gpu_reserve_all's planning loop, Strata
         // generate.cpp:6813-6817 shape) picks the largest grid T that
         // fits a byte budget.
+        // T6 (row 1.2 item 6): the lend/refill allocator contract. The map
+        // bookkeeping (which expert is resident) lives in forward.cpp; this
+        // proves the ALLOCATOR half: after rolling the bump back to a freed
+        // resident tail, (1) the tail is borrowable while the cache lives,
+        // (2) moe_scratch_reset rewinds to the MARK (not zero) so a re-borrow
+        // is POSITION-EXACT - refill re-uploads into the same slots, which is
+        // what keeps the graph-MoE address tables valid across prompts, and
+        // (3) unmarking restores the no-mark rule (cache owns the slab).
+        bool moe_lend_selftest() {
+            auto bad = [](const char* what) { fprintf(stderr, "moe lend selftest: FAIL %s\n", what); return false; };
+            if (g_moe_segs.empty() && !moe_down_init(512ull << 20)) return bad("moe_down_init");
+            if (g_moe_segs.size() < 2) return bad("slab segments");
+            if (!moe_scratch_reset()) return bad("clean reset");
+            const int64_t gb = 1 << 20, ub = 1 << 20, db = 1 << 19, gd = 256;
+            int a_g, a_u, a_d, b_g, b_u, b_d, c_g, c_u, c_d;
+            if (moe_down_alloc3(gb, ub, db, gd, &a_g, &a_u, &a_d) != 0) return bad("alloc A");
+            if (moe_down_alloc3(gb, ub, db, gd, &b_g, &b_u, &b_d) != 0) return bad("alloc B");
+            if (moe_down_alloc3(gb, ub, db, gd, &c_g, &c_u, &c_d) != 0) return bad("alloc C");
+            const uint64_t a_addr = (uint64_t)g_moe_off[a_g];
+            const uint64_t c_addr = (uint64_t)g_moe_off[c_g];
+            // Lend: caller released C from its map; roll the bump back to C.
+            if (!moe_slab_rollback(c_addr)) return bad("rollback");
+            if (!moe_slab_marked()) return bad("mark not set");
+            const uint64_t gen0 = moe_scratch_gen();
+            void* p = moe_scratch_alloc(1 << 20);
+            if (!p) return bad("borrow into lent tail");
+            if ((uint64_t)p < c_addr) return bad("borrow below the mark base");
+            if (!moe_scratch_reset()) return bad("marked rewind refused");
+            if (moe_scratch_gen() == gen0) return bad("gen not bumped");
+            void* q = moe_scratch_alloc(1 << 20);
+            if (!q || (uint64_t)q != (uint64_t)p) return bad("rewind not position-exact");
+            // Prompt end: unmark -> the no-mark rule (cache owns the slab).
+            moe_slab_unmark();
+            if (moe_slab_marked()) return bad("unmark failed");
+            if (moe_scratch_reset()) return bad("reset must refuse after unmark");
+            if ((uint64_t)g_moe_off[a_g] != a_addr) return bad("kept slot moved");
+            if ((uint64_t)g_moe_off[c_g] != c_addr) return bad("lent slot moved");
+            moe_slab_release();
+            fprintf(stderr, "moe lend selftest: PASS\n");
+            return true;
+        }
         bool prefill_region_selftest() {
             auto bad = [](const char* what) { fprintf(stderr, "ws bytes selftest: FAIL %s\n", what); return false; };
             if (g_moe_segs.empty() && !moe_down_init(512ull << 20)) return bad("moe_down_init");
