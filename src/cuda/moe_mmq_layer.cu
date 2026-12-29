@@ -209,6 +209,56 @@ __global__ void mq_reduce_kernel(const float* __restrict__ Yd,
 
 }  // namespace
 
+// ---- count mirror for the chunk planner (P2 rework, §6.4) ------------------
+// EXACTLY the device bytes moe_mmq_layer borrows from the slab for a chunk
+// of T tokens: same order, same per-item 256 B rounding as
+// moe_scratch_alloc, same worst-case ebg_max/ebd_max type sweep, same
+// MQ_MAXE-worst group cap. The planner prices the cache lend with this
+// (Strata fits_one, generate.cpp:11589): the MQ regions must fit the
+// shrunken slab alongside the min_slots cache floor. ncr = T*NU (every
+// token routes exactly NU rows - the entry checks enforce it).
+size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
+    if (T <= 0 || E <= 0 || FE <= 0 || NU <= 0) return 0;
+    size_t ebg_max = 0, ebd_max = 0;
+    for (int t = 0; t < 64; ++t) {
+        if (mmq::supported(t)) {
+            if (mmq::fits(t, 2 * FE)) {
+                const size_t b = (size_t)mmq::matrix_bytes(t, 2 * FE, E);
+                if (b > ebg_max) ebg_max = b;
+            }
+            if (mmq::fits(t, E)) {
+                const size_t b = (size_t)mmq::matrix_bytes(t, E, FE);
+                if (b > ebd_max) ebd_max = b;
+            }
+        }
+    }
+    const int64_t ncr = T * NU;
+    const int64_t idt_rows =
+        (int64_t)mmq::mmq_ids_table_rows((uint64_t)ncr, (uint64_t)ncr);
+    const int64_t cap = group_cap_rows(T, MQ_MAXE, (int)NU);
+    const int64_t seg_rows = (int64_t)((256ull << 20) / ((size_t)E * 4));
+    const int64_t rows_a = std::min<int64_t>(ncr, seg_rows);
+    auto al = [](size_t b) { return (b + 255) & ~(size_t)255; };
+    size_t sum = 0;
+    sum += 2 * al((size_t)MQ_NG * ebg_max);       // G[0], G[1]
+    sum += 2 * al((size_t)MQ_NG * ebd_max);       // D[0], D[1]
+    sum += 2 * al((size_t)(MQ_NG + 1) * 4);       // Bh[0], Bh[1]
+    sum += al((size_t)(MQ_MAXE + 1) * 4);         // Bfull
+    sum += al((size_t)T * E * 4);                 // Cu
+    sum += 2 * al((size_t)ncr * 4);               // Tk, Slot
+    sum += al((size_t)idt_rows * 4);              // IDT
+    sum += al(mmq::q8_bytes((size_t)ncr, E));     // Xq
+    sum += al((size_t)cap * (2 * FE) * 4);        // GU
+    sum += al((size_t)cap * FE * 4);              // H
+    sum += al(mmq::q8_bytes((size_t)cap, FE));    // Hq
+    sum += al((size_t)rows_a * E * 4);            // Dm slab A
+    if (ncr > rows_a) sum += al((size_t)(ncr - rows_a) * E * 4); // Dm slab B
+    sum += al((size_t)T * E * 4);                 // RdA
+    sum += al((size_t)T * NU * 8);                // RdR
+    sum += al((size_t)T * NU * 4);                // RdW
+    return sum;
+}
+
 // ---- public: capability gate (forward.cpp call site) ------------------------
 bool moe_mmq_supported(int gu_ty, int dn_ty, int64_t E, int64_t FE) {
     if (!mmq::built()) return false;
@@ -266,14 +316,6 @@ void moe_mmq_free() {
     g_mq_ready = false; g_mq_T = g_mq_ncr = g_mq_ebg = g_mq_ebd = -1;
 }
 
-// Drop the cached borrow WITHOUT touching the slab (idempotent). Used by
-// ws_region_release: the region's cursor rewind frees these bytes, so the
-// next layer must re-borrow against the fresh cursor state.
-void mq_borrow_invalidate() {
-    g_mq_ready = false;
-    g_mq_T = g_mq_ncr = g_mq_ebg = g_mq_ebd = -1;
-}
-
 // ---- public: one layer, exact moe_grouped_layer contract ---------------------
 bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
@@ -296,17 +338,32 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     if (!eb_g || !eb_d) return false;
     const int64_t maxr_global_guess = ncr;   // bounds for the ids table sizing
 
-    // ---- borrow (keyed like the grouped driver) ------------------------------
-    if (g_mq_ready && (g_mq_T != T || g_mq_ncr != ncr || g_mq_ebg != (int64_t)eb_g ||
-                       g_mq_ebd != (int64_t)eb_d)) {
-        // A live prefill region owns the slab cursors: moe_scratch_reset
-        // would free the region's bytes under the swapped pointers. The
-        // borrow key is (T, ncr, eb_*) and ncr=T*NU is constant within a
-        // chunk, so this cannot happen with a region live - fail closed.
-        if (ws_region_active()) {
-            fprintf(stderr, "moe mmq: re-borrow REFUSED (region live)\n");
-            return false;
+    // GSQ warning (P3.5 root cause, 2026-12-29): the model's expert quant
+    // type VARIES per layer (types 18/21/22/23 gu, 20/42 dn in this model),
+    // so eb_g/eb_d change between layers of the SAME chunk. Keying the
+    // borrow on eb made every such change a mid-chunk re-borrow - a bump
+    // allocator reset that a live prefill region cannot serve. Fix: size
+    // the eb-dependent regions (G/D gather blocks) for the WORST supported
+    // type once per chunk; per-layer eb stays a kernel argument.
+    size_t ebg_max = 0, ebd_max = 0;
+    for (int t = 0; t < 64; ++t) {
+        if (mmq::supported(t)) {
+            if (mmq::fits(t, 2 * FE)) {
+                const size_t b = (size_t)mmq::matrix_bytes(t, 2 * FE, E);
+                if (b > ebg_max) ebg_max = b;
+            }
+            if (mmq::fits(t, E)) {
+                const size_t b = (size_t)mmq::matrix_bytes(t, E, FE);
+                if (b > ebd_max) ebd_max = b;
+            }
         }
+    }
+    if (ebg_max < eb_g || ebd_max < eb_d) { ebg_max = eb_g; ebd_max = eb_d; }
+
+    // ---- borrow (keyed on T/ncr ONLY - eb is worst-cased, see above) ------
+    if (g_mq_ready && (g_mq_T != T || g_mq_ncr != ncr)) {
+        // Re-borrow takes the bump allocator down: reset the previous
+        // borrow first or the slab double-spends.
         if (!moe_scratch_reset()) {
             fprintf(stderr, "moe mmq: re-borrow REFUSED (cache owns the slab)\n");
             return false;
@@ -317,10 +374,10 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         MqRegions r{};
         bool ok = true;
         auto tkk = [&](size_t b) -> void* { void* p = moe_scratch_alloc(b); if (!p) ok = false; return p; };
-        r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * eb_g);
-        r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * eb_g);
-        r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * eb_d);
-        r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * eb_d);
+        r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
+        r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
+        r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max);
+        r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max);
         r.Bh[0] = (int32_t*)tkk((MQ_NG + 1) * 4);
         r.Bh[1] = (int32_t*)tkk((MQ_NG + 1) * 4);
         r.Bfull = (int32_t*)tkk((MQ_MAXE + 1) * 4);

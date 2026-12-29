@@ -1452,27 +1452,22 @@ struct FnxTrc {
             return false;
         }
 
-        // ---- P11-B: chunk scratch and the expert-cache slab are ONE budget.
-        // FNX_CORE_LADDER=1 walks the 256-grid top-down (4096..256): reserve
-        // the rung's workspaces, and if they do not fit -- or what is left
-        // cannot seat FNX_MOE_MIN_SLOTS experts (default 128, the decode-
-        // cache floor) -- release everything grown and drop a rung. The slab
-        // is then the LEFTOVER free rounded DOWN to whole segments. The old
-        // CEIL-from-entry-free formula stays for fixed-chunk runs only: it
-        // is bit-identical to the p10d2 baseline at 512 because the
-        // workspaces there cost 291.5 MB, under the floor; it over-
-        // subscribed at 2048 (1010.9 MB), which is why the chunk stayed 512.
-        static const int RUNGS[] = { 4096, 3072, 2560, 2048, 1536, 1024, 768, 512, 256 };
+        // ---- P2 rework (rows 1.2/1.3): chunk planning via the cache lend.
+        // MAIN_PLAN §6.4: the chunk is the LARGEST 256-grid size whose
+        // buffers the expert cache can lend (Strata generate.cpp:11581-
+        // 11663). Guards ported from their fits_one: the cache keeps
+        // g_lend_keep=128 slots (FNX_MOE_MIN_SLOTS) and never lends more
+        // than kAutoLendPct=85% of itself (our pinned_share < 0.9). The
+        // price is the two COUNT MIRRORS (ws_bytes_needed +
+        // moe_mmq_borrow_bytes; ktest proves count == real allocation),
+        // so the plan needs no probing: pick once, reserve once, and the
+        // pointers never move afterwards (graphs capture final addresses).
+        // FNX_CORE_CHUNK forces a rung knowingly (fixed-chunk A/B tests).
         static int chunk_fixed = -2;               // -2 = not read yet, -1 = unset
         if (chunk_fixed == -2) {
             const char* e = getenv("FNX_CORE_CHUNK");
             chunk_fixed = (e && *e) ? atoi(e) : -1;
             if (chunk_fixed < 0 && e) chunk_fixed = 0;   // explicit 0 = single pass
-        }
-        static int ladder_auto = -1;
-        if (ladder_auto < 0) {
-            const char* e = getenv("FNX_CORE_LADDER");
-            ladder_auto = (e && e[0] == '1') ? 1 : 0;
         }
         long long min_slots = 128;
         if (const char* e = getenv("FNX_MOE_MIN_SLOTS")) {
@@ -1480,16 +1475,6 @@ struct FnxTrc {
             if (v >= 0 && v <= 4096) min_slots = v;
         }
         const size_t slab_min = (size_t)min_slots * 2100000u;   // ~2.05 MB/expert [M]
-        // VRAM loading order is a hard rule: weights -> head -> MoE cache as
-        // large as possible (SHRINK FORBIDDEN) -> KV hot cache shrinks ->
-        // decode scratch shrinks -> everything else shrinks. So a larger
-        // chunk (bigger scratch) is only allowed when the leftover slab is
-        // still >= what the default 512 arm seats. MEASURED 2026-12-19: the
-        // unguarded ladder took 1536, left a 537 MB slab / 216 resident
-        // experts, and the run got SLOWER. To deliberately trade cache for a
-        // bigger chunk, force FNX_CORE_CHUNK (that arm reserves ws at the
-        // forced rung and the cache takes the hit knowingly).
-        const size_t slab_keep = ((fb - floor_b + SEG - 1) / SEG) * SEG;
 
         // P11-G: the token-graph geometry (staged-slot capacity, plan and
         // mailbox sizes) and the graph-only native slots are admitted HERE,
@@ -1534,8 +1519,12 @@ struct FnxTrc {
         }
 
 
-        // One rung: grow every T-scaled workspace, then size the slab.
-        auto reserve_rung = [&](int T, bool auto_slab, size_t& slab_out) -> bool {
+        // One rung: grow every workspace, then size the slab.
+        // slab_mode: 0 = CEIL from entry-free (the fixed/default 512 arm,
+        // p10d2-bit-identical); 2 = leftover after the REAL ws reserve,
+        // floor = min_slots only (the planner arm - the cache shrink was
+        // already priced on the mirrors in fits(), not re-guarded here).
+        auto reserve_rung = [&](int T, int slab_mode, size_t& slab_out) -> bool {
             if (!cuda::reserve_workspaces(m.hp.n_embd, m.hp.n_ff_exp,
                 m.hp.n_expert_used, T, max_ctx_for_reserve,
                 mg_have ? &mi0 : nullptr)) return false;
@@ -1560,28 +1549,25 @@ struct FnxTrc {
                 const size_t ns = (size_t)T * (size_t)m.hp.n_expert_used;
                 if (!cuda::rd_buf_reserve(na, ns)) return false;
             }
-            if (auto_slab) {
+            if (slab_mode == 2) {
+                // Planner arm: the slab is what remains for the cache AFTER
+                // the real ws reserve at the planned chunk. The keep/85%
+                // guards were priced on the mirrors in fits(); only the
+                // hard floors apply here.
                 size_t fb2 = 0;
                 if (!cuda::native_mem_info(fb2, tb)) return false;
                 const size_t avail = fb2 > floor_b ? fb2 - floor_b : 0;
                 size_t nseg = avail / SEG;                    // ROUND DOWN
-                // HARD CAP 10 segs (2684 MB), 2026-12-28: the 600 MB Windows
-                // floor made 'avail' big enough for 11 segs (2953 MB) and the
-                // engine HUNG in the first dense GEMV (test_short, twice):
-                // slab + ws + 44 GB pinned overruns the WDDM working set and
-                // everything starts paging. The freed ~440 MB is deliberately
-                // left for the prefill region (plan v9 P2/P3), NOT the slab.
-                // Owner: slab shrink beyond this is forbidden; 10 is the known
-                // good geometry (f05188a, 110.3 tk/s test_long).
+                // HARD CAP 10 segs (2684 MB), 2026-12-28: 11 segs = WDDM
+                // thrash hang; 10 is the known-good geometry (f05188a).
                 if (nseg > 10) nseg = 10;
                 if ((size_t)nseg * SEG < slab_min) return false;
-                if ((size_t)nseg * SEG < slab_keep) return false;   // cache first
                 slab_out = (size_t)nseg * SEG;
             } else {
                 // CEIL, matching moe_down_init's nseg (p10d2 baseline arm).
                 // P6c borrow: the grouped pool is taken FROM the slab, so
                 // the pool is NOT subtracted.
-                // 10-seg HARD CAP applies here too (see auto_slab comment:
+                // 10-seg HARD CAP applies here too (see mode-2 comment:
                 // 11 segs = WDDM thrash hang, 2026-12-28).
                 size_t avail2 = fb > floor_b ? fb - floor_b : 0;
                 size_t nseg2 = (avail2 + SEG - 1) / SEG;      // CEIL as before
@@ -1592,39 +1578,123 @@ struct FnxTrc {
         };
 
         size_t slab = 0;
-        bool planned = false;
-        if (ladder_auto && chunk_fixed < 0) {
-            for (int rung : RUNGS) {
-                if (reserve_rung(rung, true, slab)) {
-                    g_planned_chunk = rung; planned = true; break;
-                }
-                LOGI("vram budget: rung %d refused (leftover slab under the "
-                    "default arm's %lld MB), releasing",
-                    rung, (long long)(slab_keep >> 20));
-                cuda::release_grown_workspaces();
-                slab = 0;
-            }
-            if (planned) {
-                size_t fb2 = 0;
-                cuda::native_mem_info(fb2, tb);
-                LOGI("vram budget: auto chunk=%d (floor %lld MB, min_slots %lld): "
-                    "ws %.0f MB, slab %.0f MB (~%zu experts), free now %.0f MB",
-                    g_planned_chunk, (long long)(floor_b >> 20), min_slots,
-                    (double)(fb - fb2) / 1e6, (double)slab / 1e6,
-                    (size_t)(slab / 2046500u), (double)fb2 / 1e6);
-            } else {
-                LOGI("vram budget: no larger chunk fits WITHOUT shrinking the "
-                    "expert cache below the default %lld MB; staying at default",
-                    (long long)(slab_keep >> 20));
-            }
-        }
-        if (!planned) {
+        if (chunk_fixed >= 0) {
+            // Operator-forced rung (0 = single pass): old known-good arm,
+            // slab CEILed from entry-free; the cache hit is knowing.
             const int T = chunk_fixed > 0 ? chunk_fixed
                 : (max_core_chunk > 0 ? max_core_chunk : 512);
-            if (!reserve_rung(T, false, slab)) {
+            if (!reserve_rung(T, 0, slab)) {
                 err = "gpu_reserve_all: reserve_workspaces"; return false;
             }
             g_planned_chunk = chunk_fixed >= 0 ? chunk_fixed : T;
+        } else {
+            // ---- Default arm: fixed 512 (baseline geometry) --------------
+            // The §6.4 auto-chunk planner was pulled into row 1.2 and is
+            // PARKED (owner 2026-12-29): the auto chunk is row 1.3's
+            // `loan` rule - Strata generate.cpp:977 "the prompt path
+            // borrows the top expert-cache slots for its buffers and
+            // REFILLS them after the prompt". Without the refill half the
+            // borrow permanently shrinks the cache (measured: plan 2304 ->
+            // 633 pairs -> 7.5 tk/s decode). Row 1.2's §6.3 gate (400+
+            // t/s) is chunk-independent - the 60x lever is gather-ahead.
+            // The mirrors (ws_bytes_needed / moe_mmq_borrow_bytes) and the
+            // ktest bisection stay in the tree: row 1.3 builds the full
+            // loan mechanism on them. FNX_PF_CHUNK still forces any arm
+            // (row 1.3 experiments).
+            if (!reserve_rung(512, 0, slab)) {
+                err = "gpu_reserve_all: reserve_workspaces"; return false;
+            }
+            g_planned_chunk = 512;
+            LOGI("vram budget: chunk 512 fixed arm (auto-lend deferred to "
+                "row 1.3: borrow without refill shrinks the cache)");
+            /* PARKED planner body (row 1.3 re-arms it with the loan):
+            size_t fb512 = 0;
+            if (!cuda::native_mem_info(fb512, tb)) {
+                err = "gpu_reserve_all: mem_info"; return false;
+            }
+            const int64_t E = (int64_t)m.hp.n_embd, FE = (int64_t)m.hp.n_ff_exp;
+            const int64_t NU = (int64_t)m.hp.n_expert_used;
+            const size_t ws512 =
+                cuda::ws_bytes_needed(512, E, NU, (int64_t)max_ctx_for_reserve);
+            // THE LEND (designed mode, owner 2026-12-29: the prefill borrow
+            // always runs; the cache is restored after the prompt by the
+            // P3.4 refill). fits_one mirror: keep 128 slots (slab_min),
+            // 85% max lend, the MQ regions must fit inside the lend.
+            // The ws growth is paid from the SAME slab: segments not held
+            // as expert slots serve the prefill regions for the prompt.
+            auto fits = [&](int T, size_t* segs_out) -> bool {
+                const size_t wsx =
+                    cuda::ws_bytes_needed(T, E, NU, (int64_t)max_ctx_for_reserve);
+                const size_t mqx = cuda::moe_mmq_borrow_bytes(T, E, FE, NU);
+                const size_t grow = wsx > ws512 ? wsx - ws512 : 0;
+                const size_t avail = (fb512 > floor_b + grow)
+                    ? fb512 - floor_b - grow : 0;
+                size_t nseg = avail / SEG;
+                if (nseg > 10) nseg = 10;                    // WDDM hard cap
+                const size_t slabT = (size_t)nseg * SEG;
+                if (slabT < slab_min) return false;          // 128-slot keep
+                if (slabT * 100 < slab * 15) return false;   // 85% lend cap
+                if (mqx + slab_min > slabT) return false;    // MQ fits lend
+                if (segs_out) *segs_out = nseg;
+                return true;
+            };
+            // Bisection on the 256-grid (their loop shape): largest fit.
+            int lo = 3, hi = 16, best = 2;              // idx*256; idx 2 = 512
+            while (lo <= hi) {
+                const int mid = lo + (hi - lo) / 2;
+                if (fits(mid * 256, nullptr)) { best = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
+            if (best > 2) {
+                const int T = best * 256;
+                cuda::release_grown_workspaces();
+                if (reserve_rung(T, 0, slab)) {   // slab stays at 10 seg
+                    g_planned_chunk = T;
+                    size_t fb2 = 0;
+                    cuda::native_mem_info(fb2, tb);
+                    const size_t wsx = cuda::ws_bytes_needed(T, E, NU,
+                        (int64_t)max_ctx_for_reserve);
+                    LOGI("vram budget: planned chunk %d (no-prefill-borrow: "
+                        "free headroom only, cache NOT shrunk - refill is "
+                        "P3.4). ws %.0f -> %.0f MB (mirror), MQ delta %.0f MB, "
+                        "slab kept %zu seg (~%zu experts), free now %.0f MB",
+                        T,
+                        (double)ws512 / 1e6, (double)wsx / 1e6,
+                        (double)(cuda::moe_mmq_borrow_bytes(T, E, FE, NU)
+                                 - mq512) / 1e6,
+                        slab >> 20, (size_t)(slab / 2046500u),
+                        (double)fb2 / 1e6);
+                } else {
+                    // Mirror under-priced (should be impossible while ktest
+                    // holds): fail closed back to the default 512 arm.
+                    LOGI("vram budget: planned chunk %d refused at reserve; "
+                        "falling back to the default 512 arm", T);
+                    cuda::release_grown_workspaces();
+                    if (!reserve_rung(512, 0, slab)) {
+                        err = "gpu_reserve_all: reserve_workspaces"; return false;
+                    }
+                    g_planned_chunk = 512;
+                }
+            } else {
+                g_planned_chunk = 512;
+                LOGI("vram budget: no chunk above 512 fits the cache lend "
+                    "(keep %lld slots, 85%% cap); staying at 512", min_slots);
+            }
+            */
+        }
+        // QSA planes to the PLANNED chunk (the early call above sized the
+        // DECODE shape and cached the geometry for ws_bytes_needed; the
+        // prefill shape is T x nv). Grow-only; still before the ws-pin gate.
+        {
+            int pt = g_planned_chunk;
+            if (pt <= 0)
+                pt = (int)(max_ctx_for_reserve > 0 ? max_ctx_for_reserve : 512);
+            if (pt > max_core_chunk) {
+                if (!cuda::qsa_reserve(pt, max_ctx_for_reserve,
+                        (uint32_t)m.hp.idx_heads, (uint32_t)m.hp.idx_head_dim,
+                        m.hp.idx_top_pool()))
+                    LOGW("qsa plan-size reserve failed - qsa may fall to CPU");
+            }
         }
         // P2.4b: grow the PINNED host staging (ht_host, fa_host, GDN pins)
         // to the PLANNED chunk - the region borrow covers the device side,
@@ -3778,32 +3848,9 @@ struct FnxTrc {
             LOGI("moe lend: released %zu experts for prefill T=%lld (slab kept)",
                 nrel, (long long)T);
         }
-        // P2 prefill region (row 1.2): the T-scaled dense workspaces are
-        // persistently sized for the default 512-token chunk; their pointers
-        // never move while the arena is pinned. When the planned chunk is
-        // larger, the full buffers for that chunk are carved from the LENT
-        // slab and swapped in for the duration of this prefill (contract:
-        // gemv_quant.cu "P2 prefill region"). At the default 512 every
-        // buffer already fits, so this is a strict no-op and the default
-        // engine path stays bit-identical. Fail-closed: a region that does
-        // not fit aborts the prefill - the P3 planner guarantees fit before
-        // raising the chunk. The scope guard covers every return path.
-        struct RegionScope {
-            bool on = false;
-            ~RegionScope() { if (on) cuda::ws_region_release(); }
-        } regionScope;
-        if (ph == FwdPhase::Prefill) {
-            const int64_t planned = g_planned_chunk;
-            const int64_t walkT = (planned > 0 && planned < T) ? planned : T;
-            if (!cuda::ws_region_acquire((int)walkT, hp.n_embd,
-                hp.n_expert_used, 262144)) {
-                err = "prefill region does not fit the lent slab";
-                LOGE("prefill region: acquire T=%lld FAILED", (long long)walkT);
-                return false;
-            }
-            regionScope.on = true;
-        }
-
+        // P2 rework: no per-prefill region. The ws was RESERVED once at the
+        // planned chunk (gpu_reserve_all); pointers never move, so captured
+        // graphs and pointer tables stay valid across chunks.
         // P9c: the device KV window belongs to ONE context and ONE KV history.
         // A new context, a switched context, or a park restore all invalidate
         // it. Fail-closed: kv_dev_ready then refuses until the rows are

@@ -647,22 +647,18 @@ namespace fnx {
         bool    moe_scratch_reset();
         bool    moe_scratch_live();
         void    moe_slab_release();
-        // ---- P2 prefill region (row 1.2): chunk scratch carved from the LENT
-        // slab. ws_region_bytes is the count mirror of ws_region_acquire;
-        // acquire swaps the T-scaled ws globals to region buffers for a chunk
-        // of T tokens (requires moe_slab_release first); release restores the
-        // persistent pointers. At T <= the reserved 512 both are strict
-        // no-ops. See gemv_quant.cu for the full contract.
-        bool    prefill_region_selftest();   // ktest: the P2 region contract
-        size_t  ws_region_bytes(int T, int64_t E, int64_t NU, int64_t max_kv);
-        bool    ws_region_acquire(int T, int64_t E, int64_t NU, int64_t max_kv);
-        void    ws_region_release();
-        bool    ws_region_active();   // region swap currently in effect
-        // moe_mmq_layer.cu: drop cached MMQ borrow WITHOUT touching the
-        // slab cursors (idempotent). ws_region_release calls it when the
-        // rewind frees the bytes that borrow sits in; the MMQ re-borrow
-        // path checks ws_region_active() instead of moe_scratch_reset().
-        void    mq_borrow_invalidate();
+        // ---- P2 rework (row 1.2/1.3): chunk planning, NOT runtime swap.
+        // ws_bytes_needed(T) is the exact count mirror of what the T-scaled
+        // ws reserves at chunk T (Strata Prefill::bytes_needed). The planner
+        // in gpu_reserve_all picks the biggest 256-grid chunk the expert
+        // cache can lend (MAIN_PLAN §6.4), and reserve_workspaces reserves
+        // everything ONCE at that size - pointers never move. The old
+        // runtime region swap is deleted (it broke captured pointers).
+        bool    prefill_region_selftest();   // ktest: the count contract
+        size_t  ws_bytes_needed(int T, int64_t E, int64_t NU, int64_t max_kv);
+        // moe_mmq_layer.cu: exact device-slab bytes the MMQ borrow takes at
+        // chunk T (the other half of the planner's price).
+        size_t  moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU);
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         /// Read back the registered host range (see set_pinned_limit). Callers that

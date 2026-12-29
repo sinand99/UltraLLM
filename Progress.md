@@ -67,12 +67,10 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- 2026-12-27 OWNER GO: §23 starts with row 1.1 completion, then 1.2. Owner rulings:
-  (a) COPY STRATA MMQ CODE VERBATIM (formats, all kernels, invocation code); filter out
-  code for other model types + other hardware (Blackwell, non-Ampere, unused types).
-  (b) 1.2 REPLACES the current prefill MoE (WMMA moe_grouped_layer) with the MMQ path —
-  full restructure, old form retired, not mix-and-match.
-  (c) NEVER copy code from the reverted commits (d9773bb / 2236d39 side) — broken.
+- 2026-12-29: P2 rework DONE. P3 = row 1.2 at chunk 512: T3 gather-ahead (audit ->
+  issuer thread + one-gather/one-wait/one-event + quantize_scatter) -> T4
+  resident-direct -> T5 FNX_MQ_CAP -> T6 test ports. Auto-chunk + lend + refill
+  moved to row 1.3 (see P3 PLAN v3).
 
 ## §23 LOCAL EXECUTION PLAN (2026-12-27; survives compaction; plan-of-record stays MAIN_PLAN_v9)
 
@@ -344,16 +342,6 @@ resident experts), exactly the plan's order. Row 1.2 delivered the MMQ kernels +
 NEXT (row 1.3, owner approval required — architectural): layer-major prefill driver over
 super-chunks, keeping the frozen row-1.2 MMQ kernels and combine contract unchanged.
 
-## Row 1.2 ARCHITECTURE PLAN v1 (SUPERSEDED by the 2026-12-28 restructuring below - kept for the record)
-Gate math (why 110 cannot reach 500 without these): chunk-major 512-token passes stream 48x1.05GB
-= 100GB/3416tok = 120MB/token -> 16.2s PCIe floor -> ~210 tk/s ceiling. ONE 3416-token pass
-streams 50GB = 2s. So the gate REQUIRES max-chunk prefill (§6.4 rule pulled forward: "largest
-chunk the expert cache can lend" - the 2.68GB decode expert slab is idle during prefill) + item 3
-overlap so the stream is hidden.
-The "PRE-PIN all T-scaled buffers for the max chunk" idea (A) is exactly what starved VRAM at
-chunk >512 (persistent ws + full slab > WDDM budget). Superseded by P1-P3 below; B and C survive
-as P4.
-
 ## Row 1.2 ARCHITECTURE RESTRUCTURING - "prefill chunk pipeline" (2026-12-28, owner: architectural, not patching; ZERO TOLERANCE gate >=500 tk/s test_long)
 Owner rules binding this design (coding_rules.md + owner interjections 2026-12-27/28):
  - VRAM loading order is a hard rule: weights -> head -> MoE cache slab MAX ("Shrink is forbidden")
@@ -543,38 +531,6 @@ P2/P3 DESIGN DECISIONS (2026-12-28, after code audit of the ws statics):
   moe_mmq_borrow_bytes(T) <= budget, same 256-grid bisection, ceiling 4096.
   g_planned_chunk feeds ws_region + pinned staging + chunk loop automatically.
 
-## P3 PLAN (locked 2026-12-29, faithful to Strata generate.cpp:10540-10665 rule)
-1. moe_mmq_borrow_bytes(T,E,FE,NU) in moe_mmq_layer.cu (+gemv_quant.cuh decl):
-   EXACT mirror of the borrow block (same order, per-item (b+255)&~255 rounding,
-   worst-case ebg/ebd over the fixture type set {18,20,21,22,23,42} like
-   mq_stage_reserve, cap=group_cap_rows(T,MQ_MAXE,NU), IDT rows =
-   mmq_ids_table_rows(ncr,ncr), Dm split at seg_rows=256MB/(E*4)).
-2. Planner (forward.cpp, replaces the RUNGS ladder): single reserve_rung(512);
-   then biggest_chunk bisection on the 256-grid (Strata's exact loop) over
-   fit(T)=ws_region_bytes(T)+moe_mmq_borrow_bytes(T) <= slab_total (full-lend
-   today; P3.4 switches to 90%+keep). Ceiling 4096 (our max_ctx test bound;
-   Strata's auto-max analogue). g_planned_chunk = max(512, best). FNX_CORE_CHUNK
-   still overrides. One LOGI with the arithmetic (region bytes + mmq bytes vs
-   slab) - P3.3 gate.
-3. CURSOR LIFECYCLE FIX (required before any chunk>512 can run multi-chunk):
-   - ws_region_acquire snapshots per-segment used into g_ws_used0; ws_region_release
-     rewinds segments to that snapshot AND calls mq_borrow_invalidate() (new: clears
-     g_mq_ready without touching cursors) + g_gl_ready=false for the legacy driver.
-   - MMQ/grouped re-borrow path: moe_scratch_reset ONLY when no region is live
-     (new ws_region_active()); with a region live a re-borrow inside one chunk
-     cannot happen (ncr constant per forward_run) - if it ever does, fail closed.
-   - kv-stage bytes: moe_slab_release already zeroes cursors (unchanged behavior:
-     rebuild re-carves it); planner counts slab_total minus nothing (kv stage is
-     re-borrowable during prefill exactly like today).
-4. ktest FIRST (engine untouched): case G = borrow-mirror vs real borrow (borrow
-   into the ktest slab at T=128 with mq regions? no model -> mirror-vs-mirror:
-   assert monotone increase, 256-grid bisection picks the largest fitting T for
-   synthetic budgets, fit(T) == real carve success/failure on a 2x256MB test slab
-   via moe_scratch_alloc of the mirrored sizes).
-5. Engine: test_long must pick chunk ~2048-3072 (region+mmq ~2.0-2.4GB < 2684MB
-   slab) -> expect >=250 tk/s prefill band per plan row 1.3 interim; test_short
-   unchanged (53 < any chunk). Commit P3.
-
 ## P3 REVERT + FINDINGS (2026-12-29, owner: "revert to clean P2, start P3 over, step by step")
 STATE: all uncommitted P3 code (planner bisection, moe_mmq_borrow_bytes, region
 lifecycle fix, FNX_WS_ARM/FNX_REGION_ONLY/SKIP/GUARD diagnostic knobs) was
@@ -618,3 +574,106 @@ ktest and autopilot in one command; AP_TO default 180):
      FNX_CORE_CHUNK=768 fixed first, verify ids + graph armed, then 1024,
      then enable auto bisection.
   D. P3.4 partial lend (short-prompt fix), then P4.0 device MoE I/O.
+
+## P3 = ROW 1.2 COMPLETE (2026-12-29 owner order: "implement EVERYTHING in row
+## 1.2. NO inventing." + "port faithfully") - FAITHFUL PLAN + TODO
+Row 1.2 status per §23 (f05188a audit): items (1),(2 partial: FNX_MQ_CAP not
+used),(5) BUILT & VERIFIED. Items (3),(4) NOT BUILT. §6.4 chunk rule PULLED
+FORWARD into 1.2 (owner 2026-12-28). The 500 tk/s gate needs BOTH the item-3
+pipeline AND the chunk rule (§24.1: 512-chunk physics caps chunk-major ~200).
+Root-cause correction (this session): the P2 runtime buffer SWAP is not
+Strata's design - Strata plans the chunk ONCE (generate.cpp:11581-11663),
+carves ALL chunk buffers ONCE at that size (Prefill::init/carve,
+prefill.cpp:2648), pointers stay stable, graphs capture final addresses.
+EVIDENCE: 768-swap ids=0 with ZERO post-pin refusals; forced-rung 768
+(no swap) CORRECT. So the swap is replaced by plan-sized static reserves.
+
+TODO (each step: ktest first where testable, then one autopilot run; commit
+green). ORDER (owner 2026-12-29): P2 was invented -> RE-IMPLEMENT P2 FAITHFULLY
+FIRST (= T1+T2 below: plan-once + carve-once, no runtime swap), THEN the P3
+items T3-T5.
+ T1. Replace the runtime region swap with plan-sized static carve:
+     - gemv_quant.cu: ws_region_run/acquire/release/active/unwind/zero +
+       g_ws_sw/g_ws_used0/dc/gdn swap state DELETED; the item list stays as
+       pure count ws_bytes_needed(T,E,NU,max_kv) (= Strata bytes_needed
+       mirror; g_ws_qsa geometry cache kept).
+     - forward.cpp: FNX_TEST_REGION_AT hook + RegionScope (prefill entry/
+       exit) DELETED. All ws getters size from max_core_chunk at startup;
+       qsa_reserve(P), reserve_pinned_staging(P) (P2.4b) unchanged.
+     - ktest F updated: count monotone + bisection picks correctly on
+       synthetic budgets (no acquire semantics).
+ T2. Chunk planner = port of generate.cpp:11581-11663 (replaces RUNGS):
+     bisection lo=1 hi=min(4096,prompt)/256; fit(T) = ws_bytes_needed(T)+
+     moe_mmq_borrow(T) <= LEND; LEND = bytes of coldest lent slots with
+     g_lend_keep=128 pairs + kAutoLendPct=85% cap (pinned_share<0.9;
+     deep_scan:392). Full-lend today, 85%+keep = same formula, log the
+     arithmetic (plan static per prompt: prefill.cpp:206).
+ T3. §6.3 item 3 gather-ahead (Strata prefill.cpp ring/routed_stream +
+     plan-P4 2026-12-28): DEDICATED pinned-host ISSUER thread; ping-pong
+     pools + copy stream; ONE gather launch per WHOLE group; ONE wait on
+     the group's last streamed copy (copy stream in-order); ONE event
+     release (slot->event indirection); kernel-launching thread never
+     blocks behind host blob reads; event sparsening (deep_scan:192-193,
+     WDDM ~80 us per submission). quantize_scatter: quantize each token
+     ONCE, scatter its K row copies (Strata tests:
+     tests/cuda/prefill_mmq_scatter_test.cpp).
+ T4. §6.3 item 4 resident-direct: 16-param host table + select chain
+     (mul_mat_q_tab_case, Strata tests/cuda/prefill_mmq_tab_test.cpp),
+     ZERO gather for resident experts, FNX_MQ_DIRECT=1. First audit the
+     existing src/cuda/moe_mmq_tab.cuh against the spec (predates the
+     1.2 restart).
+ T5. FNX_MQ_CAP: wire the group rows cap (prefill.cpp:2131-2166 semantics,
+     already ported in P1 but the cap constant is not used at runtime).
+ T6. Reuse Strata tests as ktest cases: prefill_mmq_scatter,
+     prefill_mmq_kquant, prefill_mmq_tab, prefill_fused_group (port from
+     G:/AI/Text/Apps/Strata/tests/cuda).
+ GATES (unchanged, Progress.md:417): build green; test_long clean;
+ act_q81 PASS; ids meaningful; zero lazy-alloc probe hits; no prefill
+ fallback; decode untouched. Perf ladder: T2 ~250-450, T3/T4 close the
+ 500+ gate (row target 500-900 @4K).
+
+## P3 PLAN v3 (2026-12-29, CURRENT plan of record for row 1.2/1.3 split)
+## OWNER RULE (2026-12-29): NEVER start coding/testing for a phase before
+## the local plan here is updated. Plan first, always.
+P2 REWORK: DONE (2026-12-29). Delivered: ws_region swap machinery deleted;
+ws_bytes_needed(T) pure count mirror (gemv_quant.cu) + moe_mmq_borrow_bytes
+mirror (moe_mmq.cu); ktest "ws bytes" selftest PASS (count monotone,
+count==alloc, bisection picks 256-grid); engine with the planner ran with
+CORRECT ids (the ids=0 corruption is gone).
+NEW DECISION (owner 2026-12-29, plan §23 dependency order 1.2->1.3):
+- The auto-chunk PLANNER is PARKED at the fixed 512 arm (commented block
+  in gpu_reserve_all). Reason, measured: the §6.4 chunk rule is only HALF
+  of row 1.3's `loan` rule. Strata generate.cpp:977: "the prompt path
+  borrows the top expert-cache slots for its buffers and REFILLS them
+  after the prompt (default)". Without the refill half, any plan >512
+  permanently shrinks the cache: plan 2304 -> 633 pairs -> decode 7.2
+  tk/s (fnx_fwd_20261229_181315.log). Full-mechanism evidence:
+  deep_scan L212 "prompt loan = cache TAIL, keep g_lend_keep=128,
+  auto-lend <=85-90%"; L142 "prompt-path borrows tail VRAM slots, their
+  experts kept in RAM"; L179 "borrowed-cache-room relayout per segment";
+  L216 "addresses NEVER move => captured graphs stay valid"; plan:548
+  "reclaim copies back - never moved, never re-captured"; generate.cpp
+  18304-18370 refill_issue/refill_wait (queued fill_slot_queued into the
+  SAME slots, one sync_queued, residency table restored, res_upload).
+- ROW 1.2 PROCEEDS at chunk 512 (its §6.3 gate is chunk-independent:
+  "the grouped/fused prefill kernel, not PCIe, is the lever" - F11,
+  plan:464-465). P3 = T3 gather-ahead (the 60x lever, §6.3 item 3) ->
+  T4 resident-direct (item 4) -> T5 FNX_MQ_CAP (item 2 runtime wire) ->
+  T6 test ports. Gate: test_long >= 250 tk/s after T3, 500+ after T4/T5.
+- ROW 1.3 OWNS: auto-chunk scan + lend (cache-tail eviction, keep 128,
+  85% cap) + post-prompt REFILL (H2D re-stage from the pinned arena into
+  the same slots + mg_res_upload table restore - our graph-MoE reads
+  device residency tables (forward.cpp:2400 mg_res_upload), so no graph
+  re-capture, matching Strata) + relayout of ws/QSA/pinned at the planned
+  chunk + switch_point/stream_floor/equal_cut/share + layer-major walk
+  (lm_run) + prefill attention TC (qsa_prompt_attn, PROMPT_ATTN_IMMA,
+  radix-select, topk_512). The parked planner + mirrors + ktest bisection
+  are its starting parts.
+- KNOWN FACT for 1.3 design: our ws region is ONE allocation shared by
+  decode graphs and prefill; Strata's prompt buffers live in the borrowed
+  slots and decode never references them. For lend+refill to be safe the
+  prefill-only ws items must be carved from the cache-tail segments and
+  decode graphs must capture only MT-sized core items (deep_scan L216
+  address-stability rule; MTP block precedent plan:548).
+STATUS: next action = T3 audit (read Strata prefill.cpp issuer/ring vs
+our moe_mmq_layer gather path), then code.
