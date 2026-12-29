@@ -110,6 +110,13 @@ struct GatherGroup {
 bool gather_native_group(const GatherGroup& g, size_t up_off, size_t gu_half_bytes, size_t down_off, size_t d_bytes,
                          void* gu_dst, size_t gu_stride, void* d_dst, size_t d_stride, void* stream,
                          size_t tail_off = 0, void* tail_dst = nullptr, size_t zero_bytes = 0);
+/// ULTRA ADAPTATION (T3, §6.3 item 3): the same ONE-LAUNCH group gather, but each expert's
+/// source is three GGUF tensor rows (gate/up/down) - our prompt path reads the model's
+/// tensors directly, there is no contiguous [gate|up|down] blob. Same destination layout
+/// and the same 16-byte rule (false = nothing launched; caller falls back to memcpys).
+bool gather_gud_group(const uint8_t* const* gate, const uint8_t* const* up, const uint8_t* const* down,
+                      int first, int n, size_t gu_half_bytes, size_t d_bytes,
+                      void* gu_dst, size_t gu_stride, void* d_dst, size_t d_stride, void* stream);
 /// h[r, k] = silu(gate) * up of GU rows [2 n_ff wide]: interleaved (gate 2k, up 2k+1: the Strata pack) or split
 /// (gate k, up n_ff + k: GGUF).  FP32 out (the down product's quantizer reads floats).
 void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interleaved, void* stream);

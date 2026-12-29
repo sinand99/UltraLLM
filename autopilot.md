@@ -1,2 +1,2 @@
 Correct way to invoke autopilot.bat: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
-Always use 180 seconds timeout.
+Use 180 seconds timeout for test_long.bat and 60 seconds for test_short.bat

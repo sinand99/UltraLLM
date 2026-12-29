@@ -14500,7 +14500,13 @@ static bool rope_dev_selftest() {
             if (!kv_stage_reserve(12 * 2051, 544)) return false;
             // P9d.3: gate first, reserve only on PASS. A failed gate leaves
             // g_faC null, so fa2_prefill_sparse refuses and dense is used.
-            if (fa2_sel_selftest() && !fa2_sel_reserve(512, 2051)) return false;
+            // P2-rework fix (2026-12-29): sized to maxT = the PLANNED chunk.
+            // The hardcoded 512 made fa2_prefill_sparse refuse at any chunk
+            // above 512 (T+1 > g_faCOc) - the dense fallback showed up in
+            // the 18:34 test_long log. ws_bytes_needed counts these planes
+            // at maxT whenever g_faC is armed, so the mirror and the
+            // reservation must agree.
+            if (fa2_sel_selftest() && !fa2_sel_reserve(maxT, 2051)) return false;
             g_fa2_dev_ok = fa2_dev_selftest() ? 1 : 0;
             vram_mark("rw: after FA2 + decode partials");
 

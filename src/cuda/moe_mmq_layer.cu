@@ -36,10 +36,12 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <thread>
 #include <vector>
 
 namespace fnx {
@@ -69,6 +71,14 @@ bool g_mq_ev_created = false;
 
 // grow-only device regions from the prefill borrow; keyed exactly like g_gl_*
 struct MqRegions {
+    uint8_t* RS[2] = {};     // NG x BLOB [gate|up|down] device ring slots (T3 v2).
+                             // The H2D target of the issuer's per-expert copies -
+                             // Strata's m.stage_dev (prefill.cpp:6568). The gather
+                             // kernel reads ONLY these DEVICE slots: a kernel must
+                             // never read host memory here (the 44 GiB
+                             // cudaHostRegister'd arena is DMA-visible only -
+                             // reading it from a kernel = illegal access, the
+                             // 2026-12-29 T3-v1 crash).
     uint8_t* G[2] = {};      // NG x [gate|up] blocks
     uint8_t* D[2] = {};      // NG x down blocks
     int32_t* Bh[2] = {};     // (NG+1) bounds relative to the CURRENT down part
@@ -120,14 +130,14 @@ int64_t group_cap_rows(int64_t T, int n_experts, int NU) {
 float* g_mq_host = nullptr;
 size_t g_mq_host_cap = 0;
 
-// ---- pinned staging for weight gather (root cause, 2026-12-28) --------------
-// The expert arena can only cudaHostRegister 44.00 GiB of the 50.29 GB expert
-// tensors (WDDM pin budget, plan §1.1b). Layers above that point are PAGEABLE
-// host memory, and async H2D from pageable memory FAILS on this process
-// (MEASURED: cudaMemcpyAsync -> cudaErrorInvalidValue at e=213 of L34; the
-// WMMA path's old logs show the same as "out of memory"). Fix: if a group's
-// sources are not fully inside the registered range, memcpy them into this
-// PINNED staging (host->host, always legal) and async-copy from staging.
+// ---- PINNED blob-assembly pool (T3 v2 = Strata's stager stage pool) ---------
+// Per parity: MQ_NG contiguous [gate | up | down] packs. The ISSUER thread
+// host-memcpys the three GGUF rows of each expert here (legal whether the
+// rows are inside the 44 GiB registered range or pageable - async H2D from
+// pageable memory FAILS on this process, measured cudaErrorInvalidValue at
+// e=213 of L34), then ONE cudaMemcpyAsync per pack streams it into the
+// device ring (Strata prefill.cpp:6568 does exactly this two-stage handoff;
+// deep_scan: "blobs assembled only when needed (stage pool)").
 uint8_t* g_stage[2] = {};           // per-parity, same lifetime as G[par]/D[par]
 size_t g_stage_cap = 0;
 
@@ -147,16 +157,6 @@ bool mq_stage_reserve(int64_t E, int64_t FE) {
     g_stage_cap = cap;
     std::fprintf(stderr, "moe mmq: pinned staging %zu B x2 (gather path)\n", cap);
     return true;
-}
-
-// true when [p,p+n) lies fully inside the arena's REGISTERED host range.
-// Unset range (no arena) => false: staging is always legal, direct async is not.
-bool src_registered(const void* p, size_t n) {
-    const void* lo = nullptr; size_t bytes = 0;
-    get_pinned_limit(&lo, &bytes);
-    if (!lo || !bytes) return false;
-    const uintptr_t a = (uintptr_t)p, b = a + n, l = (uintptr_t)lo, h = l + bytes;
-    return a >= l && b <= h;
 }
 
 bool mq_host_stage(size_t floats) {
@@ -242,6 +242,7 @@ size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
     size_t sum = 0;
     sum += 2 * al((size_t)MQ_NG * ebg_max);       // G[0], G[1]
     sum += 2 * al((size_t)MQ_NG * ebd_max);       // D[0], D[1]
+    sum += 2 * al((size_t)MQ_NG * (ebg_max + ebd_max)); // RS[0], RS[1] blob rings
     sum += 2 * al((size_t)(MQ_NG + 1) * 4);       // Bh[0], Bh[1]
     sum += al((size_t)(MQ_MAXE + 1) * 4);         // Bfull
     sum += al((size_t)T * E * 4);                 // Cu
@@ -374,6 +375,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         MqRegions r{};
         bool ok = true;
         auto tkk = [&](size_t b) -> void* { void* p = moe_scratch_alloc(b); if (!p) ok = false; return p; };
+        r.RS[0] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
+        r.RS[1] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
         r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
         r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
         r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max);
@@ -464,86 +467,131 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         ok = cudaGetLastError() == cudaSuccess;
     }
 
-    // ---- group loop: gather-ahead ping-pong ---------------------------------
+    // ---- group loop: ISSUER thread + device ring + ONE gather (T3 v2) ------
+    // §6.3 item 3, faithful two-stage: host blob assembly (Strata's stager
+    // role) -> ONE cudaMemcpyAsync per expert into a DEVICE ring slot
+    // (prefill.cpp:6568 stage_one) -> Strata's gather_native_group re-packs
+    // the ring into the MMQ tables in ONE launch (moe_helpers.cu:134/157).
+    // The dedicated host ISSUER thread does the assembly and issues the
+    // copies: "the kernel-issuing thread never blocks behind host blob
+    // reads". The gather kernel reads DEVICE memory ONLY - a kernel must
+    // never read host memory here (the 44 GiB cudaHostRegister'd arena is
+    // DMA-visible, not kernel-readable: the v1 UVA read = illegal access).
     const int ngroups = (n_experts + MQ_NG - 1) / MQ_NG;
     std::vector<int32_t> bh((size_t)MQ_NG + 1);
+    std::atomic<int> a_consumed{-1};   // last group whose COMPUTE was launched
+    std::atomic<int> a_issued{-1};     // last group whose copies were issued
+    std::atomic<bool> a_stop{false};
     auto issue_copies = [&](int gi) {
         const int j0 = gi * MQ_NG;
         const int nx = std::min(MQ_NG, n_experts - j0);
         const int par = gi & 1;
+        const size_t blob = eb_g + eb_d;           // ONE contiguous pack
         cudaStream_t s = g_mq_C;
-        // backpressure: this parity buffer held group (gi-2)'s weights; the copy
-        // stream must wait for that group's compute or it clobbers live data.
-        // FNX: every call here is checked and reported with its exact arguments -
-        // an unchecked failure would otherwise surface at the NEXT cudaGetLastError
-        // (the stream-k launch check) and be misdiagnosed as a launch failure.
+        // backpressure: this ring parity held group (gi-2)'s blobs; the copy
+        // stream must wait for that group's COMPUTE (its gather reads the
+        // ring, the MMQ reads the tables) or the H2D clobbers live data.
         cudaError_t er = cudaStreamWaitEvent(s, g_mq_done[par], 0);
         if (gi >= 2 && er != cudaSuccess)
             fprintf(stderr, "mmq.copy: waitEvent gi=%d: %s\n", gi, cudaGetErrorName(er));
-            // Registered sources DMA directly (fast path). If ANY source of this
-            // group is pageable (arena above the 44 GiB pin cap), the whole group
-            // goes through pinned staging - async H2D from pageable memory is not
-            // reliably possible here (MEASURED: invalid argument at L34+).
-            bool stage = false;
-            for (int q = 0; q < nx && !stage; ++q) {
-                const int32_t e = experts[(size_t)j0 + (size_t)q];
-                stage = !src_registered(gbase + (size_t)e * gstride, eb_g / 2) ||
-                        !src_registered(ubase + (size_t)e * ustride, eb_g / 2) ||
-                        !src_registered(dbase + (size_t)e * dstride, eb_d);
-            }
-            uint8_t* sg = g_stage[par];
-            uint8_t* sd = sg + (size_t)MQ_NG * eb_g;
-            for (int q = 0; q < nx; ++q) {
-                const int32_t e = experts[(size_t)j0 + (size_t)q];
-                const uint8_t* gs = gbase + (size_t)e * gstride;
-                const uint8_t* us = ubase + (size_t)e * ustride;
-                const uint8_t* ds = dbase + (size_t)e * dstride;
-                if (!stage) {
-                    // gate|up contiguous: two adjacent copies into one expert block
-                    er = cudaMemcpyAsync(g_mqr.G[par] + (size_t)q * eb_g, gs,
-                                         eb_g / 2, cudaMemcpyHostToDevice, s);
-                    if (er != cudaSuccess)
-                        fprintf(stderr, "mmq.copy: gate gi=%d e=%d src=%p gbase=%p gstride=%lld n=%zu: %s\n",
-                                gi, e, (void*)gs, (void*)gbase, (long long)gstride, eb_g / 2, cudaGetErrorName(er));
-                    er = cudaMemcpyAsync(g_mqr.G[par] + (size_t)q * eb_g + eb_g / 2, us,
-                                         eb_g / 2, cudaMemcpyHostToDevice, s);
-                    if (er != cudaSuccess)
-                        fprintf(stderr, "mmq.copy: up gi=%d e=%d src=%p ubase=%p ustride=%lld n=%zu: %s\n",
-                                gi, e, (void*)us, (void*)ubase, (long long)ustride, eb_g / 2, cudaGetErrorName(er));
-                    er = cudaMemcpyAsync(g_mqr.D[par] + (size_t)q * eb_d, ds,
-                                         eb_d, cudaMemcpyHostToDevice, s);
-                    if (er != cudaSuccess)
-                        fprintf(stderr, "mmq.copy: down gi=%d e=%d src=%p dbase=%p dstride=%lld n=%zu: %s\n",
-                                gi, e, (void*)ds, (void*)dbase, (long long)dstride, eb_d, cudaGetErrorName(er));
-                } else {
-                    std::memcpy(sg + (size_t)q * eb_g, gs, eb_g / 2);
-                    std::memcpy(sg + (size_t)q * eb_g + eb_g / 2, us, eb_g / 2);
-                    std::memcpy(sd + (size_t)q * eb_d, ds, eb_d);
-                }
-            }
-            if (stage) {
-                er = cudaMemcpyAsync(g_mqr.G[par], sg, (size_t)nx * eb_g, cudaMemcpyHostToDevice, s);
-                if (er != cudaSuccess)
-                    fprintf(stderr, "mmq.copy: staged G gi=%d: %s\n", gi, cudaGetErrorString(er));
-                er = cudaMemcpyAsync(g_mqr.D[par], sd, (size_t)nx * eb_d, cudaMemcpyHostToDevice, s);
-                if (er != cudaSuccess)
-                    fprintf(stderr, "mmq.copy: staged D gi=%d: %s\n", gi, cudaGetErrorString(er));
-            }
+        // Pool reuse: parity (par) is still read by group (gi-2)'s H2D on
+        // this stream; their event is the only safe overwrite point. This
+        // wait is legal here - it is the ISSUER thread, not the kernel
+        // launcher (Strata's note_async_read contract, expert_source.hpp).
+        if (gi >= 2) cudaEventSynchronize(g_mq_ev[par]);
+        // Blob assembly (Strata's stager role for GGUF-in-place, deep_scan:
+        // "blobs assembled only when needed (stage pool)"): the three GGUF
+        // rows -> one contiguous [gate | up | down] pack in PINNED host
+        // memory. Host memcpy is legal whether the rows are inside the
+        // registered range or pageable - no src_registered branch any more.
+        uint8_t* hb = g_stage[par];
+        for (int q = 0; q < nx; ++q) {
+            const int32_t e = experts[(size_t)j0 + (size_t)q];
+            uint8_t* dst = hb + (size_t)q * blob;
+            std::memcpy(dst, gbase + (size_t)e * gstride, eb_g / 2);
+            std::memcpy(dst + eb_g / 2, ubase + (size_t)e * ustride, eb_g / 2);
+            std::memcpy(dst + eb_g, dbase + (size_t)e * dstride, eb_d);
+        }
+        // The streamed copies (prefill.cpp:6568): ONE cudaMemcpyAsync per
+        // expert blob, pinned pool -> device ring slot. From here on every
+        // reader sees DEVICE memory only.
+        for (int q = 0; q < nx; ++q) {
+            er = cudaMemcpyAsync(g_mqr.RS[par] + (size_t)q * blob,
+                                 hb + (size_t)q * blob, blob,
+                                 cudaMemcpyHostToDevice, s);
+            if (er != cudaSuccess)
+                fprintf(stderr, "mmq.copy: h2d gi=%d q=%d: %s\n", gi, q, cudaGetErrorName(er));
+        }
+        // ONE event for the group's LAST streamed copy (plan §6.3 item 3:
+        // the copy stream is ordered, so it covers all of them).
         er = cudaEventRecord(g_mq_ev[par], s);
         if (er != cudaSuccess) fprintf(stderr, "mmq.copy: record gi=%d: %s\n", gi, cudaGetErrorString(er));
+        a_issued.store(gi, std::memory_order_release);
     };
 
-    if (ok && ngroups > 0) issue_copies(0);
+    std::thread issuer;
+    // Joins on EVERY exit (also consumer error breaks): a_stop frees the
+    // issuer from its credit wait.
+    struct IssuerJoin {
+        std::thread* t; std::atomic<bool>* stop;
+        ~IssuerJoin() { if (t->joinable()) { stop->store(true); t->join(); } }
+    } issuer_join{&issuer, &a_stop};
+    if (ok && ngroups > 0) {
+        // The DEDICATED pinned-host issuer thread (§6.3 item 3).
+        issuer = std::thread([&] {
+            for (int gi = 0; gi < ngroups; ++gi) {
+                // Ping-pong credit: group gi reuses the pool of gi-2, so it
+                // may be issued once group gi-1's compute is launched (that
+                // launched the wait on gi-2's done event). Exactly the order
+                // the inline issue_copies(gi+1) call had.
+                while (a_consumed.load(std::memory_order_acquire) < gi - 1) {
+                    if (a_stop.load(std::memory_order_acquire)) return;
+                    std::this_thread::yield();
+                }
+                if (a_stop.load(std::memory_order_acquire)) return;
+                issue_copies(gi);
+            }
+        });
+    }
     for (int gi = 0; ok && gi < ngroups; ++gi) {
-        if (gi + 1 < ngroups) issue_copies(gi + 1);   // gather-ahead for the next group
         const int j0 = gi * MQ_NG;
         const int nx = std::min(MQ_NG, n_experts - j0);
         const int par = gi & 1;
+        // The event of THIS group must be recorded before the wait: an old
+        // parity event would pass immediately and race the copy.
+        while (a_issued.load(std::memory_order_acquire) < gi) {
+            if (a_stop.load(std::memory_order_acquire)) { ok = false; break; }
+            std::this_thread::yield();
+        }
+        if (!ok) break;
         ok = cudaStreamWaitEvent(g_mq_S, g_mq_ev[par], 0) == cudaSuccess;
         if (!ok) break;
+        // ONE gather launch for the whole group: Strata's own
+        // gather_native_group (moe_helpers.cu:157) re-packs the device ring
+        // blobs into the [gate | up] GU table and the D table the MMQ reads.
+        // up at eb_g/2, down at eb_g inside each blob; table slot = eb_g /
+        // eb_d. Every pointer/size is a multiple of 16 for the supported
+        // types (matrix_bytes over E=2560/FE=1280), so a refusal here is a
+        // geometry bug - fail loudly, no silent fallback.
+        mmq::GatherGroup gg;
+        gg.first = 0; gg.n = nx;
+        const size_t blob = eb_g + eb_d;
+        for (int q = 0; q < nx; ++q) gg.blob[q] = g_mqr.RS[par] + (size_t)q * blob;
+        if (!mmq::gather_native_group(gg, eb_g / 2, eb_g / 2, eb_g, eb_d,
+                                      g_mqr.G[par], eb_g, g_mqr.D[par], eb_d,
+                                      g_mq_S)) {
+            fprintf(stderr, "moe mmq: gather refused gi=%d (geometry)\n", gi);
+            ok = false;
+            break;
+        }
         const int64_t g_first = (int64_t)cstart[(size_t)j0];
         const int64_t g_last = (int64_t)cstart[(size_t)j0 + (size_t)nx];
-        if (g_last <= g_first) continue;
+        if (g_last <= g_first) {
+            // empty group: nothing launched, but the issuer's credit may
+            // still advance (the pool is released by the NEXT done event).
+            a_consumed.store(gi, std::memory_order_release);
+            continue;
+        }
 
         // PF_GROUP_SCRATCH ranges (Strata prefill.cpp:6109-6116 + 6807-6850,
         // and ktest case E which pins this exact pattern): a group wider than
@@ -630,6 +678,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         // group's weights are consumed: release the parity buffer to the copies
         cudaEventRecord(g_mq_done[par], g_mq_S);
         ok = ok && cudaGetLastError() == cudaSuccess;
+        a_consumed.store(gi, std::memory_order_release);
     }
 
     // ---- finish: same combine as the grouped driver --------------------------

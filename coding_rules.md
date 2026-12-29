@@ -37,5 +37,7 @@ Following VRAM loading order will be respected by all codes:
 
 - For new implementations: Use task-based filing like Strata does. Add one file for each specific task and keep its code there (example: native_moe.cu, native_qsa.cu, native_dense.cpp, iq_kernels.cu, expert_cache.cpp)
 - gemv_quant.cu file is getting large, so splitting the code into multiple files is important. Make sure you do not lose inline performance.
-  
+ 
+# Env vars
 
+- Never use CUDA_LAUNCH_BLOCKING! It is useless and slows down the engine and Strata.

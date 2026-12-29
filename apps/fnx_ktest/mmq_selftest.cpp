@@ -530,6 +530,102 @@ bool case_e(int tg, int td, mmq::Context& ctx, int cap, int64_t dm_a) {
     return ok;
 }
 
+
+// F) gather_native_group (T3 v2, §6.3 item 3): the ONE-LAUNCH group gather that
+// moe_mmq_layer drives. Each expert's source is ONE contiguous DEVICE ring slot
+// [gate | up | down] (the issuer's per-pack cudaMemcpyAsync target - the gather
+// kernel must NEVER read host memory: the v1 crash of 2026-12-29 proved the
+// 44 GiB cudaHostRegister'd arena is DMA-visible only). Contract proven:
+// byte-exact repack of the full group and of a SUB-RANGE (slots outside
+// [first,n) untouched), and refusal WITHOUT any launch on misalignment (the
+// caller's fallback depends on that).
+bool case_f(int tg, int td) {
+    constexpr int NX = mmq::kGatherGroupMax;           // the engine's MQ_NG
+    const int64_t FE = 1280, E = 2560;                 // the model geometry
+    const size_t gu_half = mmq::matrix_bytes(tg, FE, E);
+    const size_t d_bytes = mmq::matrix_bytes(td, E, FE);
+    const size_t blob = 2 * gu_half + d_bytes;         // ONE ring slot
+    const size_t gu_stride = 2 * gu_half;              // [gate|up] table row
+    if (!gu_half || !d_bytes || (blob | gu_stride | d_bytes) % 16) {
+        std::printf("mmq_selftest: F bad sizes t=%d/%d\n", tg, td);
+        return false;
+    }
+    std::vector<uint8_t> hRing((size_t)NX * blob), hG((size_t)NX * gu_half),
+                         hU((size_t)NX * gu_half), hD((size_t)NX * d_bytes);
+    uint64_t st = 0x9E3779B97F4A7C15ull ^ ((uint64_t)tg << 32 | (uint32_t)td);
+    for (int q = 0; q < NX; ++q) {
+        uint8_t* b = hRing.data() + (size_t)q * blob;
+        for (size_t i = 0; i < blob; ++i) b[i] = (uint8_t)xs(st);
+        memcpy(hG.data() + (size_t)q * gu_half, b, gu_half);
+        memcpy(hU.data() + (size_t)q * gu_half, b + gu_half, gu_half);
+        memcpy(hD.data() + (size_t)q * d_bytes, b + 2 * gu_half, d_bytes);
+    }
+    uint8_t *RING = nullptr, *GU = nullptr, *DN = nullptr;
+    bool ok = true;
+    ok = ok && ck(cudaMalloc(&RING, (size_t)NX * blob), "F malloc RING");
+    ok = ok && ck(cudaMalloc(&GU, (size_t)NX * gu_stride), "F malloc GU");
+    ok = ok && ck(cudaMalloc(&DN, (size_t)NX * d_bytes), "F malloc DN");
+    ok = ok && ck(cudaMemcpy(RING, hRing.data(), (size_t)NX * blob,
+                             cudaMemcpyHostToDevice), "F ring H2D");
+    std::vector<uint8_t> chk((size_t)NX * gu_stride), chkD((size_t)NX * d_bytes);
+    auto gather = [&](int first, int n, const uint8_t* ring) {
+        mmq::GatherGroup g2;
+        g2.first = first; g2.n = n;
+        for (int q = first; q < n; ++q) g2.blob[q] = ring + (size_t)q * blob;
+        return mmq::gather_native_group(g2, gu_half, gu_half, 2 * gu_half, d_bytes,
+                                        GU, gu_stride, DN, d_bytes, nullptr);
+    };
+    auto check_slots = [&](int q0, int q1) {   // table slots [q0,q1) byte-exact
+        if (cudaMemcpy(chk.data(), GU, (size_t)NX * gu_stride, cudaMemcpyDeviceToHost)) return false;
+        if (cudaMemcpy(chkD.data(), DN, (size_t)NX * d_bytes, cudaMemcpyDeviceToHost)) return false;
+        for (int q = q0; q < q1; ++q) {
+            const uint8_t* gu = chk.data() + (size_t)q * gu_stride;
+            if (memcmp(gu, hG.data() + (size_t)q * gu_half, gu_half) ||
+                memcmp(gu + gu_half, hU.data() + (size_t)q * gu_half, gu_half) ||
+                memcmp(chkD.data() + (size_t)q * d_bytes,
+                       hD.data() + (size_t)q * d_bytes, d_bytes)) {
+                std::printf("mmq_selftest: F slot %d mismatch t=%d/%d\n", q, tg, td);
+                return false;
+            }
+        }
+        return true;
+    };
+    // (a) the full group
+    if (ok && !gather(0, NX, RING)) { std::printf("mmq_selftest: F refused\n"); ok = false; }
+    if (ok) ok = ck(cudaDeviceSynchronize(), "F sync");
+    if (ok) ok = check_slots(0, NX);
+    // (b) sub-range [3,11): the other slots keep the poison
+    if (ok) {
+        cudaMemset(GU, 0x5A, (size_t)NX * gu_stride);
+        cudaMemset(DN, 0x5A, (size_t)NX * d_bytes);
+        if (!gather(3, 11, RING)) { std::printf("mmq_selftest: F subrange refused\n"); ok = false; }
+        ok = ok && ck(cudaDeviceSynchronize(), "F subrange sync");
+        ok = ok && check_slots(3, 11);
+        if (ok) {
+            for (int q : { 0, 1, 2, 11, 12, 13, 14, 15 })
+                if (chk[(size_t)q * gu_stride] != 0x5A || chkD[(size_t)q * d_bytes] != 0x5A) {
+                    std::printf("mmq_selftest: F subrange touched slot %d\n", q);
+                    ok = false; break;
+                }
+        }
+    }
+    // (c) misaligned ring: false, NOTHING launched, tables unchanged
+    if (ok) {
+        cudaMemset(GU, 0x3C, (size_t)NX * gu_stride);
+        if (gather(0, NX, RING + 4)) {
+            std::printf("mmq_selftest: F misaligned NOT refused\n"); ok = false;
+        }
+        ok = ok && ck(cudaDeviceSynchronize(), "F mis sync");
+        if (ok && cudaMemcpy(chk.data(), GU, (size_t)NX * gu_stride, cudaMemcpyDeviceToHost)) ok = false;
+        if (ok) for (size_t i = 0; i < chk.size(); ++i) if (chk[i] != 0x3C) {
+            std::printf("mmq_selftest: F misaligned launched\n"); ok = false; break;
+        }
+    }
+    cudaFree(RING); cudaFree(GU); cudaFree(DN);
+    if (ok) std::printf("mmq_selftest: F ok t=%d/%d ring+subrange+refuse\n", tg, td);
+    return ok;
+}
+
 bool mmq_selftest() {
     if (!mmq::built()) { std::printf("mmq_selftest: build has no MMQ - FAIL\n"); return false; }
     int ndev = 0;
@@ -557,8 +653,9 @@ bool mmq_selftest() {
         const int eg[] = { GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS };
         const int ed[] = { GGML_TYPE_IQ4_NL, GGML_TYPE_Q2_0 };
         for (int tg : eg) for (int td : ed) {
-            if (!case_e(tg, td, ctx, 14, 16)) ok = false;    // multi-range + Dm slab straddle
-            if (!case_e(tg, td, ctx, 100, 16)) ok = false;   // whole-group single range
+        if (!case_e(tg, td, ctx, 14, 16)) ok = false;    // multi-range + Dm slab straddle
+        if (!case_e(tg, td, ctx, 100, 16)) ok = false;   // whole-group single range
+        if (!case_f(tg, td)) ok = false;                 // T3 one-launch group gather
         }
     }
     std::printf("mmq_selftest: %s\n", ok ? "PASS" : "FAIL");

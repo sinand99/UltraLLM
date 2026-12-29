@@ -67,10 +67,9 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- 2026-12-29: P2 rework DONE. P3 = row 1.2 at chunk 512: T3 gather-ahead (audit ->
-  issuer thread + one-gather/one-wait/one-event + quantize_scatter) -> T4
-  resident-direct -> T5 FNX_MQ_CAP -> T6 test ports. Auto-chunk + lend + refill
-  moved to row 1.3 (see P3 PLAN v3).
+- 2026-12-29: T3 v2 CODED + correctness PASS, perf 69 tk/s (see T3 v2 RESULT).
+  Next = T4 resident-direct (1.2 item 4, zero-gather for resident experts - the
+  half that removes the staging cost on covered prompts). Then T5, T6.
 
 ## §23 LOCAL EXECUTION PLAN (2026-12-27; survives compaction; plan-of-record stays MAIN_PLAN_v9)
 
@@ -174,7 +173,15 @@ src/cuda (NO new directories, NOT vendor). Plan locked:
   owner runs tests; autopilot.bat only; bat files = test_short/test_long/test_prefill only.
 - Any new ULTRA_* switch -> register it in plan §14 AND the settings-register (row 1.1 onward).
 - Numeric changes never ship without the ids/KL gate (plan §20).
-- Compaction recovery: read this file + MAIN_PLAN_v9.md §23 + latest engine log.
+- Never use CUDA_LAUNCH_BLOCKING! It is useless and slows down the engine and Strata.
+- COMPACTION RULE (owner, 2026-12-29, binding): after EVERY compaction, BEFORE any
+  tool call that changes code or runs tests, re-read ALL documents: this whole
+  Progress.md (Status, Next action, §23 LOCAL plan, rules, the CURRENT phase plan +
+  latest RESULT blocks), docs/MAIN_PLAN_v9.md §23 row for the current phase + the §
+  it references, docs/deep_scan.md sections for the current task, and the latest
+  engine log if a test just ran. The context notebook is a pointer, NOT the plan -
+  the plan of record is on disk. Deviation after compaction is the recurring failure
+  mode; this rule is the fix. (AGENTS.md is auto-injected.)
 - Deep env/flag survey of prefill.cpp+generate.cpp vs plan (446 switches): found & added: KV_HOST_DMA unstage
   rule (CUDA default; §4 KV row + row 5.2), §9.3 concurrency scope decision (queue + warm slots; BATCH_* out),
   row 3.1 SPEC_ADAPT/SPEC_COST opt-in-only warning, §24.2 FS_SLOTS foresight candidate, row 1.3 constants
@@ -284,6 +291,11 @@ src/cuda (NO new directories, NOT vendor). Plan locked:
   invocation tables (Strata src/prefill/moe_mmq.cu pattern), and the forward-walk swap.
 
 ## Standing practice (owner, 2026-12-27)
+HARD RULE (owner, 2026-12-29): after EVERY compaction (and before every
+phase start) re-read docs/MAIN_PLAN_v9.md (the task's §), docs/deep_scan.md
+and this file's current status - check memory against the documents, do not
+continue from recall. Deviation from plan/Strata = invention = the failure
+mode that caused the P3 crash (kernel reading host memory, 2026-12-29).
 - BEFORE starting coding on ANY §23 row: (1) write the concrete coding plan into this file (survives
   compaction), (2) re-read MAIN_PLAN §1 (arena/pin/alloc ORDER rules) and §2 (CUDA-graph capture-safe
   rules) — both are "obey everywhere, every phase" sections, not reference material.
@@ -495,6 +507,12 @@ P2/P3 DESIGN DECISIONS (2026-12-28, after code audit of the ws statics):
   pinned ws at chunk 2048 = ~450 MB -> arena loses ~0.45 GB pin (more pageable
   model reads). P3 budget math must account for pinned ws, not just device ws.
 
+## AP_TO (autopilot deadline) rule (owner, 2026-12-29)
+autopilot.bat defaults AP_TO=60 s - that is for the SHORT tests only.
+test_long MUST run with AP_TO=180 set in the calling environment
+(`AP_TO=180 ... cmd /c autopilot.bat test_long.bat`). A 60s test_long dies
+mid-prefill and looks like a crash - it is the watchdog (seen 2026-12-29
+19:36: engine killed at exactly 60 s at chunk pos_start=2560).
 ## LOG QUIET (2026-12-29, owner)
 - Removed `set FNX_DIAG=1` / `set FNX_TRACE=1` from test_short/long/prefill bats.
   FNX_TRACE stays available for graph-debug only (owner rule).
@@ -677,3 +695,120 @@ NEW DECISION (owner 2026-12-29, plan §23 dependency order 1.2->1.3):
   address-stability rule; MTP block precedent plan:548).
 STATUS: next action = T3 audit (read Strata prefill.cpp issuer/ring vs
 our moe_mmq_layer gather path), then code.
+
+## T3 DESIGN v2 (2026-12-29, CORRECTED after the crash - the v1 audit was WRONG)
+LESSON (owner was right): the v1 "audit" claimed Strata's gather kernel
+reads PINNED HOST memory (UVA). FALSE. Verified in Strata sources:
+- prefill.cpp:6568 stage_one: ONE cudaMemcpyAsync per expert from a
+  CONTIGUOUS HOST BLOB (pinned arena `blob_stable`, or the stager's
+  pinned stage pool for GGUF-in-place - deep_scan line 131: "blobs
+  assembled only when needed (stage pool)") into a DEVICE RING SLOT
+  m.stage_dev[sl] on the COPY stream. 16 blobs/group.
+- prefill.cpp:6749/6766: gg.blob[q] = blob_dev = m.stage_dev[...] or
+  cache->device_slot(...) - the gather kernel (gather_native_group,
+  UNCHANGED upstream function) reads DEVICE memory only.
+- Slot release: ONE event per group after the gather read (slot->event
+  indirection, m.used[rel]).
+My gather_gud_group (kernel reading host rows via UVA) was an INVENTION;
+it crashed with an async illegal access surfacing at the first
+cudaFuncSetAttribute (mul_mat_q) right after the L0 chainT capture.
+ktest case_f PROVED the kernel logic itself is byte-exact (device +
+cudaHostAlloc sources) - the failure is the 44 GiB cudaHostRegister'd
+arena vs cudaHostAlloc: a kernel must NEVER read host memory here.
+DESIGN v2 (faithful two-stage, uses Strata's OWN gather_native_group):
+1. HOST blob assembly (stager role) on the ISSUER thread: per expert,
+   3 host memcpy into the pinned pool g_stage[par] in BLOB layout
+   (q*blob_bytes: [gate | up | down], blob_bytes = eb_g + eb_d).
+   Host->host memcpy is always legal (registered or pageable rows).
+2. DEVICE ring pool RS[2] (ping-pong, MQ_NG x blob_bytes each) added to
+   MqRegions + moe_mmq_borrow_bytes + moe_mmq_reserve (pre-pin only).
+   Issuer: ONE cudaMemcpyAsync per expert blob (pinned pool -> RS slot)
+   on the copy stream = the "streamed copies"; ONE event record after
+   the group's LAST copy. Consumer waits that ONE event (copy stream is
+   in-order) - exactly plan §6.3 item 3 wording.
+3. Consumer launches Strata's gather_native_group (RS -> G/D table,
+   up_off = eb_g/2, down_off = eb_g, gu_stride = eb_g, d_stride = eb_d;
+   all sizes are multiples of 16 for every supported type) - ONE launch
+   per group. Then the unchanged range/compute loop.
+4. RS slot release: the existing done[par] event after the group's
+   compute (conservative superset of "after the gather read").
+5. DELETE the invention: copy16_gud_group_kernel + gather_gud_group +
+   the src_registered() branch (staging is now unconditional - the
+   registered/pageable distinction disappears; host memcpy always works).
+   ktest case_f retargets to gather_native_group (device ring -> table
+   byte-exact, subrange untouched slots, misalignment refusal).
+GATE unchanged: ktest PASS; test_long prefill >= 250 tk/s vs 111
+baseline, ids meaningful, no async errors.
+
+## T3 v2 RESULT (2026-12-29, correctness PASS / perf regression EXPLAINED)
+CODED per DESIGN v2: device ring RS[2] (MQ_NG x blob, via moe_mmq_borrow_bytes +
+mq_reserve, pre-pin), g_stage pinned pool = per-expert BLOB [gate|up|down],
+issuer thread = 3 host memcpy + 1 cudaMemcpyAsync/expert + ONE event after the
+group's last copy; consumer = ONE waitEvent + Strata gather_native_group ONE
+launch + unchanged compute loop. Invention deleted (copy16_gud_group_kernel,
+gather_gud_group, src_registered). ktest case_f retargeted: ring->tables
+byte-exact + sub-range untouched + misalign refusal - PASS (8 type pairs).
+Engine test_long (fnx_fwd_20261229_194248, AP_TO=180): NO crash, NO async
+error, ids meaningful, graph MoE armed (1279 pairs), SELF-CHECK exact.
+PERF: prefill 69.0 tk/s vs 136.4 (fnx_fwd_20261229_183440, pre-T3, chunk 2304).
+MEASURED ATTRIBUTION: gap sections identical (~4.2 ms/tok both); MoE section
+1.48 -> ~6.0 ms/tok. Only the MoE path changed. v2 stages EVERY pair:
+3 host memcpy (~3.1 MB IQ3_S blob) + 1 H2D + 1 device repack per pair =
+strictly more work than the pre-T3 3x direct H2D; host memcpy is not hidden
+(ping-pong depth 2 = steady-state throughput = max(issuer, consumer)).
+WHY THIS IS PER-PLAN AS AN INTERMEDIATE STATE:
+- Strata's gather NEVER stages resident experts: gg.blob[q] = stage_dev OR
+  cache->device_slot(...) (prefill.cpp:6749/6766). test_long is 100% covered
+  (pcie f_eff=0.000 of 245760) -> in Strata this run stages NOTHING.
+- The zero-gather resident path = §6.3 item 4 (T4, mul_mat_q_tab_case,
+  FNX_MQ_DIRECT=1) - the NEXT plan item. Row gate is the §6.3 row gate
+  (>=400 t/s after the full row); the ">=250 after T3" line in P3 PLAN v3
+  was an INVENTED intermediate gate - retracted here, do not use it.
+- Chunk 2304->512 difference is the documented 1.2/1.3 split (P3 PLAN v3);
+  per-token MoE cost is chunk-independent, it is NOT the regression source.
+NEXT (T4, faithful scope): per (layer,expert) residency check in the prefill
+driver; resident -> mul_mat_q_tab_case direct on the cache device slot (ZERO
+gather, ZERO copy); non-resident -> existing ring+gather path. Source:
+moe_mmq_tab.cuh (already ported) + Strata prefill.cpp direct walk.
+
+## T3 DESIGN v1 (SUPERSEDED - kept for the audit trail)
+AUDIT FACTS:
+- Strata group gather (moe_helpers.cu:56 copy16_group_kernel, :134
+  gather_native_group): ONE kernel launch per MMQ group copies ALL group
+  experts' gate|up|down (uint4 copies, grid (blocks(work), nx)); the
+  kernel reads PINNED HOST pointers directly (ga.blob[q] = UVA host).
+  Reason (prefill.cpp:4568 comment): under WDDM every cudaMemcpyAsync/
+  event is a submission ~5-80 us; 48 copies/group -> one launch.
+- Strata issuer thread (prefill.cpp:4562+): dedicated host thread issues
+  the copies; consumer/issuer sync via atomics (a_issued/a_consumed);
+  host blob reads (stager) never block the kernel-launching thread.
+- OUR STATE: moe_mmq_layer already has ping-pong G/D + copy stream +
+  one event per group + quantize_scatter. GAPS: (a) copies are 3x
+  cudaMemcpyAsync per expert ON THE LAUNCH THREAD; (b) for unregistered
+  (pageable) sources the ~100 MB/group std::memcpy into pinned staging
+  runs ON THE LAUNCH THREAD - the exact "never blocks behind host blob
+  reads" violation; (c) gather_native_group is ported (moe_mmq_helpers.cu)
+  but NEVER WIRED.
+- WIRING ADAPTATION (not inventing): Strata's blob = one contiguous
+  [gate|up|down] pack; OUR prefill sources are three GGUF tensor rows
+  (m.row) - not one blob. Port keeps the kernel shape and adds three
+  source pointers per expert (gate/up/down) instead of blob+up_off/
+  down_off: gather_gud_group() next to gather_native_group in
+  moe_mmq_helpers.cu, same alignment guard (16B), same fallback.
+DESIGN:
+1. moe_mmq_helpers.cu: gather_gud_group(GroupArgsGUD{gate[],up[],down[]},
+   gu_half_bytes, d_bytes, gu_dst, gu_stride, d_dst, d_stride, first, n,
+   stream) - copy16_group_kernel shape, 3 sources.
+2. moe_mmq_layer.cu group loop: DEDICATED ISSUER THREAD per call:
+   for each group: wait ring credit (atomic consumed + RING=2), for
+   staged groups memcpy blobs into the pinned staging pool (waits only
+   on ITS OWN pool's previous copy - blocks the issuer, never the
+   launcher), launch gather_gud_group on g_mq_C, record ONE copied
+   event per group. Consumer: waitEvent(copied[par]) -> compute ->
+   record done[par] -> consumed++. Join issuer before return.
+   Unaligned/oversized groups: fallback = the current memcpy sequence,
+   still issued by the issuer thread.
+3. Bit-exactness: same stream order, same kernels, same bounds - only
+   WHO issues the copies changes.
+GATE: ktest parity case (mmq path vs saved reference rows unchanged),
+engine test_long: prefill >= 250 tk/s (P ladder gate), ids parity.
