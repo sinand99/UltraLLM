@@ -352,6 +352,19 @@ bool moe_mmq_reserve(int64_t E, int64_t FE) {
     return ok;
 }
 
+// Strata "mmq-direct n of N" engagement counters (§6.1). File-scope on
+// purpose (exported): forward.cpp prints them in the chunk census.
+std::atomic<uint64_t> g_mq_direct_pairs{ 0 }, g_mq_total_pairs{ 0 };
+void moe_mmq_direct_counts(uint64_t* nd, uint64_t* tot, bool reset) {
+    if (reset) {
+        *nd = g_mq_direct_pairs.exchange(0);
+        *tot = g_mq_total_pairs.exchange(0);
+    } else {
+        *nd = g_mq_direct_pairs.load();
+        *tot = g_mq_total_pairs.load();
+    }
+}
+
 void moe_mmq_free() {
     delete g_mq_ctx; g_mq_ctx = nullptr;
     // regions live in the shared prefill borrow: moe_scratch_reset() releases them.
@@ -397,6 +410,15 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
             const uint64_t bl = resb[(size_t)experts[(size_t)j]];
             dmask[(size_t)j] = (uint8_t)(bl != 0 && ((bl | (uint64_t)eb_g) % 16) == 0);
         }
+    // Strata's per-layer engagement counter ("mmq-direct n of N", §6.1):
+    // the ONLY proof the direct path actually serves rows. Accumulated per
+    // chunk; forward.cpp prints and resets it in the chunk census.
+    {
+        uint64_t nd = 0;
+        for (int j = 0; j < n_experts; ++j) nd += dmask[(size_t)j];
+        g_mq_direct_pairs += nd;
+        g_mq_total_pairs += (uint64_t)n_experts;
+    }
     const int64_t maxr_global_guess = ncr;   // bounds for the ids table sizing
 
     // GSQ warning (P3.5 root cause, 2026-12-29): the model's expert quant

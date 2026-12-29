@@ -9600,6 +9600,17 @@ struct FnxTrc {
                 LOGI("fwd: moe split: resident=%.1f%% streamed=%.1f%% cpu=%.1f%% of %lld rows | cpu_now=%.1f GB/s%s",
                     hit, str, tot ? 100.0 * (double)ncpu / (double)tot : 0.0,
                     (long long)tot, cpu_now, T == 1 ? "" : " (n/a, T>1)");
+                // Row 1.2 item 4 engagement (Strata "mmq-direct n of N"):
+                // the ONLY direct-path counter; a zero here with a built and
+                // lent cache means the direct walk is NOT running.
+                {
+                    uint64_t nd = 0, tp = 0;
+                    cuda::moe_mmq_direct_counts(&nd, &tp, true);
+                    if (tp > 0)
+                        LOGI("mmq-direct: %llu of %llu pairs served in place (%.1f%%)",
+                            (unsigned long long)nd, (unsigned long long)tp,
+                            100.0 * (double)nd / (double)tp);
+                }
                 if (ng > 0) {
                     // f_eff = streamed / misses. If this sits far below g_pcie_f,
                     // the hot arena (not f) is the binding constraint and every

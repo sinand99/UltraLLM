@@ -828,3 +828,24 @@ VERIFIED test_short (23:46, exit=0): pre-fill 1278 BEFORE chunk, manifest
 48 of 48, graph SELF-CHECK exact, "moe lend: 146 pairs loaned (302 MB
 needed 300 MB) keep 1132", "moe refill: 146 slots restored in 13.9 ms",
 greedy ids BYTE-IDENTICAL to the 21:36 baseline (1596 1144 310 ... 12675 0).
+
+## T6 MEASURED (2026-12-30 00:06, test_long 23:51 + test_short 00:06, exit=0 both)
+T6 MECHANISM FULLY LIVE (log fnx_fwd_20261229_235110 / test53.txt):
+- pre-fill 1278 experts + graph SELF-CHECK exact BEFORE chunk 1 (C1)
+- "moe lend: 146 pairs loaned (302 MB needed 300 MB) keep 1132" (C2)
+- "moe refill: 146 slots restored in 13.6-13.9 ms" (C3, one-wait batch)
+- "mmq-direct: 423 of 6644 pairs served in place (6.4%)" (new per-chunk
+  counter, Strata mmq-direct n-of-N style) - DIRECT path ENGAGED.
+PERF: test_long prefill 73.3 tk/s (was 73.0), MoE 3.07 s/chunk (was 3.04).
+EXPLANATION (physics, not a bug): the first prompt's cache = GLOBAL profile
+top-1278; this prompt's own routing only hits those 6.4% of pairs. 93.6%
+still streams: 148 GB/chunk / 25 GB/s = 5.9 s/chunk = the chunk-major-512
+ceiling documented at row 1.2 start (~200 tk/s max even with zero kernel
+time; we are at 73 - the rest is launch/sync bubbles + dense, row 1.3/2.x
+work). Direct pays off when the cache matches the prompt's own hot set:
+SECOND+ prompts (prefix reuse) and decode - outside these bats. The T6
+deliverable is the MECHANISM (loan+refill+pre-fill), which now works and
+is what row 1.3's big chunks and the direct path require.
+ids: test_short byte-identical to 21:36 baseline (T6 chain on).
+test_long decode ids match 21:27 baseline to token 9, then the documented
+graph-MoE atomic-order decode drift (P2 note; prefill ids unchanged).

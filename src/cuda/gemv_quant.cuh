@@ -678,6 +678,9 @@ namespace fnx {
         // moe_mmq_layer.cu: exact device-slab bytes the MMQ borrow takes at
         // chunk T (the other half of the planner's price).
         size_t  moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU);
+        // Strata "mmq-direct n of N" engagement counters (row 1.2 item 4):
+        // pairs served in-place vs total routed pairs since the last reset.
+        void moe_mmq_direct_counts(uint64_t* nd, uint64_t* tot, bool reset);
         // T4: the resident-direct exports (moe_mmq_layer.cu). slot_guard = the
         // per-blob guard bytes the cache must reserve (mmq::kSlotGuard when
         // FNX_MQ_DIRECT=1, else 0); direct_eligible = the per-layer check of
