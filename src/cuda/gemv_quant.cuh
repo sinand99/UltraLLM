@@ -476,6 +476,13 @@ namespace fnx {
         int64_t moe_down_slice_bytes(int kind, int64_t rows, int64_t cols); // 0=IQ4_NL 1=Q2_0
         int     moe_down_alloc(int64_t nbytes);
         void    moe_down_free(int slot, int64_t nbytes);   // P3d
+        // T4: one [gate|up|down]+guard BLOB per resident expert; three
+        // consecutive slot ids (su=sg+1, sd=sg+2) so every existing slot
+        // consumer keeps working. Free ONLY with moe_down_free3.
+        int     moe_down_alloc3(int64_t gb, int64_t ub, int64_t db, int64_t guard,
+            int* sg, int* su, int* sd);
+        void    moe_down_free3(int sg, int su, int sd, int64_t gb, int64_t ub,
+            int64_t db, int64_t guard);
         bool    moe_down_upload(int slot, const void* host, int64_t nbytes);
         bool    moe_down_batch(int kind, const int* slots, int n,
             int64_t rows, int64_t cols, const float* x, float* y);
@@ -659,6 +666,12 @@ namespace fnx {
         // moe_mmq_layer.cu: exact device-slab bytes the MMQ borrow takes at
         // chunk T (the other half of the planner's price).
         size_t  moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU);
+        // T4: the resident-direct exports (moe_mmq_layer.cu). slot_guard = the
+        // per-blob guard bytes the cache must reserve (mmq::kSlotGuard when
+        // FNX_MQ_DIRECT=1, else 0); direct_eligible = the per-layer check of
+        // Strata prefill.cpp:2070-2093 for one (gate/up, down) type pair.
+        size_t  moe_mmq_slot_guard();
+        bool    moe_mmq_direct_eligible(int gu_ty, int dn_ty, int64_t E, int64_t FE);
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         /// Read back the registered host range (see set_pinned_limit). Callers that
@@ -727,6 +740,7 @@ namespace fnx {
             const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
             int64_t gstride, int64_t ustride, int64_t dstride,
             const int32_t* experts, int n_experts, const int32_t* cstart,
+            const uint64_t* resb,
             const float* cur, int T, const int32_t* tok, int64_t ncr,
             float* part_out,
             const uint64_t* rowmap = nullptr, const float* sw = nullptr,

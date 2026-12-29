@@ -6071,6 +6071,59 @@ static bool fnx_diag_on() {
             g_moe_freelist[need].push_back(slot);
         }
 
+        // T4 (row 1.2 item 4): a resident expert is ONE contiguous
+        // [gate | up | down] BLOB plus a guard (mmq::kSlotGuard when
+        // FNX_MQ_DIRECT is on - Strata ExpertCache::slot_stride,
+        // expert_cache.hpp:136: (blob+guard+255)/256*256). The prefill MMQ
+        // reads it in place (pointer-table MMQ); a gathered copy is never
+        // needed for resident experts. To keep EVERY existing consumer
+        // unchanged (moe_gu_batch_submit, moe_down_offset, the graph-MoE
+        // address tables, uploads), the blob allocation pushes THREE
+        // consecutive g_moe_off entries - base, base+gb, base+gb+ub - and
+        // returns their ids as an (sg, su, sd) triple. INVARIANT:
+        // su = sg+1, sd = sg+2; such slots are freed ONLY via
+        // moe_down_free3 (the triple recycles as one free-list run).
+        int moe_down_alloc3(int64_t gb, int64_t ub, int64_t db, int64_t guard,
+            int* sg, int* su, int* sd) {
+            if (g_moe_segs.empty() || gb <= 0 || ub <= 0 || db <= 0 ||
+                guard < 0 || !sg || !su || !sd) return -1;
+            const size_t need = (size_t)((gb + ub + db + guard + 255) & ~(int64_t)255);
+            if (need > MOE_SEG_SIZE || g_moe_off.size() + 3 > 65536) return -1;
+            {   // exact-size recycle first (same discipline as moe_down_alloc)
+                auto fl = g_moe_freelist.find((int64_t)need);
+                if (fl != g_moe_freelist.end() && fl->second.size() >= 3) {
+                    // free3 pushed (sg, su, sd) in order -> pop_back returns
+                    // them REVERSED, so assign sd, su, sg (preserves the
+                    // su = sg+1, sd = sg+2 invariant).
+                    *sd = (int)fl->second.back(); fl->second.pop_back();
+                    *su = (int)fl->second.back(); fl->second.pop_back();
+                    *sg = (int)fl->second.back(); fl->second.pop_back();
+                    return 0;
+                }
+            }
+            int seg_idx = -1;
+            for (size_t i = 0; i < g_moe_segs.size(); ++i)
+                if (g_moe_segs[i].used + need <= MOE_SEG_SIZE) { seg_idx = (int)i; break; }
+            if (seg_idx < 0) return -1;   // fail-closed, never grow mid-run (P3b)
+            MoeSeg& s = g_moe_segs[seg_idx];
+            const size_t base = (size_t)s.ptr + s.used;
+            s.used += need;
+            *sg = (int)g_moe_off.size();
+            g_moe_off.push_back(base);
+            g_moe_off.push_back(base + (size_t)gb);
+            g_moe_off.push_back(base + (size_t)gb + (size_t)ub);
+            *su = *sg + 1; *sd = *sg + 2;
+            return 0;
+        }
+        void moe_down_free3(int sg, int su, int sd, int64_t gb, int64_t ub,
+            int64_t db, int64_t guard) {
+            if (sg < 0 || su != sg + 1 || sd != sg + 2) return;
+            if ((size_t)sd >= g_moe_off.size() || gb <= 0 || ub <= 0 || db <= 0) return;
+            const int64_t need = (gb + ub + db + guard + 255) & ~(int64_t)255;
+            auto& fl = g_moe_freelist[need];
+            fl.push_back(sg); fl.push_back(su); fl.push_back(sd);
+        }
+
         // D10b round-5: the GPU expert batch path runs inside the MoE SERVICE
         // window (moe_service) while the whole-step graph holds g_natS. Like
         // native_gemv_group already does, it follows the submission override

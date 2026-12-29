@@ -325,10 +325,14 @@ bool launch_splits_k(int t, int64_t w_rows, int64_t max_rows, int n_experts) {
     return 100 * ntiles / (nsm * waves) < 90 && ntiles % nsm != 0;
 }
 
+// NOTE (deviation from the verbatim port, plan-mandated): MAIN_PLAN_v9 row
+// 1.2 item 4 lists "FNX_MQ_DIRECT=1" as part of the shipped pipeline, so the
+// default here is ON (Strata's STRATA_MMQ_DIRECT defaults to 0; they enable
+// it by env). FNX_MQ_DIRECT=0 still disables it for A/B testing.
 int direct_mode() {
     static const int mode = [] {
         const char* e = std::getenv("FNX_MQ_DIRECT");
-        const int m = e != nullptr ? std::atoi(e) : 0;
+        const int m = e != nullptr ? std::atoi(e) : 1;
         if (m != 1 && m != 2) return 0;
         if (!tab_built()) {
             std::fprintf(stderr, "ultra: FNX_MQ_DIRECT=%d is ignored: no pointer-table MMQ in this build\n", m);

@@ -126,6 +126,30 @@ int64_t group_cap_rows(int64_t T, int n_experts, int NU) {
     return (T + 3 * avg + 63) / 64 * 64;
 }
 
+// ---- T4 resident-direct (FNX_MQ_DIRECT, plan §6.3 item 4) -------------------
+// Port of MmqPlan.direct/d_over (Strata prefill.cpp:2070-2093), per layer type
+// pair: the pointer-table MMQ must cover both products, gate/up must read
+// nothing past its matrix, and the down over-read must fit the slot guard
+// (kSlotGuard, reserved by moe_down_alloc3 at cache fill). The blob-layout
+// conditions (up_off == matrix_bytes/2, down_off == 2*up_off, down == blob
+// end) hold STRUCTURALLY here: those are exactly the offsets this driver's
+// gather and Products already use, and the cache stores each expert as one
+// [gate | up | down] blob. Ineligible pairs keep the full staging path.
+// direct_mode() == 1 only: mode 2 is their gather-side A/B reference.
+constexpr size_t MQ_TAIL = 4096;   // Strata's MMQ_TAIL (prefill.cpp:1859)
+struct MqDirect { int gt = -1, dt = -1; bool ok = false; size_t d_over = 0; };
+MqDirect g_mq_dir;
+bool mq_direct_ok(int gu_ty, int dn_ty, int64_t E, int64_t FE) {
+    if (g_mq_dir.gt != gu_ty || g_mq_dir.dt != dn_ty) {
+        g_mq_dir.gt = gu_ty; g_mq_dir.dt = dn_ty;
+        g_mq_dir.d_over = mmq::overread_bytes(dn_ty, FE);
+        g_mq_dir.ok = mmq::direct_mode() == 1
+            && mmq::tab_fits(gu_ty, 2 * FE) && mmq::tab_fits(dn_ty, E)
+            && mmq::overread_bytes(gu_ty, E) == 0
+            && g_mq_dir.d_over <= mmq::kSlotGuard;
+    }
+    return g_mq_dir.ok;
+}
 // host staging for the combine D2H (host memory; no VRAM)
 float* g_mq_host = nullptr;
 size_t g_mq_host_cap = 0;
@@ -209,6 +233,14 @@ __global__ void mq_reduce_kernel(const float* __restrict__ Yd,
 
 }  // namespace
 
+// exported for forward.cpp: cache-fill guard size + the startup eligibility
+// line (Strata prefill.cpp:2089 "reads resident experts in place: N of M
+// layers"). NOT in the anonymous namespace above - external linkage.
+size_t moe_mmq_slot_guard() { return mmq::direct_slot_guard(); }
+bool moe_mmq_direct_eligible(int gu_ty, int dn_ty, int64_t E, int64_t FE) {
+    return mq_direct_ok(gu_ty, dn_ty, E, FE);
+}
+
 // ---- count mirror for the chunk planner (P2 rework, §6.4) ------------------
 // EXACTLY the device bytes moe_mmq_layer borrows from the slab for a chunk
 // of T tokens: same order, same per-item 256 B rounding as
@@ -235,13 +267,18 @@ size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
     const int64_t ncr = T * NU;
     const int64_t idt_rows =
         (int64_t)mmq::mmq_ids_table_rows((uint64_t)ncr, (uint64_t)ncr);
-    const int64_t cap = group_cap_rows(T, MQ_MAXE, (int)NU);
+    // T4: direct mode forces WHOLE-GROUP ranges - STRATA_PF_GROUP_SCRATCH is
+    // refused when MMQ_DIRECT is on for a layer (prefill.cpp:2146: the guard
+    // tables are per whole group), so GU/H/Hq hold all ncr rows. The mirror
+    // cannot know per-layer types: direct_mode() only is the authority here
+    // (a wrong guess only makes the planner conservative, never wrong).
+    const int64_t cap = (mmq::direct_mode() == 1) ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU);
     const int64_t seg_rows = (int64_t)((256ull << 20) / ((size_t)E * 4));
     const int64_t rows_a = std::min<int64_t>(ncr, seg_rows);
     auto al = [](size_t b) { return (b + 255) & ~(size_t)255; };
     size_t sum = 0;
-    sum += 2 * al((size_t)MQ_NG * ebg_max);       // G[0], G[1]
-    sum += 2 * al((size_t)MQ_NG * ebd_max);       // D[0], D[1]
+    sum += 2 * al((size_t)MQ_NG * ebg_max + MQ_TAIL);   // G[0], G[1] (+ MMQ tail)
+    sum += 2 * al((size_t)MQ_NG * ebd_max + MQ_TAIL);   // D[0], D[1] (+ MMQ tail)
     sum += 2 * al((size_t)MQ_NG * (ebg_max + ebd_max)); // RS[0], RS[1] blob rings
     sum += 2 * al((size_t)(MQ_NG + 1) * 4);       // Bh[0], Bh[1]
     sum += al((size_t)(MQ_MAXE + 1) * 4);         // Bfull
@@ -322,6 +359,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
     int64_t gstride, int64_t ustride, int64_t dstride,
     const int32_t* experts, int n_experts, const int32_t* cstart,
+    const uint64_t* resb,
     const float* cur, int T, const int32_t* tok, int64_t ncr,
     float* part_out,
     const uint64_t* rowmap, const float* sw, int64_t NU, float* acc_io) {
@@ -337,6 +375,24 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     const size_t eb_g = (size_t)mmq::matrix_bytes(gu_ty, 2 * FE, E);   // gate|up blocks
     const size_t eb_d = (size_t)mmq::matrix_bytes(dn_ty, E, FE);
     if (!eb_g || !eb_d) return false;
+    // T4 resident-direct (Strata prefill.cpp:6612 + 2070-2093): resb[e] = the
+    // DEVICE address of expert e's [gate|up|down] blob in the VRAM cache
+    // (0 = not resident); the caller builds it from moe_lookup + moe_down_offset.
+    // If the shared borrow was already sized for group-scratch (cap < ncr),
+    // direct stays off for this layer: direct needs whole-group ranges and a
+    // mid-chunk resize of the shared borrow is not allowed.
+    const bool direct = resb != nullptr && mq_direct_ok(gu_ty, dn_ty, E, FE) &&
+                        (!g_mq_ready || g_mq_cap >= ncr);
+    // Per-expert direct mask (the alignment test of prefill.cpp:6736, done on
+    // the host): blob and down_off 16-byte aligned. The cache reserves the
+    // kSlotGuard guard at fill when direct_mode() is on (moe_down_alloc3),
+    // so guard room is guaranteed for every resb entry.
+    std::vector<uint8_t> dmask(direct ? (size_t)n_experts : 0, 0);
+    if (direct)
+        for (int j = 0; j < n_experts; ++j) {
+            const uint64_t bl = resb[(size_t)experts[(size_t)j]];
+            dmask[(size_t)j] = (uint8_t)(bl != 0 && ((bl | (uint64_t)eb_g) % 16) == 0);
+        }
     const int64_t maxr_global_guess = ncr;   // bounds for the ids table sizing
 
     // GSQ warning (P3.5 root cause, 2026-12-29): the model's expert quant
@@ -377,10 +433,12 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         auto tkk = [&](size_t b) -> void* { void* p = moe_scratch_alloc(b); if (!p) ok = false; return p; };
         r.RS[0] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
         r.RS[1] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
-        r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
-        r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max);
-        r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max);
-        r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max);
+        // + MQ_TAIL: the zeroed MMQ tail after the group's last slot
+        // (Strata prefill.cpp:2740 grp_gu = MMQ_GROUP*gu_max + MMQ_TAIL)
+        r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max + MQ_TAIL);
+        r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max + MQ_TAIL);
+        r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max + MQ_TAIL);
+        r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max + MQ_TAIL);
         r.Bh[0] = (int32_t*)tkk((MQ_NG + 1) * 4);
         r.Bh[1] = (int32_t*)tkk((MQ_NG + 1) * 4);
         r.Bfull = (int32_t*)tkk((MQ_MAXE + 1) * 4);
@@ -396,7 +454,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         // group's rows (cap), not the chunk's. Xq keeps every row.
         // WORST-CASE n_experts (MQ_MAXE): the smallest cap over all layers, so
         // the once-sized GU/H/Hq always fit the ranges this layer builds.
-        const int64_t cap = group_cap_rows(T, MQ_MAXE, (int)NU);
+        const int64_t cap = direct ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU);
         r.GU = (float*)tkk((size_t)cap * (2 * FE) * 4);
         r.H = (float*)tkk((size_t)cap * FE * 4);
         r.Hq = (uint8_t*)tkk(mmq::q8_bytes(cap, FE));
@@ -505,17 +563,26 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         // memory. Host memcpy is legal whether the rows are inside the
         // registered range or pageable - no src_registered branch any more.
         uint8_t* hb = g_stage[par];
+        // T4: DIRECT experts are NOT staged at all (the consumer reads them in
+        // their cache slot) - no host read, no PCIe. The staged ones fill the
+        // pool and the ring COMPACTLY (c = ns++, Strata prefill.cpp:6745).
+        int ns_g = 0;
         for (int q = 0; q < nx; ++q) {
+            // dmask is only sized when direct is on (a non-direct layer - or
+            // the FIRST chunk, where the VRAM cache is filled inside this
+            // same MoE phase - has an EMPTY vector: never read it then).
+            if (direct && dmask[(size_t)j0 + (size_t)q]) continue;
             const int32_t e = experts[(size_t)j0 + (size_t)q];
-            uint8_t* dst = hb + (size_t)q * blob;
+            uint8_t* dst = hb + (size_t)ns_g * blob;
             std::memcpy(dst, gbase + (size_t)e * gstride, eb_g / 2);
             std::memcpy(dst + eb_g / 2, ubase + (size_t)e * ustride, eb_g / 2);
             std::memcpy(dst + eb_g, dbase + (size_t)e * dstride, eb_d);
+            ++ns_g;
         }
         // The streamed copies (prefill.cpp:6568): ONE cudaMemcpyAsync per
         // expert blob, pinned pool -> device ring slot. From here on every
         // reader sees DEVICE memory only.
-        for (int q = 0; q < nx; ++q) {
+        for (int q = 0; q < ns_g; ++q) {
             er = cudaMemcpyAsync(g_mqr.RS[par] + (size_t)q * blob,
                                  hb + (size_t)q * blob, blob,
                                  cudaMemcpyHostToDevice, s);
@@ -573,16 +640,54 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         // eb_d. Every pointer/size is a multiple of 16 for the supported
         // types (matrix_bytes over E=2560/FE=1280), so a refusal here is a
         // geometry bug - fail loudly, no silent fallback.
-        mmq::GatherGroup gg;
-        gg.first = 0; gg.n = nx;
+        // T4 group tables (Strata prefill.cpp:6734-6757): a DIRECT expert is
+        // addressed where it is (tgu/td pointer tables, guard registered), it
+        // consumes NO ring slot; the gathered ones sit in the group buffers at
+        // compact c = ns++. With the tab set the launch is BIT-EXACT to the
+        // gathered one (moe_mmq_tab.cuh mirror rule); non-direct layers keep
+        // the plain slot-q layout and the zeroed MMQ tail via the gather.
         const size_t blob = eb_g + eb_d;
-        for (int q = 0; q < nx; ++q) gg.blob[q] = g_mqr.RS[par] + (size_t)q * blob;
-        if (!mmq::gather_native_group(gg, eb_g / 2, eb_g / 2, eb_g, eb_d,
-                                      g_mqr.G[par], eb_g, g_mqr.D[par], eb_d,
-                                      g_mq_S)) {
-            fprintf(stderr, "moe mmq: gather refused gi=%d (geometry)\n", gi);
-            ok = false;
-            break;
+        mmq::WeightTab tgu, td;
+        mmq::GuardTab gd;
+        int ng = nx;
+        if (direct) {
+            ng = 0;
+            for (int q = 0; q < nx; ++q) {
+                if (dmask[(size_t)j0 + (size_t)q]) {
+                    const uint64_t bl = resb[(size_t)experts[(size_t)j0 + (size_t)q]];
+                    tgu.p[q] = (const void*)bl;
+                    td.p[q] = (const void*)(bl + (uint64_t)eb_g);
+                    gd.p[gd.n++] = (uint8_t*)(bl + (uint64_t)(eb_g + eb_d));
+                } else {
+                    tgu.p[q] = g_mqr.G[par] + (size_t)ng * eb_g;
+                    td.p[q] = g_mqr.D[par] + (size_t)ng * eb_d;
+                    ++ng;
+                }
+            }
+        }
+        if (ng > 0) {
+            mmq::GatherGroup gg;
+            gg.first = 0; gg.n = ng;
+            for (int q = 0; q < ng; ++q) gg.blob[q] = g_mqr.RS[par] + (size_t)q * blob;
+            if (!mmq::gather_native_group(gg, eb_g / 2, eb_g / 2, eb_g, eb_d,
+                                          g_mqr.G[par], eb_g, g_mqr.D[par], eb_d,
+                                          g_mq_S, 0, nullptr, direct ? 0 : MQ_TAIL)) {
+                fprintf(stderr, "moe mmq: gather refused gi=%d (geometry)\n", gi);
+                ok = false;
+                break;
+            }
+        }
+        if (direct) {
+            // ONE launch per group: zero the slot guards (the down over-read,
+            // d_over bytes past each blob) and the MMQ tail after the last
+            // gathered slot (prefill.cpp:6871-6873). No-op when there is
+            // nothing to zero (moe_mmq.cu prep_group checks).
+            mmq::prep_group(gd, g_mq_dir.d_over,
+                            ng ? g_mqr.G[par] + (size_t)ng * eb_g : nullptr,
+                            ng ? g_mqr.D[par] + (size_t)ng * eb_d : nullptr,
+                            MQ_TAIL, g_mq_S);
+            ok = ok && cudaGetLastError() == cudaSuccess;
+            if (!ok) break;
         }
         const int64_t g_first = (int64_t)cstart[(size_t)j0];
         const int64_t g_last = (int64_t)cstart[(size_t)j0 + (size_t)nx];
@@ -630,6 +735,11 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
                     pgu.total_rows = ncr; pgu.max_rows = maxr;
                     pgu.dst = g_mqr.GU - (size_t)ra * (2 * FE);  // re-based: rows land local
                     pgu.ld_dst = 2 * FE;
+                    // T4: direct groups run through the pointer tables (tab ==
+                    // gather bit-exact; run() ignores w/xq addressing then).
+                    // direct implies cap >= ncr, so this loop is ONE range
+                    // (a = 0) and the tab's group positions match the range.
+                    pgu.tab = direct ? &tgu : nullptr;
                     g_mq_ctx->run(pgu, g_mq_S);
                     ok = cudaGetLastError() == cudaSuccess;
                 }
@@ -667,6 +777,7 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
                     pdn.dst = (p0 < g_mq_dm_a) ? g_mqr.Dm + (size_t)p0 * E
                                                : g_mqr.DmB + (size_t)(p0 - g_mq_dm_a) * E;
                     pdn.ld_dst = E;
+                    pdn.tab = direct ? &td : nullptr;
                     g_mq_ctx->run(pdn, g_mq_S);
                     ok = ok && cudaGetLastError() == cudaSuccess;
                 }

@@ -626,6 +626,149 @@ bool case_f(int tg, int td) {
     return ok;
 }
 
+// G) pointer-table MMQ (T4, row 1.2 item 4): port of Strata
+// tests/cuda/prefill_mmq_tab_test.cu Part 1 for the engine's type pairs and
+// model geometry. Experts live at SCATTERED 256 B-aligned device addresses
+// (the resident-cache layout) and are read IN PLACE through Product.tab; the
+// whole output must be BITWISE equal to the contiguous gathered launch (the
+// prompt path's current path, + zeroed 4096 B tail). Guards between matrices
+// carry the fp16-NaN pattern (0xFF 0x7C): our pairs have
+// overread_bytes()==0 at these shapes (that is exactly the condition
+// moe_mmq_layer's mq_direct_ok checks from Strata prefill.cpp:2070-2093), so
+// no prep_group guard-zeroing is needed and the upstream Part 2 negative
+// control is vacuous for this model (upstream skips it for types that read
+// nothing past a matrix). max_rows is swept above/below the largest count so
+// both wide and narrow J tile configs run. The mixed direct+gather group walk
+// (Part 3) is the moe_mmq_layer walk itself - the engine test covers it.
+bool case_g(int tg, int td, mmq::Context& ctx) {
+    const int64_t WROWS_G = 1280, WCOLS_G = 2560;   // gate/up [FE, E]
+    const int64_t WROWS_D = 2560, WCOLS_D = 1280;   // down    [E, FE]
+    const int32_t cnts[] = { 0, 1, 7, 8, 9, 31, 64, 100, 512, 1000 };
+    const int NS[] = { 1, 3, 8, 16 };
+    struct Prod { int ty; int64_t wr, wc; };
+    const Prod prods[2] = { { tg, WROWS_G, WCOLS_G }, { td, WROWS_D, WCOLS_D } };
+    uint64_t st = 0xC0FFEE24u ^ ((uint64_t)tg << 16 | (uint32_t)td);
+    for (const Prod& pr : prods) {
+        const size_t eb = (size_t)mmq::matrix_bytes(pr.ty, pr.wr, pr.wc);
+        if (!eb || !mmq::tab_fits(pr.ty, pr.wr)) {
+            std::printf("mmq G: tab_fits refused t=%d rows=%lld\n", pr.ty, (long long)pr.wr);
+            return false;
+        }
+        if (mmq::overread_bytes(pr.ty, pr.wc) != 0) {   // the test's premise
+            std::printf("mmq G: overread != 0 t=%d cols=%lld - extend the port\n",
+                        pr.ty, (long long)pr.wc);
+            return false;
+        }
+        for (int n : NS) {
+            std::vector<int32_t> cnt((size_t)n);
+            int64_t ncr = 0, maxc = 0;
+            for (int e = 0; e < n; ++e) {
+                cnt[e] = cnts[(e * 7 + n) % 10];
+                ncr += cnt[e]; maxc = std::max<int64_t>(maxc, cnt[e]);
+            }
+            if (!ncr) continue;
+            // scattered host span: NaN-filled, matrices at random 256-aligned
+            // offsets, per-expert constant bytes (finite fp16 scales - the
+            // case_e lesson: random bits give NaN scales for IQ4_NL/Q2_0)
+            std::vector<uint8_t> span;
+            std::vector<size_t> off((size_t)n);
+            for (int e = 0; e < n; ++e) {
+                const size_t gap = (size_t)(xs(st) % 3072) & ~(size_t)255;
+                span.insert(span.end(), gap, 0xFF);
+                span.insert(span.end(), 0x7C);
+                span.resize(((span.size() + 255) & ~(size_t)255), 0xFF);
+                off[e] = span.size();
+                span.insert(span.end(), eb, (uint8_t)(0x11 + e * 0x0B));
+            }
+            span.insert(span.end(), 4096, 0xFF);   // trailing guard
+            const size_t span_sz = span.size();
+            uint8_t *SPAN = nullptr, *GATH = nullptr, *XQ = nullptr, *X = nullptr, *D_T = nullptr, *D_G = nullptr;
+            int32_t *BND = nullptr, *IDT = nullptr;
+            bool ok = true;
+            ok = ok && ck(cudaMalloc(&SPAN, span_sz), "G malloc span");
+            ok = ok && ck(cudaMalloc(&GATH, (size_t)n * eb + 4096), "G malloc gath");
+            ok = ok && ck(cudaMalloc(&XQ, mmq::q8_bytes((size_t)ncr, pr.wc)), "G malloc XQ");
+            ok = ok && ck(cudaMalloc(&X, (size_t)ncr * pr.wc * 4), "G malloc X");
+            ok = ok && ck(cudaMalloc(&D_T, (size_t)ncr * pr.wr * 4), "G malloc DT");
+            ok = ok && ck(cudaMalloc(&D_G, (size_t)ncr * pr.wr * 4), "G malloc DG");
+            ok = ok && ck(cudaMalloc(&BND, (size_t)(n + 1) * 4), "G malloc BND");
+            ok = ok && ck(cudaMalloc(&IDT, (size_t)ncr * 4), "G malloc IDT");
+            std::vector<float> xf((size_t)ncr * pr.wc);
+            for (auto& f : xf) f = (float)((double)(xs(st) % 100000) / 50000.0 - 1.0);
+            std::vector<int32_t> bnd((size_t)(n + 1));
+            for (int e = 0; e < n; ++e) bnd[e + 1] = bnd[e] + cnt[e];
+            if (ok) {
+                ok = ck(cudaMemcpy(SPAN, span.data(), span_sz, cudaMemcpyHostToDevice), "G H2D span");
+                ok = ok && ck(cudaMemcpy(X, xf.data(), xf.size() * 4, cudaMemcpyHostToDevice), "G H2D X");
+                ok = ok && ck(cudaMemcpy(BND, bnd.data(), (size_t)(n + 1) * 4, cudaMemcpyHostToDevice), "G H2D BND");
+                for (int e = 0; e < n; ++e)
+                    ok = ok && ck(cudaMemcpy(GATH + (size_t)e * eb, span.data() + off[e], eb,
+                                             cudaMemcpyHostToDevice), "G H2D gath");
+                ok = ok && ck(cudaMemset(GATH + (size_t)n * eb, 0, 4096), "G tail zero");
+                ok = ok && ck(cudaMemset(D_T, 0xFF, (size_t)ncr * pr.wr * 4), "G DT poison");
+                ok = ok && ck(cudaMemset(D_G, 0xFF, (size_t)ncr * pr.wr * 4), "G DG poison");
+            }
+            if (ok) mmq::iota(IDT, ncr, nullptr);
+            ok = ok && ck(cudaGetLastError(), "G iota");
+            if (ok) mmq::quantize((const float*)X, nullptr, XQ, pr.ty, pr.wc, pr.wc, ncr, nullptr);
+            ok = ok && ck(cudaGetLastError(), "G quantize");
+            // two launches: max_rows = the exact largest count, and one far
+            // above it (a different J tile config) - everything else identical
+            const int32_t mrows[2] = { (int32_t)maxc, (int32_t)maxc + 997 };
+            for (int mi = 0; mi < 2 && ok; ++mi) {
+                const int32_t mr = mrows[mi];
+                if (mr <= 0) continue;   // all counts zero: nothing to launch
+                mmq::Product pg;
+                pg.w = GATH; pg.type = pr.ty; pg.w_rows = pr.wr; pg.w_cols = pr.wc;
+                pg.expert_bytes = eb; pg.n = n; pg.xq = XQ; pg.bounds = (const int32_t*)BND;
+                pg.ids = (const int32_t*)IDT; pg.total_rows = ncr; pg.max_rows = mr;
+                pg.dst = (float*)D_G; pg.ld_dst = pr.wr;
+                ctx.run(pg, nullptr);
+                ok = ck(cudaGetLastError(), "G run gathered");
+                mmq::WeightTab wt;
+                for (int e = 0; e < n; ++e) wt.p[e] = SPAN + off[e];   // IN PLACE
+                mmq::Product pt;
+                pt.w = nullptr; pt.tab = &wt; pt.type = pr.ty;
+                pt.w_rows = pr.wr; pt.w_cols = pr.wc; pt.expert_bytes = eb;
+                pt.n = n; pt.xq = XQ; pt.bounds = (const int32_t*)BND;
+                pt.ids = (const int32_t*)IDT; pt.total_rows = ncr; pt.max_rows = mr;
+                pt.dst = (float*)D_T; pt.ld_dst = pr.wr;
+                if (ok) ctx.run(pt, nullptr);
+                ok = ok && ck(cudaGetLastError(), "G run tab");
+                ok = ok && ck(cudaDeviceSynchronize(), "G sync");
+                if (ok) {
+                    std::vector<float> dt((size_t)ncr * pr.wr), dg((size_t)ncr * pr.wr);
+                    ok = ck(cudaMemcpy(dt.data(), D_T, dt.size() * 4, cudaMemcpyDeviceToHost), "G D2H DT")
+                        && ck(cudaMemcpy(dg.data(), D_G, dg.size() * 4, cudaMemcpyDeviceToHost), "G D2H DG");
+                    if (ok) {
+                        size_t nbad = 0, nun = 0;
+                        for (size_t i = 0; i < dt.size(); ++i) {
+                            uint32_t a, b;
+                            memcpy(&a, &dt[i], 4); memcpy(&b, &dg[i], 4);
+                            if (a == b) continue;
+                            if (!std::isfinite(dt[i]) || !std::isfinite(dg[i])) ++nun;
+                            if (nbad < 3)
+                                std::printf("mmq G t=%d n=%d mr=%d row %zu: tab %f gather %f\n",
+                                            pr.ty, n, mr, i % (size_t)pr.wr, dt[i], dg[i]);
+                            ++nbad;
+                        }
+                        if (nbad) {
+                            std::printf("mmq G t=%d n=%d mr=%d: %zu mismatch (%zu non-finite)\n",
+                                        pr.ty, n, mr, nbad, nun);
+                            ok = false;
+                        }
+                    }
+                }
+            }
+            cudaFree(SPAN); cudaFree(GATH); cudaFree(XQ); cudaFree(X);
+            cudaFree(D_T); cudaFree(D_G); cudaFree(BND); cudaFree(IDT);
+            if (!ok) return false;
+        }
+    }
+    std::printf("mmq_selftest: G ok t=%d/%d tab==gather bitwise\n", tg, td);
+    return true;
+}
+
 bool mmq_selftest() {
     if (!mmq::built()) { std::printf("mmq_selftest: build has no MMQ - FAIL\n"); return false; }
     int ndev = 0;
@@ -656,6 +799,7 @@ bool mmq_selftest() {
         if (!case_e(tg, td, ctx, 14, 16)) ok = false;    // multi-range + Dm slab straddle
         if (!case_e(tg, td, ctx, 100, 16)) ok = false;   // whole-group single range
         if (!case_f(tg, td)) ok = false;                 // T3 one-launch group gather
+        if (!case_g(tg, td, ctx)) ok = false;            // T4 tab == gather, bitwise
         }
     }
     std::printf("mmq_selftest: %s\n", ok ? "PASS" : "FAIL");

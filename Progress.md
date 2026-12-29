@@ -67,9 +67,10 @@ debugged; NO next row until the gate is met or the owner accepts "as is".
 
 ## Next action (single line, keep updated)
 
-- 2026-12-29: T3 v2 CODED + correctness PASS, perf 69 tk/s (see T3 v2 RESULT).
-  Next = T4 resident-direct (1.2 item 4, zero-gather for resident experts - the
-  half that removes the staging cost on covered prompts). Then T5, T6.
+- 2026-12-29: T4 CODED + ktest PASS; chainT crash = dmask null-read (fixed,
+  see T4 STATUS). Plan fix: row 1.2 item 6 = loan+refill (P3 PLAN v4).
+  Next = test_long/test_short correctness -> commit T4 -> T5 FNX_MQ_CAP ->
+  T6 LOAN+REFILL -> close row 1.2 (500+ gate).
 
 ## §23 LOCAL EXECUTION PLAN (2026-12-27; survives compaction; plan-of-record stays MAIN_PLAN_v9)
 
@@ -771,6 +772,133 @@ driver; resident -> mul_mat_q_tab_case direct on the cache device slot (ZERO
 gather, ZERO copy); non-resident -> existing ring+gather path. Source:
 moe_mmq_tab.cuh (already ported) + Strata prefill.cpp direct walk.
 
+## T4 PLAN (2026-12-29, resident-direct = §6.3 item 4; audit DONE, facts below)
+AUDIT FACTS (verified in Strata + our tree):
+- Kernel side FULLY PORTED already: moe_mmq_tab.cuh (16-param x0..x15, verbatim),
+  run_tab/mul_mat_q_tab_case (moe_mmq.cu:69-77), WeightTab/GuardTab/prep_group
+  (moe_mmq.cu:52-70,344), Product.tab (Context::run uses the tab path, moe_mmq.cu
+  ~212-224), tab_fits/overread_bytes/whole_tiles, direct_mode()/FNX_MQ_DIRECT +
+  direct_slot_guard()=kSlotGuard=256 (moe_mmq.hpp:138-152).
+- Eligibility rule (Strata prefill.cpp:2070-2093): per layer: tab_fits(gt,kFF2)
+  && tab_fits(dt,N) && overread_bytes(gt,N)==0 && overread_bytes(dt,kFF)<=
+  kSlotGuard && blob is exactly [gate|up|down] in MMQ matrix sizes
+  (up_off==matrix_bytes(gt,kFF2,N)/2, down_off==2*up_off,
+  matrix_bytes(dt,N,kFF)==bytes-down_off). d_over = overread_bytes(dt,kFF).
+  OUR GEOMETRY: cols are 2560/1280, qk=32 -> overread_bytes == 0 for all 6 of
+  our types -> d_over=0, GuardTab stays empty, prep_group returns early, no
+  MMQ_TAIL needed (consistent with our current path passing SELF-CHECK with
+  zero=0 in gather_native_group).
+- Direct walk (Strata prefill.cpp:6609-6763, 6868-6906): per group, expert q:
+  resident (cslot>=0) && ((blob|down_off)%16==0) && slot guard room ->
+  tgu.p[q]=blob, td.p[q]=blob+down_off, gd.p[gd.n++]=slot_tail - NO ring slot,
+  NO gather. Non-resident -> compact c=ns++ in grp buffers via the group gather
+  as now, tgu.p[q]=grp_gu+c*ebg, td.p[q]=grp_d+c*ebd. ONE prep_group launch
+  per group (guards + tails after the last gathered slot), then the SAME
+  Product gu/dn calls with gu.tab=&tgu, dn.tab=&td. Reset tabs after the group.
+  tab == gather is BIT-EXACT by construction (same tile/K order, their test
+  prefill_mmq_tab_test).
+- CRITICAL GAP (why this is a real change): Strata's expert cache stores each
+  expert as ONE contiguous blob [gate|up|down] + slot guard (device_slot/
+  slot_tail API). OUR cache (forward.cpp:2262-2276) allocates gate/up/down as
+  THREE separate moe_down_alloc slots - never a blob -> direct never applies.
+  This is the deviation to fix.
+CHANGES (all engine-side, no kernel edits):
+1. DESIGN REFINEMENT (2026-12-29, after reading EVERY MoeRes consumer -
+   RE-READ THIS AFTER COMPACTION, it supersedes the first draft): MoeRes{g,u,d}
+   stays UNCHANGED. gemv_quant.cu instead gets
+   moe_down_alloc3(gb, ub, db, guard, &sg, &su, &sd): ONE slab region of
+   align256(gb+ub+db+guard) whose g_moe_off gets THREE consecutive entries
+   (base, base+gb, base+gb+ub); invariant su=sg+1, sd=sg+2 documented at the
+   function. moe_down_free3(sg, su, sd, total) recycles the TRIPLE keyed by
+   the total blob size (IDs reused = stable, same discipline as the existing
+   exact-size freelist). All consumers (moe_gu_batch_submit, moe_down_offset,
+   graph mg tables 2390/2397, uploads, decode host paths, adaptive) resolve
+   slots through g_moe_off and need NO edits. forward.cpp cache fill
+   (2262-2277) + adaptive swap (9711-9775) switch to alloc3/free3 only.
+   Ring slots (2157-2176) stay as-is (row 2.1's territory). Segment size and
+   the allocator's layout rules untouched (owner rule).
+   Part offsets are 16B-aligned for our types, but the walk STILL checks
+   ((blob|down_off)%16)==0 per expert like Strata (prefill.cpp:6736) and
+   falls back to gather per-expert - never assumes.
+2. Eligibility once at reserve (mirror Strata's log line: "prompt MMQ reads
+   resident experts in place (FNX_MQ_DIRECT=1): N of M layers"); per-layer
+   direct_ok + d_over computed from the loader's types.
+3. moe_mmq_layer.cu walk: per-group, per-expert residency branch exactly as
+   the Strata lines above; issuer SKIPS staging for direct experts (no host
+   memcpy, no H2D - this is the 69->? lever); consumer fills tgu/td/gd and
+   passes tabs to the existing Product calls; ONE prep_group per group before
+   the gu launch. Ring credit math: direct experts consume NO ring slot; the
+   issuer's per-group count = gathered-only count.
+4. Residency access for the driver: moe_mmq_layer is called from forward.cpp
+   which owns g_moe_res -> extend the call: per-call host array
+   const uint8_t* resident[nx] (blob device ptr or nullptr) built from
+   moe_lookup at the call site (map lookups per layer, cheap) + direct_ok/
+   d_over/down_off. No new state in the driver.
+5. ktest: port tests/cuda/prefill_mmq_tab_test (tab vs gathered BIT-EXACT for
+   our 6 types) as case_g in mmq_selftest.
+CROSS-CHECK (owner rule, done): MAIN_PLAN_v9 §6.1:334 "same slots, read by
+both" = the cache-blob design above; §23 item 4 wording matches; §10:821
+"guard tables per whole group" = per-group GuardTab (as ported). Strata
+expert_cache.hpp:131-136: set_slot_guard + slot_stride=(blob+guard+255)/256*256
+- our moe_down_alloc already 256-aligns, so ONE slot of blob+guard is exact.
+GATE: ktest PASS; engine test_long: direct active (log N of M layers; stats
+"experts in place"), NO async errors, ids BYTE-IDENTICAL to the current run
+(bit-exact path), MoE section cost must drop far below 6.0 ms/tok (18:34
+reference 1.48). Row gate stays §6.3 >=400 after the full row.
+RISK: MoeRes refactor touches decode paths (graph tables, host fallback,
+adaptive) - all consumers listed above must be updated in the same commit;
+test_short guards decode parity (ids byte-identical).
+
+## T4 STATUS (2026-12-29: CODED per T4 PLAN, ktest PASS, engine crash FIXED; perf gate moved to T6)
+CODED (all edits per the T4 PLAN above, no deviations):
+- gemv_quant.cu: moe_down_alloc3/moe_down_free3 (blob triple, su=sg+1, sd=sg+2,
+  freelist pops REVERSED - comment at the site). .cuh decls.
+- forward.cpp: cache fill + adaptive swap -> alloc3/free3 (guard = moe_mmq_slot_guard);
+  resb built at the moe_mmq_layer call site; manifest line after fill.
+- moe_mmq_layer.cu: mq_direct_ok (Strata 2070-2093) + slot_guard/direct_eligible
+  exports (NOT in the anon namespace - link error caught it); borrow mirror +
+  reserve: cap=ncr when direct; walk: dmask per pair (blob|eb_g)%16, issuer
+  SKIPS direct pairs, consumer fills tgu/td/gd + ONE prep_group, Products run
+  with .tab when direct; single range (cap=ncr) in that case.
+- moe_mmq.cu: FNX_MQ_DIRECT DEFAULT 1 (plan item 4 mandates it; =0 keeps A/B).
+ktest: case_g = port of Strata prefill_mmq_tab_test Part 1 (tab == gather
+BITWISE, scattered 256B-aligned device addresses, n=1/3/8/16, counts
+{0,1,7,8,9,31,64,100,512,1000}, max_rows exact + above). PASS all 8 pairs.
+ENGINE CRASH at "gdn chainT" ROOT CAUSE (WER: c0000005 fnx_fwd.exe+0x186c0c =
+the issuer lambda's `cmp byte [r14+rax],0`): the issuer read dmask[j0+q]
+UNCONDITIONALLY; dmask is EMPTY when direct==false -> null read. direct was
+false on chunk 1 because the VRAM cache does not exist yet then (P6c builds it
+after the LAST prefill chunk). Strata has no such state: their cache is
+pre-filled at STARTUP from the calibration profile (strata-iq3_s.log:26
+"pre-filled 491 of 491 slots") and the prompt runs with a LOANED cache.
+FIX: `if (direct && dmask[...])` (faithful: Strata checks cslot only in the
+direct branch). Rebuild 21:22 clean.
+## P3 PLAN v4 (2026-12-29, OWNER-APPROVED DEPENDENCY FIX - supersedes the
+## "row 1.2 gate is chunk-independent" claim in P3 PLAN v3, which was WRONG)
+DEPENDENCY AUDIT (owner question 2026-12-29): row 1.2 item 4 needs resident
+experts DURING the prompt; our cache and the MMQ borrow share the one 2684 MB
+slab - full cache (1279 pairs, 2.68 GB) leaves no room for the chunk-512
+borrow (~420 MB) -> either the cache or the borrow is refused. That is why
+P6c deferred the cache build to after the last chunk - which makes item 4
+VACUOUS for single-prompt tests (test_long would never take direct).
+Strata resolves it with the loan rule: prompt borrows cache TAIL slots
+(their log 491->421), refills after the prompt (generate.cpp:977 default,
+refill_issue/refill_wait 18304-18370). Item 4 + loan are ONE mechanism.
+PLAN FIX (applied to MAIN_PLAN_v9 §23 2026-12-29): row 1.2 gains item 6 =
+prompt LOAN + REFILL mechanism (keep 128, <=85%); row 1.3 keeps only the
+auto-policy (when/how much + chunk scan) + lm_run + attention TC.
+NOT circular: 1.2(4) -> loan mechanism -> (1.3 auto-policy decides its size).
+NEW TASK ORDER: T4 code DONE (this block) -> T5 FNX_MQ_CAP -> T6 LOAN+REFILL
+(cache pre-filled from the calibration profile before the first prompt;
+prefill borrows tail segments; refill after the prompt; keeps decode's
+1279-pair cache AND prefill's big borrow - the "no cache shrink" owner goal)
+-> close row 1.2 with its §6.3 gate (500+ tk/s test_long). T4's perf gate
+("MoE far below 6.0 ms/tok") MOVES to after T6; until then test_long runs
+all-gathered (69 tk/s state) and direct only engages on SECOND+ prompts.
+IMMEDIATE: test_long after the dmask fix = correctness gate only (no crash,
+ids byte-identical to the 19:42 run, manifest line present) -> test_short
+(decode parity through the blob layout: alloc3 changed the cache layout,
+decode reads it) -> commit T4+T5 -> T6.
 ## T3 DESIGN v1 (SUPERSEDED - kept for the audit trail)
 AUDIT FACTS:
 - Strata group gather (moe_helpers.cu:56 copy16_group_kernel, :134

@@ -2259,14 +2259,16 @@ struct FnxTrc {
             const uint8_t* pd = m.row(*td, 0, x.e);
             if (!pg || !pu || !pd) continue;
 
-            const int sg = cuda::moe_down_alloc((int64_t)bg);
-            if (sg < 0) { ++skip_cap; continue; }
-            const int su = cuda::moe_down_alloc((int64_t)bu);
-            if (su < 0) { cuda::moe_down_free(sg, (int64_t)bg); ++skip_cap; continue; }
-            const int sd = cuda::moe_down_alloc((int64_t)bd);
-            if (sd < 0) {
-                cuda::moe_down_free(sg, (int64_t)bg);
-                cuda::moe_down_free(su, (int64_t)bu);
+            // T4 (row 1.2 item 4): each resident expert is ONE contiguous
+            // [gate | up | down] blob plus the FNX_MQ_DIRECT slot guard
+            // (Strata ExpertCache::slot_stride, expert_cache.hpp:136). The
+            // three slot ids stay consecutive (su=sg+1, sd=sg+2), so every
+            // existing consumer (batch GEMV, graph tables, uploads) is
+            // unchanged; the blob lets the prefill MMQ read the expert IN
+            // PLACE (pointer-table MMQ) with zero gather / zero PCIe.
+            int sg = -1, su = -1, sd = -1;
+            if (cuda::moe_down_alloc3((int64_t)bg, (int64_t)bu, (int64_t)bd,
+                (int64_t)cuda::moe_mmq_slot_guard(), &sg, &su, &sd) != 0) {
                 ++skip_cap; continue;
             }
             // Upload failure is an ERROR, not a capacity miss: stop, as before.
@@ -2279,6 +2281,23 @@ struct FnxTrc {
         g_moe_on = ok > 0;
         LOGI("moe cache: %d experts resident (gate+up+down), %.2f GB of %.2f GB (%zu candidates)",
             ok, (double)used / 1e9, (double)budget / 1e9, c.size());
+        // T4: the manifest line of Strata prefill.cpp:2089-2092 - which layers
+        // the prompt MMQ may read in place (FNX_MQ_DIRECT=1 + pointer-table
+        // eligibility, per-pair check cached in moe_mmq_layer.cu).
+        if (g_moe_on) {
+            int nd = 0; uint64_t nlayers = 0;
+            for (uint32_t L2 = 0; L2 < m.hp.n_layers; ++L2) {
+                const ModelSpec::Tensor* tg2 = m.find(L_name(L2, "ffn_gate_exps.weight").c_str());
+                const ModelSpec::Tensor* td2 = m.find(L_name(L2, "ffn_down_exps.weight").c_str());
+                if (!tg2 || !td2) continue;
+                ++nlayers;
+                if (cuda::moe_mmq_supported((int)tg2->type, (int)td2->type, E, FE) &&
+                    cuda::moe_mmq_direct_eligible((int)tg2->type, (int)td2->type, E, FE))
+                    nd++;
+            }
+            LOGI("prompt MMQ reads resident experts in place (FNX_MQ_DIRECT=1): "
+                "%d of %llu layers", nd, (unsigned long long)nlayers);
+        }
         // Was "budget - used ... slab left", which overstated free space by the
         // ring (56.9 MB) plus segment rounding. Measured: 2952.79 allocated
         // - 2894.28 experts - 56.9 ring = 1.61 MB truly free. Report only what is
@@ -4549,11 +4568,26 @@ struct FnxTrc {
                                 fflush(stderr);
                                 abort();
                             }
+                            // T4: per-expert resident-blob table for the MMQ
+                            // (resb[e] = device address of the resident
+                            // [gate|up|down] blob = the gate slot's address;
+                            // 0 = not resident). Pure host map walk.
+                            std::vector<uint64_t> resb;
+                            if (g_moe_on) {
+                                resb.assign((size_t)m.hp.n_expert, 0ull);
+                                for (int32_t e = 0; e < (int32_t)m.hp.n_expert; ++e) {
+                                    const MoeRes* r = moe_lookup((uint32_t)L, e);
+                                    if (!r) continue;
+                                    const int64_t og = cuda::moe_down_offset(r->g);
+                                    if (og > 0) resb[(size_t)e] = (uint64_t)og;
+                                }
+                            }
                             run_ok = cuda::moe_mmq_layer(gty, dty, E, FE,
                                 m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
                                 (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
                                 (int64_t)E * tdn->row_bytes,
                                 ex.data(), (int)ex.size(), cs.data(),
+                                resb.empty() ? nullptr : resb.data(),
                                 cur.at(0), (int)T, tk.data(), ncr, part.at(0),
                                 rowmap.data(), sw.data(), NU, acc.at(0));
                             if (!run_ok) {
@@ -9708,25 +9742,25 @@ struct FnxTrc {
                         }
                         // cold and hot share class k, so the freed triple is exactly
                         // the triple the admission needs.
-                        cuda::moe_down_free(it->second.g, bg);
-                        cuda::moe_down_free(it->second.u, bu);
-                        cuda::moe_down_free(it->second.d, bd);
+                        // T4: the resident slots are blob triples (alloc3) -
+                        // recycle them as one triple.
+                        cuda::moe_down_free3(it->second.g, it->second.u, it->second.d,
+                            bg, bu, bd, (int64_t)cuda::moe_mmq_slot_guard());
                         g_moe_res.erase(it);
                         // The token graph decides tiers from the DEVICE
                         // residency tables - zero the evicted cell too
                         // (the slots are gone even if the admit below fails).
                         res_dirty(cold.L, cold.e, 0, 0, 0);
 
-                        const int sg = cuda::moe_down_alloc(bg);
-                        const int su = cuda::moe_down_alloc(bu);
-                        const int sd = cuda::moe_down_alloc(bd);
-                        if (sg < 0 || su < 0 || sd < 0) {
+                        int sg = -1, su = -1, sd = -1;
+                        const bool a3 = cuda::moe_down_alloc3(bg, bu, bd,
+                            (int64_t)cuda::moe_mmq_slot_guard(), &sg, &su, &sd) == 0;
+                        if (!a3) {
                             // invariant violation: sizes matched, so this cannot fail.
                             // Fail-safe: return whatever we got, leave the entry erased
                             // (cache one smaller, still valid), stop admitting.
-                            if (sg >= 0) cuda::moe_down_free(sg, bg);
-                            if (su >= 0) cuda::moe_down_free(su, bu);
-                            if (sd >= 0) cuda::moe_down_free(sd, bd);
+                            if (sg >= 0) cuda::moe_down_free3(sg, su, sd, bg, bu, bd,
+                                (int64_t)cuda::moe_mmq_slot_guard());
                             LOGW("moe adapt: class %zu alloc failed after matched free - admitting stopped", k);
                             for (size_t q = 0; q < NC; ++q) done[q] = true;
                             break;
@@ -9768,11 +9802,9 @@ struct FnxTrc {
                                 res_dirty(hot.L, hot.e,
                                     (uint64_t)hg, (uint64_t)hu, (uint64_t)hd);
                             else qovf = true;   // unexpected: full upload
-                        }
-                        else {
-                            cuda::moe_down_free(sg, bg);
-                            cuda::moe_down_free(su, bu);
-                            cuda::moe_down_free(sd, bd);
+                        } else {
+                            cuda::moe_down_free3(sg, su, sd, bg, bu, bd,
+                                (int64_t)cuda::moe_mmq_slot_guard());
                             LOGW("moe adapt: upload failed, cache size %zu", g_moe_res.size());
                         }
                     }
