@@ -873,6 +873,35 @@ pre-filled at STARTUP from the calibration profile (strata-iq3_s.log:26
 "pre-filled 491 of 491 slots") and the prompt runs with a LOANED cache.
 FIX: `if (direct && dmask[...])` (faithful: Strata checks cslot only in the
 direct branch). Rebuild 21:22 clean.
+## T4 RESULT (2026-12-29, PASS - committed 85bab05):
+- ktest full suite PASS incl. case_g (tab == gather BITWISE, 8 real pairs).
+- test_long (21:27, AP_TO=180): exit=0, no async errors; "prompt MMQ reads
+  resident experts in place (FNX_MQ_DIRECT=1): 48 of 48 layers"; moe-graph
+  SELF-CHECK exact (1278 pairs); prefill 73.0 tk/s, decode 7.2 tk/s.
+- test_short (21:35): decode ids BYTE-IDENTICAL to the pre-T4 baseline
+  (1596 1144 310 ... 12675 0) - blob layout decode-safe; self-check OK.
+- Cache 1279 -> 1278 pairs: the +256 B guard per blob (expected, plan).
+- test_long decode ids differ from the 19:42 run AFTER 8 tokens: cache
+  contents changed (1278 vs 1279 pairs) -> different expert placement in the
+  adaptive tier -> legitimate divergence, ids remain meaningful (AGENTS rule:
+  decode ids "mostly match"; byte-identity was only expected for UNCHANGED
+  cache contents).
+- Perf UNCHANGED (~70 tk/s) BY DESIGN: during a prompt nothing is resident
+  (P6c builds the cache after the last chunk) -> all-gather path. The gain
+  lands with T6 (item 6). MoE/tok gate moved to post-T6 (P3 PLAN v4).
+T5 CLOSED (2026-12-29 audit, NO code needed - item 2 was already built):
+- group_cap_rows = verbatim port of Strata prefill.cpp:2156-2162 (checked
+  against their log: chunk 2816 -> cap 5504 = T+3*avg, avg=T*10*16/512; our
+  formula identical, MQ_NG=16). Wired at borrow sizing (moe_mmq_layer.cu:275)
+  AND walk (457/479); range loop (718+) split real groups during the T3/T4
+  test_long runs with correct ids; ktest case E pins the pattern.
+- STRATA FACT FOUND: their shipped config = GROUP_SCRATCH ON + MMQ_DIRECT OFF
+  (absent from strata-iq3_s.json). Their rule prefill.cpp:2146: direct ON
+  FORCES scratch OFF ("guard tables are per whole group"). Our code obeys
+  (cap=ncr when direct). Plan mandates DIRECT=1 -> both paths live; A/B via
+  FNX_MQ_DIRECT/FNX_MQ_CAP at the T6 gate. VRAM note: direct at chunk 2816
+  sizes GU/H/Hq for ncr rows (their 5504-row scratch NOT available then) -
+  the T6 loan budget must cover it.
 ## P3 PLAN v4 (2026-12-29, OWNER-APPROVED DEPENDENCY FIX - supersedes the
 ## "row 1.2 gate is chunk-independent" claim in P3 PLAN v3, which was WRONG)
 DEPENDENCY AUDIT (owner question 2026-12-29): row 1.2 item 4 needs resident
