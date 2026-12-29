@@ -4244,7 +4244,9 @@ struct FnxTrc {
                 const int64_t FS = hp.n_ff_shexp;
                 // FNX_TRACE: enter/exit marker for the whole expert service
                 // path (router -> expert dispatch -> wait). The hang suspect.
-                FnxTrc _trc("moe_service", fnx_trc_on() && T == 1);
+                // ALL modes now (2026-12-30): the DIRECT=0 hang sits between
+                // the GDN capture and the first walk; T==1-only hid that.
+                FnxTrc _trc("moe_service", fnx_trc_on());
                 const std::vector<float>* prsh = cached_vec(m, L_name(L, "ffn_gate_inp_shexp.weight"), err);
                 if (!prsh) return false;
                 const std::vector<float>& rsh = *prsh;
@@ -4281,6 +4283,7 @@ struct FnxTrc {
                     const int64_t ys[3] = { NX, FS, FS };
                     if (rt_tc) gemv_gpu_group_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
                     else       gemv_gpu_multi_t(m, mn, 3, cur.at(0), E, my, ys, (int)T, err);
+                    if (fnx_trc_on()) fprintf(stderr, "[TRC] moe_service rt done L%u\n", L);
                 }
                 for (int64_t t = 0; t < T; ++t) {
                     float* prv = pr.data();
@@ -4446,6 +4449,7 @@ struct FnxTrc {
                         }
                     }
                 }
+                if (fnx_trc_on()) fprintf(stderr, "[TRC] moe_service topk+shexp done L%u\n", L);
                 // ---- PCIe miss tier ----
                 // The i-quant CPU is arithmetic-bound (~24 GB/s) and leaves RAM
                 // bandwidth free; pinned DMA runs 26.30 GB/s measured. They are
@@ -4773,6 +4777,9 @@ struct FnxTrc {
                                 fflush(stderr);
                                 abort();
                             }
+                            if (fnx_trc_on())
+                                fprintf(stderr, "[TRC] moe_service walk-call L%u active=%d\n",
+                                    L, (int)active.size());
                             // T4: per-expert resident-blob table for the MMQ
                             // (resb[e] = device address of the resident
                             // [gate|up|down] blob = the gate slot's address;
@@ -4787,6 +4794,8 @@ struct FnxTrc {
                                     if (og > 0) resb[(size_t)e] = (uint64_t)og;
                                 }
                             }
+                            if (fnx_trc_on())
+                                fprintf(stderr, "[TRC] resb done n=%d calling mmq\n", (int)resb.size());
                             run_ok = cuda::moe_mmq_layer(gty, dty, E, FE,
                                 m.row(*tg, 0, 0), m.row(*tu, 0, 0), m.row(*tdn, 0, 0),
                                 (int64_t)FE * tg->row_bytes, (int64_t)FE * tu->row_bytes,
@@ -6142,7 +6151,10 @@ struct FnxTrc {
         //   PLE already ran eagerly between the two graph segments);
         //   mode 2 = ONLY the PLE island (eager between segments, never captured).
         auto run_layers = [&](int L0, int L1, int mode) -> bool {
-            const bool trc_on = fnx_trc_on() && T == 1; // decode/walk only, no prefill spam
+            // FNX_TRACE=1 prints per-layer markers in EVERY mode: the
+            // decode default, but prefill lines are what pinned the
+            // DIRECT=0 hang (2026-12-30) - 48 lines/chunk only when asked.
+            const bool trc_on = fnx_trc_on();
             if (trc_on) fprintf(stderr, "[TRC] > run_layers L=%d..%d mode=%d cap=%d\n",
                 L0, L1, mode, (int)cuda::step_capture_active());
             // CPROF (row 1.2 debug): wall of this call + slowest single layer.

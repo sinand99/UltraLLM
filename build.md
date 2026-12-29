@@ -17,6 +17,7 @@ VS 2026 (v18) Enterprise. Working command (verified 2026-12-19, incremental reli
     "C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\MSBuild.exe" fnx.sln -p:Configuration=Release -p:Platform=x64 -m -v:m -nodeReuse:false
 
 Always build the full solution. If you want to build only one project, like ktest, use target switch: -t:fnx_ktest
+Do not combine build command with autopilot or grep lines. Use them all separately!
 From git-bash use the /c/... path form and `-p:` switches (NOT `/p:` — MSBuild.exe rejects the doubled slash that git-bash produces).
 **`-nodeReuse:false` is required:** without it MSBuild's worker nodes linger in
 Task Manager after the build and hold RAM (2026-12-22: ten leftover MSBuild.exe

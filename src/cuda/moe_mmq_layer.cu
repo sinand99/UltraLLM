@@ -129,6 +129,18 @@ int64_t group_cap_rows(int64_t T, int n_experts, int NU) {
     const int64_t avg = T * (int64_t)NU * MQ_NG / std::max<int>(n_experts, 1);
     return (T + 3 * avg + 63) / 64 * 64;
 }
+// ---- FNX_DIAG=N: per-layer walk witness lines (owner 2026-12-30) -----------
+// The DIRECT=0 crash hunt (2026-12-30, 0xc0000005 in the dmask counter loop)
+// was won by these lines + the Windows crash-event fault offset. Kept behind
+// the same DIAG gate gemv_quant.cu uses (fnx_diag_on), so normal runs stay
+// quiet and a hung/crashed walk is one env-var away from self-explaining.
+static bool mmq_diag_on() {
+    static const bool v = [] {
+        const char* e = std::getenv("FNX_DIAG");
+        return e && *e && std::atoi(e) > 0;
+    }();
+    return v;
+}
 
 // ---- T4 resident-direct (FNX_MQ_DIRECT, plan §6.3 item 4) -------------------
 // Port of MmqPlan.direct/d_over (Strata prefill.cpp:2070-2093), per layer type
@@ -380,6 +392,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     const float* cur, int T, const int32_t* tok, int64_t ncr,
     float* part_out,
     const uint64_t* rowmap, const float* sw, int64_t NU, float* acc_io) {
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk ENTER T=%lld ncr=%lld\n", (long long)T, (long long)ncr);
     if (!g_mq_ctx || !g_mq_S || !g_mq_C) {
         fprintf(stderr, "moe mmq: not reserved (call moe_mmq_reserve pre-pin)\n");
         return false;
@@ -414,12 +428,22 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     // the ONLY proof the direct path actually serves rows. Accumulated per
     // chunk; forward.cpp prints and resets it in the chunk census.
     {
+        // CRASH FIX 2026-12-30 (0xc0000005, fault in this loop): dmask is
+        // only sized for direct layers; a non-direct layer (FNX_MQ_DIRECT=0
+        // or an ineligible type) has data()==nullptr and this loop read
+        // nullptr[0..n_experts). nd stays 0 there - the "n of N" census
+        // counts engagement, and a non-direct layer never engages direct.
         uint64_t nd = 0;
-        for (int j = 0; j < n_experts; ++j) nd += dmask[(size_t)j];
+        if (direct)
+            for (int j = 0; j < n_experts; ++j) nd += dmask[(size_t)j];
         g_mq_direct_pairs += nd;
         g_mq_total_pairs += (uint64_t)n_experts;
     }
     const int64_t maxr_global_guess = ncr;   // bounds for the ids table sizing
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk PLAN n_experts=%d ngroups=%d direct=%d cap=%lld\n",
+            n_experts, (n_experts + MQ_NG - 1) / MQ_NG,
+            direct ? 1 : 0, (long long)(direct ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU)));
 
     // GSQ warning (P3.5 root cause, 2026-12-29): the model's expert quant
     // type VARIES per layer (types 18/21/22/23 gu, 20/42 dn in this model),
@@ -513,6 +537,9 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     if (!mq_host_stage((size_t)std::max<int64_t>((int64_t)T * E, ncr * E))) return false;
 
     MqRegions& g_mqr = g_mq;
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk BORROW ok cap=%lld dm_a=%lld\n",
+            (long long)g_mq_cap, (long long)g_mq_dm_a);
 
     // ---- slot[] = inverse of tok[] (token t's j-th cr row) ------------------
     // The scatter quantizer writes token t's single quantized row into all of
@@ -554,6 +581,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
                               (int)T, (int)NU, g_mq_S);
         ok = cudaGetLastError() == cudaSuccess;
     }
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk QUANT ok ngroups=%d\n", (n_experts + MQ_NG - 1) / MQ_NG);
 
     // ---- group loop: ISSUER thread + device ring + ONE gather (T3 v2) ------
     // §6.3 item 3, faithful two-stage: host blob assembly (Strata's stager
@@ -586,7 +615,18 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         // this stream; their event is the only safe overwrite point. This
         // wait is legal here - it is the ISSUER thread, not the kernel
         // launcher (Strata's note_async_read contract, expert_source.hpp).
-        if (gi >= 2) cudaEventSynchronize(g_mq_ev[par]);
+        // Pool reuse: wait for group (gi-2)'s copies to complete. Polled
+        // (NOT cudaEventSynchronize) so a stuck wait prints a diagnosis:
+        // the DIRECT=0 hang showed a silent freeze is un-debuggable.
+        if (gi >= 2) {
+            long espins = 0;
+            while (cudaEventQuery(g_mq_ev[par]) == cudaErrorNotReady) {
+                if (a_stop.load(std::memory_order_acquire)) return;
+                if (++espins == 2000000L)
+                    fprintf(stderr, "mmq.issuer: WAIT COPIES gi=%d ev=%d\n", gi, par);
+                std::this_thread::yield();
+            }
+        }
         // Blob assembly (Strata's stager role for GGUF-in-place, deep_scan:
         // "blobs assembled only when needed (stage pool)"): the three GGUF
         // rows -> one contiguous [gate | up | down] pack in PINNED host
@@ -641,8 +681,15 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
                 // may be issued once group gi-1's compute is launched (that
                 // launched the wait on gi-2's done event). Exactly the order
                 // the inline issue_copies(gi+1) call had.
+                // WATCHDOG (2026-12-30, DIRECT=0 hang): a spin longer than
+                // 5 s prints the state ONCE and keeps waiting. A deadlock
+                // becomes a line in the log instead of a silent freeze.
+                long spins = 0;
                 while (a_consumed.load(std::memory_order_acquire) < gi - 1) {
                     if (a_stop.load(std::memory_order_acquire)) return;
+                    if (++spins == 5000000L)
+                        fprintf(stderr, "mmq.issuer: WAIT CREDIT gi=%d a_consumed=%d ngroups=%d direct=%d\n",
+                            gi, a_consumed.load(), ngroups, direct ? 1 : 0);
                     std::this_thread::yield();
                 }
                 if (a_stop.load(std::memory_order_acquire)) return;
@@ -656,8 +703,12 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         const int par = gi & 1;
         // The event of THIS group must be recorded before the wait: an old
         // parity event would pass immediately and race the copy.
+        long cspins = 0;
         while (a_issued.load(std::memory_order_acquire) < gi) {
             if (a_stop.load(std::memory_order_acquire)) { ok = false; break; }
+            if (++cspins == 5000000L)
+                fprintf(stderr, "mmq.consumer: WAIT ISSUED gi=%d a_issued=%d issuer_alive=%d\n",
+                    gi, a_issued.load(), issuer.joinable() ? 1 : 0);
             std::this_thread::yield();
         }
         if (!ok) break;
@@ -822,6 +873,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         a_consumed.store(gi, std::memory_order_release);
     }
 
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk LOOP done ok=%d\n", ok ? 1 : 0);
     // ---- finish: same combine as the grouped driver --------------------------
     if (ok && acc_io && rowmap && sw && NU > 0) {
         ok = cudaMemcpyAsync(g_mqr.RdA, acc_io, (size_t)T * E * 4, cudaMemcpyHostToDevice, g_mq_S) == cudaSuccess &&
@@ -853,6 +906,8 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         if (ok) memcpy(part_out, g_mq_host, (size_t)ncr * E * 4);
     }
     if (!ok) fprintf(stderr, "moe mmq: layer failed (last err=%s)\n", cudaGetErrorString(cudaGetLastError()));
+    if (mmq_diag_on())
+        fprintf(stderr, "mmq walk LEAVE ok=%d\n", ok ? 1 : 0);
     return ok;
 }
 

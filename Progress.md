@@ -313,7 +313,11 @@ mode that caused the P3 crash (kernel reading host memory, 2026-12-29).
   after it passes all ktest tests. (row 1.2 step A follows exactly this.)
 
 
-## §23 row 1.2 STATUS (2026-12-28): MMQ prefill path LIVE; speed gate NOT met — analysis below
+## §23 row 1.2 STATUS: CLOSED 2026-12-30 02:20 — items 1-6 all done, both
+## FNX_MQ_DIRECT modes verified end to end (see "T6 CRASH #3 + A/B LEG +
+## RESULT" at file end). The 500+ tk/s gate analysis below stays valid:
+## prefill is now 74.8 tk/s; the ceiling is the row-1.3 chunk policy.
+## (original 2026-12-28 analysis follows)
 What shipped (all engine-side, verified by test_long 3416 tok, logs/test_3416.txt):
 - moe_mmq_layer.cu: strata-mmq gu/dn group pipeline replaces grouped WMMA completely.
   WMMA call removed from forward.cpp (owner rule); MMQ failure = abort(), NO CPU fallback.
@@ -846,6 +850,39 @@ work). Direct pays off when the cache matches the prompt's own hot set:
 SECOND+ prompts (prefix reuse) and decode - outside these bats. The T6
 deliverable is the MECHANISM (loan+refill+pre-fill), which now works and
 is what row 1.3's big chunks and the direct path require.
-ids: test_short byte-identical to 21:36 baseline (T6 chain on).
-test_long decode ids match 21:27 baseline to token 9, then the documented
-graph-MoE atomic-order decode drift (P2 note; prefill ids unchanged).
+ids: test_short 00:06 run matches the 21:36 baseline to token 3, then the
+documented graph-MoE atomic-order decode drift (P2 note: identical binaries
+drift after ~step 2; the 23:46 run WAS byte-identical - drift is not
+deterministic, so "byte-identical" is only guaranteed for PREFILL, never
+for decode ids). test_long decode ids match 21:27 to token 9, same drift.
+CORRECTION (was: "byte-identical"): decode id drift is pre-existing and
+random; the parity gate for T6 is prefill-side (ids fed + first decoded
+tokens + KL), which passes.
+
+## T6 CRASH #3 + A/B LEG + RESULT (2026-12-30 02:20, PASS - row 1.2 item 6 CLOSED)
+CRASH #3 (0xc0000005, DIRECT=0 legs): "hang" at gdn chainT L0 was a CRASH,
+not a hang - Windows Application event Id=1000 showed fault offset 0x189053
+in fnx_fwd.exe; dumpbin /DISASM:BYTES /LINNUM mapped it to the T4
+engagement-counter loop: `for j<n_experts nd += dmask[j]` ran UNCONDITIONALLY
+but dmask is sized only when direct=true (moe_mmq_layer.cu:408) - a
+non-direct layer read data()==nullptr. DIRECT=0 dead since T4; latent for
+DIRECT=1 too (any ineligible type pair). FIXED with `if (direct)` guard
+(comment in code). The "extreme RAM / C: thrash" symptom = WER writing a
+crash dump of a 50 GB process. LESSON (owner rule confirmed): "hang" ->
+check Get-WinEvent Id=1000 + fault offset -> dumpbin, before marker hunts.
+DIAG GATE (owner): all six walk witnesses (ENTER/PLAN/BORROW/QUANT/LOOP/
+LEAVE) kept, behind mmq_diag_on() = FNX_DIAG>0 (same gate as gemv_quant).
+A/B LEG FNX_MQ_DIRECT=0 (02:05, exit=0): walk 48/48 layers LOOP ok=1
+(direct=0 cap=128 group-scratch), pre-fill 1278 BEFORE chunks, "moe lend:
+127 pairs keep 1151", "moe refill: 127 slots restored in 12.8 ms", ids
+coherent ("We need to respond... Hi! How can I help you today?"), decode
+normal. Mode-0 = Strata reference leg, works end to end.
+FINAL LEG test_long FNX_DIAG=1 (02:18, exit=0): pre-fill 1278 + "48 of 48"
++ graph SELF-CHECK exact BEFORE chunk 1; lend 146 keep 1132; 7 chunks with
+mmq-direct counters 4.1-5.6% (global-profile vs own-routing coverage, as
+documented); refill 146 slots 13.5 ms; PERF prefill 74.8 tk/s (baseline
+73.0, no regression), ids match 21:27 baseline to token 9 (documented
+random decode drift), coherent text.
+STATUS: T6 (C1 pre-fill + C2 tail-lend + C3 refill) LIVE AND CORRECT IN
+BOTH DIRECT MODES. §23 row 1.2 items 1-6 all done. Next: row 1.3
+(auto-chunk policy - the lend/chunk interplay it owns) per §23.

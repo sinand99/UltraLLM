@@ -551,6 +551,11 @@ static int nan_sweep(fnx::ModelSpec& m, fnx::Tokenizer& tk, int threads) {
 }
 
 int main(int argc, char** argv) {
+    // stderr unbuffered: the [TRC]/watchdog hang markers must land the
+    // instant they print, even with "> file" redirection. (2026-12-30: a
+    // 4 KB full-buffer hid every marker after the last flush and made a
+    // walk-internal hang look like "the walk never started".)
+    setvbuf(stderr, nullptr, _IONBF, 0);
     Log::inst().open("fwd");
     if (argc < 3) { usage(); Log::inst().close(); return 1; }
     // ONE ENGINE PER BOX (AGENTS.md): every engine run takes the full

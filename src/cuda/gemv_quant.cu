@@ -7855,9 +7855,15 @@ static bool fnx_diag_on() {
             const size_t nh = (size_t)T * Hv;
             memcpy(g_gd.pin_in, h_gg, nh * 4);
             memcpy(g_gd.pin_in + nh, h_be, nh * 4);
+            if (fnx_trc_on())
+                fprintf(stderr, "  gdn chainT: L%d T=%d graph launched (replay)\n", gidx, T);
             if (graph_launch(G.ex, g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
             ++g_gdT_replays;
+            if (fnx_trc_on())
+                fprintf(stderr, "  gdn chainT: L%d T=%d launched, syncing\n", gidx, T);
             if (cudaStreamSynchronize(g_natS) != cudaSuccess) { cudaGetLastError(); return false; }
+            if (fnx_trc_on())
+                fprintf(stderr, "  gdn chainT: L%d T=%d sync ok\n", gidx, T);
             memcpy(h_o, g_gd.pin_out, (size_t)T * inner * 4);
             return true;
         }
