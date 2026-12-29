@@ -657,6 +657,12 @@ namespace fnx {
         size_t  ws_region_bytes(int T, int64_t E, int64_t NU, int64_t max_kv);
         bool    ws_region_acquire(int T, int64_t E, int64_t NU, int64_t max_kv);
         void    ws_region_release();
+        bool    ws_region_active();   // region swap currently in effect
+        // moe_mmq_layer.cu: drop cached MMQ borrow WITHOUT touching the
+        // slab cursors (idempotent). ws_region_release calls it when the
+        // rewind frees the bytes that borrow sits in; the MMQ re-borrow
+        // path checks ws_region_active() instead of moe_scratch_reset().
+        void    mq_borrow_invalidate();
         // Tell the copy path where the arena's registered range ends.
         void    set_pinned_limit(const void* base, size_t bytes, int objects = 1);
         /// Read back the registered host range (see set_pinned_limit). Callers that

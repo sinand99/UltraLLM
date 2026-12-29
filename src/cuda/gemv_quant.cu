@@ -5937,6 +5937,9 @@ static bool fnx_diag_on() {
         // are mutually exclusive by construction. Reset is legal only while
         // no cache/ring entry exists (g_moe_off empty).
         static bool g_moe_scratch_live = false;
+        // Defined with the region block below; the grouped/MMQ re-borrow
+        // guards (far above) need it.
+        static bool ws_region_live();
         // Declared HERE, not at gl_pool: moe_scratch_reset must clear it and
         // the grouped code lives 1800 lines below (standing build check #2).
         static bool g_gl_ready = false;
@@ -9972,6 +9975,10 @@ static bool rope_dev_selftest() {
                 (g_gl_ncr != ncr || g_gl_ebg != eb_g || g_gl_ebd != eb_d)) {
                 // Release the previous borrow first: the allocator is a bump
                 // pointer, so re-taking without a reset would double-spend.
+                if (ws_region_live()) {   // reset would free the region bytes
+                    fprintf(stderr, "moe grp: re-borrow REFUSED (region live)\n");
+                    return false;
+                }
                 if (!moe_scratch_reset()) {
                     fprintf(stderr, "moe grp: re-borrow REFUSED (cache owns slab)\n");
                     return false;
@@ -14163,6 +14170,11 @@ static bool rope_dev_selftest() {
         // default engine path is bit-identical.
         struct WsSwapRec { void* old_p; size_t old_c; void** pp; size_t* pc; };
         static std::vector<WsSwapRec> g_ws_sw;
+        // Lifecycle (P3 plan item 3): the cursors as they were when the
+        // region was acquired. ws_region_release rewinds to this snapshot,
+        // so repeated acquire/borrow/release cycles (one per prefill chunk)
+        // re-carve the SAME bytes instead of double-spending the slab.
+        static std::vector<size_t> g_ws_used0;
         static void*   g_ws_dc_old_p = nullptr;   // dCur bounds are ints
         static int     g_ws_dc_old_T = 0;
         static bool    g_ws_dc_live = false;
@@ -14297,6 +14309,16 @@ static bool rope_dev_selftest() {
                     g_moe_segs[i].used = used0[i];
                 fprintf(stderr, "ws region: acquire T=%d FAILED (slab full) - restored\n", T);
             }
+            // Success: remember the pre-acquire cursors for the release.
+            // Only when bytes were ACTUALLY carved: at T<=arm nothing was
+            // taken, and release must not rewind (or invalidate the MMQ
+            // borrow) under a slab someone else is using.
+            if (ok && acquire) {
+                bool carved = false;
+                for (size_t i = 0; i < g_moe_segs.size() && i < used0.size(); ++i)
+                    if (g_moe_segs[i].used != used0[i]) { carved = true; break; }
+                if (carved) g_ws_used0 = std::move(used0);
+            }
             if (counted) *counted = bytes;
             return ok;
         }
@@ -14318,6 +14340,11 @@ static bool rope_dev_selftest() {
             }
             return ws_region_run(T, E, NU, max_kv, true, nullptr);
         }
+
+        // Cross-TU guard for the MMQ / grouped re-borrow paths: with a
+        // region live, moe_scratch_reset would free the region's bytes out
+        // from under the swapped pointers - those paths must fail closed.
+        bool ws_region_active() { return ws_region_live(); }
 
         // ktest: the P2 region contract (fnx_ktest calls this). Runs on a
         // private 512 MB slab (no model, no pin): count monotone; acquire
@@ -14369,6 +14396,33 @@ static bool rope_dev_selftest() {
                     fprintf(stderr, "region selftest: FAIL count != carve: used=%zu counted=%zu\n", used, b128);
                     return bad("count != carve");
                 }
+                if (!moe_scratch_reset()) return bad("reset after count case");
+            }
+            // Multi-chunk lifecycle (P3 plan item 3): release rewinds the
+            // cursors to the acquire snapshot, so the NEXT acquire re-carves
+            // the same addresses (no double-spend), and a borrow taken
+            // between acquire and release (the MMQ block's twin) is freed
+            // by that rewind - the engine invalidates it in release.
+            {
+                const size_t b64 = ws_region_bytes(64, E, NU, KVM);   // BEFORE swap
+                if (!ws_region_acquire(64, E, NU, KVM)) return bad("lc acquire 1");
+                size_t u1 = 0; for (auto& s : g_moe_segs) u1 += s.used;
+                if (u1 != b64) {
+                    fprintf(stderr, "lc: used=%zu counted=%zu\n", u1, b64);
+                    return bad("lc carve != count");
+                }
+                void* q1 = moe_scratch_alloc(4096);       // "MMQ" after region
+                if (!q1) return bad("lc borrow");
+                ws_region_release();
+                for (auto& s : g_moe_segs) if (s.used) return bad("lc release left cursors");
+                if (!ws_region_acquire(64, E, NU, KVM)) return bad("lc acquire 2");
+                size_t u2 = 0; for (auto& s : g_moe_segs) u2 += s.used;
+                if (u2 != u1) return bad("lc re-acquire differs");
+                void* q2 = moe_scratch_alloc(4096);
+                if (q2 != q1) return bad("lc addresses moved");
+                ws_region_release();
+                for (auto& s : g_moe_segs) if (s.used) return bad("lc final cursors");
+                if (moe_scratch_live()) return bad("lc scratch live");
             }
             if (!moe_scratch_reset()) return bad("final reset");
             fprintf(stderr, "region selftest: PASS\n");
@@ -14393,6 +14447,16 @@ static bool rope_dev_selftest() {
                 // here - decode replays them unchanged, no rebuild needed.)
                 for (auto& kv : g_gdcgT) if (kv.second.ex) cudaGraphExecDestroy(kv.second.ex);
                 g_gdcgT.clear();
+            }
+            if (!g_ws_used0.empty()) {
+                for (size_t i = 0; i < g_moe_segs.size() && i < g_ws_used0.size(); ++i)
+                    g_moe_segs[i].used = g_ws_used0[i];
+                g_ws_used0.clear();
+                bool any = false;
+                for (auto& s : g_moe_segs) if (s.used) { any = true; break; }
+                g_moe_scratch_live = any;
+                mq_borrow_invalidate();   // moe_mmq_layer.cu
+                g_gl_ready = false;
             }
         }
         // ---- P2.4b: pinned host staging for the PLANNED chunk ----------------

@@ -266,6 +266,14 @@ void moe_mmq_free() {
     g_mq_ready = false; g_mq_T = g_mq_ncr = g_mq_ebg = g_mq_ebd = -1;
 }
 
+// Drop the cached borrow WITHOUT touching the slab (idempotent). Used by
+// ws_region_release: the region's cursor rewind frees these bytes, so the
+// next layer must re-borrow against the fresh cursor state.
+void mq_borrow_invalidate() {
+    g_mq_ready = false;
+    g_mq_T = g_mq_ncr = g_mq_ebg = g_mq_ebd = -1;
+}
+
 // ---- public: one layer, exact moe_grouped_layer contract ---------------------
 bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     const uint8_t* gbase, const uint8_t* ubase, const uint8_t* dbase,
@@ -291,6 +299,14 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
     // ---- borrow (keyed like the grouped driver) ------------------------------
     if (g_mq_ready && (g_mq_T != T || g_mq_ncr != ncr || g_mq_ebg != (int64_t)eb_g ||
                        g_mq_ebd != (int64_t)eb_d)) {
+        // A live prefill region owns the slab cursors: moe_scratch_reset
+        // would free the region's bytes under the swapped pointers. The
+        // borrow key is (T, ncr, eb_*) and ncr=T*NU is constant within a
+        // chunk, so this cannot happen with a region live - fail closed.
+        if (ws_region_active()) {
+            fprintf(stderr, "moe mmq: re-borrow REFUSED (region live)\n");
+            return false;
+        }
         if (!moe_scratch_reset()) {
             fprintf(stderr, "moe mmq: re-borrow REFUSED (cache owns the slab)\n");
             return false;
