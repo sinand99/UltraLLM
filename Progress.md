@@ -517,3 +517,104 @@ P2/P3 DESIGN DECISIONS (2026-12-28, after code audit of the ws statics):
 - Owner rules re-stated: never set AP_TO yourself (always 180 per autopilot.md);
   invoke as `cmd /c autopilot.bat <test.bat>`; do NOT build or run engine tests
   for log-only changes; build/test only after feature implementations.
+
+## P3 DESIGN NOTES + P4.0 (owner 2026-12-29: "nothing host-side in prefill")
+- FOUND: per-layer host round-trip in the MMQ path. forward.cpp:4505 passes HOST
+  vectors cur/acc/rowmap/sw; moe_mmq_layer.cu:563-581 H2Ds acc, D2Hs the reduced
+  result via malloc'd g_mq_host, and stream-syncs EVERY MoE layer (2 x T*E*4 bytes
+  x 48 layers per chunk). This is the "MoE 88% host / 124 syncs" cost, not just
+  the weight streaming. Strata keeps ALL activations device-resident; only expert
+  blobs cross PCIe. -> NEW P4.0: device-resident MoE I/O (device cur/acc/rowmap/sw;
+  d_cur chain already holds the residual on device; delete per-layer copies+sync;
+  g_mq_host readback gone). Do P4.0 BEFORE P4.1 issuer (overlap is meaningless
+  while every layer walls to host).
+- Ring facts for the record: our streaming ring IS VRAM (G/D ping-pong blocks,
+  2 groups deep). Strata: byte-budget ring ~130 slots + issuer thread <=16 ahead.
+  Deeper ring = extension of P4.1 (ring bytes already counted in the chunk
+  planner budget). g_stage[2] pinned host copy exists ONLY because ~6.3 GB of the
+  expert arena is UNREGISTERED (44 GiB WDDM pin cap); async H2D from pageable
+  fails in this process. Keep it as the pageable-tail fallback only.
+- Strata auto-chunk rule (generate.cpp:10540-10665, port the RULE): budget =
+  min(cache_slots - lend_keep(128), 90% of slots) in BYTES; bisection on a
+  256-token grid (bytes_needed is monotone in T) for the largest T whose
+  buffers fit; ring and chunk share the budget and the ring WINS (measured:
+  ring slot ~0.53 tok/s vs chunk token ~0.05). Our P3.1: budget = lent slab
+  bytes (full-lend today; P3.4 makes it 90%+keep), fit(T)=ws_region_bytes(T)+
+  moe_mmq_borrow_bytes(T) <= budget, same 256-grid bisection, ceiling 4096.
+  g_planned_chunk feeds ws_region + pinned staging + chunk loop automatically.
+
+## P3 PLAN (locked 2026-12-29, faithful to Strata generate.cpp:10540-10665 rule)
+1. moe_mmq_borrow_bytes(T,E,FE,NU) in moe_mmq_layer.cu (+gemv_quant.cuh decl):
+   EXACT mirror of the borrow block (same order, per-item (b+255)&~255 rounding,
+   worst-case ebg/ebd over the fixture type set {18,20,21,22,23,42} like
+   mq_stage_reserve, cap=group_cap_rows(T,MQ_MAXE,NU), IDT rows =
+   mmq_ids_table_rows(ncr,ncr), Dm split at seg_rows=256MB/(E*4)).
+2. Planner (forward.cpp, replaces the RUNGS ladder): single reserve_rung(512);
+   then biggest_chunk bisection on the 256-grid (Strata's exact loop) over
+   fit(T)=ws_region_bytes(T)+moe_mmq_borrow_bytes(T) <= slab_total (full-lend
+   today; P3.4 switches to 90%+keep). Ceiling 4096 (our max_ctx test bound;
+   Strata's auto-max analogue). g_planned_chunk = max(512, best). FNX_CORE_CHUNK
+   still overrides. One LOGI with the arithmetic (region bytes + mmq bytes vs
+   slab) - P3.3 gate.
+3. CURSOR LIFECYCLE FIX (required before any chunk>512 can run multi-chunk):
+   - ws_region_acquire snapshots per-segment used into g_ws_used0; ws_region_release
+     rewinds segments to that snapshot AND calls mq_borrow_invalidate() (new: clears
+     g_mq_ready without touching cursors) + g_gl_ready=false for the legacy driver.
+   - MMQ/grouped re-borrow path: moe_scratch_reset ONLY when no region is live
+     (new ws_region_active()); with a region live a re-borrow inside one chunk
+     cannot happen (ncr constant per forward_run) - if it ever does, fail closed.
+   - kv-stage bytes: moe_slab_release already zeroes cursors (unchanged behavior:
+     rebuild re-carves it); planner counts slab_total minus nothing (kv stage is
+     re-borrowable during prefill exactly like today).
+4. ktest FIRST (engine untouched): case G = borrow-mirror vs real borrow (borrow
+   into the ktest slab at T=128 with mq regions? no model -> mirror-vs-mirror:
+   assert monotone increase, 256-grid bisection picks the largest fitting T for
+   synthetic budgets, fit(T) == real carve success/failure on a 2x256MB test slab
+   via moe_scratch_alloc of the mirrored sizes).
+5. Engine: test_long must pick chunk ~2048-3072 (region+mmq ~2.0-2.4GB < 2684MB
+   slab) -> expect >=250 tk/s prefill band per plan row 1.3 interim; test_short
+   unchanged (53 < any chunk). Commit P3.
+
+## P3 REVERT + FINDINGS (2026-12-29, owner: "revert to clean P2, start P3 over, step by step")
+STATE: all uncommitted P3 code (planner bisection, moe_mmq_borrow_bytes, region
+lifecycle fix, FNX_WS_ARM/FNX_REGION_ONLY/SKIP/GUARD diagnostic knobs) was
+REVERTED. Source tree == 638abd2 (P2 commit) again. The P3 PLAN above stays
+the design of record; only the EXECUTION restarts, one small step at a time.
+
+FACTS ESTABLISHED (do not re-verify; they narrow the restart):
+1. P2 clean baseline is the reference: fnx_fwd_20261229_013510.log (slab 2.68
+   GB, 1279 experts, graph-MoE SELF-CHECK armed, ids correct). test_long
+   111 tk/s @ chunk 512. Any P3 step that loses any of these = regression.
+2. With the P3 planner + region swap at T=768: prefill ids = 0 (numerical
+   corruption). The CONTROL run FNX_CORE_CHUNK=768 + FNX_WS_ARM=768 (region
+   swaps disabled by arm size) was CORRECT (ids, graph armed) -> the T=768
+   kernels and pinned staging are fine; the region buffer SWAP itself is the
+   corruption source.
+3. Eliminated by probes (on the now-reverted tree): GDN-scr swap alone (skip
+   mask), small write-overruns (64KB guard gaps per region item changed
+   nothing), gt_buf cap/unit mismatch (checked by reading), segment size
+   (512MB segments -> slab shrinks to 1879 MB, owner-rejected; 256MB stays).
+4. The bisection planner itself works: plans 768/1792/2048, carve never fails,
+   no FATAL, graph-MoE arms fine. 154.5 tk/s prefill was MEASURED at plan
+   1792 (fnx_fwd_20261229_024139.log) - the speed upside is real; only the
+   numbers were wrong.
+5. "graph-moe: device tables not armed" appeared in some >512 runs but NOT
+   in the clean P2 graph-armed runs -> suspect it is a downstream symptom of
+   the corrupted prefill (self-check fails -> not armed), not a separate bug.
+
+RESTART SEQUENCE (each step: ktest first, then ONE engine test; never mix
+ktest and autopilot in one command; AP_TO default 180):
+  A. Cursor-lifecycle audit at chunk=512 (region dormant there -> zero engine
+     risk): ktest multi-chunk acquire/fill/release/acquire sequence proving the
+     used0 rewind + MMQ borrow invalidation contract (P3 plan item 3).
+  B. Numerical isolation at T=768 in ktest against the CLEAN tree: acquire a
+     region on the ktest slab, run one REAL consumer (fa2 or gemm_t fixture)
+     at 512 (arm) and at 768 (region), compare vs CPU reference. The
+     adjacency/cap/aliasing suspects were only probed on the dirty tree;
+     re-test cleanly. Suspects: (a) two consumers sharing one persistent
+     buffer now get TWO region buffers (or vice versa) breaking an implicit
+     alias, (b) a getter caching the base pointer before the swap.
+  C. Only after B is green: re-apply the planner as the small proven diff,
+     FNX_CORE_CHUNK=768 fixed first, verify ids + graph armed, then 1024,
+     then enable auto bisection.
+  D. P3.4 partial lend (short-prompt fix), then P4.0 device MoE I/O.
