@@ -886,3 +886,201 @@ random decode drift), coherent text.
 STATUS: T6 (C1 pre-fill + C2 tail-lend + C3 refill) LIVE AND CORRECT IN
 BOTH DIRECT MODES. §23 row 1.2 items 1-6 all done. Next: row 1.3
 (auto-chunk policy - the lend/chunk interplay it owns) per §23.
+
+## R1.3 PLAN v1 (2026-12-30, GO'd by owner - chunk policy auto + layer-major walk + prefill attention TC)
+GATE: prefill 500+ tk/s on test_long (stretch 900-1800 @32K per §23 row 1.3, Strata 3060-8GB bar = 820);
+test_short must stay fast (short prompts: auto-chunk must not over-size small reads); decode no regression
+(5.0-7.2 tk/s, ids parity per parity_check.md; prefill KL < 0.080). FULL REPLACE per §23 "what port means":
+after the gate the fixed-512 arm and the host qsa_body prefill attention are OBSOLETE (marked, not called);
+FNX_ env A/B arms live only until the gate passes. Card = RTX 3070 Ti 8GB sm_86 (owner 2026-12-30) =
+exactly Strata's small_card_prompt_path class -> layer-major is their DEFAULT for us, not optional (§24.1).
+
+VERIFIED OUR SIDE (2026-12-30):
+- forward.cpp:1411 g_planned_chunk=512 fixed; PARKED auto-planner at :1610-1683 already has the scan SHAPE
+  (bisection 256-grid, fits(): ws_bytes_needed delta + moe_mmq_borrow_bytes + keep-128 + 85% cap + MQ-in-lend
+  + WDDM 10-seg cap). Loan MECHANICS (TALEND/REFILL/pre-fill) live since T6 (954fca9). Re-arm = task A3.
+- Prefill QSA attention = HOST qsa_body (forward.cpp:8333-8340) = exactly the path Strata measured as 21%
+  of a 32K prompt. Replace with qsa_prompt_attn TC (task C). fa2_decode (T==1/vwWin) is the DECODE path -
+  untouched.
+- Indexer top-k = qsa_score_T + qsa_topk_tau/qsa_score_pick (gemv_quant.cu:12774+): EXACT top-512
+  (score desc, index asc - qsa_tau_selftest pins the tie rule). Their radix-select + topk_512 is a SPEED
+  replacement (0.1-0.2 ms/query at 32K -> gone); our selftest stays the acceptance gate (task D).
+- No fused-expert path in our engine -> small_card_prompt_path's fused_off half is trivially satisfied;
+  only the layer_major half is portable (port rule verbatim anyway, test it).
+
+VERIFIED THEIR SIDE (2026-12-30):
+- Rules (include/strata/prefill/*.hpp) + 28 pure tests (tests/prefill/). switch_point floor_for_card ON for
+  cc 8.6 single-card (prefill.cpp:441-580 set_card_expert_share feeds resident/total/blob_mb/link probe/sm/cc).
+- stream_floor: MMQ builds = 1024 default unless switch_point lowers it (stream_floor_default args at
+  prefill.cpp:559-597). equal_cut: DEFAULT-ON only in no-MMQ builds; MMQ builds = opt-in STRATA_PREFILL_EQUAL=1
+  (generate.cpp:10472-10489) - port with the same default, env FNX_PF_EQUAL.
+- plan_lend scan (generate.cpp:10586-10681): kAutoLendPct=85 (90 if pinned share>=0.9, 100 if keep!=128);
+  auto_ceiling=max(8192,...); DEFAULT = largest chunk that KEEPS THE STAGING RING FULL (ring worth ~10x
+  chunk tokens, measured); bytes budget = min(slots-keep, pct*slots)*max_blob; fallback list {32768..256}.
+  Our ring twin = the MMQ staging pool (P1) - the scan must keep it full too.
+- lm_run decision + sizing (prefill.cpp:7508-7703): declines (peer GPU, image prompt, KVA, batch-yield,
+  forced chunk, nibble, non-MMQ formats); min super-chunk = 2*chunk; S target 8192 = kLmDefaultTokens,
+  32768 = kLmDefaultOnTokens when walk is rule-ON (our case); margin 96 MiB explicit / 512 MiB by default
+  (we are rule-default -> 512 per lm_margin_bytes, port verbatim); fit = largest multiple of chunk that fits
+  free-minus-margin; R rows in VRAM only if whole S fits there, else pinned host (bigger S wins).
+  dev_bytes(s,r_dev) = s*[(2N+HC+2K)*4 + N*2 + (r_dev?D*4:0)] + lm_table_ints(s*K,T*K)*4 + 4096 +
+  (r_dev?0:T*D*4+256); lm_table_ints=5*rows+3*(NE+rows/G+2).
+- qsa_prompt_attn.cu (2571 ln): v2 = FP16 m16n8k16 MMAs (int8 codes exact in fp16, per-64 scales fp32),
+  one block per (query,KV-head), 32-cell chunks, online softmax, no split-K/merge; v3 PROMPT_ATTN_IMMA =
+  BOTH products on INT8 tensor cores (m16n8k32 s8/u8, int32 acc), int8 KV read directly - ON by default
+  sm_80+ since 0.2.7 (their code :2554-2560). Port v2+v3, default v3 on our card. Parity harness
+  qsa_prompt_attn_parity.cpp exists.
+- qsa_select.cu (3913 ln) radix-select 4-pass block top-k + qsa.cu (821 ln) topk_512 = 32-pass binary
+  lifting EXACT ggml top-k (ties index-asc), kTopkMaxCells bound. Tests: qsa_two_pass_test.cpp.
+- §14 settings to adopt in this row: prefill auto (rule), STRATA_PF_GROUP_SCRATCH=1 (we have it: FNX_MQ_CAP),
+  STRATA_PF_HC_REGION=1 (HC read scratch INSIDE the borrowed region - our ws sizing must mirror before big
+  chunks are safe), PREFILL_CPU_SHARE=0 (we have no prefill CPU split - stays off), kv int8 (done).
+  Row constants verbatim: FNX_PREFILL_LEND_PCT=85, FNX_PREFILL_LM_MARGIN_MIB (96/512 per rule), KV_GROW_INIT=16384.
+
+TASK SPLIT (order = dependency; each sub-task builds + ktest before the next):
+A1 pure rules port: stream_floor_rule + switch_point_rule (+ card probe wiring: slots/total/blob MB/link
+   GB/s at init, sm=61, cc 8.6) -> src/core/prefill_rules/*.hpp (namespace fnx::prefill) + ktest ports of
+   stream_floor_rule_test, switch_point_rule_test. No engine change.
+A2 pure rules port: fit_out_rule (scan_tail/pick/loan_fits/biggest_chunk) + equal_cut_rule + loan_rules
+   (walk_chunk, tail sizing) + ktest ports of their tests. No engine change.
+A3 engine auto-chunk: re-arm the PARKED planner through fit_out::biggest_chunk + the ported rules;
+   stream-floor from A1 gates staged-vs-streamed; ring-full-preserving scan (our staging pool); 85% cap +
+   keep-128 via moe_mmq_borrow_bytes mirror (ktest keeps mirror exact); HC-region-inside-borrow (§14) if
+   the scan needs the VRAM; equal-cut behind FNX_PF_EQUAL (default per their MMQ build); KV_GROW_INIT.
+   Gate: test_long at auto chunk (expect ~1536-2048 on 8GB), no crash, ids parity, measure.
+B1 LM decision+sizing pure: port small_card_prompt_path + prefill_layer_major_resolve + lm_prepare
+   decline-list + S sizing + dev_bytes + lm_table_ints as pure code + ktest (arch_defaults_test cases
+   for the rule, sizing formula checks).
+B2 LM buffers: LmBufs reserve (acc rows + device tables + pinned-host R ring) BEFORE pin; grow-only path
+   for the walk only when rule-ON; margin rule.
+B3 LM walk body: layer-major loop per deep_scan (per-layer blob prefetch via T6 issuer; per sub-chunk
+   attention+router+shared with FFN deferred into acc; ONE readback+grouping for the whole super-chunk;
+   ONE grouped MMQ pass per super-chunk; moe_scatter_add into acc; HC write of layer l at l+1's pass).
+   Reuse T6 gather-ahead + group-scratch unchanged.
+B4 LM parity + A/B: FNX_PF_LM=1/0 vs chunk-major; KL/ids gate vs Strata outputs (group-order FP32 sums =
+   their normal, NOT bitwise vs our chunk-major - explain deltas only).
+C1 qsa_prompt_attn port (v2 v2-block + v3 IMMA): new .cu TU with the §23 compile rule flags; ktest parity
+   harness vs host qsa_body (their qsa_prompt_attn_parity shape); gate = exact/near-exact scores + timing.
+C2 engine switch: prefill (T>1) attention -> qsa_prompt_attn; qsa_body host path OBSOLETE for prefill after
+   gate (kept as A/B FNX_PA=0 until then); mask/skip semantics identical to sel path.
+D1 indexer: port qsa_select radix-select + qsa.cu topk_512 (kTopkMaxCells) as device path replacing
+   qsa_tau_kernel+pick; acceptance = qsa_tau_selftest PASS + their qsa_two_pass_test port + timing.
+E  final: flip defaults ON per small_card rule (auto-chunk + LM walk), remove fixed-512 default arm +
+   A/B envs, §23 row 1.3 status update, commit.
+RISK NOTES: (1) 8GB VRAM: auto chunk ~1.5-2K ws delta + ring-full scan fights KV/slab - the scan IS the
+arbiter, mirror exactness is the invariant (ktest). (2) LM walk is the largest code change in the project;
+B1/B2/B3 each build+test separately; B3 must not touch decode graphs. (3) IMMA kernel is sm_80 mma PTX -
+compiles for sm_86 (their default table proves it runs on 3060). (4) WDDM: sparse events only (§16.1).
+
+## R1.3 PLAN v1.1 CORRECTIONS (2026-12-30 second check, owner: "KV_GROW is opt-in, not used here;
+## never use opt-in env vars unless explicitly enabled in Strata's json")
+POLICY (owner, binding): a Strata switch is adopted ONLY if (a) it is ON by default in their shipped
+build for OUR class (sm_86 single card, MMQ build - verified per-switch below), or (b) strata-iq3_s.json
+names it (§14 list). Pure opt-in switches are ported as RULE+TEST only when row 1.3 names them (equal_cut,
+share_own, loan tail rules) and are NOT wired into the engine (no FNX_ knob). Our own temporary A/B knobs
+are allowed ONLY for our new default-ON features during bring-up (FNX_PF_CHUNK force, FNX_PF_LM, FNX_PA)
+and are deleted at E.
+Per-switch ruling for 1.3:
+- switch_point: DEFAULT-ON for cc8.6 single discrete card (prefill.cpp:441-472 enabled()) -> adopt.
+- stream_floor: shipped default 1024 (kStreamFloorDefault) -> adopt the constant + rule.
+- equal_cut: opt-in in MMQ builds (generate.cpp:10472, STRATA_PREFILL_EQUAL=1), NOT in the json ->
+  port rule+test per the row, NO engine wiring, NO knob. (Their 922-934 t/s runs = plain cut.)
+- share_own / PREFILL_CPU_SHARE: json pins =0, and §6.3 item 5 keeps all rows on device -> rule+test
+  only, no wiring.
+- KV_GROW_INIT=16384: their opt-in KV-grow system; our tree has NO KV-grow (grep 2026-12-30: none) ->
+  OUT of 1.3 (belongs with KV streaming, V9-3/6 territory). The §23 row lists it as a constant for the
+  day that system lands, not for this row.
+- PROMPT_ATTN_IMMA (v3 kernel): NOT an opt-in - ON by default sm_80+ since 0.2.7 in the shipped build
+  (qsa_prompt_attn.cu:2554-2560) -> C1 default = v3 IMMA; v2 FP16 kept as their fallback only.
+- PF_GROUP_SCRATCH=1, PF_HC_REGION=1, PREFILL_CPU_SHARE=0: in the json. Group-scratch already live
+  (FNX_MQ_CAP). HC_REGION: VERIFIED ALREADY SATISFIED - our ws_bytes_needed counts the HC chain
+  (gemv_quant.cu:14336-14339) inside the same chunk budget the scan prices; no separate task, A3 only
+  re-checks no HC alloc sits outside ws. CPU_SHARE: we have no prefill CPU split -> nothing to do.
+- lm margin: port the RULE verbatim (96 MiB when the walk is env-named, 512 MiB when rule-default -
+  we are rule-default -> 512). The §23 "96" is the A/B-arm value, not the default.
+SEMANTIC CORRECTIONS (verified 2026-12-30):
+1. Our engine needs NO separate "stream all" walk: at T=1024 an expert's P(not routed by any token) =
+   (1-10/512)^1024 ~ 1e-9, so above the floor the gather walk already reads ~all 512 blobs/layer; the
+   issuer walks ids ASCENDING per layer (moe_mmq_layer.cu dmask scan) = sequential. stream_floor/
+   switch_point therefore drive the chunk scan + cut rules only. (This is also why T6's test_long worked
+   unchanged at 7 chunks.)
+2. A3 scan budget = the FAITHFUL model: the loan comes OUT of the expert-cache slots (keep 128, cap 85%,
+   bytes = slots x max_blob), ws delta + MQ regions + staging pool all paid from it, then REFILL after
+   the prompt (T6 mechanism). The PARKED fits() priced free VRAM instead - rewrite to ported
+   fit_out/loan_fits shape; auto ceiling 8192 (their default; parked hi=4096 was a stopgap).
+   Owner data point: chunk 1792 previously = 154 tk/s on this card -> the 500 gate is reachable with
+   1.2 pipeline + big chunk + C.
+3. LM buffers: their lm_prepare allocates per prompt (cudaMemGetInfo at prompt time); our §1 forbids
+   allocs after pin. B2 = size the SAME formula at startup (fit() vs free-after-reserve, margin rule),
+   reserve before pin, and at prompt time DECLINE the walk if unavailable (their decline path, not a
+   resize). RISK (flag to owner if it bites): the LM accumulator costs ~20.5 KB/token of VRAM
+   ((2N+HC+2K)*4+N*2 per dev_bytes); min super-chunk = 2T. On 8 GB after model+KV+cache the walk may
+   be DECLINED by the rule itself; their small-card wins were measured on 12 GB cards. If the rule
+   declines LM on our card, that is a finding to report, not to paper over - row 1.4 (head-alias) is
+   the designed VRAM lever, do NOT pull it into 1.3 without owner GO.
+4. C1 has its device planes already: qsa_reserve reserves the nv-sized QSA pool + T-sized Q/S/S2/I and
+   ws_bytes_needed counts them "CONSUMER formulas (qsa_reserve/qsa_prompt_attn)" (gemv_quant.cu:14327).
+   C1 = port the kernels + ktest parity vs host qsa_body; C2 rewires the prefill call site.
+5. D1 scope precise: replace our device tau+pick (qsa_tau_kernel/qsa_score_pick) with their TWO-PASS
+   indexer: qsa_select block-score warp pass + 4-pass radix-select over block ids, then qsa.cu
+   topk_512 32-pass binary-lifting refinement = EXACT ggml top-k (ties index-asc). Our
+   qsa_tau_selftest + their qsa_two_pass_test = acceptance.
+6. B/C/D have NO mutual dependencies; only B's super-chunk sizing reads the chunk from A. NEW EXEC
+   ORDER (cheap wins first, B = largest risk last): A1,A2,A3 -> C1,C2 -> D1 -> B1,B2,B3,B4 -> E.
+   (Their 32K census: old attention path = 21% of prompt time; ours is a HOST body -> C is our biggest
+   single prefill win after A.)
+
+## R1.3 PLAN v1.2 - SMALL-CARD PATH CONFIRMED IN STRATA'S OWN LOG (2026-12-30, owner asked to verify)
+strata-iq3_s.log:19915 (their 8GB-class reference box): "strata serve: small expert cache: the default
+prompt path would read in chunks of 1792 tokens (under 8192), so prompts read with the unfused experts
+and, from two chunks, the layer-major walk (chunk 1792 tokens)". => YES: their shipped engine AUTO-TOOK
+the small-card path on our exact card class, at chunk 1792 (same number our earlier auto scan gave).
+Enable chain (code-verified): generate.cpp:11695-11741 small_card_prompt_path fires when the auto chunk
+< 8192 (single CUDA card, native pack, auto; STRATA_PF_SMALL=0 = their off switch, user-named
+STRATA_PF_FUSED/STRATA_PREFILL_LAYER_MAJOR win) -> THE ENGINE ITSELF sets STRATA_PREFILL_LAYER_MAJOR=1
+(_putenv_s Windows) -> prefill.cpp:8993-8996 lm_env_explicit()==true -> lm_by_default_ = FALSE ->
+lm_margin_bytes = 96 MiB and super-chunk target = kLmDefaultTokens = 8192 (NOT the 512/32768 pair -
+my v1.1 note was wrong; §23's "96 MiB" is exactly this path. CORRECTED CONSTANTS: margin 96 MiB,
+S target 8192, min S = 2 x chunk, fit() shrinks S by chunk steps to free-minus-96MiB).
+Log behavior on 8GB (what our port must reproduce):
+- "R in pinned RAM" in EVERY line (their auto mode: R-VRAM only if whole S fits, never true on 8GB);
+- super-chunks 3584/5376/7168 = multiples of chunk 1792, under the 8192 target, sized by free VRAM
+  (257-456 MiB free before walk); one grouped pass per super-chunk: 136-165k blobs = 279-329 GB
+  streamed per 37K-token prompt (~7.5 MB/token vs chunk-major ~3x that);
+- declines named: "layer-major off for this prompt: a short prompt" / "an image prompt" -> short
+  prompts keep the chunk-major walk automatically (our "short prompts fast" requirement is the rule,
+  not extra code);
+- measured LM throughput in these lines: 37033 tok/32.4 s = 1143 t/s, 21729/18.3 = 1185 t/s -> the
+  900-1800 band of row 1.3 comes from THIS path on 8GB-class VRAM. The LM-VRAM decline risk from
+  v1.1 is resolved: 96 MiB margin + R-in-pinned works on 257 MiB free.
+- small-card path also RE-SCANS the chunk after switching layout (their unfused layout buffers differ);
+  our engine has one layout (MMQ = their unfused) -> one scan, no re-scan.
+NO CHANGE to task split; B1/B2 constants updated (margin 96, target 8192, min 2T, R pinned-first as
+their auto rule gives on our card).
+
+## R1.3 NOTE (owner 2026-12-30): switch_point constants = A6000 fit + card scaling
+The Constants in switch_point_rule.hpp are fitted on an RTX A6000; the rule
+transfers them to other cards via constants_for() (copy cost x blob_mb /
+link_gbps, compute cost x 84/SMs; s0/u(T) shared - same model/router, so
+u(T) transfers). Our card's real inputs: blob ~2.05 MB (slab / 2046500),
+link = OUR start-up pinned H2D probe (not their 12.2), SMs = 48. The
+scaling predicted the A4000 crossing within one grid step, so the default
+expectation is "close enough". DISCIPLINE: port verbatim first (A1), then
+A3's gate run measures the actual staged-vs-streamed crossover on our card
+(chunk-size sweep at fixed prompt, cost-per-token curve); if the measured
+crossing is > 1 grid step from the rule's floor, re-fit Constants locally
+(structure unchanged) and note the deviation in this file. Do NOT pre-tune
+blindly.
+
+## R1.3 NOTE #2 (owner 2026-12-30): stream_floor values ALSO need local re-fit
+stream_floor_rule.hpp's kStreamFloorDefault=1024 ("measured on a discrete
+card" = A6000-class) and the 64 floors are measured values too, not
+derived constants. For our engine the floor decides chunk-shape policy
+(equal-cut tail threshold, LM sub-chunk behavior, scan feasibility) and
+our real crossover is a property of OUR card + OUR walk. Same discipline
+as NOTE #1: port structure verbatim; after A3 goes live, measure our
+staged-vs-streamed cost curve (chunk sweep on a fixed prompt, cost/token)
+and re-fit kStreamFloorDefault (and the switch_point Constants) to our
+card. Record before/after values + the measured curve in this file; keep
+the rule structure unchanged. The unit tests pin the mechanism, not the
+fitted numbers - they stay valid across a re-fit.

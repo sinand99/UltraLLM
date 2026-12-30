@@ -14,6 +14,8 @@
 #include "gemv_quant.cuh"
 #include "gdn_ab.cuh"
 #include "../../src/core/verify.h"
+
+namespace prules { bool stream_floor_rule_test(); bool switch_point_rule_test(); }
 #include "../../src/cpu/vec_dot_avx2.h"
 #include "../../src/cpu/iq_grids.h"
 
@@ -110,6 +112,9 @@ int main(int argc, char** argv) {
     if (mmq_only) return ktest::mmq_selftest() ? 0 : 1;
     const bool region_only = argc > 1 && !strcmp(argv[1], "--region");
     if (region_only) return fnx::cuda::prefill_region_selftest() ? 0 : 1;
+    // §23 row 1.3: pure-C++ policy rule ports (Strata tests/prefill, verbatim).
+    if (!prules::stream_floor_rule_test()) ++fails;
+    if (!prules::switch_point_rule_test()) ++fails;
     ktest::probe_fastmath();
     if (!fnx::cuda::prefill_region_selftest()) ++fails;  // P2 region contract
     if (!fnx::cuda::moe_lend_selftest()) ++fails;        // T6 lend/refill allocator contract
