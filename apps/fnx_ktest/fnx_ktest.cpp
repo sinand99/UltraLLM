@@ -16,6 +16,9 @@
 #include "../../src/core/verify.h"
 
 namespace prules { bool stream_floor_rule_test(); bool switch_point_rule_test(); }
+namespace prules2 { bool equal_cut_rule_test(); bool fit_out_rule_test(); bool loan_rules_test();
+                   bool plain_floor_rule_test(); bool share_own_rule_test(); bool staged_fo_rule_test();
+                   bool staged_group_rule_test(); }
 #include "../../src/cpu/vec_dot_avx2.h"
 #include "../../src/cpu/iq_grids.h"
 
@@ -115,6 +118,13 @@ int main(int argc, char** argv) {
     // §23 row 1.3: pure-C++ policy rule ports (Strata tests/prefill, verbatim).
     if (!prules::stream_floor_rule_test()) ++fails;
     if (!prules::switch_point_rule_test()) ++fails;
+    if (!prules2::equal_cut_rule_test()) ++fails;
+    if (!prules2::fit_out_rule_test()) ++fails;
+    if (!prules2::loan_rules_test()) ++fails;
+    if (!prules2::plain_floor_rule_test()) ++fails;
+    if (!prules2::share_own_rule_test()) ++fails;
+    if (!prules2::staged_fo_rule_test()) ++fails;
+    if (!prules2::staged_group_rule_test()) ++fails;
     ktest::probe_fastmath();
     if (!fnx::cuda::prefill_region_selftest()) ++fails;  // P2 region contract
     if (!fnx::cuda::moe_lend_selftest()) ++fails;        // T6 lend/refill allocator contract
