@@ -1084,3 +1084,41 @@ and re-fit kStreamFloorDefault (and the switch_point Constants) to our
 card. Record before/after values + the measured curve in this file; keep
 the rule structure unchanged. The unit tests pin the mechanism, not the
 fitted numbers - they stay valid across a re-fit.
+
+## R1.3 NOTE #3 (owner 2026-12-30): ALL rule headers carry foreign-card defaults - blanket re-tune policy
+Every ported rule header encodes measurements from OTHER cards, not the
+3070 Ti: switch_point Constants (A6000 fit), stream_floor 1,024/64
+(A6000-class / integrated), equal_cut kEqualMinChunk=6,144 /
+kEqualMinChunk2=5,400 / kEqualMinApplies=8,192 (RTX 4090 + RTX 5070
+rows), plain_floor 1,536 (RTX 5070), staged_fo short_read=24 (Strix),
+kLm* margins/targets (their boxes). fit_out + loan_rules are structure
+only (no card constants). POLICY (extends NOTE #1/#2 to the whole set):
+(1) port verbatim - keep their numbers as STARTING values and their
+tests as the mechanism pin; (2) every card-dependent constant is a
+re-tune target once our own measurements exist (A3 chunk-scan gate sweep
+-> stream_floor/switch_point/equal_cut minima; B/C benches -> LM and
+attention constants); (3) any local change goes in a clearly marked
+"LOCAL (3070 Ti, measured YYYY-MM-DD)" block next to the original value,
+original kept as comment; never silently. (4) The ktest rule tests get a
+LOCAL variant only when a re-tune changes an asserted boundary; the
+verbatim tests stay as the model reference.
+
+## R1.3 NOTE #4 (owner 2026-12-30): single-card simplification pass — deferred to END of 1.3
+Owner asks: do we need all these chunk policies for ONE card? Strata's rules carry
+branches for card classes we do not have (integrated/APU, gfx1151/HIP, layer splits,
+peer cards, multi-slot batches, head aliases, MMQ-off builds, plain/non-native packs,
+trellis folds, the AMD/CUDA class tables) — on our single 3070 Ti those branches are
+dead code at runtime; only the numeric constants and the auto-scan/loan machinery
+matter for us.
+DECISION: keep the verbatim ports THROUGH the port+test+gate phase (fidelity first,
+tests pin the mechanism); THEN, at the END of row 1.3 (after the A3 gate and the B
+lm_run work are green), do a "single-card consolidation" step:
+  - collapse branches that can never fire on our one RTX 3070 Ti into the taken path
+    (hard-code the constants we measured, delete the dead class tables/branches),
+  - keep the auto-scan (fit_out), loan walk (loan_rules), equal-cut (equal_cut) and
+    switch_point crossing math — those ARE our runtime logic,
+  - keep the rule tests, trimmed to the surviving functions (mechanism still pinned),
+  - record every deletion in the commit message so it can be traced back to the
+    verbatim port.
+This step must NOT come before the gate: the gate needs the faithful port to compare
+against Strata's behavior.
