@@ -19,6 +19,7 @@ namespace prules { bool stream_floor_rule_test(); bool switch_point_rule_test();
 namespace prules2 { bool equal_cut_rule_test(); bool fit_out_rule_test(); bool loan_rules_test();
                    bool plain_floor_rule_test(); bool share_own_rule_test(); bool staged_fo_rule_test();
                    bool staged_group_rule_test(); }
+namespace prules3 { bool small_card_rule_test(); }
 #include "../../src/cpu/vec_dot_avx2.h"
 #include "../../src/cpu/iq_grids.h"
 
@@ -125,9 +126,11 @@ int main(int argc, char** argv) {
     if (!prules2::share_own_rule_test()) ++fails;
     if (!prules2::staged_fo_rule_test()) ++fails;
     if (!prules2::staged_group_rule_test()) ++fails;
+    if (!prules3::small_card_rule_test()) ++fails;   // row 1.3 A3 small-card path
     ktest::probe_fastmath();
     if (!fnx::cuda::prefill_region_selftest()) ++fails;  // P2 region contract
     if (!fnx::cuda::moe_lend_selftest()) ++fails;        // T6 lend/refill allocator contract
+    if (!fnx::cuda::moe_region_lend_scenario_selftest()) ++fails;  // A3 lend->region one-layout
     if (!ktest::act_q81_selftest()) ++fails;   // §23 row 1.1 q8_1 activation contract
     if (!ktest::mmq_selftest()) ++fails;       // §23 row 1.2 grouped IQ MMQ path
     if (!fnx::cuda::hc_combine_selftest()) ++fails;

@@ -26,6 +26,13 @@
       <StackReserveSize>8388608</StackReserveSize>
     </Link>
     <CudaCompile>
+      <!-- CUDA 13.4.props computes its default CompileOut from $(IntDir) at
+           IMPORT time - before this file is imported - so the default falls
+           back to $(ProjectDir) and .cu.obj files land in the source tree.
+           Pin it here: this ItemDefinitionGroup is evaluated after IntDir is
+           set and after the CUDA default, so it wins. Same file names as
+           before; Lib/Link pick the objs from this same metadata. -->
+      <CompileOut>$(IntDir)%(Filename)%(Extension).obj</CompileOut>
       <CodeGeneration>compute_86,sm_86</CodeGeneration>
       <CppLanguageStandard>c++20</CppLanguageStandard>
       <Optimization Condition="'$(Configuration)'=='Release'">O3</Optimization>

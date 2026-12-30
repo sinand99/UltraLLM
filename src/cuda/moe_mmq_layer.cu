@@ -109,7 +109,7 @@ bool g_mq_ready = false;
 // borrow-mark rewind (moe_scratch_reset with the T6 mark, or a slab
 // release) invalidates them -> force a re-borrow on the next call.
 uint64_t g_mq_gen = 0;
-int64_t g_mq_T = -1, g_mq_ncr = -1, g_mq_ebg = -1, g_mq_ebd = -1;
+int64_t g_mq_T = -1, g_mq_ncr = -1;
 int64_t g_mq_idt_rows = 0;
 int64_t g_mq_cap = 0;        // group-scratch row cap (group_cap_rows below)
 int64_t g_mq_dm_a = 0;       // Dm rows in slab A (slab B holds ncr - g_mq_dm_a)
@@ -257,16 +257,28 @@ bool moe_mmq_direct_eligible(int gu_ty, int dn_ty, int64_t E, int64_t FE) {
     return mq_direct_ok(gu_ty, dn_ty, E, FE);
 }
 
-// ---- count mirror for the chunk planner (P2 rework, §6.4) ------------------
-// EXACTLY the device bytes moe_mmq_layer borrows from the slab for a chunk
-// of T tokens: same order, same per-item 256 B rounding as
-// moe_scratch_alloc, same worst-case ebg_max/ebd_max type sweep, same
-// MQ_MAXE-worst group cap. The planner prices the cache lend with this
-// (Strata fits_one, generate.cpp:11589): the MQ regions must fit the
-// shrunken slab alongside the min_slots cache floor. ncr = T*NU (every
-// token routes exactly NU rows - the entry checks enforce it).
-size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
-    if (T <= 0 || E <= 0 || FE <= 0 || NU <= 0) return 0;
+// ---- ONE layout for the MMQ buffers (A3, Strata's mechanism) ---------------
+// Strata's Prefill has ONE device layout: relayout() carves EVERY buffer -
+// activations AND the MMQ group buffers (prefill.cpp:1671 "the one device
+// allocation the layout buffers are carved from") - from one contiguous
+// borrow with a pure bump Alloc, and bytes_needed_impl counts the SAME
+// sequence ("the one size used by carve, bytes_needed_impl and the three
+// places that write the ids", prefill.cpp:1882). The walk never allocates,
+// so no second borrower can ever fragment the borrow.
+// This is that mechanism: mq_region_run is the ONLY place the MMQ buffer
+// sizes are computed. Count mode prices the layout for the planner and the
+// lend (Strata bytes_needed/need_p); acquire mode carves it inside the
+// ws_region layout pass (or, with no region - the 512 arm - as the walk's
+// own single borrow). One function, two modes: the price and the carve
+// cannot drift, and there is exactly ONE allocation burst per layout.
+// ncr = T*NU (every token routes exactly NU rows - entry checks enforce).
+struct MqLayout {
+    MqRegions r;
+    int64_t cap = 0, rows_a = 0, idt_rows = 0;
+};
+static bool mq_region_run(int64_t T, int64_t E, int64_t FE, int64_t NU,
+                          bool acquire, size_t* bytes_out, MqLayout* out) {
+    if (T <= 0 || E <= 0 || FE <= 0 || NU <= 0) return false;
     size_t ebg_max = 0, ebd_max = 0;
     for (int t = 0; t < 64; ++t) {
         if (mmq::supported(t)) {
@@ -285,32 +297,95 @@ size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
         (int64_t)mmq::mmq_ids_table_rows((uint64_t)ncr, (uint64_t)ncr);
     // T4: direct mode forces WHOLE-GROUP ranges - STRATA_PF_GROUP_SCRATCH is
     // refused when MMQ_DIRECT is on for a layer (prefill.cpp:2146: the guard
-    // tables are per whole group), so GU/H/Hq hold all ncr rows. The mirror
-    // cannot know per-layer types: direct_mode() only is the authority here
-    // (a wrong guess only makes the planner conservative, never wrong).
+    // tables are per whole group), so GU/H/Hq hold all ncr rows. Per-layer
+    // types are unknown at layout time: direct_mode() is the authority
+    // (cap=ncr is also the upper bound of any group_cap_rows, so a layer
+    // that turns direct off later still fits).
     const int64_t cap = (mmq::direct_mode() == 1) ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU);
     const int64_t seg_rows = (int64_t)((256ull << 20) / ((size_t)E * 4));
     const int64_t rows_a = std::min<int64_t>(ncr, seg_rows);
-    auto al = [](size_t b) { return (b + 255) & ~(size_t)255; };
-    size_t sum = 0;
-    sum += 2 * al((size_t)MQ_NG * ebg_max + MQ_TAIL);   // G[0], G[1] (+ MMQ tail)
-    sum += 2 * al((size_t)MQ_NG * ebd_max + MQ_TAIL);   // D[0], D[1] (+ MMQ tail)
-    sum += 2 * al((size_t)MQ_NG * (ebg_max + ebd_max)); // RS[0], RS[1] blob rings
-    sum += 2 * al((size_t)(MQ_NG + 1) * 4);       // Bh[0], Bh[1]
-    sum += al((size_t)(MQ_MAXE + 1) * 4);         // Bfull
-    sum += al((size_t)T * E * 4);                 // Cu
-    sum += 2 * al((size_t)ncr * 4);               // Tk, Slot
-    sum += al((size_t)idt_rows * 4);              // IDT
-    sum += al(mmq::q8_bytes((size_t)ncr, E));     // Xq
-    sum += al((size_t)cap * (2 * FE) * 4);        // GU
-    sum += al((size_t)cap * FE * 4);              // H
-    sum += al(mmq::q8_bytes((size_t)cap, FE));    // Hq
-    sum += al((size_t)rows_a * E * 4);            // Dm slab A
-    if (ncr > rows_a) sum += al((size_t)(ncr - rows_a) * E * 4); // Dm slab B
-    sum += al((size_t)T * E * 4);                 // RdA
-    sum += al((size_t)T * NU * 8);                // RdR
-    sum += al((size_t)T * NU * 4);                // RdW
-    return sum;
+    MqRegions r{};
+    bool ok = true;
+    size_t bytes = 0;
+    // ONE taker for both modes: count adds the 256-B-rounded size, acquire
+    // asks the pool for exactly the same bytes (moe_scratch_alloc rounds
+    // identically). Order = the only order.
+    auto take = [&](size_t b) -> void* {
+        const size_t nb = (b + 255) & ~(size_t)255;
+        if (!acquire) { bytes += nb; return nullptr; }
+        void* p = moe_scratch_alloc(b);   // rounds to the same nb
+        if (p) bytes += nb; else ok = false;
+        return p;
+    };
+    r.RS[0] = (uint8_t*)take((size_t)MQ_NG * (ebg_max + ebd_max));
+    r.RS[1] = (uint8_t*)take((size_t)MQ_NG * (ebg_max + ebd_max));
+    r.G[0] = (uint8_t*)take((size_t)MQ_NG * ebg_max + MQ_TAIL);
+    r.G[1] = (uint8_t*)take((size_t)MQ_NG * ebg_max + MQ_TAIL);
+    r.D[0] = (uint8_t*)take((size_t)MQ_NG * ebd_max + MQ_TAIL);
+    r.D[1] = (uint8_t*)take((size_t)MQ_NG * ebd_max + MQ_TAIL);
+    r.Bh[0] = (int32_t*)take((MQ_NG + 1) * 4);
+    r.Bh[1] = (int32_t*)take((MQ_NG + 1) * 4);
+    r.Bfull = (int32_t*)take((MQ_MAXE + 1) * 4);
+    r.Cu = (float*)take((size_t)T * E * 4);
+    r.Tk = (int32_t*)take((size_t)ncr * 4);
+    r.Slot = (int32_t*)take((size_t)ncr * 4);
+    r.IDT = (int32_t*)take((size_t)idt_rows * 4);
+    r.Xq = (uint8_t*)take(mmq::q8_bytes((size_t)ncr, E));
+    r.GU = (float*)take((size_t)cap * (2 * FE) * 4);
+    r.H = (float*)take((size_t)cap * FE * 4);
+    r.Hq = (uint8_t*)take(mmq::q8_bytes((size_t)cap, FE));
+    r.Dm = (float*)take((size_t)rows_a * E * 4);
+    r.DmB = ncr > rows_a ? (float*)take((size_t)(ncr - rows_a) * E * 4) : nullptr;
+    r.RdA = (float*)take((size_t)T * E * 4);
+    r.RdR = (uint64_t*)take((size_t)T * NU * 8);
+    r.RdW = (float*)take((size_t)T * NU * 4);
+    // Failure unwind belongs to the CALLER: the ws_region pass rewinds its
+    // own snapshot (a reset here would cross the region's mark), and the
+    // 512-arm walk ends the prompt on this error anyway - the next lend's
+    // reset frees the partial layout.
+    if (!ok) return false;
+    if (bytes_out) *bytes_out += bytes;
+    if (out) { out->r = r; out->cap = cap; out->rows_a = rows_a; out->idt_rows = idt_rows; }
+    return true;
+}
+
+// The layout PRICE (planner scan, lend sizing): count mode of the ONE
+// layout function above. Replaces the old hand-written mirror, which was a
+// second source of truth and under-counted the sum (A3 runs 5-7).
+// A3 selftest guard: is a layout bound (by a region acquire or the walk),
+// and for what T?
+bool moe_mmq_bound(int64_t* T_out) {
+    if (!g_mq_ready) return false;
+    if (T_out) *T_out = g_mq_T;
+    return true;
+}
+
+size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
+    size_t b = 0;
+    if (!mq_region_run(T, E, FE, NU, false, &b, nullptr)) return 0;
+    return b;
+}
+
+// A3: the ws_region layout pass calls this through the registered hook:
+// count mode adds the layout to the region price; acquire mode carves it
+// right after the activation buffers (one bump, one order) and binds the
+// walk's regions, so the walk never allocates for a live region.
+bool moe_mmq_region_hook(int64_t T, int64_t E, int64_t FE, int64_t NU,
+                        bool acquire, size_t* bytes_out) {
+    const size_t before = bytes_out ? *bytes_out : 0;
+    MqLayout L;
+    if (!mq_region_run(T, E, FE, NU, acquire, bytes_out, &L)) return false;
+    if (acquire) {
+        g_mq = L.r;
+        g_mq_T = T; g_mq_ncr = T * NU;
+        g_mq_cap = L.cap; g_mq_dm_a = L.rows_a; g_mq_idt_rows = L.idt_rows;
+        g_mq_ready = true;
+        g_mq_gen = moe_scratch_gen();
+        fprintf(stderr, "mmq layout: carved+bound T=%lld (%.1f MB)\n",
+            (long long)T,
+            (double)((bytes_out ? *bytes_out : 0) - before) / 1e6);
+    }
+    return true;
 }
 
 // ---- public: capability gate (forward.cpp call site) ------------------------
@@ -330,6 +405,11 @@ bool moe_mmq_reserve(int64_t E, int64_t FE) {
     if (!mq_stage_reserve(E, FE)) return false;   // pinned gather staging (PRE-PIN)
     g_mq_ctx = new (std::nothrow) mmq::Context();
     if (!g_mq_ctx) return false;
+    // A3: the ONE layout taker. The ws_region price/carve pass calls the
+    // MMQ layout through this hook, so the planner's price and the region's
+    // carve are the same function in the same order (Strata's
+    // bytes_needed_impl == relayout sequence).
+    mq_region_register(moe_mmq_region_hook);
     // Warm the ggml pool the stream-k fixup will use, while cudaMalloc is still
     // safe: one dummy gate/up product at the real per-layer geometry (n=1, one
     // row) so the pool block sizes match the ones the real launches take.
@@ -380,7 +460,7 @@ void moe_mmq_direct_counts(uint64_t* nd, uint64_t* tot, bool reset) {
 void moe_mmq_free() {
     delete g_mq_ctx; g_mq_ctx = nullptr;
     // regions live in the shared prefill borrow: moe_scratch_reset() releases them.
-    g_mq_ready = false; g_mq_T = g_mq_ncr = g_mq_ebg = g_mq_ebd = -1;
+    g_mq_ready = false; g_mq_T = g_mq_ncr = -1;
 }
 
 // ---- public: one layer, exact moe_grouped_layer contract ---------------------
@@ -439,41 +519,33 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         g_mq_direct_pairs += nd;
         g_mq_total_pairs += (uint64_t)n_experts;
     }
-    const int64_t maxr_global_guess = ncr;   // bounds for the ids table sizing
     if (mmq_diag_on())
         fprintf(stderr, "mmq walk PLAN n_experts=%d ngroups=%d direct=%d cap=%lld\n",
             n_experts, (n_experts + MQ_NG - 1) / MQ_NG,
             direct ? 1 : 0, (long long)(direct ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU)));
 
-    // GSQ warning (P3.5 root cause, 2026-12-29): the model's expert quant
-    // type VARIES per layer (types 18/21/22/23 gu, 20/42 dn in this model),
-    // so eb_g/eb_d change between layers of the SAME chunk. Keying the
-    // borrow on eb made every such change a mid-chunk re-borrow - a bump
-    // allocator reset that a live prefill region cannot serve. Fix: size
-    // the eb-dependent regions (G/D gather blocks) for the WORST supported
-    // type once per chunk; per-layer eb stays a kernel argument.
-    size_t ebg_max = 0, ebd_max = 0;
-    for (int t = 0; t < 64; ++t) {
-        if (mmq::supported(t)) {
-            if (mmq::fits(t, 2 * FE)) {
-                const size_t b = (size_t)mmq::matrix_bytes(t, 2 * FE, E);
-                if (b > ebg_max) ebg_max = b;
-            }
-            if (mmq::fits(t, E)) {
-                const size_t b = (size_t)mmq::matrix_bytes(t, E, FE);
-                if (b > ebd_max) ebd_max = b;
-            }
-        }
-    }
-    if (ebg_max < eb_g || ebd_max < eb_d) { ebg_max = eb_g; ebd_max = eb_d; }
-
-    // ---- borrow (keyed on T/ncr ONLY - eb is worst-cased, see above) ------
-    // T6: the regions may have been freed under us by a borrow-mark rewind
-    // (end-of-chunk hand-back with the prompt mark set) - detect by gen.
+    // ---- layout binding (A3, Strata's ONE layout) ---------------------------
+    // The MQ buffers belong to the CHUNK LAYOUT: with a live ws_region the
+    // layout pass (moe_mmq_region_hook) already carved and bound them - the
+    // walk NEVER allocates (Strata's walk reads layout offsets from the one
+    // relayout borrow, prefill.cpp:1671). Without a region (the 512 arm)
+    // the walk takes the layout itself through the SAME mq_region_run the
+    // price counts - a second order of sizes cannot exist. The eb sweep
+    // (P3.5 worst-type sizing) lives in mq_region_run now; per-layer eb
+    // stays a kernel argument. T6: a mark rewind frees the regions under us
+    // - detect by gen.
     if (g_mq_ready && moe_scratch_gen() != g_mq_gen) g_mq_ready = false;
-    if (g_mq_ready && (g_mq_T != T || g_mq_ncr != ncr)) {
-        // Re-borrow takes the bump allocator down: reset the previous
-        // borrow first or the slab double-spends.
+    if (g_mq_ready && (g_mq_T < T || g_mq_ncr < ncr)) {
+        // A BIGGER chunk than the bound layout. The split guarantees the
+        // first chunk is the biggest, so this cannot happen while the
+        // region owns the layout; an unowned borrow (512 arm) takes the
+        // bump down and re-takes it.
+        if (ws_region_active()) {
+            fprintf(stderr, "moe mmq: chunk T=%lld exceeds the bound layout "
+                "T=%lld while a region is live\n",
+                (long long)T, (long long)g_mq_T);
+            return false;
+        }
         if (!moe_scratch_reset()) {
             fprintf(stderr, "moe mmq: re-borrow REFUSED (cache owns the slab)\n");
             return false;
@@ -481,56 +553,28 @@ bool moe_mmq_layer(int gu_ty, int dn_ty, int64_t E, int64_t FE,
         g_mq_ready = false;
     }
     if (!g_mq_ready) {
-        MqRegions r{};
-        bool ok = true;
-        auto tkk = [&](size_t b) -> void* { void* p = moe_scratch_alloc(b); if (!p) ok = false; return p; };
-        r.RS[0] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
-        r.RS[1] = (uint8_t*)tkk((size_t)MQ_NG * (ebg_max + ebd_max));
-        // + MQ_TAIL: the zeroed MMQ tail after the group's last slot
-        // (Strata prefill.cpp:2740 grp_gu = MMQ_GROUP*gu_max + MMQ_TAIL)
-        r.G[0] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max + MQ_TAIL);
-        r.G[1] = (uint8_t*)tkk((size_t)MQ_NG * ebg_max + MQ_TAIL);
-        r.D[0] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max + MQ_TAIL);
-        r.D[1] = (uint8_t*)tkk((size_t)MQ_NG * ebd_max + MQ_TAIL);
-        r.Bh[0] = (int32_t*)tkk((MQ_NG + 1) * 4);
-        r.Bh[1] = (int32_t*)tkk((MQ_NG + 1) * 4);
-        r.Bfull = (int32_t*)tkk((MQ_MAXE + 1) * 4);
-        r.Cu = (float*)tkk((size_t)T * E * 4);
-        r.Tk = (int32_t*)tkk((size_t)ncr * 4);
-        r.Slot = (int32_t*)tkk((size_t)ncr * 4);
-        // fixed capacity: the active-expert count varies per layer; never
-        // re-borrow just because a later layer routes more experts (<= NX).
-        const int64_t idt_rows = (int64_t)mmq::mmq_ids_table_rows((uint64_t)ncr, (uint64_t)maxr_global_guess);
-        r.IDT = (int32_t*)tkk((size_t)idt_rows * 4);
-        r.Xq = (uint8_t*)tkk(mmq::q8_bytes(ncr, E));
-        // PF_GROUP_SCRATCH (Strata prefill.cpp:2131-2162): GU/H/Hq hold ONE
-        // group's rows (cap), not the chunk's. Xq keeps every row.
-        // WORST-CASE n_experts (MQ_MAXE): the smallest cap over all layers, so
-        // the once-sized GU/H/Hq always fit the ranges this layer builds.
-        const int64_t cap = direct ? ncr : group_cap_rows(T, MQ_MAXE, (int)NU);
-        r.GU = (float*)tkk((size_t)cap * (2 * FE) * 4);
-        r.H = (float*)tkk((size_t)cap * FE * 4);
-        r.Hq = (uint8_t*)tkk(mmq::q8_bytes(cap, FE));
-        // Dm keeps ALL ncr rows (Strata keeps ONE combine, :7098) but the
-        // borrow serves at most one 256 MB segment per region, so rows split
-        // into slabs A (cr < dm_a) + B. mq_reduce runs per slab, same order.
-        const int64_t seg_rows = (int64_t)((256ull << 20) / ((size_t)E * 4));
-        const int64_t rows_a = std::min<int64_t>(ncr, seg_rows);
-        r.Dm = (float*)tkk((size_t)rows_a * E * 4);
-        r.DmB = ncr > rows_a ? (float*)tkk((size_t)(ncr - rows_a) * E * 4) : nullptr;
-        r.RdA = (float*)tkk((size_t)T * E * 4);
-        r.RdR = (uint64_t*)tkk((size_t)T * NU * 8);
-        r.RdW = (float*)tkk((size_t)T * NU * 4);
-        if (!ok) {
-            fprintf(stderr, "moe mmq: borrow failed ncr=%lld eb_g=%zu eb_d=%zu\n", (long long)ncr, eb_g, eb_d);
-            moe_scratch_reset();
+        if (ws_region_active()) {
+            // The layout pass binds the MQ regions at acquire; reaching the
+            // walk with a live region and no binding is a contract break.
+            fprintf(stderr, "moe mmq: region live but layout not bound\n");
             return false;
         }
-        g_mq = r;
-        g_mq_T = T; g_mq_ncr = ncr; g_mq_ebg = (int64_t)eb_g; g_mq_ebd = (int64_t)eb_d;
-        g_mq_idt_rows = idt_rows;
-        g_mq_cap = cap;      // the range loop's row cap: MUST match the scratch sizing
-        g_mq_dm_a = rows_a;  // Dm slab A rows: part split + combine ranges
+        MqLayout L;
+        if (!mq_region_run(T, E, FE, NU, true, nullptr, &L)) {
+            size_t used_all = 0, cap_all = 0;
+            moe_scratch_pool(used_all, cap_all);
+            fprintf(stderr, "moe mmq: borrow failed T=%lld ncr=%lld "
+                "eb_g=%zu eb_d=%zu pool used %.1f of %.1f MB\n",
+                (long long)T, (long long)ncr, eb_g, eb_d,
+                (double)used_all / 1e6, (double)cap_all / 1e6);
+            moe_scratch_segments();   // per-segment used map (fragmentation)
+            return false;             // partial layout freed by the next reset
+        }
+        g_mq = L.r;
+        g_mq_T = T; g_mq_ncr = ncr;
+        g_mq_idt_rows = L.idt_rows;
+        g_mq_cap = L.cap;      // the range loop's row cap: matches the sizing
+        g_mq_dm_a = L.rows_a;  // Dm slab A rows: part split + combine ranges
         g_mq_ready = true;
         g_mq_gen = moe_scratch_gen();   // T6: tie the regions to this bump state
     }

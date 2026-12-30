@@ -37,6 +37,14 @@
 #include <cuda_runtime.h>
 #include "../cuda/hc_fused.cuh"
 #include "../cuda/host_pin.cuh"   // P3c: cuda::h2d_bandwidth PCIe probe
+// R1.3 A3: the ported rule headers (row 1.3; verbatim ports, tested in
+// ktest prefill_rules{,2}_selftest). The auto-chunk scan (fit_out), the
+// switch-point floor and the small-card rule are consumed by the planner
+// itself (chunk_plan.cpp); this file keeps only what its own paths use:
+// the equal cut and the floor default.
+#include "prefill/chunk_plan.hpp"
+#include "prefill/equal_cut_rule.hpp"
+#include "prefill/stream_floor_rule.hpp"
 #include <immintrin.h>
 #include <chrono>
 #include <cstdlib>
@@ -1410,6 +1418,21 @@ struct FnxTrc {
     // workspaces from live free VRAM mid-run.
     static int g_planned_chunk = 512;
     static int planned_chunk() { return g_planned_chunk; }
+    // A3 fallback signal: a chunk child's ws_region_acquire failed (the
+    // slab could not serve the plan - should not happen, the planner's
+    // price IS the runtime carve). The child returns false BEFORE it has
+    // touched the context; the split loop re-chunks the remaining tokens
+    // at the reserved 512 geometry, the ws that is actually in effect.
+    static bool g_pf_region_fail = false;
+    // R1.3 A3: the small-card prompt path (small_card_rule.hpp = Strata's
+    // sm120_series.hpp rule; gate generate.cpp:11695). Set once by the
+    // gpu_reserve_all auto arm below. fused_off is ALREADY our only prompt
+    // layout (the grouped MMQ pipeline = Strata's unfused prompt layout),
+    // so the flag only records the decision; g_pf_layer_major is consumed
+    // by task B's layer-major walk when it lands.
+    static int g_pf_small_path = 0;
+    static int g_pf_layer_major = 0;
+    static bool pf_small_path() { return g_pf_small_path != 0; }
     // Defined with the HC helpers below; admits every _norm.weight the run
     // will touch into the device norm cache before the ws window closes.
     static bool hc_norm_prearm(const ModelSpec& m, int& ok, int& fail);
@@ -1417,9 +1440,31 @@ struct FnxTrc {
     // P11-G prototypes (defined with the graph/MoE sections below).
     static bool step_graph_wanted();
     static bool graph_moe_wanted();
+    // Defined with the T6 lend helpers below (~2065): exact per-pair blob
+    // bytes, the same source the runtime lend walk prices slots with.
+    static bool moe_blob_sizes(const ModelSpec& m, uint32_t L, int32_t e,
+        int64_t& bg, int64_t& bu, int64_t& bd);
+    // T6 C1 -> STARTUP (Strata parity, owner 2026-12-31): their engine fills
+    // the resident cache from the calibration profile at load ("the profile
+    // fill", generate.cpp:9091-9125) - the serve path NEVER sees an empty
+    // cache, and the #2090 fit-to-lend scan prices against a filled one.
+    // gpu_reserve_all does the same here; forward declarations (definitions
+    // live below in the MoE cache section).
+    static bool moe_profile_load(const ModelSpec& m,
+        std::vector<std::pair<int32_t, int32_t>>& ranked, int64_t& slots,
+        std::string& err);
+    static void moe_cache_build(const ModelSpec& m);
+
+    // The max_ctx the auto-chunk scan priced against. The runtime loan
+    // (forward_run lend + ws_region_acquire) MUST use the same value the
+    // scan used: ws_region_bytes includes the FA2 dense-mask plane, whose
+    // size is a function of max_kv (clamped >= 32768). A mismatch would
+    // make the plan's guarantee (price == carve) false.
+    static int64_t g_reserve_max_ctx = 0;
 
     bool gpu_reserve_all(const ModelSpec& m, int max_core_chunk,
         int64_t max_ctx_for_reserve, std::string& err) {
+        g_reserve_max_ctx = max_ctx_for_reserve;
         if (!cuda::native_available()) { err = "gpu_reserve_all: CUDA unavailable"; return false; }
         cuda::vram_mark("gpu_reserve_all entry");
         const int nd = dense_prewarm(m);
@@ -1588,99 +1633,36 @@ struct FnxTrc {
             }
             g_planned_chunk = chunk_fixed >= 0 ? chunk_fixed : T;
         } else {
-            // ---- Default arm: fixed 512 (baseline geometry) --------------
-            // The §6.4 auto-chunk planner was pulled into row 1.2 and is
-            // PARKED (owner 2026-12-29): the auto chunk is row 1.3's
-            // `loan` rule - Strata generate.cpp:977 "the prompt path
-            // borrows the top expert-cache slots for its buffers and
-            // REFILLS them after the prompt". Without the refill half the
-            // borrow permanently shrinks the cache (measured: plan 2304 ->
-            // 633 pairs -> 7.5 tk/s decode). Row 1.2's §6.3 gate (400+
-            // t/s) is chunk-independent - the 60x lever is gather-ahead.
-            // The mirrors (ws_bytes_needed / moe_mmq_borrow_bytes) and the
-            // ktest bisection stay in the tree: row 1.3 builds the full
-            // loan mechanism on them. FNX_PF_CHUNK still forces any arm
-            // (row 1.3 experiments).
+            // ---- Default arm: the auto-chunk LEND scan (row 1.3 A3) ----
+            // The rule itself and its full documentation now live in
+            // prefill/chunk_plan.{hpp,cpp} (owner refactor 2026-12-30:
+            // planner code in its own file). Summary: the planned chunk
+            // is the largest one the expert cache can LEND (§6.4), and
+            // the scan prices it with the EXACT mirrors the runtime lend
+            // uses - so an accepted plan guarantees the runtime lend.
+            // The 512 arm is reserved first (it also sizes the cache
+            // slab); the scan can only RAISE the planned chunk.
             if (!reserve_rung(512, 0, slab)) {
                 err = "gpu_reserve_all: reserve_workspaces"; return false;
             }
-            g_planned_chunk = 512;
-            LOGI("vram budget: chunk 512 fixed arm (auto-lend deferred to "
-                "row 1.3: borrow without refill shrinks the cache)");
-            /* PARKED planner body (row 1.3 re-arms it with the loan):
-            size_t fb512 = 0;
-            if (!cuda::native_mem_info(fb512, tb)) {
-                err = "gpu_reserve_all: mem_info"; return false;
-            }
+            g_planned_chunk = 512; // the fallback arm; the scan may raise it
             const int64_t E = (int64_t)m.hp.n_embd, FE = (int64_t)m.hp.n_ff_exp;
             const int64_t NU = (int64_t)m.hp.n_expert_used;
-            const size_t ws512 =
-                cuda::ws_bytes_needed(512, E, NU, (int64_t)max_ctx_for_reserve);
-            // THE LEND (designed mode, owner 2026-12-29: the prefill borrow
-            // always runs; the cache is restored after the prompt by the
-            // P3.4 refill). fits_one mirror: keep 128 slots (slab_min),
-            // 85% max lend, the MQ regions must fit inside the lend.
-            // The ws growth is paid from the SAME slab: segments not held
-            // as expert slots serve the prefill regions for the prompt.
-            auto fits = [&](int T, size_t* segs_out) -> bool {
-                const size_t wsx =
-                    cuda::ws_bytes_needed(T, E, NU, (int64_t)max_ctx_for_reserve);
-                const size_t mqx = cuda::moe_mmq_borrow_bytes(T, E, FE, NU);
-                const size_t grow = wsx > ws512 ? wsx - ws512 : 0;
-                const size_t avail = (fb512 > floor_b + grow)
-                    ? fb512 - floor_b - grow : 0;
-                size_t nseg = avail / SEG;
-                if (nseg > 10) nseg = 10;                    // WDDM hard cap
-                const size_t slabT = (size_t)nseg * SEG;
-                if (slabT < slab_min) return false;          // 128-slot keep
-                if (slabT * 100 < slab * 15) return false;   // 85% lend cap
-                if (mqx + slab_min > slabT) return false;    // MQ fits lend
-                if (segs_out) *segs_out = nseg;
-                return true;
-            };
-            // Bisection on the 256-grid (their loop shape): largest fit.
-            int lo = 3, hi = 16, best = 2;              // idx*256; idx 2 = 512
-            while (lo <= hi) {
-                const int mid = lo + (hi - lo) / 2;
-                if (fits(mid * 256, nullptr)) { best = mid; lo = mid + 1; }
-                else hi = mid - 1;
+            // Exact per-pair bytes, 256-rounded as the runtime lend walk
+            // rounds them - the budget chunk_plan prices against.
+            const int64_t guard = (int64_t)cuda::moe_mmq_slot_guard();
+            int64_t bg = 0, bu = 0, bd = 0;
+            size_t slot_bytes = 0;
+            if (moe_blob_sizes(m, 0, 0, bg, bu, bd))
+                slot_bytes = (size_t)((bg + bu + bd + guard + 255) &
+                                      ~(int64_t)255);
+            const prefill::ChunkPlan cp = prefill::plan_auto_chunk(
+                (int64_t)slab, slot_bytes, E, FE, NU, max_ctx_for_reserve);
+            if (cp.chunk > 512) g_planned_chunk = cp.chunk;
+            if (cp.small_path) {
+                g_pf_small_path = 1;
+                g_pf_layer_major = cp.layer_major ? 1 : 0;
             }
-            if (best > 2) {
-                const int T = best * 256;
-                cuda::release_grown_workspaces();
-                if (reserve_rung(T, 0, slab)) {   // slab stays at 10 seg
-                    g_planned_chunk = T;
-                    size_t fb2 = 0;
-                    cuda::native_mem_info(fb2, tb);
-                    const size_t wsx = cuda::ws_bytes_needed(T, E, NU,
-                        (int64_t)max_ctx_for_reserve);
-                    LOGI("vram budget: planned chunk %d (no-prefill-borrow: "
-                        "free headroom only, cache NOT shrunk - refill is "
-                        "P3.4). ws %.0f -> %.0f MB (mirror), MQ delta %.0f MB, "
-                        "slab kept %zu seg (~%zu experts), free now %.0f MB",
-                        T,
-                        (double)ws512 / 1e6, (double)wsx / 1e6,
-                        (double)(cuda::moe_mmq_borrow_bytes(T, E, FE, NU)
-                                 - mq512) / 1e6,
-                        slab >> 20, (size_t)(slab / 2046500u),
-                        (double)fb2 / 1e6);
-                } else {
-                    // Mirror under-priced (should be impossible while ktest
-                    // holds): fail closed back to the default 512 arm.
-                    LOGI("vram budget: planned chunk %d refused at reserve; "
-                        "falling back to the default 512 arm", T);
-                    cuda::release_grown_workspaces();
-                    if (!reserve_rung(512, 0, slab)) {
-                        err = "gpu_reserve_all: reserve_workspaces"; return false;
-                    }
-                    g_planned_chunk = 512;
-                }
-            } else {
-                g_planned_chunk = 512;
-                LOGI("vram budget: no chunk above 512 fits the cache lend "
-                    "(keep %lld slots, 85%% cap); staying at 512", min_slots);
-            }
-            */
         }
         // QSA planes to the PLANNED chunk (the early call above sized the
         // DECODE shape and cached the geometry for ws_bytes_needed; the
@@ -1751,6 +1733,21 @@ struct FnxTrc {
 
         LOGI("gpu_reserve_all: dense=%d head=OK pool=%.0f MB slab=%.0f MB (free was %.0f MB)",
             nd, (double)pool / 1e6, (double)slab / 1e6, (double)fb / 1e6);
+        // T6 C1 -> STARTUP (Strata parity, generate.cpp:9091 "the profile
+        // fill"): with a calibration profile the resident cache is filled
+        // HERE, before any request - exactly like their engine. The serve
+        // path's #2090 fit-to-lend scan then prices against a populated
+        // cache (their p.first_now/need_p loop always has one). Without a
+        // profile nothing is built early: the prompt-histogram build at the
+        // last chunk stays (a chunk-0 histogram build is worse than
+        // nothing, T6 finding).
+        {
+            std::vector<std::pair<int32_t, int32_t>> pr;
+            int64_t sl = 0; std::string perr;
+            if (moe_profile_load(m, pr, sl, perr)) moe_cache_build(m);
+            else LOGI("gpu_reserve_all: no calibration profile (%s) - cache "
+                      "builds at the last chunk as before", perr.c_str());
+        }
         return true;
     }
 
@@ -1906,6 +1903,22 @@ struct FnxTrc {
     static std::vector<uint32_t> g_moe_route;
     static bool g_moe_built = false;
     static bool g_moe_on = false;
+    // The equal-cut floor guard: facts collected once the cache is built
+    // (link probe, resident pairs, slab bytes); the rule + logging live
+    // in prefill/chunk_plan.cpp (equal_cut_floor). Until the facts exist
+    // it is kStreamFloorDefault, as in Strata before its sizing runs.
+    static int64_t pf_stream_floor(const ModelSpec& m) {
+        static int64_t s_floor = prefill::kStreamFloorDefault;
+        static bool s_done = false;
+        if (!s_done && g_moe_built && g_pcie_bw_gbs > 1.0) {
+            s_done = true;
+            s_floor = prefill::equal_cut_floor(
+                (int64_t)g_moe_res.size(),
+                (int64_t)m.hp.n_layers * (int64_t)m.hp.n_expert,
+                g_pcie_bw_gbs, (int64_t)cuda::moe_down_capacity());
+        }
+        return s_floor;
+    }
 
     // Resident expert cache (gate+up+down), profile-ranked, no eviction.
     // MEASURED 2026-11-24, 32 decode steps each, threads=11, 4K ctx:
@@ -3892,19 +3905,134 @@ struct FnxTrc {
                     core_chunk_env = (e && *e) ? atoi(e) : -1;
                     if (core_chunk_env < 0 && e) core_chunk_env = 0;
                 }
-                const int effective_chunk = core_chunk_env >= 0
+                int effective_chunk = core_chunk_env >= 0
                     ? core_chunk_env : planned_chunk();
                 const int64_t Tn = (int64_t)tokens.size();
                 const bool full = (cfg.n_layers < 0) ||
                     ((int64_t)cfg.n_layers == (int64_t)m.hp.n_layers);
 
+                // The equal cut (equal_cut_rule.hpp = Strata's
+                // equal_cut_rule; gate generate.cpp:10453-10466): the
+                // segment is read in n = ceil(Tn / chunk) EQUAL chunks -
+                // same chunk count, no sub-floor remainder that costs a
+                // near-full extra pass (0.923-1.001 of today's time at
+                // 14K-32K tokens; see the header's rule text).
+                // Default ON for one GPU (their DEFAULT CUDA build,
+                // no llama.cpp MMQ); FNX_PREFILL_EQUAL=0 = today's
+                // full-chunks-then-remainder cut. `floor` = the
+                // switch-point floor (their stream_all_min_tokens
+                // argument to the same call); it only guards the last
+                // chunk.
+                static const prefill::equal_cut::Cut eqcut =
+                    prefill::equal_cut::pick(getenv("FNX_PREFILL_EQUAL"),
+                                             true);
+                // ---- #2090 fit-to-lend (generate.cpp:18475) ----------------
+                // The chunk THIS REQUEST runs is the largest one whose single
+                // loan (MQ regions + plan ws region - exactly what the first
+                // child lends and carves) fits the slots that CAN be lent
+                // (keep-128 and the 85% caps, the same limits the child's
+                // lend applies). The need is NOT monotonic in the chunk
+                // (#2090), so the reference halves the chunk on the 256 grid
+                // until it fits; only a chunk of 256 that still cannot be
+                // lent is fatal. Ported verbatim: the runtime never runs a
+                // chunk the loan cannot serve, so "MQ may refuse" cannot
+                // happen on the planned path. `want` starts as the chunk the
+                // equal cut WOULD run for this request (its largest part),
+                // not the plan cap - the child lends for exactly that.
+                int64_t want = Tn;
+                if (effective_chunk > 0 && Tn > (int64_t)effective_chunk)
+                    want = prefill::equal_cut::chunk(
+                        eqcut, Tn, effective_chunk, pf_stream_floor(m));
+                // Strata prices this ONCE per request - where it picks the
+                // chunk and takes the borrow (generate.cpp:18398). Later
+                // chunks of the SAME prompt cycle run inside the layout
+                // that borrow already carved: re-pricing them against the
+                // now-empty lendable tail would refuse a chunk that fits
+                // by construction. So: only before the cycle borrowed.
+                if (effective_chunk > 0 && ctx != nullptr && full &&
+                    cfg.dump_layer < 0 && want > 512 &&
+                    g_moe_lent.empty() && !cuda::ws_region_active()) {
+                    const int64_t E = m.hp.n_embd, FE = m.hp.n_ff_exp;
+                    const int64_t NUX = m.hp.n_expert_used;
+                    // A3 one-layout: ONE price = the whole chunk layout
+                    // (ws + MMQ group buffers) - ws_region_bytes counts what
+                    // ws_region_acquire carves, the taker included.
+                    auto need_at = [&](int64_t w) {
+                        return cuda::ws_region_bytes((int)w, E, FE, NUX,
+                                                     g_reserve_max_ctx);
+                    };
+                    // The lendable tail bytes under the SAME caps as the
+                    // child's lend block (keep-128, 85%): sizes vary per
+                    // layer (GSQ), so the bound is the real pair sum.
+                    std::vector<std::pair<uint64_t, uint64_t>> v;
+                    for (const auto& kv : g_moe_res) {
+                        const int64_t a = cuda::moe_down_offset(kv.second.g);
+                        if (a > 0) v.push_back({ (uint64_t)a, kv.first });
+                    }
+                    std::sort(v.begin(), v.end(),
+                        [](const std::pair<uint64_t, uint64_t>& a,
+                           const std::pair<uint64_t, uint64_t>& b)
+                        { return a.first > b.first; });
+                    const size_t total = v.size();
+                    const size_t max_take = total > 128
+                        ? (std::min)(total - 128, (total * 85) / 100) : 0;
+                    const int64_t guard = (int64_t)cuda::moe_mmq_slot_guard();
+                    size_t lendable = 0;
+                    for (size_t i = 0; i < max_take; ++i) {
+                        const uint32_t L = (uint32_t)(v[i].second >> 32);
+                        const int32_t e = (int32_t)(uint32_t)v[i].second;
+                        int64_t bg = 0, bu = 0, bd = 0;
+                        if (!moe_blob_sizes(m, L, e, bg, bu, bd)) break;
+                        lendable += (size_t)((bg + bu + bd + guard + 255) & ~(int64_t)255);
+                    }
+                    const int64_t want_cut = want;
+                    size_t need = need_at(want);
+                    while (need > lendable && want > 256) {
+                        want = std::max<int64_t>(256, want / 2 / 256 * 256);
+                        need = need_at(want);
+                    }
+                    if (need > lendable) {
+                        err = "prefill: no chunk of this request fits the "
+                              "slots that can be lent (#2090)";
+                        return false;
+                    }
+                    if (want != want_cut)
+                        LOGI("fwd: prompt chunk %lld -> %lld tokens for this "
+                             "request: its buffers do not fit the slots that "
+                             "can be lent (#2090)",
+                             (long long)want_cut, (long long)want);
+                    if (want < (int64_t)effective_chunk)
+                        effective_chunk = (int)want;   // the split obeys it
+                }
+
                 if (effective_chunk > 0 && ctx != nullptr && full &&
                     cfg.dump_layer < 0 && Tn >(int64_t)effective_chunk) {
-                    LOGI("fwd: core chunk %lld tokens into %d-token passes%s",
-                        (long long)Tn, effective_chunk,
+                    // The cut rule and its static (see above): the plan cap
+                    // here is already the #2090-fitted one (`want`), so the
+                    // parts the scan priced are the parts that run.
+                    const int64_t per = prefill::equal_cut::chunk(
+                        eqcut, Tn, effective_chunk, pf_stream_floor(m));
+                    LOGI("fwd: core chunk %lld tokens in %lld chunks of %lld "
+                        "(%s)%s", (long long)Tn,
+                        (long long)(Tn / per + (Tn % per != 0)),
+                        (long long)per,
+                        per == (int64_t)effective_chunk ? "today's cut"
+                                                       : "equal cut",
                         core_chunk_env >= 0 ? " (FNX_CORE_CHUNK)" : " (planned)");
-                    for (int64_t off = 0; off < Tn; off += (int64_t)effective_chunk) {
-                        const int64_t n = std::min<int64_t>((int64_t)effective_chunk, Tn - off);
+                        // Safety net (A3): if a chunk child fails midway, the
+                        // region it acquired must not outlive the prompt. The
+                        // last chunk releases it in its own epilogue; this
+                        // guard only fires on the early-return paths and is a
+                        // strict no-op when nothing is active.
+                        struct WsParentScope {
+                            ~WsParentScope() {
+                                if (cuda::ws_region_active())
+                                    cuda::ws_region_release();
+                            }
+                        } ws_net;
+                        g_pf_region_fail = false;   // stale signal guard (A3)
+                        for (int64_t off = 0; off < Tn; off += per) {
+                        const int64_t n = std::min<int64_t>(per, Tn - off);
                         const bool is_last = (off + n == Tn);
                         // No lend/restore: every device buffer was reserved
                         // before the pin and stays allocated. The expert cache
@@ -3914,7 +4042,30 @@ struct FnxTrc {
                             tokens.begin() + off + n);
                         FwdConfig sub = cfg;
                         sub.need_logits = is_last;
-                        if (!forward_run(m, part, sub, out, err, ctx)) return false;
+                        if (!forward_run(m, part, sub, out, err, ctx)) {
+                            if (!g_pf_region_fail) return false;
+                            // A3 fallback (see g_pf_region_fail): the failed
+                            // chunk touched nothing; re-run it and everything
+                            // after it in 512-row chunks - the reserved ws
+                            // geometry. The lend (already taken) stays: the
+                            // MMQ regions fit the tail at any chunk size.
+                            g_pf_region_fail = false;
+                            LOGE("prefill region: re-chunking the remaining "
+                                "%lld tokens at 512", (long long)(Tn - off));
+                            for (int64_t off2 = off; off2 < Tn; off2 += 512) {
+                                const int64_t n2 = std::min<int64_t>(512, Tn - off2);
+                                const bool last2 = (off2 + n2 == Tn);
+                                const std::vector<int32_t> part2(
+                                    tokens.begin() + off2,
+                                    tokens.begin() + off2 + n2);
+                                FwdConfig sub2 = cfg;
+                                sub2.need_logits = last2;
+                                if (!forward_run(m, part2, sub2, out, err, ctx))
+                                    return false;
+                                if (last2) cuda::native_site_report("prefill");
+                            }
+                            break;
+                        }
                         if (is_last) cuda::native_site_report("prefill");
                     }
                     return true;
@@ -3968,23 +4119,11 @@ struct FnxTrc {
         LOG_STAGE(ph == FwdPhase::Prefill ? "PREFILL"
             : ph == FwdPhase::Verify ? "VERIFY" : "DECODE");
 
-        // T6 C1 (row 1.2 item 6, Strata startup parity): with a calibration
-        // profile the resident cache is built BEFORE the first chunk - their
-        // engine "pre-fills 491 of 491 slots" from the profile at startup
-        // (strata-iq3_s.log). Without a profile the old prompt-histogram
-        // build at the LAST chunk stays (the moe_cache_build call below,
-        // gated by profile_full) - a chunk-0 histogram build is worse than
-        // nothing, so we do NOT build early in that case.
-        if (ph == FwdPhase::Prefill && use_cache && !g_moe_built &&
-            NL == (int64_t)hp.n_layers) {
-            static int s_prof = -1;    // probe once per process
-            if (s_prof < 0) {
-                std::vector<std::pair<int32_t, int32_t>> pr;
-                int64_t sl = 0; std::string perr;
-                s_prof = moe_profile_load(m, pr, sl, perr) ? 1 : 0;
-            }
-            if (s_prof) moe_cache_build(m);
-        }
+        // T6 C1 MOVED to gpu_reserve_all (Strata startup parity, owner
+        // 2026-12-31): the profile fill happens at load, like their engine
+        // ("the profile fill", generate.cpp:9091-9125). By any prefill call
+        // the cache is already built; the no-profile histogram build at the
+        // last chunk is unchanged.
         // T6 C2 (replaces the P6c full-clear LEND, 2026-12-13 design): the
         // prompt LOANS the cache's TAIL slots for its MMQ regions instead of
         // dropping the whole cache (Strata generate.cpp:18304+: keep
@@ -3998,8 +4137,27 @@ struct FnxTrc {
         if (ph == FwdPhase::Prefill && g_moe_built && g_moe_lent.empty()) {
             const int64_t E = (int64_t)hp.n_embd, FE = (int64_t)hp.n_ff_exp;
             const int64_t NUX = (int64_t)hp.n_expert_used;
-            const size_t need = cuda::moe_mmq_borrow_bytes(
-                planned_chunk(), E, FE, NUX);   // exact mirror (P2, ktest)
+            // A3 (row 1.3, §6.4): ONE loan covers BOTH the MQ regions and
+            // the prefill region (the chunk's ws buffers) - exactly like
+            // Strata handing Prefill one borrow of the tail slots from
+            // which init/relayout carves everything (generate.cpp:12165,
+            // 18496). walkT = the biggest chunk this prompt will run:
+            // the planner's, and in a split call the child sees its own
+            // chunk (equal-cut: all equal), so T is already the chunk.
+            const int64_t planT = planned_chunk();
+            const int64_t walkT = (T > 0 && T < planT) ? T : planT;
+            // Both terms are sized for walkT, the chunk that ACTUALLY runs
+            // (Strata sizes need_p from the chosen chunk in the serve path,
+            // generate.cpp:18398 - never from a larger plan). A 53-token
+            // prompt must not evict experts for a 2304-row MQ pipeline it
+            // will never build; the short-prompt cache stays intact.
+            // A3 one-layout: ONE price = the whole chunk layout (ws + MMQ
+            // group buffers) - exactly what the region acquire carves from
+            // the lent tail (Strata's single need_p, sized from the chunk
+            // that actually runs).
+            const size_t need =
+                cuda::ws_region_bytes((int)walkT, E, FE, NUX,
+                                      g_reserve_max_ctx);
             // Loan order = highest device address first (allocation order =
             // profile rank order, so the tail = least-used experts - their
             // keep-top-128 rule). Sizes are per-entry (expert quant type
@@ -4051,8 +4209,13 @@ struct FnxTrc {
                     LOGE("moe lend: rollback FAILED - cache stays full, prompt may refuse MMQ");
                 } else {
                     moe_res_publish(m, "lend");
-                    LOGI("moe lend: %zu pairs loaned (%.0f MB needed %.0f MB) keep %zu; direct serves the rest",
-                        take, (double)acc / 1e6, (double)need / 1e6, total - take);
+                    // A3 debug: the pool state the region acquire inherits.
+                    size_t pu = 0, pc = 0;
+                    cuda::moe_scratch_pool(pu, pc);
+                    LOGI("moe lend: %zu pairs loaned (%.0f MB needed %.0f MB) keep %zu; "
+                        "slab now %.0f of %.0f MB - direct serves the rest",
+                        take, (double)acc / 1e6, (double)need / 1e6, total - take,
+                        (double)pu / 1e6, (double)pc / 1e6);
                 }
             } else {
                 g_moe_lent.clear();
@@ -4060,9 +4223,31 @@ struct FnxTrc {
                     (double)need / 1e6, (double)acc / 1e6);
             }
         }
-        // P2 rework: no per-prefill region. The ws was RESERVED once at the
-        // planned chunk (gpu_reserve_all); pointers never move, so captured
-        // graphs and pointer tables stay valid across chunks.
+        // P2 prefill region (row 1.3 A3): the plan's chunk buffers are
+        // carved from the loan above and swapped in for the duration of the
+        // prompt (Strata's Prefill::init/relayout carves from the same
+        // borrow; generate.cpp:12165). Order matters: the acquire runs
+        // AFTER moe_slab_rollback so the region lands just above the
+        // borrow mark, and the per-chunk MQ re-borrow rewinds only to the
+        // region's low-water (moe_scratch_reset). The first chunk of the
+        // prompt acquires; later chunks see it live and continue. The
+        // last chunk's epilogue hands it back BEFORE the refill re-admits
+        // the lent experts. At the default 512 arm every buffer already
+        // fits and the acquire is a strict no-op - the P11-B invariant
+        // (pointers final before the pin) is untouched there.
+        if (ph == FwdPhase::Prefill && !cuda::ws_region_active()) {
+            const int64_t planT = planned_chunk();
+            const int64_t walkT = (T > 0 && T < planT) ? T : planT;
+            if (walkT > 512 && !cuda::ws_region_acquire((int)walkT, E,
+                    (int64_t)hp.n_ff_exp, (int64_t)hp.n_expert_used,
+                    g_reserve_max_ctx)) {
+                LOGE("prefill region: acquire T=%lld FAILED (slab full) - "
+                    "the remaining tokens fall back to the reserved 512 "
+                    "geometry", (long long)walkT);
+                g_pf_region_fail = true;
+                return false;   // the split loop re-chunks at 512; nothing
+            }                   // of the context was touched yet
+        }
         // P9c: the device KV window belongs to ONE context and ONE KV history.
         // A new context, a switched context, or a park restore all invalidate
         // it. Fail-closed: kv_dev_ready then refuses until the rows are
@@ -9415,6 +9600,12 @@ struct FnxTrc {
         // after the expert cache fills VRAM a re-alloc fails (p11d 22:20:
         // "fa_buf refused, free=0.0 MB"). Keep the FA2 buffers resident when
         // graph decode is on; the grouped pool is still not needed by decode.
+        // A3: the prefill region is handed back FIRST - moe_grouped_free's
+        // moe_scratch_reset and the refill below must not run over swapped
+        // ws pointers, and the refill re-admits the lent experts at the
+        // borrow mark (Strata refills after the prompt returns too).
+        if (ph == FwdPhase::Prefill && cfg.need_logits)
+            cuda::ws_region_release();
         if (!g_moe_built) { cuda::moe_grouped_free(); if (!step_graph_wanted()) cuda::fa2_free(); }
         if (use_cache && NL == (int64_t)hp.n_layers &&
             (!profile_full || cfg.need_logits))

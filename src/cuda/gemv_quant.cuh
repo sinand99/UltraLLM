@@ -666,15 +666,30 @@ namespace fnx {
         bool    moe_slab_marked();
         uint64_t moe_scratch_gen();
         bool    moe_lend_selftest();   // T6 allocator contract (ktest)
-        // ---- P2 rework (row 1.2/1.3): chunk planning, NOT runtime swap.
-        // ws_bytes_needed(T) is the exact count mirror of what the T-scaled
-        // ws reserves at chunk T (Strata Prefill::bytes_needed). The planner
-        // in gpu_reserve_all picks the biggest 256-grid chunk the expert
-        // cache can lend (MAIN_PLAN §6.4), and reserve_workspaces reserves
-        // everything ONCE at that size - pointers never move. The old
-        // runtime region swap is deleted (it broke captured pointers).
-        bool    prefill_region_selftest();   // ktest: the count contract
-        size_t  ws_bytes_needed(int T, int64_t E, int64_t NU, int64_t max_kv);
+        bool    moe_mmq_bound(int64_t* T_out);  // MQ layout bound? (ktest)
+        bool    moe_region_lend_scenario_selftest();   // A3 lend->region (ktest)
+        // ---- Row 1.3 A3 (2026-12-30): the §6.4 rule - a chunk's buffers
+        // are paid for by the cache's LENT tail, exactly like Strata's
+        // Prefill::relayout(carve from borrow).
+        // ws_region_bytes(T): the exact bytes ws_region_acquire carves from
+        // the lent slab (the §6.4 scan's price for the device ws family).
+        // ws_region_acquire(T): carve + swap the ws backings for the
+        // duration of one prefill; release restores them and rewinds the
+        // slab to the pre-acquire cursors. At T <= the reserved 512 base
+        // both are strict no-ops. Contract + T6 composition: ktest.
+        bool    prefill_region_selftest();   // ktest: the region contract
+        size_t ws_region_bytes(int T, int64_t E, int64_t FE, int64_t NU, int64_t max_kv);
+        void moe_scratch_pool(size_t& used_out, size_t& cap_out);
+        void moe_scratch_segments();
+        bool    ws_region_acquire(int T, int64_t E, int64_t FE, int64_t NU, int64_t max_kv);
+        void    ws_region_release();
+        bool    ws_region_active();   // a region swap is in effect
+        // A3 one-layout: moe_mmq_layer registers its layout taker so the
+        // region pass carves the MMQ buffers in the SAME pass and order the
+        // price counts (Strata relayout/bytes_needed, prefill.cpp:1671/1882).
+        typedef bool (*MqRegionTaker)(int64_t T, int64_t E, int64_t FE,
+            int64_t NU, bool acquire, size_t* bytes_out);
+        void    mq_region_register(MqRegionTaker fn);
         // moe_mmq_layer.cu: exact device-slab bytes the MMQ borrow takes at
         // chunk T (the other half of the planner's price).
         size_t  moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU);

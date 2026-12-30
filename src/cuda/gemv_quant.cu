@@ -2,6 +2,7 @@
 #include "graph_step.cuh"   // D3b-2: hc_combine_dev inside the attn-body graph
 #include "moe_graph.cuh"    // P11-G: token-graph reserve lives here too
 #include <cuda_runtime.h>
+#include <cuda.h>           // A3 (row 1.3): VMM driver entries for the contiguous-VA slab
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
 #include <cstdio>
@@ -1513,7 +1514,7 @@ static bool fnx_diag_on() {
         }
 
         // P2 rework: the per-token scratch layout is a pure function of TT,
-        // so ws_bytes_needed can size the GDN scratch at any candidate chunk
+        // so ws_region_bytes can size the GDN scratch at any candidate chunk
         // and restore the reserved layout afterwards (same order as here -
         // bit-identical offsets for a given TT).
         static void gdn_dev_layout(size_t TT) {
@@ -5824,13 +5825,33 @@ static bool fnx_diag_on() {
             if (lane == 0) y[(size_t)e * rows + row] = acc;
         }
 
-        // P3b: Segmented cache. N disjoint 256 MiB cudaMallocs instead of one
+        // P3b: Segmented cache. N disjoint 256 MiB segments instead of one
         // giant slab. Allows fail-closed shrinking (freeing empty tail segments)
         // for prefill VRAM lending in P6c. g_moe_off now stores ABSOLUTE device
         // pointers (cast to size_t) instead of byte offsets.
+        // A3 (row 1.3, 2026-12-30): the segments are now the SAME 256 MiB
+        // physical allocations (count and size unchanged - the 10 x 256 MiB
+        // geometry is the WDDM-known-good one), but they are mapped behind
+        // ONE contiguous virtual address range, exactly Strata's segmented
+        // arena (#533, expert_cache.cpp:323-470). Why: the A3 prefill region
+        // carves the chunk's ws out of the LENT cache tail, and the GDN
+        // chain scratch (~560 MB at a 2304-token chunk) is larger than one
+        // segment - with disjoint cudaMallocs no address run can serve it.
+        // With contiguous VA, moe_scratch_alloc may span a free segment tail
+        // plus whole following empty segments. Decode is unaffected: every
+        // consumer (g_moe_off, graphs, batched copies) uses absolute device
+        // addresses, and VMM-mapped memory is ordinary device memory.
+        // If the driver offers no VMM, moe_down_init falls back to the
+        // legacy disjoint-cudaMalloc geometry (g_moe_contig = false).
         static constexpr size_t MOE_SEG_SIZE = 256ull * 1024 * 1024;
-        struct MoeSeg { void* ptr = nullptr; size_t used = 0; };
+        struct MoeSeg { void* ptr = nullptr; size_t used = 0; unsigned long long h = 0; };
         static std::vector<MoeSeg> g_moe_segs;
+        // The reserved address range (segments map at va + i*MOE_SEG_SIZE).
+        // One extra segment slot stays UNMAPPED: the gate self-test maps a
+        // real segment there without growing the reservation.
+        static uint64_t g_moe_va = 0;
+        static size_t   g_moe_va_bytes = 0;
+        static bool     g_moe_contig = false;
         static std::vector<size_t> g_moe_off;
         static size_t* g_moe_boff = nullptr;
         static float* g_moe_bx = nullptr; static size_t g_moe_bxcap = 0;
@@ -5919,6 +5940,136 @@ static bool fnx_diag_on() {
                 return false;                                     // injected release failure
             return cudaFree(p) == cudaSuccess;
         }
+
+        // ---- A3: the VMM primitives (Strata #533 verbatim technique) ------
+        // Driver entries looked up THROUGH the runtime - no link against the
+        // driver library (Strata expert_cache.cpp:330-374). The failure-
+        // injection counters are SHARED with the legacy wrappers, so the
+        // P3b gate test arms keep proving both failure modes on either path.
+        struct Vmm {
+            CUresult (CUDAAPI* device_get)(CUdevice*, int) = nullptr;
+            CUresult (CUDAAPI* attribute)(int*, CUdevice_attribute, CUdevice) = nullptr;
+            CUresult (CUDAAPI* granularity)(size_t*, const CUmemAllocationProp*,
+                                            CUmemAllocationGranularity_flags) = nullptr;
+            CUresult (CUDAAPI* reserve)(CUdeviceptr*, size_t, size_t, CUdeviceptr,
+                                        unsigned long long) = nullptr;
+            CUresult (CUDAAPI* address_free)(CUdeviceptr, size_t) = nullptr;
+            CUresult (CUDAAPI* create)(CUmemGenericAllocationHandle*, size_t,
+                                       const CUmemAllocationProp*,
+                                       unsigned long long) = nullptr;
+            CUresult (CUDAAPI* release)(CUmemGenericAllocationHandle) = nullptr;
+            CUresult (CUDAAPI* map)(CUdeviceptr, size_t, size_t,
+                                    CUmemGenericAllocationHandle,
+                                    unsigned long long) = nullptr;
+            CUresult (CUDAAPI* unmap)(CUdeviceptr, size_t) = nullptr;
+            CUresult (CUDAAPI* set_access)(CUdeviceptr, size_t,
+                                          const CUmemAccessDesc*, size_t) = nullptr;
+            bool ok = false;
+        };
+        template <class F> static bool vmm_entry(const char* name, F& f) {
+            void* p = nullptr;
+            cudaDriverEntryPointQueryResult q = cudaDriverEntryPointSuccess;
+            const cudaError_t e = cudaGetDriverEntryPointByVersion(
+                name, &p, 12000, cudaEnableDefault, &q);
+            if (e != cudaSuccess || q != cudaDriverEntryPointSuccess || p == nullptr) {
+                (void)cudaGetLastError();
+                return false;
+            }
+            f = reinterpret_cast<F>(p);
+            return true;
+        }
+        static const Vmm& vmm() {
+            static const Vmm v = [] {
+                Vmm x;
+                x.ok = vmm_entry("cuDeviceGet", x.device_get)
+                    && vmm_entry("cuDeviceGetAttribute", x.attribute)
+                    && vmm_entry("cuMemGetAllocationGranularity", x.granularity)
+                    && vmm_entry("cuMemAddressReserve", x.reserve)
+                    && vmm_entry("cuMemAddressFree", x.address_free)
+                    && vmm_entry("cuMemCreate", x.create)
+                    && vmm_entry("cuMemRelease", x.release)
+                    && vmm_entry("cuMemMap", x.map)
+                    && vmm_entry("cuMemUnmap", x.unmap)
+                    && vmm_entry("cuMemSetAccess", x.set_access);
+                return x;
+            }();
+            return v;
+        }
+        static CUmemAllocationProp vmm_dev_prop(int dev) {
+            CUmemAllocationProp prop{};
+            prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+            prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+            prop.location.id = dev;
+            return prop;
+        }
+        // The GPU + driver offer the VMM calls (Strata's segmented_supported).
+        // gran_out = the physical allocation granularity; our 256 MiB segment
+        // must be a whole multiple of it, or we keep the legacy geometry.
+        static bool vmm_available(size_t* gran_out) {
+            const Vmm& v = vmm();
+            int dev = 0, supported = 0;
+            CUdevice cu = 0;
+            if (!v.ok || cudaGetDevice(&dev) != cudaSuccess
+                || v.device_get(&cu, dev) != CUDA_SUCCESS
+                || v.attribute(&supported,
+                       CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED,
+                       cu) != CUDA_SUCCESS || !supported)
+                return false;
+            size_t gran = 0;
+            const CUmemAllocationProp prop = vmm_dev_prop(dev);
+            if (v.granularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED)
+                    != CUDA_SUCCESS || gran == 0)
+                return false;
+            if (gran_out) *gran_out = gran;
+            return true;
+        }
+        // One physical segment (FI create counter shared with the legacy
+        // path: the "refill failure" arm of the gate test works on VMM too).
+        static bool vmm_seg_create(size_t bytes, unsigned long long* h) {
+            fi_read_env();
+            ++g_fi_malloc_calls;
+            if (g_fi_malloc_fail_at > 0 && g_fi_malloc_calls == g_fi_malloc_fail_at)
+                return false;                                       // injected failure
+            const Vmm& v = vmm();
+            int dev = 0;
+            if (!v.ok || cudaGetDevice(&dev) != cudaSuccess) return false;
+            const CUmemAllocationProp prop = vmm_dev_prop(dev);
+            CUmemGenericAllocationHandle hh = 0;
+            if (v.create(&hh, bytes, &prop, 0) != CUDA_SUCCESS) return false;
+            *h = (unsigned long long)hh;
+            return true;
+        }
+        // Map + device read/write access (Strata's map_segment).
+        static bool vmm_seg_map(uint64_t va, size_t bytes, unsigned long long h) {
+            const Vmm& v = vmm();
+            int dev = 0;
+            if (!v.ok || cudaGetDevice(&dev) != cudaSuccess) return false;
+            if (v.map((CUdeviceptr)va, bytes, 0,
+                      (CUmemGenericAllocationHandle)h, 0) != CUDA_SUCCESS) {
+                v.release((CUmemGenericAllocationHandle)h);
+                return false;
+            }
+            CUmemAccessDesc access{};
+            access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+            access.location.id = dev;
+            access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+            if (v.set_access((CUdeviceptr)va, bytes, &access, 1) != CUDA_SUCCESS) {
+                v.unmap((CUdeviceptr)va, bytes);
+                v.release((CUmemGenericAllocationHandle)h);
+                return false;
+            }
+            return true;
+        }
+        static bool vmm_seg_unmap_release(uint64_t va, size_t bytes,
+                                         unsigned long long h) {
+            fi_read_env();
+            ++g_fi_free_calls;
+            if (g_fi_free_fail_at > 0 && g_fi_free_calls == g_fi_free_fail_at)
+                return false;                                       // injected failure
+            const Vmm& v = vmm();
+            if (v.unmap((CUdeviceptr)va, bytes) != CUDA_SUCCESS) return false;
+            return v.release((CUmemGenericAllocationHandle)h) == CUDA_SUCCESS;
+        }
         bool moe_down_valid() { return g_moe_cache_valid && !g_moe_segs.empty(); }
         // Capacity of the ALREADY-RESERVED slab. moe_cache_build must use this
         // instead of re-deriving a budget from current free VRAM: the slab was
@@ -5947,31 +6098,104 @@ static bool fnx_diag_on() {
         static bool g_moe_marked = false;
         static std::vector<size_t> g_moe_mark_used;
         static uint64_t g_moe_gen = 0;
+        // A live prefill region (see "P2 prefill region" below) owns slab
+        // bytes carved ABOVE the borrow mark. moe_scratch_reset must never
+        // rewind below this low-water while the region is live; empty = no
+        // region. Declared here (before moe_scratch_reset) on purpose.
+        static std::vector<size_t> g_ws_used0;
+        static bool ws_region_live();   // defined with the region block
 
+        // defined below (used by the borrow-failure diagnostics)
+        void moe_scratch_segments();
         void* moe_scratch_alloc(size_t bytes) {
             if (bytes == 0 || g_moe_segs.empty()) return nullptr;
             bytes = (bytes + 255) & ~(size_t)255;      // match gr_al alignment
-            for (auto& s : g_moe_segs) {
-                if (s.used + bytes <= MOE_SEG_SIZE) {
-                    void* p = (uint8_t*)s.ptr + s.used;
-                    s.used += bytes;
-                    g_moe_scratch_live = true;
-                    return p;
+            // The DISJOINT geometry can only place a buffer inside one
+            // segment. The CONTIGUOUS geometry uses the pure bump below and
+            // NOTHING else: running the legacy per-segment first-fit FIRST
+            // strands the current segment tail whenever a buffer does not
+            // fit there (A3 run 11: 2237.1 MB counted, 2244.7 MB free, the
+            // carve died on ~31 MB stranded across ten segment tails).
+            // Strata's Alloc is one bump over one contiguous borrow
+            // (prefill.cpp:1671) - the same rule here.
+            if (!g_moe_contig) {
+                for (auto& s : g_moe_segs) {
+                    if (s.used + bytes <= MOE_SEG_SIZE) {
+                        void* p = (uint8_t*)s.ptr + s.used;
+                        s.used += bytes;
+                        g_moe_scratch_live = true;
+                        return p;
+                    }
+                }
+                return nullptr;                        // fail-closed
+            }
+            // A3 (row 1.3): the contiguous-VA geometry lets a buffer SPAN a
+            // free segment tail plus whole following EMPTY segments - exactly
+            // the address run the prefill region needs (the GDN chain
+            // scratch is larger than one segment at the planned chunk; the
+            // lend rollback leaves the tail segments empty). Alignment is
+            // kept: every segment base and every used value is 256-B
+            // aligned.
+            if (g_moe_contig) {
+                for (size_t i = 0; i < g_moe_segs.size(); ++i) {
+                    size_t run = MOE_SEG_SIZE - g_moe_segs[i].used;
+                    size_t j = i + 1;
+                    while (run < bytes && j < g_moe_segs.size()
+                           && g_moe_segs[j].used == 0) {
+                        run += MOE_SEG_SIZE; ++j;
+                    }
+                    if (run >= bytes) {
+                        void* p = (uint8_t*)g_moe_segs[i].ptr + g_moe_segs[i].used;
+                        size_t left = bytes;
+                        size_t take = MOE_SEG_SIZE - g_moe_segs[i].used;
+                        if (take > left) take = left;
+                        g_moe_segs[i].used += take; left -= take;
+                        for (size_t k = i + 1; left; ++k) {
+                            size_t tk = left < MOE_SEG_SIZE ? left : MOE_SEG_SIZE;
+                            g_moe_segs[k].used = tk; left -= tk;
+                        }
+                        g_moe_scratch_live = true;
+                        return p;
+                    }
                 }
             }
             return nullptr;                            // fail-closed, no cudaMalloc
         }
 
-        // T6 (row 1.2 item 6, Strata lend rule): with a BORROW MARK set (see
-        // moe_slab_rollback), reset rewinds the bump to the MARK - it frees
+        // A3 debugging: print the per-segment used map (fragmentation check).
+        void moe_scratch_segments() {
+            fprintf(stderr, "moe pool segments (MiB used/seg):");
+            for (size_t i = 0; i < g_moe_segs.size(); ++i)
+                fprintf(stderr, " %zu:%zu", g_moe_segs[i].used >> 20,
+                    MOE_SEG_SIZE >> 20);
+            fprintf(stderr, "\n");
+        }
+        // T6 (row 1.2 item 6, Strata lend rule): with a borrow mark set (see
+        // moe_slab_rollback), reset rewinds the bump to the MARK (or to the
+        // prefill region's low-water while a region is live) - it frees
         // ONLY the scratch carved in the lent tail, never the kept cache
         // entries. Without a mark the old rule stands: reset is legal only
         // while no cache/ring entry exists. Every rewind bumps g_moe_gen so
         // region holders (moe_mmq_layer) detect stale pointers and re-borrow.
+        // Diagnostics: current bump state of the pool (bytes used across all
+        // segments, mapped capacity). Used by the region/MQ borrow logs.
+        void moe_scratch_pool(size_t& used_out, size_t& cap_out);
+        void moe_scratch_pool(size_t& used_out, size_t& cap_out) {
+            size_t u = 0, c = 0;
+            for (auto& s : g_moe_segs) { u += s.used; c += MOE_SEG_SIZE; }
+            used_out = u; cap_out = c;
+        }
         bool moe_scratch_reset() {
             if (g_moe_marked) {
-                for (size_t i = 0; i < g_moe_segs.size(); ++i)
-                    g_moe_segs[i].used = g_moe_mark_used[i];
+                for (size_t i = 0; i < g_moe_segs.size(); ++i) {
+                    size_t back = g_moe_mark_used[i];
+                    // A live prefill region was carved after the rollback,
+                    // so its bytes sit ABOVE the mark: a re-borrow rewind
+                    // stops at the region's low-water, never below it.
+                    if (i < g_ws_used0.size() && g_ws_used0[i] > back)
+                        back = g_ws_used0[i];
+                    g_moe_segs[i].used = back;
+                }
                 g_moe_scratch_live = false;
                 g_gl_ready = false;
                 ++g_moe_gen;                            // regions below the mark are gone
@@ -5993,6 +6217,11 @@ static bool fnx_diag_on() {
         // reset-to-mark. One mark at a time; cleared by moe_slab_unmark
         // (after the post-prompt refill) or moe_slab_release (shutdown).
         bool moe_slab_rollback(uint64_t base_addr) {
+            // The region's slots ARE cache slots: rolling the bump back under
+            // a live region would free bytes still held by swapped ws buffers.
+            // forward.cpp rolls back at prefill ENTRY, before any acquire, so
+            // this never fires in the intended flow - it is the contract guard.
+            if (ws_region_live()) return false;
             if (g_moe_segs.empty() || g_moe_marked) return false;
             for (size_t i = 0; i < g_moe_segs.size(); ++i) {
                 const uint64_t lo = (uint64_t)g_moe_segs[i].ptr;
@@ -6001,6 +6230,13 @@ static bool fnx_diag_on() {
                 if (off <= g_moe_segs[i].used) g_moe_segs[i].used = off;
                 for (size_t k = i + 1; k < g_moe_segs.size(); ++k)
                     g_moe_segs[k].used = 0;
+                {
+                    size_t eu = 0, ec = 0;
+                    moe_scratch_pool(eu, ec);
+                    fprintf(stderr, "moe slab: rolled back to segment %zu "
+                        "off %.1f MB - used now %.1f of %.1f MB\n", i,
+                        (double)off / 1e6, (double)eu / 1e6, (double)ec / 1e6);
+                }
                 g_moe_mark_used.clear();
                 for (auto& s : g_moe_segs) g_moe_mark_used.push_back(s.used);
                 g_moe_marked = true;
@@ -6052,20 +6288,61 @@ static bool fnx_diag_on() {
             // covered by moe_cache_build's 1 GiB VRAM reserve.
             const size_t nseg = (budget + MOE_SEG_SIZE - 1) / MOE_SEG_SIZE;
             size_t allocated = 0;
-            for (size_t i = 0; i < nseg; ++i) {
-                MoeSeg seg;
-                if (!moe_seg_malloc(&seg.ptr, MOE_SEG_SIZE)) {
-                    // Refill failure: reject service if we have nothing, else cap.
-                    if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
-                    break;
+            // A3: prefer the contiguous-VA geometry (Strata #533): reserve
+            // nseg+1 segment slots of address space (the extra slot stays
+            // UNMAPPED and is used by the gate self-test), then map one
+            // physical 256 MiB segment per slot, in order. Any driver
+            // refusal -> the legacy disjoint-cudaMalloc path below.
+            size_t gran = 0;
+            if (vmm_available(&gran) && (MOE_SEG_SIZE % gran) == 0) {
+                const Vmm& v = vmm();
+                const size_t total = (nseg + 1) * MOE_SEG_SIZE;
+                CUdeviceptr va = 0;
+                if (v.reserve(&va, total, 0, 0, 0) == CUDA_SUCCESS) {
+                    g_moe_va = (uint64_t)va;
+                    g_moe_va_bytes = total;
+                    g_moe_contig = true;
+                    for (size_t i = 0; i < nseg; ++i) {
+                        MoeSeg seg;
+                        seg.ptr = (void*)(g_moe_va + i * MOE_SEG_SIZE);
+                        if (!vmm_seg_create(MOE_SEG_SIZE, &seg.h)) {
+                            // Refill failure (or out of range): the same
+                            // cap rule as the legacy path applies below.
+                            break;
+                        }
+                        if (!vmm_seg_map((uint64_t)seg.ptr, MOE_SEG_SIZE, seg.h)) {
+                            seg.ptr = nullptr;
+                            break;
+                        }
+                        seg.used = 0;
+                        g_moe_segs.push_back(seg);
+                        allocated += MOE_SEG_SIZE;
+                    }
+                    if (g_moe_segs.empty()) {
+                        g_moe_contig = false;
+                        v.address_free((CUdeviceptr)g_moe_va, g_moe_va_bytes);
+                        g_moe_va = 0; g_moe_va_bytes = 0;
+                    }
                 }
-                seg.used = 0;
-                g_moe_segs.push_back(seg);
-                allocated += MOE_SEG_SIZE;
             }
-            fprintf(stderr, "moe slab: %zu segs x %zu MiB = %.2f MB (requested %.2f MB)\n",
+            if (g_moe_segs.empty()) {
+                for (size_t i = 0; i < nseg; ++i) {
+                    MoeSeg seg;
+                    if (!moe_seg_malloc(&seg.ptr, MOE_SEG_SIZE)) {
+                        // Refill failure: reject service if we have nothing, else cap.
+                        if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
+                        break;
+                    }
+                    seg.used = 0;
+                    g_moe_segs.push_back(seg);
+                    allocated += MOE_SEG_SIZE;
+                }
+            }
+            fprintf(stderr, "moe slab: %zu segs x %zu MiB = %.2f MB (%s) (requested %.2f MB)\n",
                 g_moe_segs.size(), (size_t)(MOE_SEG_SIZE >> 20),
-                (double)allocated / 1e6, (double)budget / 1e6);
+                (double)allocated / 1e6,
+                g_moe_contig ? "contiguous VA" : "disjoint",
+                (double)budget / 1e6);
             if (g_moe_segs.empty()) { g_moe_cache_valid = false; return false; }
 
             if (cudaMalloc(&g_moe_boff, MOE_MAX_BATCH * sizeof(size_t)) != cudaSuccess) {
@@ -6270,7 +6547,13 @@ static bool fnx_diag_on() {
             while (g_moe_segs.size() > 1) {
                 MoeSeg& back = g_moe_segs.back();
                 if (back.used == 0 && (g_moe_segs.size() - 1) * MOE_SEG_SIZE >= target_budget) {
-                    if (!moe_seg_free(back.ptr)) {
+                    // VMM: unmap + release the physical segment; its address
+                    // slot stays reserved (Strata's mapped/reserved split -
+                    // remapping later needs no new address range).
+                    const bool freed = g_moe_contig
+                        ? vmm_seg_unmap_release((uint64_t)back.ptr, MOE_SEG_SIZE, back.h)
+                        : moe_seg_free(back.ptr);
+                    if (!freed) {
                         // Release failure: we cannot trust the table any more.
                         // Invalidate the whole cache (fail-closed); caller must
                         // stop using it and fall back to CPU.
@@ -6290,8 +6573,92 @@ static bool fnx_diag_on() {
         // throwaway empty segment so the LIVE cache is left exactly as found.
         // Run with FNX_MOE_GATE_TEST=1. Returns true only if all checks pass.
         bool moe_down_gate_test() {
-            LOGI("moe gate test: BEGIN");
+            LOGI("moe gate test: BEGIN (%s)", g_moe_contig ? "contig" : "disjoint");
             bool pass = true;
+            // A3: on the contiguous-VA geometry the same arms run against
+            // the VMM primitives, using the reserved-but-unmapped SPARE
+            // address slot (moe_down_init reserves nseg+1 slots) so the
+            // live cache is left exactly as found.
+            if (g_moe_contig) {
+                const Vmm& v = vmm();
+                const uint64_t spare = g_moe_va + g_moe_segs.size() * MOE_SEG_SIZE;
+                // (a) refill failure must be rejected
+                {
+                    int saved = g_fi_malloc_fail_at;
+                    g_fi_malloc_fail_at = g_fi_malloc_calls + 1;
+                    unsigned long long h = 0;
+                    bool got = vmm_seg_create(MOE_SEG_SIZE, &h);
+                    g_fi_malloc_fail_at = saved;
+                    if (got) { v.release((CUmemGenericAllocationHandle)h);
+                        pass = false; LOGI("  refill-fail   : NOT rejected  [FAIL]"); }
+                    else { LOGI("  refill-fail   : rejected      [OK]"); }
+                }
+                // (b) release failure must be detected
+                {
+                    unsigned long long h = 0;
+                    if (vmm_seg_create(MOE_SEG_SIZE, &h)
+                        && vmm_seg_map(spare, MOE_SEG_SIZE, h)) {
+                        int saved = g_fi_free_fail_at;
+                        g_fi_free_fail_at = g_fi_free_calls + 1;
+                        bool freed = vmm_seg_unmap_release(spare, MOE_SEG_SIZE, h);
+                        g_fi_free_fail_at = saved;
+                        if (freed) { pass = false; LOGI("  release-fail  : NOT detected  [FAIL]"); }
+                        else { LOGI("  release-fail  : detected      [OK]"); }
+                        vmm_seg_unmap_release(spare, MOE_SEG_SIZE, h); // real cleanup
+                    } else {
+                        if (h) v.release((CUmemGenericAllocationHandle)h);
+                        LOGI("  release-fail  : skipped (test segment unavailable)");
+                    }
+                }
+                // (c) release failure during resize must invalidate the cache
+                {
+                    MoeSeg seg;
+                    seg.ptr = (void*)spare;
+                    if (vmm_seg_create(MOE_SEG_SIZE, &seg.h)
+                        && vmm_seg_map(spare, MOE_SEG_SIZE, seg.h)) {
+                        seg.used = 0;
+                        g_moe_segs.push_back(seg);
+                        const size_t n_before = g_moe_segs.size();
+                        const bool valid_before = g_moe_cache_valid;
+                        int saved = g_fi_free_fail_at;
+                        g_fi_free_fail_at = g_fi_free_calls + 1;
+                        const bool ok = moe_down_resize(0);   // shrink fully, free fails
+                        g_fi_free_fail_at = saved;
+                        if (!ok && !g_moe_cache_valid)
+                            LOGI("  resize-relfail: cache invalidated [OK]");
+                        else { pass = false; LOGI("  resize-relfail: NOT invalidated [FAIL]"); }
+                        if (g_moe_segs.size() == n_before) {   // injected failure left it listed
+                            vmm_seg_unmap_release(spare, MOE_SEG_SIZE, seg.h);
+                            g_moe_segs.pop_back();
+                        }
+                        g_moe_cache_valid = valid_before;
+                    } else {
+                        if (seg.h) v.release((CUmemGenericAllocationHandle)seg.h);
+                        LOGI("  resize-relfail: skipped (test segment unavailable)");
+                    }
+                }
+                // (d) A3: the SPAN rule - a buffer larger than one segment
+                // must come out of a free tail + the empty segments behind
+                // it, at an aligned run, with correct bookkeeping.
+                if (!moe_scratch_reset()) { pass = false; LOGI("  span: reset refused [FAIL]"); }
+                else {
+                    void* first = moe_scratch_alloc(MOE_SEG_SIZE);       // fill segment 0
+                    void* big = moe_scratch_alloc(MOE_SEG_SIZE * 2 + 4096);
+                    if (!first || !big) {
+                        pass = false; LOGI("  span: large alloc refused [FAIL]");
+                    } else if ((uint8_t*)big != (uint8_t*)g_moe_segs[1].ptr) {
+                        pass = false; LOGI("  span: wrong address [FAIL]");
+                    } else if (g_moe_segs[1].used != MOE_SEG_SIZE
+                               || g_moe_segs[2].used != 4096) {
+                        pass = false; LOGI("  span: wrong bookkeeping [FAIL]");
+                    } else {
+                        LOGI("  span: large alloc across segments [OK]");
+                    }
+                    if (!moe_scratch_reset()) { pass = false; LOGI("  span: reset after [FAIL]"); }
+                }
+                LOGI("moe gate test: %s", pass ? "PASS" : "FAIL");
+                return pass;
+            }
 
             // (a) refill failure must be rejected
             {
@@ -6359,7 +6726,13 @@ static bool fnx_diag_on() {
 
         void moe_down_shutdown() {
             for (auto& s : g_moe_segs) {
-                if (s.ptr) moe_seg_free(s.ptr);
+                if (g_moe_contig) vmm_seg_unmap_release((uint64_t)s.ptr, MOE_SEG_SIZE, s.h);
+                else if (s.ptr) moe_seg_free(s.ptr);
+            }
+            if (g_moe_contig && g_moe_va) {
+                const Vmm& v = vmm();
+                v.address_free((CUdeviceptr)g_moe_va, g_moe_va_bytes);
+                g_moe_va = 0; g_moe_va_bytes = 0; g_moe_contig = false;
             }
             g_moe_segs.clear();
             g_moe_freelist.clear();
@@ -14283,89 +14656,269 @@ static bool rope_dev_selftest() {
 
         // P11-G2b: reserved below; real definition near the router itself.
         static bool router_ensure();
-        // ---- P2 rework (faithful): ws_bytes_needed = the chunk budget ------
-        // Port of Strata Prefill::bytes_needed (deep_scan:201: "bytes_needed
-        // mirrors carve exactly - under-counting caused chunks to be picked
-        // smaller than possible"). It counts the full T-scaled dense
-        // workspace family (gemm_t X/Xf/Y, FA2 Q/O/M + sparse-FA planes,
-        // device residual dCur, reduce planes, QSA T2/Q/S/S2/I, the HC
-        // chain, the GDN scratch) with the same 256 B rounding as
-        // moe_scratch_alloc. gpu_reserve_all bisection-plans the largest
-        // 256-grid chunk whose bytes the expert cache can lend (§6.4,
-        // generate.cpp:11581-11663), then reserve_workspaces reserves
-        // EVERYTHING once at that size: pointers never move, graphs capture
-        // final addresses. The v1 runtime buffer-swap (ws_region_acquire)
-        // is DELETED: it broke captured pointers (ids=0 at T=768 while the
-        // forced-rung 768 arm without swaps was correct - root-cause note
-        // in Progress.md "P3 PLAN v2").
-        size_t ws_bytes_needed(int T, int64_t E, int64_t NU, int64_t max_kv) {
-            if (T <= 0 || E <= 0 || NU <= 0) return 0;
+
+        // ---- P2 prefill region: chunk scratch carved from the LENT slab ----
+        // (row 1.3 A3, §6.4: "the largest chunk whose buffers the expert
+        // cache can lend"; restored from the P2 design, Progress.md
+        // "P2/P3 DESIGN DECISIONS".)
+        // The T-scaled dense workspace family (gemm_t X/Xf/Y, FA2 Q/O/M,
+        // the device residual dCur, the reduce planes, the HC chain, the
+        // GDN scratch) is persistently sized for the default 512-token
+        // chunk; those pointers NEVER move while the arena is pinned - the
+        // graphs bake them. When the planned chunk is larger, the FULL
+        // buffers for that chunk are carved from the LENT cache tail
+        // (moe_scratch_alloc, P6c) - never cudaMalloc, nothing is
+        // allocated after the 44 GiB pin - and the backing pointers are
+        // swapped for the duration of the prefill, then restored.
+        // ws_region_bytes() is the exact count mirror of
+        // ws_region_acquire() (Strata's bytes_needed/carve invariant;
+        // prefill_region_selftest pins count == carved bytes, and that a
+        // failed acquire restores every pointer and every segment cursor).
+        // At T <= the persistent size every buffer already fits: both are
+        // strict no-ops and the default path stays bit-identical.
+        // ORDERING with the T6 borrow: forward.cpp rolls the cache tail
+        // back (mark) for need = ws_region_bytes + moe_mmq_borrow_bytes,
+        // THEN acquires the region (its bytes sit just above the mark),
+        // then the MMQ borrows land above the region. moe_scratch_reset
+        // rewinds to max(mark, region low-water) while a region is live,
+        // so per-chunk MMQ re-borrow can never free region bytes. The
+        // QSA planes are NOT region-swapped: qsa_reserve sized them to
+        // the PLANNED chunk at startup (forward.cpp, P2.4b-era block)
+        // and those pointers are stable.
+        struct WsSwapRec { void* old_p; size_t old_c; void** pp; size_t* pc; };
+        static std::vector<WsSwapRec> g_ws_sw;
+        static void*   g_ws_dc_old_p = nullptr;   // d_cur is bounded by ints
+        static int     g_ws_dc_old_T = 0;
+        static bool    g_ws_dc_live = false;
+        static float*  g_ws_gdn_old_scr = nullptr;  // GDN re-layout is special
+        static int     g_ws_gdn_old_maxT = 0;
+        static bool    g_ws_gdn_live = false;
+        // Cursors as they were when the region was acquired (g_ws_used0 is
+        // declared above, next to the borrow mark: moe_scratch_reset reads
+        // it). ws_region_release rewinds to this snapshot, so repeated
+        // acquire/borrow/release cycles re-carve the SAME bytes.
+        static bool ws_region_live() {
+            return !g_ws_sw.empty() || g_ws_dc_live || g_ws_gdn_live;
+        }
+        static void ws_region_restore() {
+            for (auto it = g_ws_sw.rbegin(); it != g_ws_sw.rend(); ++it) {
+                *it->pp = it->old_p; *it->pc = it->old_c;
+            }
+            g_ws_sw.clear();
+        }
+        // One walk, two modes: acquire=false counts (bytes, aligned exactly
+        // like moe_scratch_alloc), acquire=true carves and swaps. Counting
+        // never allocates and never mutates any static.
+        // A3 one-layout: the MMQ layout taker (moe_mmq_layer registers it).
+        static MqRegionTaker g_mq_taker = nullptr;
+        void mq_region_register(MqRegionTaker fn) { g_mq_taker = fn; }
+        static bool ws_region_run(int T, int64_t E, int64_t FE, int64_t NU,
+            int64_t max_kv, bool acquire, size_t* counted) {
+            if (T <= 0 || E <= 0 || NU <= 0) return false;
             const size_t TT = (size_t)T;
             size_t bytes = 0;
-            auto one = [&](size_t n, size_t es) {
-                bytes += (n * es + 255) & ~(size_t)255;   // as moe_scratch_alloc
+            bool ok = true;
+            // Slab rollback snapshot: the region is carved right after the
+            // borrow mark, so a failed acquire rewinds every segment cursor
+            // to these values - a failed acquire leaves NOTHING carved.
+            std::vector<size_t> used0;
+            size_t used0_sum = 0;
+            if (acquire) for (auto& s : g_moe_segs) {
+                used0.push_back(s.used); used0_sum += s.used;
+            }
+            auto one = [&](void** slot, size_t* pc, size_t n, size_t es) {
+                if (!ok || n <= *pc) return;
+                const size_t nb = (n * es + 255) & ~(size_t)255;   // as moe_scratch_alloc
+                if (!acquire) { bytes += nb; return; }
+                void* p = moe_scratch_alloc(nb);
+                if (!p) { ok = false; return; }
+                g_ws_sw.push_back({ *slot, *pc, slot, pc });
+                *slot = p; *pc = n;
             };
             // gemm_t: X (fp32 + fp16 mirror), Y (fp32) - reserve constants.
             const size_t nx = TT * 10240ull, ny = 12288ull * TT;
-            one(nx, 4); one(nx, 2); one(ny, 4);
+            one((void**)&g_gtX32, &g_gtX32cap, nx, 4);
+            one((void**)&g_gtXf, &g_gtXfcap, nx, 2);
+            one((void**)&g_gtY, &g_gtYcap, ny, 4);
             // FA2 Q/O (fp32, nq = T*Hkv(4)*GRP(12)*DH(256)) and the dense
-            // mask (kvm bounded as in reserve_workspaces).
+            // mask (kvm clamped exactly as reserve_workspaces).
             const size_t nq = TT * 12288ull;
             const int64_t kvm = (max_kv > 0 && max_kv < 32768) ? max_kv : 32768;
-            one(nq, 4); one(nq, 4); one(TT * (size_t)kvm, 1);
-            // P9d.3 sparse-FA candidate planes: only when the feature is
-            // armed (g_faC non-null) - mirrors the consumer's reserve.
-            if (g_faC) { one(TT * 2051ull, 4); one(TT + 1ull, 4); }
-            // Device residual chain (d_cur): T x E fp32.
-            one(TT * (size_t)E, 4);
-            // Reduce planes (rd_buf_reserve: na = T*E fp32, ns = T*NU).
-            one(TT * (size_t)E, 4);
-            const size_t ns = TT * (size_t)NU;
-            one(ns, 8); one(ns, 4);
-            // QSA T2: T rows.
-            one(TT, 4);
-            // QSA planes, CONSUMER formulas (qsa_reserve/qsa_prompt_attn):
-            // Q = T*nh*dim, S/S2 = T*nv, I = T*tp. g_qsK is nv-sized, not
-            // T-sized: the qsa_reserve arm covers it at any chunk.
-            if (g_ws_qsa.nh && g_ws_qsa.dim && g_ws_qsa.nv) {
-                one(TT * (size_t)g_ws_qsa.nh * (size_t)g_ws_qsa.dim, 4);
-                one(TT * (size_t)g_ws_qsa.nv, 4);
-                one(TT * (size_t)g_ws_qsa.nv, 4);
-                one(TT * (size_t)g_ws_qsa.tp, 4);
+            one((void**)&g_faQ, &g_faQc, nq, 4);
+            one((void**)&g_faO, &g_faOc, nq, 4);
+            one((void**)&g_faM, &g_faMc, TT * (size_t)kvm, 1);
+            // P9d.3 sparse-FA planes: swapped only when the feature is
+            // armed (g_faC non-null); a disabled consumer never reads them.
+            if (g_faC) {
+                one((void**)&g_faC, &g_faCc, TT * 2051ull, 4);
+                one((void**)&g_faCO, &g_faCOc, TT + 1ull, 4);
+            }
+            // Device residual chain: bounds are ints (g_dCurT), so d_cur is
+            // swapped through its own record.
+            if (g_dCur && (size_t)g_dCurT < TT) {
+                const size_t nb = (TT * (size_t)E * 4 + 255) & ~(size_t)255;
+                if (!acquire) bytes += nb;
+                else if (ok) {
+                    void* p = moe_scratch_alloc(nb);
+                    if (!p) ok = false;
+                    else {
+                        g_ws_dc_old_p = g_dCur; g_ws_dc_old_T = g_dCurT;
+                        g_ws_dc_live = true;
+                        g_dCur = (float*)p; g_dCurT = T; g_dCurBytes = nb;
+                        if (!g_dCurE) g_dCurE = (int)E;
+                    }
+                }
+            }
+            // Reduce buffers: A = T*E f32, R = T*NU u64-pairs.
+            {
+                const size_t na = TT * (size_t)E;
+                const size_t ns = TT * (size_t)NU;
+                one((void**)&g_rdA, &g_rdAc, na, 4);
+                one((void**)&g_rdR, &g_rdRc, ns, 8);
+                one((void**)&g_rdW, &g_rdWc, ns, 4);
             }
             // HC chain: Wr = 4*E, lr = E, hcn = 64 (reserve constants).
-            one(TT * 4ull * (size_t)E, 4); one(TT * 4ull * (size_t)E, 4);
-            one(TT * (size_t)E, 4); one(TT * 64ull, 4);
-            one(TT * 4ull * (size_t)E, 4); one(TT * (size_t)E, 4);
-            // GDN scratch: the layout is a pure function of TT
-            // (gdn_dev_layout). Counting must not leave g_gd mutated: size
-            // at TT, then restore the persistent layout.
-            if (g_gd.ok) {
+            one((void**)&g_htX, &g_htXc, TT * 4ull * (size_t)E, 4);
+            one((void**)&g_htN, &g_htNc, TT * 4ull * (size_t)E, 4);
+            one((void**)&g_htL, &g_htLc, TT * (size_t)E, 4);
+            one((void**)&g_htJ, &g_htJc, TT * 64ull, 4);
+            one((void**)&g_htU, &g_htUc, TT * 4ull * (size_t)E, 4);
+            one((void**)&g_htO, &g_htOc, TT * (size_t)E, 4);
+            // GDN scratch: the layout is a pure function of TT; counting
+            // sizes at TT then restores the persistent layout.
+            if (g_gd.ok && (size_t)T > g_gd.maxT) {
                 const int keepT = g_gd.maxT;
                 gdn_dev_layout(TT);
                 const size_t need = g_gd.scr_elems;
                 gdn_dev_layout((size_t)keepT);
-                bytes += (need * 4 + 255) & ~(size_t)255;
+                const size_t nb = (need * 4 + 255) & ~(size_t)255;
+                if (!acquire) bytes += nb;
+                else if (ok) {
+                    void* p = moe_scratch_alloc(nb);
+                    if (!p) ok = false;
+                    else {
+                        g_ws_gdn_old_scr = g_gd.scr; g_ws_gdn_old_maxT = keepT;
+                        g_ws_gdn_live = true;
+                        g_gd.scr = (float*)p; g_gd.maxT = T;
+                        gdn_dev_layout(TT);
+                    }
+                }
             }
-            return bytes;
+            // A3 ONE layout: the MMQ group buffers belong to this chunk's
+            // layout - Strata's bytes_needed counts them in the SAME sequence
+            // relayout carves (prefill.cpp:1671 "the one device allocation
+            // the layout buffers are carved from", :1882 "the one size used
+            // by carve, bytes_needed_impl..."). Count mode only adds the
+            // price; acquire mode carves them in this same pass and binds
+            // them to moe_mmq_layer - no second borrower, no fragmentation.
+            if (g_mq_taker && FE > 0 && (!acquire || ok)) {
+                if (!g_mq_taker(T, E, FE, NU, acquire, &bytes)) ok = false;
+            }
+            if (!ok) {
+                // Capture the failed carve size BEFORE the rewind, then run
+                // the COUNT for the same arguments on the restored state.
+                // count != actual means the two paths diverge - that is the
+                // A3 bug to find, and this line names it.
+                size_t used_hi = 0, cap_hi = 0;
+                moe_scratch_pool(used_hi, cap_hi);
+                const size_t carved = used_hi - used0_sum;
+                ws_region_restore();
+                if (g_ws_dc_live) {
+                    g_dCur = (float*)g_ws_dc_old_p; g_dCurT = g_ws_dc_old_T;
+                    g_ws_dc_live = false;
+                }
+                if (g_ws_gdn_live) {
+                    g_gd.scr = g_ws_gdn_old_scr; g_gd.maxT = g_ws_gdn_old_maxT;
+                    gdn_dev_layout((size_t)g_ws_gdn_old_maxT);
+                    g_ws_gdn_live = false;
+                    // chainT graphs bake the swapped scr: drop the cache so
+                    // the next prefill captures against the current backing.
+                    for (auto& kv : g_gdcgT) if (kv.second.ex) cudaGraphExecDestroy(kv.second.ex);
+                    g_gdcgT.clear();
+                }
+                for (size_t i = 0; i < g_moe_segs.size() && i < used0.size(); ++i)
+                    g_moe_segs[i].used = used0[i];
+                size_t cb = 0;
+                ws_region_run(T, E, FE, NU, max_kv, false, &cb);
+                fprintf(stderr, "ws region: acquire T=%d FAILED (slab full) - "
+                    "carved %.1f MB, count %.1f MB, free at entry %.1f of "
+                    "%.1f MB - restored\n", T, (double)carved / 1e6,
+                    (double)cb / 1e6, (double)(cap_hi - used0_sum) / 1e6,
+                    (double)cap_hi / 1e6);
+            }
+            // Success: keep the pre-acquire cursors for release, but ONLY
+            // when bytes were actually carved (at T <= base nothing was
+            // taken, and release must not rewind or bump the generation).
+            if (ok && acquire) {
+                bool carved = false;
+                size_t carved_mb = 0;
+                for (size_t i = 0; i < g_moe_segs.size() && i < used0.size(); ++i)
+                    if (g_moe_segs[i].used != used0[i]) {
+                        carved = true;
+                        carved_mb += g_moe_segs[i].used - used0[i];
+                    }
+                if (carved) g_ws_used0 = std::move(used0);
+                if (carved) {
+                    size_t used_all = 0, cap_all = 0;
+                    for (auto& s : g_moe_segs) { used_all += s.used; cap_all += MOE_SEG_SIZE; }
+                    fprintf(stderr, "ws region: T=%d carved %.1f MB (mq %.1f MB) "
+                        "pool used %.1f of %.1f MB\n", T,
+                        (double)carved_mb / 1e6, (double)bytes / 1e6,
+                        (double)used_all / 1e6, (double)cap_all / 1e6);
+                }
+            }
+            if (counted) *counted = bytes;
+            return ok;
         }
-
-        // (The runtime region swap, ws_region_acquire/release, is DELETED -
-        // P2 rework: chunks are PLANNED at startup and the workspaces are
-        // reserved once at the planned size by reserve_workspaces. Only the
-        // count mirror above survives, used by the planner.)
-
-        // ktest: the P2-rework count contract (fnx_ktest calls this). Runs
-        // on a private 512 MB slab (no model, no pin). Proves: (1) the
-        // count is monotone and deterministic in T; (2) count == alloc -
-        // one moe_scratch_alloc of the counted bytes consumes exactly that
-        // many segment bytes (same 256 B rounding, so the planner prices
-        // what the reserver will take); (3) the 256-grid bisection over
-        // the count (gpu_reserve_all's planning loop, Strata
-        // generate.cpp:6813-6817 shape) picks the largest grid T that
-        // fits a byte budget.
-        // T6 (row 1.2 item 6): the lend/refill allocator contract. The map
-        // bookkeeping (which expert is resident) lives in forward.cpp; this
+        // The §6.4 scan's price for a chunk: exactly the bytes
+        // ws_region_acquire would carve from the lent tail.
+        size_t ws_region_bytes(int T, int64_t E, int64_t FE, int64_t NU, int64_t max_kv) {
+            size_t b = 0;
+            ws_region_run(T, E, FE, NU, max_kv, false, &b);
+            return b;
+        }
+        // Swap in region buffers for a chunk of T tokens. The cache tail is
+        // already rolled back (borrow mark set) by the caller; the region
+        // lands just above it. Fail-closed: on failure everything is
+        // already restored and no cursor moved.
+        bool ws_region_acquire(int T, int64_t E, int64_t FE, int64_t NU, int64_t max_kv) {
+            if (ws_region_live()) {
+                fprintf(stderr, "ws region: acquire while a region is live - refused\n");
+                return false;
+            }
+            return ws_region_run(T, E, FE, NU, max_kv, true, nullptr);
+        }
+        void ws_region_release() {
+            if (!ws_region_live()) return;
+            ws_region_restore();
+            if (g_ws_dc_live) {
+                g_dCur = (float*)g_ws_dc_old_p; g_dCurT = g_ws_dc_old_T;
+                g_ws_dc_live = false;
+            }
+            if (g_ws_gdn_live) {
+                g_gd.scr = g_ws_gdn_old_scr; g_gd.maxT = g_ws_gdn_old_maxT;
+                gdn_dev_layout((size_t)g_ws_gdn_old_maxT);
+                g_ws_gdn_live = false;
+                // Same reason as in the failure path: cached chainT graphs
+                // reference the region backing that is now dead. (The T=1
+                // g_gdcg graphs bake the PERSISTENT scr restored here -
+                // decode replays them unchanged, no rebuild needed.)
+                for (auto& kv : g_gdcgT) if (kv.second.ex) cudaGraphExecDestroy(kv.second.ex);
+                g_gdcgT.clear();
+            }
+            if (!g_ws_used0.empty()) {
+                for (size_t i = 0; i < g_moe_segs.size() && i < g_ws_used0.size(); ++i)
+                    g_moe_segs[i].used = g_ws_used0[i];
+                g_ws_used0.clear();
+                bool any = false;
+                for (auto& s : g_moe_segs) if (s.used) { any = true; break; }
+                g_moe_scratch_live = any;
+                ++g_moe_gen;        // MMQ region holders re-borrow
+                g_gl_ready = false;
+            }
+        }
+        // Guard for other consumers: a region swap is in effect.
+        bool ws_region_active() { return ws_region_live(); }
         // proves the ALLOCATOR half: after rolling the bump back to a freed
         // resident tail, (1) the tail is borrowable while the cache lives,
         // (2) moe_scratch_reset rewinds to the MARK (not zero) so a re-borrow
@@ -14405,46 +14958,163 @@ static bool rope_dev_selftest() {
             fprintf(stderr, "moe lend selftest: PASS\n");
             return true;
         }
+        // ktest: the A3 lend->region scenario at the ENGINE's structure
+        // (row 1.3 A3, run 8 failed this in vivo): kv stage borrows first,
+        // the cache fills the slab, the prompt lends the tail above the
+        // kept head and IMMEDIATELY carves the WHOLE chunk layout (ws +
+        // MMQ through the registered taker) from that tail in ONE acquire.
+        // Scaled to the 512 MB ktest slab (same segment count geometry,
+        // same order), so the mechanism bug reproduces without the engine.
+        bool moe_region_lend_scenario_selftest() {
+            auto bad = [](const char* what) {
+                fprintf(stderr, "region lend scenario: FAIL %s\n", what);
+                return false; };
+            struct Guard { ~Guard() {
+                ws_region_release();
+                if (moe_slab_marked()) moe_slab_unmark();
+            } } guard;
+            if (g_moe_segs.empty() && !moe_down_init(512ull << 20)) return bad("init");
+            if (!moe_scratch_reset()) return bad("clean reset");   // no cache yet
+            const int E = 2560; const int64_t FE = 640, NU = 10, KVM = 4096;
+            // The taker: the region price/carve must include the MMQ layout
+            // (moe_mmq_reserve registers it - engine order).
+            if (!moe_mmq_reserve(E, FE)) return bad("mmq reserve (taker)");
+            // 1. kv stage FIRST (engine order, before the fill).
+            int k_g, k_u, k_d;
+            if (moe_down_alloc3(14 << 20, 14 << 20, 16 << 10, 256, &k_g, &k_u, &k_d) != 0)
+                return bad("kv borrow");
+            // 2. the cache fills the slab (engine: 1278 pairs; here 100).
+            const int NP = 100;
+            std::vector<int> sg((size_t)NP), su((size_t)NP), sd((size_t)NP);
+            for (int i = 0; i < NP; ++i)
+                if (moe_down_alloc3(700000, 700000, 670000, 256,
+                        &sg[(size_t)i], &su[(size_t)i],
+                        &sd[(size_t)i]) != 0) return bad("pair fill");
+            // 3. the lend: keep the 20 lowest-address pairs, roll back to
+            // pair 20 (the engine's keep-128 + floor_addr).
+            const uint64_t floor_addr = (uint64_t)g_moe_off[sg[20]];
+            if (!moe_slab_rollback(floor_addr)) return bad("rollback");
+            size_t used0 = 0, cap0 = 0;
+            moe_scratch_pool(used0, cap0);
+            if (used0 > (size_t)(28u << 20) + 21ull * 2100000ull)
+                return bad("rollback left the tail resident");
+            // 4. the region acquire: the WHOLE layout from the lent tail -
+            // the run-8 failure point. T sized to the scaled free space.
+            const int Tt = 448;
+            const size_t price = ws_region_bytes(Tt, E, FE, NU, KVM);
+            if (!price) return bad("price");
+            if (price + (1u << 20) > cap0 - used0) return bad("scenario sizing");
+            if (!ws_region_acquire(Tt, E, FE, NU, KVM)) {
+                moe_scratch_segments();
+                return bad("region acquire after lend");
+            }
+            // The MQ layout must be BOUND by the acquire (the walk never
+            // allocates for a live region - the A3 invariant).
+            int64_t mqT = 0;
+            if (!moe_mmq_bound(&mqT) || mqT < Tt) return bad("layout not bound");
+            ws_region_release();
+            // 5. prompt end: rewind to the mark, unmark, free everything.
+            if (!moe_scratch_reset()) return bad("rewind to mark");
+            moe_slab_unmark();
+            for (int i = 0; i < NP; ++i)
+                moe_down_free3(sg[(size_t)i], su[(size_t)i],
+                    sd[(size_t)i], 700000, 700000, 670000, 256);
+            moe_down_free3(k_g, k_u, k_d, 14 << 20, 14 << 20, 16 << 10, 256);
+            fprintf(stderr, "region lend scenario: PASS (layout %.0f MB from "
+                "the tail, kept head %.0f MB)\n", (double)price / 1e6,
+                (double)used0 / 1e6);
+            return true;
+        }
+        // ktest: the region contract (fnx_ktest). Runs on a private 512 MB
+        // slab (no model, no pin): count monotone; acquire swaps and the
+        // swapped d_cur is usable and data-correct with bounds following the
+        // swap; a failed acquire restores EVERY pointer and leaves the
+        // cursors untouched; count == carve (the Strata invariant); and the
+        // T6 composition: with a borrow mark set, moe_scratch_reset keeps
+        // the region's bytes and frees only what sits above them.
         bool prefill_region_selftest() {
-            auto bad = [](const char* what) { fprintf(stderr, "ws bytes selftest: FAIL %s\n", what); return false; };
+            auto bad = [](const char* what) { fprintf(stderr, "region selftest: FAIL %s\n", what); return false; };
+            // Isolation: whatever a failing check leaves swapped is handed
+            // back on scope exit (release is a strict no-op when inactive),
+            // so the moe_lend_selftest that runs next sees a clean slab.
+            struct Guard { ~Guard() { ws_region_release(); } } guard;
             if (g_moe_segs.empty() && !moe_down_init(512ull << 20)) return bad("moe_down_init");
             if (g_moe_segs.size() < 2) return bad("slab segments");
             if (!moe_scratch_reset()) return bad("scratch reset");
             const int E = 2560; const int64_t NU = 10; const int64_t KVM = 4096;
-            const size_t b64 = ws_bytes_needed(64, E, NU, KVM);
-            const size_t b128 = ws_bytes_needed(128, E, NU, KVM);
-            if (!(b64 > 0 && b128 > b64 && ws_bytes_needed(128, E, NU, KVM) == b128))
-                return bad("count not monotone/deterministic");
-            // (2) count == alloc.
+            // The d_cur swap needs a PERSISTENT d_cur smaller than the
+            // region to prove the bounds follow the swap (the engine
+            // reserves it at the default chunk; ktest sizes its own).
+            // Reserve BEFORE counting: the d_cur plane is part of the
+            // price once it exists (count == carve must include it).
+            if (!d_cur_reserve(16, E)) return bad("d_cur_reserve");
+            if (!d_cur_ptr(15)) return bad("d_cur reserve bounds");
+            // FE=0: the selftest runs without an MMQ context (no taker);
+            // the region contract itself is MMQ-independent.
+            const size_t b128 = ws_region_bytes(128, E, 0, NU, KVM);
+            if (!(ws_region_bytes(64, E, 0, NU, KVM) > 0 && b128 > ws_region_bytes(64, E, 0, NU, KVM)))
+                return bad("count not monotone");
+            if (d_cur_ptr(63)) return bad("d_cur bounds leaked");
+            if (!ws_region_acquire(64, E, 0, NU, KVM)) return bad("acquire 64");
+            if (!d_cur_ptr(63)) return bad("swapped d_cur bounds");
             {
-                if (!moe_scratch_alloc(b128)) return bad("alloc counted bytes");
+                std::vector<float> h((size_t)E), g((size_t)E);
+                for (int i = 0; i < E; ++i) h[i] = (float)(i % 977) * 0.25f;
+                if (!d_cur_upload(63, h.data())) return bad("upload region d_cur");
+                if (cudaMemcpy(g.data(), d_cur_ptr(63), (size_t)E * 4,
+                        cudaMemcpyDeviceToHost) != cudaSuccess) return bad("read region d_cur");
+                for (int i = 0; i < E; ++i) if (g[i] != h[i]) return bad("region d_cur data");
+            }
+            ws_region_release();
+            if (d_cur_ptr(63)) return bad("release did not restore bounds");
+            if (!moe_scratch_reset()) return bad("reset");
+            // A failed acquire must leave nothing swapped and no cursor moved.
+            {
+                const size_t fill = MOE_SEG_SIZE - 64;
+                const size_t fill_r = (fill + 255) & ~(size_t)255;   // moe_scratch_alloc rounds up
+                for (size_t i = 0; i < g_moe_segs.size(); ++i)
+                    if (!moe_scratch_alloc(fill)) return bad("fill seg");
+                if (ws_region_acquire(128, E, 0, NU, KVM)) { ws_region_release(); return bad("acquire should fail"); }
+                if (d_cur_ptr(63)) return bad("failed acquire left a swap");
+                if (!d_cur_ptr(15)) return bad("failed acquire lost the persistent d_cur");
+                for (auto& s : g_moe_segs) if (s.used != fill_r) return bad("failed acquire moved cursor");
+                if (!moe_scratch_reset()) return bad("reset after fail");
+            }
+            // count == carve.
+            {
+                if (!ws_region_acquire(128, E, 0, NU, KVM)) return bad("acquire 128");
                 size_t used = 0; for (auto& s : g_moe_segs) used += s.used;
-                if (used != b128) {
-                    fprintf(stderr, "ws bytes selftest: FAIL count != alloc: used=%zu counted=%zu\n", used, b128);
-                    return bad("count != alloc");
-                }
-                if (!moe_scratch_reset()) return bad("reset after alloc");
+                if (used != b128) { ws_region_release();
+                    fprintf(stderr, "region selftest: FAIL count != carve: used=%zu counted=%zu\n", used, b128);
+                    return bad("count != carve"); }
+                ws_region_release();
+                size_t used2 = 0; for (auto& s : g_moe_segs) used2 += s.used;
+                if (used2 != 0) return bad("release did not rewind");
             }
-            // (3) bisection on the count picks the largest 256-grid T in
-            // a budget that fits 256 but not 512.
+            // T6 composition: mark below, region above; a reset frees only
+            // what sits above the region's low-water.
             {
-                const size_t b256 = ws_bytes_needed(256, E, NU, KVM);
-                const size_t b512 = ws_bytes_needed(512, E, NU, KVM);
-                if (!(b512 > b256 && b256 > b128)) return bad("count not monotone on grid");
-                const size_t budget = b256 + (b512 - b256) / 2;
-                int64_t lo = 1, hi = 8, best = 0;
-                while (lo <= hi) {
-                    const int64_t mid = lo + (hi - lo) / 2;
-                    if (ws_bytes_needed((int)(mid * 256), E, NU, KVM) <= budget) { best = mid * 256; lo = mid + 1; }
-                    else hi = mid - 1;
-                }
-                if (best != 256) {
-                    fprintf(stderr, "ws bytes selftest: FAIL bisection best=%lld (want 256)\n", (long long)best);
-                    return bad("bisection");
-                }
+                if (!moe_slab_rollback((uint64_t)g_moe_segs[0].ptr)) return bad("mark");
+                if (!moe_scratch_alloc(1 << 20)) return bad("pre-region scratch");
+                const size_t preA = g_moe_segs[0].used;   // region low-water
+                if (!ws_region_acquire(128, E, 0, NU, KVM)) return bad("acquire over mark");
+                if (g_moe_segs[0].used <= preA) return bad("acquire carved nothing");
+                if (!moe_scratch_alloc(1 << 20)) return bad("mmq above region");
+                if (!moe_scratch_reset()) return bad("reset above region");
+                // The marked re-borrow rewind frees the MMQ bytes but STOPS
+                // at the region's low-water = the pre-acquire cursor.
+                if (g_moe_segs[0].used != preA)
+                    return bad("reset did not stop at the region low-water");
+                // Release hands the REGION bytes back (same low-water); the
+                // pre-region alloc is not region bytes and stays held until
+                // the next marked reset, which then reaches the mark.
+                ws_region_release();
+                if (g_moe_segs[0].used != preA) return bad("release left bytes");
+                if (!moe_scratch_reset()) return bad("final reset");
+                if (g_moe_segs[0].used != 0) return bad("marked reset must reach the mark");
+                g_moe_marked = false; g_moe_mark_used.clear();
             }
-            if (!moe_scratch_reset()) return bad("final reset");
-            fprintf(stderr, "ws bytes selftest: PASS\n");
+            fprintf(stderr, "region selftest: PASS\n");
             return true;
         }
         // ---- P2.4b: pinned host staging for the PLANNED chunk ----------------
@@ -14672,7 +15342,7 @@ static bool rope_dev_selftest() {
             // P2-rework fix (2026-12-29): sized to maxT = the PLANNED chunk.
             // The hardcoded 512 made fa2_prefill_sparse refuse at any chunk
             // above 512 (T+1 > g_faCOc) - the dense fallback showed up in
-            // the 18:34 test_long log. ws_bytes_needed counts these planes
+            // the 18:34 test_long log. ws_region_bytes counts these planes
             // at maxT whenever g_faC is armed, so the mirror and the
             // reservation must agree.
             if (fa2_sel_selftest() && !fa2_sel_reserve(maxT, 2051)) return false;

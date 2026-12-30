@@ -1122,3 +1122,226 @@ lm_run work are green), do a "single-card consolidation" step:
     verbatim port.
 This step must NOT come before the gate: the gate needs the faithful port to compare
 against Strata's behavior.
+
+## R1.3 A3 PLAN (2026-12-30): auto-chunk re-arm + small-card path switch (STRATA_PF_SMALL port)
+Owner 2026-12-30: "port the same STRATA_PF_SMALL env var to our engine, so we can
+choose which path is best; maybe combine the best of both and hardcode later."
+Their rule (verified in Strata source this session):
+- generate.cpp:11690-11741: after the auto-chunk scan, IF prefill_auto && one GPU
+  && no stages && STRATA_PF_SMALL!=0 -> small_card_prompt_path(chunk, ...)
+  (include/strata/core/sm120_series.hpp:152-166): fires when 0 < chunk <
+  kSmallCardChunkBelow=8192, native pack, CUDA, one stage -> {fused_off=true,
+  layer_major=true unless the user named STRATA_PREFILL_LAYER_MAJOR}; it then
+  re-scans the chunk for the unfused layout and logs "small expert cache: ...".
+- Strata log 19915 proves this path on OUR card class: default chunk 1792 ->
+  small path ON, chunk stays 1792, layer-major from two chunks.
+
+STEPS (all before any gate run):
+1. src/core/prefill/small_card_rule.hpp - VERBATIM port of sm120_series.hpp's
+   SmallCardPromptPath / kSmallCardChunkBelow / small_card_prompt_path /
+   prefill_layer_major_default/resolve. Engine env names: FNX_PF_SMALL (same
+   semantics: only "0" turns the rule off; unset = rule decides),
+   FNX_PREFILL_LAYER_MAJOR ("0"/"1" win over the rule). §11-compliant: the rule
+   is default-ON for our class in Strata.
+2. Re-arm the parked planner (forward.cpp:1590-1683): replace the fixed-512
+   default arm with the LEND scan: fit_out::biggest_chunk(8192, fits_one) where
+   fits_one keeps FNX_MOE_MIN_SLOTS=128 slots, lend <=85%, and prices the chunk
+   on the two ktest-proven mirrors (ws_bytes_needed growth vs free headroom +
+   moe_mmq_borrow_bytes inside the lendable tail) - the exact predicate the T6
+   runtime lend applies (forward.cpp:4016-4024), so the plan guarantees the lend.
+   On any reserve failure: fall back to the 512 arm (fail-closed, as parked).
+3. Small-card decision at startup, right after the scan: small_card_prompt_path(
+   chunk, hip=false, stages=1, native=true, v026=false,
+   fused_env_set=false [we have no FNX_PF_FUSED - our prefill IS the unfused
+   MMQ pipeline], lm_env_set=FNX_PREFILL_LAYER_MAJOR named). If it fires and
+   chunk<8192: log the Strata line (our wording), set g_pf_small=1.
+   PATH MEANING IN OUR ENGINE: fused_off is already our only prefill path
+   (grouped MMQ = "unfused"); layer_major is TASK B's walk. Until B lands the
+   flag only gates the log; after B: FNX_PF_SMALL=0 = chunk-major (current),
+   unset = layer-major walk for >=2-chunk prompts (their default). A/B later
+   decides whether to hardcode the combination (owner note).
+4. switch_point floor wiring (equal-cut's floor arg): pf_stream_floor() helper -
+   DeviceClass{cuda,discrete,single_gpu,link_probed,cc 8.6 from
+   cudaGetDeviceProperties}, enabled(d, env_state(FNX_SWITCH_POINT));
+   Card{blob_mb = measured slot/blob bytes per slot, link_gbps = g_pcie_bw_gbs
+   (P3c probe, forward.cpp:2656), sm = multiProcessorCount}; floor =
+   floor_for_card(resident_pairs = g_moe_res.size(), total_pairs = n_layers x
+   n_expert). NOTE: our engine has NO streamed walk (always staged/grouped MMQ),
+   so this floor does NOT switch walks here; it is used ONLY as the equal-cut's
+   floor guard, exactly like Strata's small path (which also never streams).
+   Unknown card / disabled: kStreamFloorDefault=1024. Constants = A6000 fit
+   scaled (NOTE #1 re-fit after the gate sweep).
+5. Equal-cut in the split loop (forward.cpp:3901-3921): replace fixed
+   effective_chunk steps with per = equal_cut::chunk(pick(FNX_PREFILL_EQUAL,
+   one_gpu=true), Tn, effective_chunk, pf_stream_floor()); pick default =
+   Cut::equal (Strata default for one GPU; FNX_PREFILL_EQUAL=0 = today's cut).
+   Keep every other guard (cache-only, full-layers, dump_layer) unchanged.
+
+GATE after A3: build (build.md; -t:fnx_ktest only for ktest, full solution for
+engine edits), test_long (3416 prompt): expect chunk ~1792 (vs Strata's 1792),
+prefill up from the 74.8 baseline toward 500+; test_short fast; decode 5.0-7.2
+unchanged (refill = no-shrink: decode must see the full cache after the prompt).
+Parity: ids meaningful, prefill KL < 0.080. Commit; then C (prefill attention TC).
+RISKS: ws mirror under-prices at big T (ktest mirror proves count==alloc);
+pinned staging + QSA planes auto-size from g_planned_chunk (1685-1713), no extra
+edits; lend/refill already proven by ktest moe_lend_selftest.
+
+## R1.3 FINDING (2026-12-30): Strata auto-selects per-card default stacks (nv_defaults.cpp)
+Owner pointed at src/core/nv_defaults.cpp. Strata reads the GPU's compute
+capability at startup and, for cc 8.6 (OUR card class), sets 8 speed switches
+unless the user named them (apply_nv_defaults: "a switch you set is kept"):
+ADAPT_LAG=2, CPU_IQ_ALL_EXACT1=1, SIDE_MIXER=2, ATTN_DAILY=1, GR_UP75=1,
+GU_SWIGLU=1, QSA_ROWS=1, B6_MMVQ_ROWS=1 (stack measured +9.6%/+14.6% on
+RTX 3060 + A4000, both cc 8.6; STRATA_SM86_PERF=0 off switch). Reference log
+strata-iq3_s.log:7777 confirms the run used them (older build: 9 incl.
+ADAPT_NOWAIT, dropped in current source for repeatability).
+CONSEQUENCES for our port:
+- The reference numbers we compare against INCLUDE this stack.
+- When row C/D/decode tasks port these features, their defaults must come from
+  a per-cc table like this one (FNX_SM86_PERF master switch), NOT from manual
+  env setting in the bats. Add that mechanism when the first switch lands.
+- A3 itself (chunk plan, small-card path) is not in the table: unaffected.
+Also verified for A3 wiring (Strata source, this session):
+- equal cut DEFAULT-ON for one GPU in Strata's DEFAULT CUDA build
+  (cuda.cmake strata_cuda_pf_own: STRATA_MMQ=OFF -> FUSED=1, no MMQ ->
+  generate.cpp:10453 #if branch -> equal_cut::pick default Cut::equal).
+  The opt-in-only form is the MMQ-built branch (#else). Reference run = default
+  build => our equal_cut default = ON (Cut::equal), FNX_PREFILL_EQUAL=0 off.
+  (Header WIRING NOTE corrected accordingly.)
+- kAutoLendPct (generate.cpp:10508): pinned_share>=0.9 -> 90 else 85; keep=128
+  default. OUR pinned expert share = 43.97/50.29 = 0.874 < 0.9 (log ARENA
+  lines) -> 85. Matches our runtime lend 85% (forward.cpp:4023). Keep 85.
+- auto_ceiling: bare auto = 8192 (10516). Scan = biggest_chunk bisection on
+  256 grid (10570). Small-card gate (11695): rule runs unless env[0]=='0'.
+
+## R1.3 A3 FINDINGS (2026-12-30, gate runs 1-2): the mirror cannot price the plan
+Run 1 (mirror scan, 15% floor): planned 1792 -> real reserve left 537 MB slab
+(262 experts, owner: "cache shrunk, planner wrong"), runtime lend cap 244 MB <
+MQ need 608 MB -> no lend -> moe_mmq borrow REFUSED at T=1708 -> FATAL (row 1.2
+has no prefill fallback). ws_bytes_needed says +883 MB at 1792; the REAL delta
+was ~2,147 MB (~1.2 MB/token): the mirror does NOT cover gdn_dev_reserve,
+rd_buf_reserve or graph-moe staging inside reserve_rung.
+Run 2 (mirror scan + 85% floor): mirror over-rejected -> fell back to 512.
+FIXED (now in tree): the scan = fit_out::biggest_chunk over real_fits() -
+reserve_rung(T,2) REAL reserve + guards: keep-128, cache >= 85% of the 512-arm
+slab (LOCAL 3070 Ti: our chunk ws is allocated PERMANENTLY pre-pin; Strata's
+prompt buffers live INSIDE the lent cache slots and refill restores them -
+their cache never shrinks. Closing that gap = their relayout = row C/E work;
+re-sweep the 85% floor then), MQ <= runtime lend cap min(slab-keep, 85%).
+Accepted chunk therefore GUARANTEES the T6 runtime lend succeeds.
+ARCH NOTE for C/E: to reach Strata's 1792 on this card without decode loss,
+the T-scaled prefill ws (GDN chain, rd buffers, MQ) must be carved from the
+lendable cache arena (their Prefill::relayout), not pre-pinned permanently.
+Autopilot: test_long needs AP_TO=180 (default 60 killed run 2 at 60 s;
+autopilot.md says 180 for test_long - set it before calling).
+
+## R1.3 A3 FINDINGS 2 (2026-12-30, gate run 3): region works EXCEPT one oversized buffer
+Implemented in tree (ktest ALL PASS incl. prefill_region_selftest + moe_lend):
+- ws_region block in gemv_quant.cu (moved AFTER the ws statics it swaps; the
+  old ws_bytes_needed mirror + its selftest DELETED - ws_region_bytes is the
+  single price; ktest: count==carve, bounds follow swap, failed acquire
+  restores everything, region survives marked re-borrow at its low-water).
+- Planner moved OUT of forward.cpp into src/core/prefill/chunk_plan.{hpp,cpp}
+  (owner: planner code in its own file): §6.4 LEND scan + small-card gate +
+  equal_cut_floor. forward.cpp keeps only the thin wrappers (reserve call,
+  pf_stream_floor facts). vcxproj updated.
+- BUILD FIX (owner caught): CUDA 13.4.props evaluates $(IntDir) at IMPORT
+  time, before fnx.common.props -> default CompileOut fell back to
+  $(ProjectDir): .cu.obj files were written into src/core/ for the whole
+  project life. fnx.common.props now pins <CompileOut>$(IntDir)...; all
+  src/**.obj deleted; objs build into obj/fnx_core/Release/ (verified).
+- Runtime wiring: lend need = mq(planT) + region(walkT) (same max_ctx as the
+  scan via g_reserve_max_ctx); acquire AFTER the lend rollback in the first
+  chunk frame; release in the last chunk's epilogue BEFORE grouped_free/
+  refill; parent-frame + leaf scope guards cover early returns.
+Gate run 3 (test_long 3416): planner = chunk 2304 (lends 1048/1233 slots,
+2281 MB; ws 1506 + MQ 731 at T=2304) - §6.4 plan works. Lend works (892
+pairs, 1849 MB, keep 386), refill restores (892 slots, 81.9 ms) - NO cache
+shrink after prompt (1278 residents). BUT: "prefill region: acquire T=1708
+FAILED (slab full)" both chunks -> fallback to the 512 ws at chunk 1708 ->
+fa_buf refusals + dense FA fallback every layer -> prefill 37.1 tk/s (worse
+than the 75.3 baseline; owner killed the run). ROOT CAUSE: the GDN chain
+scratch is ~415 MB at T=1708 (560 MB at 2304) - LARGER than MOE_SEG_SIZE
+(256 MB); moe_scratch_alloc cannot serve any single buffer bigger than one
+segment (segments are separate cudaMallocs). All other region buffers are
+<= 90 MB and fit fine.
+VMM RESEARCH (owner asked): Strata's arena is ONE contiguous cudaMalloc
+(expert_cache.cpp:662); their segmented mode (#533 --vram-elastic) is VMM:
+cuMemAddressReserve one range + cuMemCreate/cuMemMap/cuMemSetAccess per
+segment (driver entries via cudaGetDriverEntryPointByVersion, no driver lib
+link). Contiguous VA => relayout carves ANY buffer from the tail; physical
+segment size/count unchanged (owner: MOE_SEG_SIZE must STAY 256 MB - the
+10x256 MB geometry is the WDDM-known-good one, larger segs caused the past
+regression that was reverted). PORT SCOPE (all inside gemv_quant.cu, ~165
+lines, no API change): Vmm entry struct (~70, verbatim from Strata),
+moe_down_init reserve/map partial-fail-cap (~40), moe_scratch_alloc SPAN
+rule for buffers > one segment: first-fit fails -> take the free tail of
+segment i + whole following segments (always present in the lent tail after
+rollback) (~40), moe_down_free unmap/release (~15). Risk: driver VMM
+behavior under our WDDM stack - ktest moe paths verify before any engine
+run; failure path = refuse the slab (existing cap path). AWAITING OWNER GO.
+Secondary fix queued with it: when acquire DOES fail, the split loop must
+clamp the remaining chunks to 512 (run 3 ran 512-row chunks on 512 ws =
+the fa_buf storm).
+
+## R1.3 A3 DESIGN (2026-12-31): ONE prefill layout - MQ regions join the region carve (STRATA MECHANISM, owner order "port it, do not invent")
+
+RUNS 5-7 EVIDENCE (test_3416.txt): VMM contiguous VA + lend + region all
+work; the mmq walk borrow STILL fails at the planned chunk: region carve
+1506.5 MB exact, mq mirror 730.6 MB, actual 707 taken + 23.6 refused with
+31.3 MB "free" - the pool segment map shows holes EVERYWHERE (tails 1,2,
+1,4,6,0,0,4,2,6 MB): TWO independent dynamic borrowers (ws_region_acquire
+per buffer, then moe_mmq_layer per buffer) fragment the 256 MB segments.
+The mirrors are exact; the SUM is not achievable under first-fit/split
+allocation.
+
+STRATA MECHANISM (prefill.cpp): Prefill has ONE device layout:
+relayout(chunk, borrow, borrow_bytes) carves ALL buffers - activations AND
+the MMQ group buffers (Impl line 1671: "the one device allocation the
+layout buffers are carved from") - from ONE contiguous block with a pure
+bump Alloc (o.take). bytes_needed_impl counts the SAME sequence ("the one
+size used by carve, bytes_needed_impl and the three places that write the
+ids"). The serve scan prices the layout with need_p=part_slots; the walk
+NEVER allocates. One borrower -> the fragmentation class does not exist.
+
+PORT PLAN (faithful; replaces my two-borrower design):
+1. moe_mmq_layer.cu: extract the exact tkk sequence into
+   mq_region_run(T,E,FE,NU,acquire,&bytes,MqRegions*): ONE function that
+   COUNTS or CARVES (same pattern as ws_region_run).
+   moe_mmq_borrow_bytes = mq_region_run(acquire=false). The hand-written
+   mirror DIEs - it was the second source of truth, the disease.
+2. gemv_quant.cu ws_region_run: after the ws buffers, call the registered
+   mq hook (moe_mmq_layer registers it at init; same callback pattern as
+   gdn_park_*): count mode bytes += mq bytes; acquire mode carves and
+   binds g_mq. ws_region_acquire then lays out the WHOLE chunk layout in
+   one pass from the lend low-water.
+3. Signatures: ws_region_bytes/ws_region_acquire take FE. Call sites that
+   must switch to the ONE price (drop the separate mq term): forward.cpp
+   parent #2090 scan + child lend need; chunk_plan.cpp plan_auto_chunk;
+   ktest prefill_region_selftest; the region gate selftest (~14908).
+4. moe_mmq_layer walk: if a region is live and region_T >= T (equal cut:
+   the region is sized for the biggest chunk, later chunks are smaller):
+   use the bound g_mq, NO borrow, NO re-borrow - every size is an upper
+   bound for smaller T (Tk/Slot/Xq/GU/Dm/Cu/RdA all scale with T).
+   No region (the 512 arm): mq_region_run(acquire=true) from the reserved
+   slab - SAME code as the count, so that price cannot drift either.
+5. Region release: unchanged (low-water unmap; the gen bump already
+   invalidates g_mq_ready).
+6. Keep the #2090 fit-to-lend scan (generate.cpp:18475) - it now prices
+   exactly one layout; the halve-until-it-fits loop stays as written.
+   The g_pf_region_fail re-chunk path stays as the defensive arm.
+
+ALREADY LIVE THIS SESSION (keep): VMM contiguous-VA slab + span rule
+(runs "contiguous VA"); startup profile-fill in gpu_reserve_all (Strata
+parity - "moe pre-fill: 1278 ... self-check PASS" at RESERVE stage);
+#2090 scan in the split path (parent, cache exists at serve time now);
+short-prompt lend sized to the REAL chunk (test53: "lend 0 pairs", cache
+stays 1278); pool diagnostics (ws region carved / mmq borrow / segment
+map - keep, they are the audit).
+
+VERIFICATION: ktest selftests updated to the one-price API; test_long
+(expect ONE "ws region: carved = ws+mq", no "borrow failed", refill 1080
+slots 80 ms, decode 5-7 tk/s unchanged, ids meaningful); test_short;
+test_prefill. Then Progress.md + commit. A3 gate = mechanism exact;
+500 tk/s needs the C/D/B rows too (qsa att 1.9 s, moe 3.9 s, hc 2.2 s
+per chunk are the next targets).

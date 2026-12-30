@@ -3,10 +3,14 @@
 // fnx, every rule/comment unchanged). How a long prompt segment is cut
 // into chunks (no GPU needed to check).
 //
-// WIRING NOTE (2026-12-30): in Strata the equal cut is DEFAULT-ON only in
-// the no-MMQ build; the MMQ build (ours) keeps today's cut with
-// STRATA_PREFILL_EQUAL=1 as the opt-in. We follow the same default; the
-// rule is ported complete per the row and tested verbatim.
+// WIRING NOTE (2026-12-30, verified in Strata's build files): Strata's
+// DEFAULT CUDA build is the no-MMQ one (cmake/backends/cuda.cmake: STRATA_MMQ
+// =OFF default -> strata_cuda_pf_own -> STRATA_PREFILL_FUSED=1 without
+// STRATA_PREFILL_MMQ), so generate.cpp:10453 takes the #if branch and
+// pick()'s equal cut is DEFAULT-ON for one GPU there - the reference run on
+// our card class ran with it. Our engine follows: default equal,
+// FNX_PREFILL_EQUAL=0 = today's cut (the A/B arm). The rule is ported
+// complete per the row and tested verbatim.
 //
 // A segment longer than its chunk was read in full chunks and a remainder: 20,931 tokens at a 10,240-token chunk as
 // 10,240 + 10,240 + 451.  On one GPU every chunk at or above the stream floor streams each expert the card does not
