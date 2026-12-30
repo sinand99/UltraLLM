@@ -1345,3 +1345,40 @@ slots 80 ms, decode 5-7 tk/s unchanged, ids meaningful); test_short;
 test_prefill. Then Progress.md + commit. A3 gate = mechanism exact;
 500 tk/s needs the C/D/B rows too (qsa att 1.9 s, moe 3.9 s, hc 2.2 s
 per chunk are the next targets).
+
+## R1.3 A3 RESULT (2026-12-31, PASS - one layout, one borrow, one price)
+- Ported exactly as designed above: mq_region_run is the ONLY place MMQ
+  sizes exist (count or carve, one order); moe_mmq_reserve registers the
+  ws_region hook; the region pass carves ws+MQ in ONE pass and binds
+  g_mq; the walk NEVER allocates for a live region (gen + T guards,
+  FATAL if a region is live but unbound); the 512 arm self-borrows
+  through the same function. The hand-written mirror is dead.
+- ROOT CAUSE of the A3 "slab full" mystery (runs 8-11): moe_scratch_alloc
+  ran the legacy per-segment first-fit BEFORE the contiguous span path -
+  ~31 MB stranded across ten segment tails; count 2237.1 MB fit the
+  2244.7 MB free, the carve died at 2213.5 MB. Fixed: the contiguous-VA
+  geometry uses the pure bump ONLY (Strata's Alloc, prefill.cpp:1671);
+  legacy first-fit only for !g_moe_contig. This was the whole bug - the
+  one-layout port itself was correct from the start (ktest proved it).
+- #2090 scan placement: price ONLY before the cycle borrows
+  (g_moe_lent.empty() && !ws_region_active()) - Strata prices once per
+  request where it takes the borrow (generate.cpp:18398); later chunks
+  run inside the layout that borrow carved (run 12 died re-pricing
+  chunk 2 against the already-loaned tail).
+- ktest: moe_region_lend_scenario_selftest reproduces the ENGINE
+  sequence at engine geometry on the 512 MB slab (kv first, fill, keep
+  20, rollback, whole-layout acquire with the MQ taker, bound check) -
+  PASS. Full ktest green (0 fails).
+- test_long (run 14, exit=0): "mmq layout: carved+bound T=2304 (730.6
+  MB)" + "ws region: T=2304 carved 2237.1 MB (mq 730.6)" - count ==
+  carve exact; refill 1080 slots in 99.9 ms; prefill 3416 tok =
+  105.3 tk/s (was 75.1 on the 512 arm, +40%); decode 5.9 tk/s in the
+  5-7 band; ours ids == greedy ids 32/32, meaningful.
+- test53 (exit=0): lend sized to the REAL 53-token walk (92 pairs,
+  192 MB, keep 1186), refill 9.7 ms, decode 5.8, ids match.
+- Audit logs kept (they found this bug): "rolled back to segment", lend
+  log "slab now X of Y", failure "carved/count/free-at-entry" (count
+  runs on the restored state), mq bytes in the carved log.
+- NEXT (row 1.3 remaining): the per-chunk cost rows C/D/B - qsa att
+  2.07 s, moe wall 23.4 s, hc 2.7 s per 2304-chunk; the 500 tk/s gate
+  lives there. Then the single-card simplification pass (NOTE #4).
