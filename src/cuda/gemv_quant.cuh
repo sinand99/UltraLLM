@@ -687,8 +687,14 @@ namespace fnx {
         // A3 one-layout: moe_mmq_layer registers its layout taker so the
         // region pass carves the MMQ buffers in the SAME pass and order the
         // price counts (Strata relayout/bytes_needed, prefill.cpp:1671/1882).
+        // suballoc: when acquiring INSIDE the shared phase region, the taker
+        // must take its bytes from the region's MoE sub-cursor, not from a
+        // second moe_scratch_alloc bump (Strata: the MoE set is one Alloc c
+        // over the same base, prefill.cpp:2701-2702). null = standalone
+        // borrow from the slab (the 512-arm walk).
         typedef bool (*MqRegionTaker)(int64_t T, int64_t E, int64_t FE,
-            int64_t NU, bool acquire, size_t* bytes_out);
+            int64_t NU, bool acquire, size_t* bytes_out,
+            void* (*suballoc)(size_t nb, void* ctx), void* subctx);
         void    mq_region_register(MqRegionTaker fn);
         // moe_mmq_layer.cu: exact device-slab bytes the MMQ borrow takes at
         // chunk T (the other half of the planner's price).

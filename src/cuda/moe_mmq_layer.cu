@@ -276,8 +276,14 @@ struct MqLayout {
     MqRegions r;
     int64_t cap = 0, rows_a = 0, idt_rows = 0;
 };
+// suballoc/subctx: when the ws_region pass carves the SHARED phase region,
+// the MoE set is taken from that region's MoE sub-cursor (Strata's Alloc c
+// over the region base, prefill.cpp:2701-2723). null = standalone borrow
+// from the slab bump (the 512-arm walk).
 static bool mq_region_run(int64_t T, int64_t E, int64_t FE, int64_t NU,
-                          bool acquire, size_t* bytes_out, MqLayout* out) {
+                          bool acquire, size_t* bytes_out, MqLayout* out,
+                          void* (*suballoc)(size_t, void*) = nullptr,
+                          void* subctx = nullptr) {
     if (T <= 0 || E <= 0 || FE <= 0 || NU <= 0) return false;
     size_t ebg_max = 0, ebd_max = 0;
     for (int t = 0; t < 64; ++t) {
@@ -313,7 +319,9 @@ static bool mq_region_run(int64_t T, int64_t E, int64_t FE, int64_t NU,
     auto take = [&](size_t b) -> void* {
         const size_t nb = (b + 255) & ~(size_t)255;
         if (!acquire) { bytes += nb; return nullptr; }
-        void* p = moe_scratch_alloc(b);   // rounds to the same nb
+        // In-region: the region pass sized this cursor first, so suballoc
+        // cannot fail; standalone keeps the slab bump (rounds to the same nb).
+        void* p = suballoc ? suballoc(nb, subctx) : moe_scratch_alloc(b);
         if (p) bytes += nb; else ok = false;
         return p;
     };
@@ -371,10 +379,12 @@ size_t moe_mmq_borrow_bytes(int64_t T, int64_t E, int64_t FE, int64_t NU) {
 // right after the activation buffers (one bump, one order) and binds the
 // walk's regions, so the walk never allocates for a live region.
 bool moe_mmq_region_hook(int64_t T, int64_t E, int64_t FE, int64_t NU,
-                        bool acquire, size_t* bytes_out) {
+                        bool acquire, size_t* bytes_out,
+                        void* (*suballoc)(size_t, void*), void* subctx) {
     const size_t before = bytes_out ? *bytes_out : 0;
     MqLayout L;
-    if (!mq_region_run(T, E, FE, NU, acquire, bytes_out, &L)) return false;
+    if (!mq_region_run(T, E, FE, NU, acquire, bytes_out, &L,
+                       suballoc, subctx)) return false;
     if (acquire) {
         g_mq = L.r;
         g_mq_T = T; g_mq_ncr = T * NU;

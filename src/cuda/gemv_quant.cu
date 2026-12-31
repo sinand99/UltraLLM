@@ -5428,6 +5428,9 @@ static bool fnx_diag_on() {
         // graphs and nat_xy() invalidates every graph on growth. These are
         // private to this path, so growth is safe mid-run.
         static __half* g_gtW = nullptr;  static size_t g_gtWcap = 0;   // FP16 weights
+        // A4: fp32 X exists only as H2D slice staging (elements). The GEMM
+        // input is g_gtXf (fp16) exactly as in Strata's layout.
+        static const size_t GT_X32_STAGE = 4ull << 20;   // 4M floats = 16 MB
         static float* g_gtX32 = nullptr; static size_t g_gtX32cap = 0;
         static __half* g_gtXf = nullptr;  static size_t g_gtXfcap = 0;
         static float* g_gtY = nullptr;  static size_t g_gtYcap = 0;   // device out
@@ -5442,12 +5445,16 @@ static bool fnx_diag_on() {
                 if (cudaMalloc(&g_gtW, nw * 2) != cudaSuccess) { cudaGetLastError(); return false; }
                 g_gtWcap = nw;
             }
-            if (nx > g_gtX32cap) {
+            // A4: the fp32 X original is H2D staging ONLY (the GEMM reads the
+            // fp16 mirror) - Strata's layout has no fp32 GEMM input at all.
+            // Keep just a fixed-size slice staging; the upload loop feeds it.
+            const size_t nx32 = (nx < GT_X32_STAGE) ? nx : GT_X32_STAGE;
+            if (nx32 > g_gtX32cap) {
                 if (g_ws_pinned) { ws_refused("gt_buf X"); return false; }
                 if (g_gtX32) cudaFree(g_gtX32);
                 g_gtX32 = nullptr; g_gtX32cap = 0;
-                if (cudaMalloc(&g_gtX32, nx * 4) != cudaSuccess) { cudaGetLastError(); return false; }
-                g_gtX32cap = nx;
+                if (cudaMalloc(&g_gtX32, nx32 * 4) != cudaSuccess) { cudaGetLastError(); return false; }
+                g_gtX32cap = nx32;
             }
             if (nx > g_gtXfcap) {
                 if (g_ws_pinned) { ws_refused("gt_buf Xf"); return false; }
@@ -5543,16 +5550,22 @@ static bool fnx_diag_on() {
             if (cublasSetStream(g_gt_cublas, g_natS) != CUBLAS_STATUS_SUCCESS) return false;
 
             const float alpha = 1.0f, beta = 0.0f;
-            const int cvb = (int)((nx + 255) / 256);
-
             typedef std::chrono::nanoseconds ns_t;
             const auto t0 = std::chrono::steady_clock::now();
-            if (cudaMemcpyAsync(g_gtX32, xs, nx * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
-                cudaGetLastError(); return false;
+            // A4: upload + convert in GT_X32_STAGE slices. Bit-identical to
+            // the old full-size path (same kernel, same stream order), but
+            // the fp32 original never exists at full T - the device holds
+            // only the fp16 mirror plus a 16 MB staging slice.
+            const size_t xstage = (nx < GT_X32_STAGE) ? nx : GT_X32_STAGE;
+            for (size_t xoff = 0; xoff < nx; xoff += xstage) {
+                const size_t xcnt = (nx - xoff < xstage) ? (nx - xoff) : xstage;
+                if (cudaMemcpyAsync(g_gtX32, xs + xoff, xcnt * 4, cudaMemcpyHostToDevice, g_natS) != cudaSuccess) {
+                    cudaGetLastError(); return false;
+                }
+                gt_cvt_kernel << <(int)((xcnt + 255) / 256), 256, 0, g_natS >> > (g_gtX32, g_gtXf + xoff, xcnt);
+                if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
             }
             const auto t1 = std::chrono::steady_clock::now();
-            gt_cvt_kernel << <cvb, 256, 0, g_natS >> > (g_gtX32, g_gtXf, nx);
-            if (cudaGetLastError() != cudaSuccess) { cudaGetLastError(); return false; }
 
             // ONE-TIME warm-up on the REAL first shape. The first
             // cublasGemmEx on a fresh handle loads/selects the kernel
@@ -14700,6 +14713,18 @@ static bool rope_dev_selftest() {
         static bool ws_region_live() {
             return !g_ws_sw.empty() || g_ws_dc_live || g_ws_gdn_live;
         }
+        // A4 (Strata prefill.cpp:2688-2702): the region's sub-cursor
+        // allocator. Each phase set gets its own WsSubCtx over the ONE
+        // region block; the MQ taker takes through it instead of a second
+        // moe_scratch_alloc bump. The cursor was sized by the count pass,
+        // so it cannot run out.
+        struct WsSubCtx { char* base; size_t off; };
+        static void* ws_suballoc(size_t nb, void* ctx) {
+            WsSubCtx* c = (WsSubCtx*)ctx;
+            void* p = c->base + c->off;
+            c->off += nb;
+            return p;
+        }
         static void ws_region_restore() {
             for (auto it = g_ws_sw.rbegin(); it != g_ws_sw.rend(); ++it) {
                 *it->pp = it->old_p; *it->pc = it->old_c;
@@ -14735,24 +14760,14 @@ static bool rope_dev_selftest() {
                 g_ws_sw.push_back({ *slot, *pc, slot, pc });
                 *slot = p; *pc = n;
             };
-            // gemm_t: X (fp32 + fp16 mirror), Y (fp32) - reserve constants.
+            // gemm_t: X (fp16 ONLY - the fp32 original is a fixed 16 MB H2D
+            // slice staging, never a T-sized buffer: Strata's layout has no
+            // fp32 GEMM input, bytes_needed_impl:3547) and Y (fp32
+            // accumulator). Cross-phase: kept OUTSIDE the region exactly as
+            // Strata keeps GEMM_SCRATCH outside the layout.
             const size_t nx = TT * 10240ull, ny = 12288ull * TT;
-            one((void**)&g_gtX32, &g_gtX32cap, nx, 4);
             one((void**)&g_gtXf, &g_gtXfcap, nx, 2);
             one((void**)&g_gtY, &g_gtYcap, ny, 4);
-            // FA2 Q/O (fp32, nq = T*Hkv(4)*GRP(12)*DH(256)) and the dense
-            // mask (kvm clamped exactly as reserve_workspaces).
-            const size_t nq = TT * 12288ull;
-            const int64_t kvm = (max_kv > 0 && max_kv < 32768) ? max_kv : 32768;
-            one((void**)&g_faQ, &g_faQc, nq, 4);
-            one((void**)&g_faO, &g_faOc, nq, 4);
-            one((void**)&g_faM, &g_faMc, TT * (size_t)kvm, 1);
-            // P9d.3 sparse-FA planes: swapped only when the feature is
-            // armed (g_faC non-null); a disabled consumer never reads them.
-            if (g_faC) {
-                one((void**)&g_faC, &g_faCc, TT * 2051ull, 4);
-                one((void**)&g_faCO, &g_faCOc, TT + 1ull, 4);
-            }
             // Device residual chain: bounds are ints (g_dCurT), so d_cur is
             // swapped through its own record.
             if (g_dCur && (size_t)g_dCurT < TT) {
@@ -14769,40 +14784,46 @@ static bool rope_dev_selftest() {
                     }
                 }
             }
-            // Reduce buffers: A = T*E f32, R = T*NU u64-pairs.
-            {
-                const size_t na = TT * (size_t)E;
-                const size_t ns = TT * (size_t)NU;
-                one((void**)&g_rdA, &g_rdAc, na, 4);
-                one((void**)&g_rdR, &g_rdRc, ns, 8);
-                one((void**)&g_rdW, &g_rdWc, ns, 4);
+            // ---- A4 SHARED PHASE REGION (Strata prefill.cpp:2679-2731):
+            // ONE block sized as the MAX of the phase sets that never run
+            // concurrently; each set is carved by its own sub-cursor from
+            // the same base (their Alloc a/b/c/h). Sets:
+            //   a: GDN scratch (one blob)   b: FA2 planes (Q/O/M/C/CO)
+            //   c: HC chain (X/N/L/J/U/O)   d: MQ layout + reduce (rd*)
+            // rd* lives on the MQ cursor: moe_reduce_kernel reads the MQ
+            // Dm plane while writing rdA, so they must not alias.
+            // A buffer whose persistent backing already fits is skipped in
+            // BOTH passes - the T<=base arm stays a strict no-op (P11-B).
+            auto nb_of = [](size_t n, size_t es) {
+                return (n * es + 255) & ~(size_t)255;   // as moe_scratch_alloc
+            };
+            const size_t nq = TT * 12288ull;
+            const int64_t kvm = (max_kv > 0 && max_kv < 32768) ? max_kv : 32768;
+            size_t set_a = 0, set_b = 0, set_c = 0, set_d = 0;
+            // Set b: FA2 planes (kvm clamped exactly as reserve_workspaces;
+            // P9d.3 sparse planes only when that feature is armed).
+            if (nq > g_faQc) set_b += nb_of(nq, 4);
+            if (nq > g_faOc) set_b += nb_of(nq, 4);
+            if (TT * (size_t)kvm > g_faMc) set_b += nb_of(TT * (size_t)kvm, 1);
+            if (g_faC) {
+                if (TT * 2051ull > g_faCc) set_b += nb_of(TT * 2051ull, 4);
+                if (TT + 1ull > g_faCOc) set_b += nb_of(TT + 1ull, 4);
             }
-            // HC chain: Wr = 4*E, lr = E, hcn = 64 (reserve constants).
-            one((void**)&g_htX, &g_htXc, TT * 4ull * (size_t)E, 4);
-            one((void**)&g_htN, &g_htNc, TT * 4ull * (size_t)E, 4);
-            one((void**)&g_htL, &g_htLc, TT * (size_t)E, 4);
-            one((void**)&g_htJ, &g_htJc, TT * 64ull, 4);
-            one((void**)&g_htU, &g_htUc, TT * 4ull * (size_t)E, 4);
-            one((void**)&g_htO, &g_htOc, TT * (size_t)E, 4);
+            // Set c: HC chain (Wr = 4*E, lr = E, hcn = 64 - the same
+            // reserve constants as the persistent backing).
+            if (TT * 4ull * (size_t)E > g_htXc) set_c += nb_of(TT * 4ull * (size_t)E, 4);
+            if (TT * 4ull * (size_t)E > g_htNc) set_c += nb_of(TT * 4ull * (size_t)E, 4);
+            if (TT * (size_t)E > g_htLc) set_c += nb_of(TT * (size_t)E, 4);
+            if (TT * 64ull > g_htJc) set_c += nb_of(TT * 64ull, 4);
+            if (TT * 4ull * (size_t)E > g_htUc) set_c += nb_of(TT * 4ull * (size_t)E, 4);
+            if (TT * (size_t)E > g_htOc) set_c += nb_of(TT * (size_t)E, 4);
             // GDN scratch: the layout is a pure function of TT; counting
             // sizes at TT then restores the persistent layout.
             if (g_gd.ok && (size_t)T > g_gd.maxT) {
                 const int keepT = g_gd.maxT;
                 gdn_dev_layout(TT);
-                const size_t need = g_gd.scr_elems;
+                set_a = nb_of(g_gd.scr_elems, 4);
                 gdn_dev_layout((size_t)keepT);
-                const size_t nb = (need * 4 + 255) & ~(size_t)255;
-                if (!acquire) bytes += nb;
-                else if (ok) {
-                    void* p = moe_scratch_alloc(nb);
-                    if (!p) ok = false;
-                    else {
-                        g_ws_gdn_old_scr = g_gd.scr; g_ws_gdn_old_maxT = keepT;
-                        g_ws_gdn_live = true;
-                        g_gd.scr = (float*)p; g_gd.maxT = T;
-                        gdn_dev_layout(TT);
-                    }
-                }
             }
             // A3 ONE layout: the MMQ group buffers belong to this chunk's
             // layout - Strata's bytes_needed counts them in the SAME sequence
@@ -14811,8 +14832,70 @@ static bool rope_dev_selftest() {
             // by carve, bytes_needed_impl..."). Count mode only adds the
             // price; acquire mode carves them in this same pass and binds
             // them to moe_mmq_layer - no second borrower, no fragmentation.
-            if (g_mq_taker && FE > 0 && (!acquire || ok)) {
-                if (!g_mq_taker(T, E, FE, NU, acquire, &bytes)) ok = false;
+            // Set d: MQ layout (ONLY through the taker - price == carve,
+            // one order, no second borrower) + the reduce buffers.
+            size_t mq_b = 0;
+            if (g_mq_taker && FE > 0) {
+                if (!g_mq_taker(T, E, FE, NU, false, &mq_b, nullptr, nullptr))
+                    ok = false;
+            }
+            set_d = mq_b;
+            if (TT * (size_t)E > g_rdAc) set_d += nb_of(TT * (size_t)E, 4);
+            if (TT * (size_t)NU > g_rdRc) set_d += nb_of(TT * (size_t)NU, 8);
+            if (TT * (size_t)NU > g_rdWc) set_d += nb_of(TT * (size_t)NU, 4);
+            size_t region = set_a;
+            if (set_b > region) region = set_b;
+            if (set_c > region) region = set_c;
+            if (set_d > region) region = set_d;
+            if (!acquire) {
+                bytes += region;   // the price: exactly what acquire carves
+            } else if (region > 0 && ok) {
+                void* rbase = moe_scratch_alloc(region);
+                if (!rbase) ok = false;
+                else {
+                    bytes += region;
+                    char* rb = (char*)rbase;
+                    // bind(): the region-backed twin of one() - same swap
+                    // record, pointer from the set cursor.
+                    auto bind = [&](void** slot, size_t* pc, size_t n,
+                                   size_t es, size_t& off) {
+                        if (n <= *pc) return;
+                        g_ws_sw.push_back({ *slot, *pc, slot, pc });
+                        *slot = rb + off; *pc = n;
+                        off += nb_of(n, es);
+                    };
+                    if (set_a > 0) {
+                        g_ws_gdn_old_scr = g_gd.scr; g_ws_gdn_old_maxT = g_gd.maxT;
+                        g_ws_gdn_live = true;
+                        g_gd.scr = (float*)rb; g_gd.maxT = T;
+                        gdn_dev_layout(TT);
+                    }
+                    size_t off_b = 0;
+                    bind((void**)&g_faQ, &g_faQc, nq, 4, off_b);
+                    bind((void**)&g_faO, &g_faOc, nq, 4, off_b);
+                    bind((void**)&g_faM, &g_faMc, TT * (size_t)kvm, 1, off_b);
+                    if (g_faC) {
+                        bind((void**)&g_faC, &g_faCc, TT * 2051ull, 4, off_b);
+                        bind((void**)&g_faCO, &g_faCOc, TT + 1ull, 4, off_b);
+                    }
+                    size_t off_c = 0;
+                    bind((void**)&g_htX, &g_htXc, TT * 4ull * (size_t)E, 4, off_c);
+                    bind((void**)&g_htN, &g_htNc, TT * 4ull * (size_t)E, 4, off_c);
+                    bind((void**)&g_htL, &g_htLc, TT * (size_t)E, 4, off_c);
+                    bind((void**)&g_htJ, &g_htJc, TT * 64ull, 4, off_c);
+                    bind((void**)&g_htU, &g_htUc, TT * 4ull * (size_t)E, 4, off_c);
+                    bind((void**)&g_htO, &g_htOc, TT * (size_t)E, 4, off_c);
+                    WsSubCtx mq_ctx{ rb, 0 };
+                    size_t mq_taken = 0;
+                    if (g_mq_taker && FE > 0) {
+                        if (!g_mq_taker(T, E, FE, NU, true, &mq_taken,
+                                ws_suballoc, &mq_ctx)) ok = false;
+                    }
+                    size_t off_d = mq_ctx.off;
+                    bind((void**)&g_rdA, &g_rdAc, TT * (size_t)E, 4, off_d);
+                    bind((void**)&g_rdR, &g_rdRc, TT * (size_t)NU, 8, off_d);
+                    bind((void**)&g_rdW, &g_rdWc, TT * (size_t)NU, 4, off_d);
+                }
             }
             if (!ok) {
                 // Capture the failed carve size BEFORE the rewind, then run
@@ -14861,7 +14944,7 @@ static bool rope_dev_selftest() {
                 if (carved) {
                     size_t used_all = 0, cap_all = 0;
                     for (auto& s : g_moe_segs) { used_all += s.used; cap_all += MOE_SEG_SIZE; }
-                    fprintf(stderr, "ws region: T=%d carved %.1f MB (mq %.1f MB) "
+                    fprintf(stderr, "ws region: T=%d carved %.1f MB (region %.1f MB) "
                         "pool used %.1f of %.1f MB\n", T,
                         (double)carved_mb / 1e6, (double)bytes / 1e6,
                         (double)used_all / 1e6, (double)cap_all / 1e6);

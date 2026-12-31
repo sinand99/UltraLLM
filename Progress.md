@@ -1382,3 +1382,82 @@ per chunk are the next targets).
 - NEXT (row 1.3 remaining): the per-chunk cost rows C/D/B - qsa att
   2.07 s, moe wall 23.4 s, hc 2.7 s per 2304-chunk; the 500 tk/s gate
   lives there. Then the single-card simplification pass (NOTE #4).
+
+## R1.3 A4 DESIGN (2026-12-31): ws layout ratio fix + fp16-first layout
+OWNER DIRECTIVES: port Strata exactly, no inventing; "IF fp32 original is not needed,
+remove it. FP16 and Q8 is a priority for small space and performance"; the quote to
+port: "Strata's layout has no fp32 GEMM-input buffer at all: their GEMM scratch is
+uint16_t (bytes_needed_impl:3547, GEMM_SCRATCH), every GEMM-feeding buffer is fp16
+where the math allows (mixed_bf/mixed_h, y_h, attn_h, lo16, xn16, Hh); fp32 only for
+accumulators/residuals/outputs (mixed, GU, Dm, R)".
+AUDIT FACTS (verified in code):
+- Geometry (include/strata/core/geometries/flash_next.hpp + geometry.hpp defaults):
+  N=2560, HC=4, D=N*HC=10240, LR=hc_lr=320, C=ssm_conv_channels=10240,
+  ZV=ssm_value_dim=6144, kQW=6144, kQFull=12288, kKvW=512, kIdxK=128, kIdxQW=512,
+  NE=512, K=10, kFF=n_ff=640. Our E param = n_embd 2560, our FE = kFF 640.
+- Strata prefill.cpp:2674-2731 carve: ONE shared region = max(gdn_set, qsa_set,
+  moe_set, hc_set) (set_bytes at :1834/:1841/:2177/:2269); sub-allocators a/b/c/h
+  each start at the SAME base (phases never overlap). We SUM all our sets -> our
+  ws at T=2304 = 1506 MB vs theirs ~460 (region) + ~190 (non-region ws).
+- Our GEMM call sites: ALL already fp16-in/fp32-out (CUDA_R_16F inputs,
+  CUDA_R_32F accumulators) EXCEPT the g_gtX32 fp32 H2D staging (pure legacy:
+  uploaded at :5550, converted by gt_cvt_kernel, GEMM reads only g_gtXf).
+PART A (now, no numerical change, ~565 MB less borrow at 2304):
+STATUS: PART A DONE + VERIFIED 2026-12-31 (result block at file end). PART B not started.
+1. ws_region_run -> outside-region buffers (skip-if-fits kept; P11-B 512-no-op
+   invariant): g_gtXf (fp16 only), g_gtY, d_cur. SHARED REGION = max of 4 sets,
+   each a sub-cursor at the same base, sets filtered by needs-to-grow:
+   a: GDN scr (special swap kept, graph invalidation kept);
+   b: attention g_faQ/faO/faM (+faC/faCO when armed);
+   c: HC chain g_htX/htN/htL/htJ/htU/htO;
+   d: MQ layout via g_mq_taker THROUGH REGION SUB-CURSOR (new suballoc/subctx
+      params on MqRegionTaker - DONE in gemv_quant.cuh + moe_mmq_layer.cu
+      mq_region_run/hook) + g_rdA/g_rdR/g_rdW after it (rd* must NOT alias MQ
+      Dm: moe_reduce_kernel reads Yd=Dm while writing rdA).
+   region==0 -> strict no-op (512 arm unchanged). Count mode runs the MQ taker
+   in count mode; acquire runs it again with ws_suballoc(rb, off) - same
+   function, same order, price==carve invariant holds inside the set.
+2. g_gtX32: NOT deleted but capped to a 4M-float (16 MB) chunk staging; H2D
+   uploads slices + gt_cvt_kernel per slice on g_natS (bit-identical: same
+   kernel, same stream order). Full-size fp32 X buffer removed from region +
+   persistent reserve.
+3. QSA planes stay persistent (sized to planned chunk at startup, shared with
+   decode) - NOT region-swapped. Unchanged.
+PART B (later, staged, each needs test53/long parity - moves us TOWARD Strata
+reference tokens): convert inter-phase buffers to their fp16 counterparts:
+xn16/lo16 (HC chain GEMM inputs), y_h/attn_h (GEMM->GEMM hops), mixed_bf/
+mixed_h, Hh (MQ H mirror). ~15-20 kernel edits + ~10 fp16 variants. Keep
+fp32 (Strata keeps them): d_cur/R/mixed, Y/Dm/GU accumulators, lo low-rank,
+MQ H. All 13 GEMM sites already fp16-in.
+EDITS DONE SO FAR: gemv_quant.cuh MqRegionTaker +2 params; moe_mmq_layer.cu
+mq_region_run suballoc path + moe_mmq_region_hook passthrough (standalone walk
+call unchanged via default args). REMAINING: gemv_quant.cu ws_region_run
+restructure + gt_buf X32 cap + H2D slice loop; ktest prefill_region_selftest +
+scenario selftest run; then test_long/test53 (expect borrow 2237->~1670 MB).
+
+## R1.3 A4 RESULT (2026-12-31, PART A PASS - shared max-region layout, fp16 X path)
+- ws_region_run now mirrors Strata prefill.cpp:2679-2731: ONE region =
+  max(set_a GDN, set_b FA2, set_c HC, set_d MQ+rd*), each set carved by its
+  own sub-cursor from the same base; skip-if-persistent-fits keeps the T<=512
+  arm a strict no-op. RD* stays on the MQ cursor (reduce reads Dm while
+  writing rdA - no alias). MQ still priced/carved ONLY through the taker
+  (count pass + in-region carve, same function, price==carve).
+- X32: fixed GT_X32_STAGE slice staging + sliced H2D + per-slice gt_cvt on
+  g_natS (bit-identical: same kernel/order); full fp32 X left the layout.
+  GEMMs read only g_gtXf (fp16) - already the case everywhere (audit).
+- ktest: full PASS incl. region selftest (count==carve, failed-acquire
+  restore), moe lend, scenario: engine-geometry T=448 footprint 453.6 ->
+  325.1 MB (region 289.3) - the shared-region win measured in isolation.
+- test_long (03:39, exit=0): plan scan took chunk 6144 (layout cheaper) ->
+  whole 3416-tok prompt in ONE chunk T=3416: "moe lend: 630 pairs (1306 MB)
+  keep 648" (was 1080/2238/keep 386), "ws region: T=3416 carved 1306.0 MB"
+  count==carve, refill 630 slots 60.1 ms. prefill 108.1 tk/s (A3 baseline
+  105.3), decode 5.8, ours ids == greedy 32/32, meaningful.
+- NOTE: the 03:29 "99.2 tk/s regression" was the OLD A3 binary - the full
+  solution was not rebuilt (only -t:fnx_ktest). Same-binary run variance
+  99.2 vs 105.3 = WDDM/thermal noise, not code. ALWAYS rebuild the full
+  solution before an engine test.
+- test53 (03:44, exit=0): 53-tok walk stays in the 512 arm (no region),
+  lend 92 keep 1186, refill 10.0 ms, decode 6.2, ids == greedy 28/28 + EoS.
+- NEXT (row 1.3, per plan order): C1/C2 qsa_prompt_attn TC (the 2.07 s
+  qsa-att cost row), D1 indexer, B lm_run. 500 tk/s gate lives there.
