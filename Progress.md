@@ -1459,5 +1459,12 @@ scenario selftest run; then test_long/test53 (expect borrow 2237->~1670 MB).
   solution before an engine test.
 - test53 (03:44, exit=0): 53-tok walk stays in the 512 arm (no region),
   lend 92 keep 1186, refill 10.0 ms, decode 6.2, ids == greedy 28/28 + EoS.
-- NEXT (row 1.3, per plan order): C1/C2 qsa_prompt_attn TC (the 2.07 s
-  qsa-att cost row), D1 indexer, B lm_run. 500 tk/s gate lives there.
+- OWNER ORDER (2026-12-31, binding): A4 PART B FIRST, then the rest of
+  row 1.3 ("start Part B, code carefully and faithfully. We must finish
+  row 1.3 asap"). PART B = the fp16 mirrors of the inter-phase GEMM
+  inputs (Strata: xn16/lo16/attn_h/mixed_bf/mixed_h/Hh; fp32 stays only
+  for accumulators/residuals/outputs: mixed, GU, Dm, R, d_cur). Each
+  buffer: producing kernel writes fp16 directly (delete the convert pass),
+  layout shrinks; ktest variant first (standing rule), ids/KL gate.
+- After PART B: C1/C2 qsa_prompt_attn TC (the 2.07 s qsa-att cost row),
+  D1 indexer, B lm_run. 500 tk/s gate lives there.
