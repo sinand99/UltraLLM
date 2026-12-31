@@ -1466,5 +1466,24 @@ scenario selftest run; then test_long/test53 (expect borrow 2237->~1670 MB).
   for accumulators/residuals/outputs: mixed, GU, Dm, R, d_cur). Each
   buffer: producing kernel writes fp16 directly (delete the convert pass),
   layout shrinks; ktest variant first (standing rule), ids/KL gate.
-- After PART B: C1/C2 qsa_prompt_attn TC (the 2.07 s qsa-att cost row),
+- PART B SCOPE VERDICT (2026-12-31, plan cross-check per owner request):
+  every PART B item belongs to a FUTURE row's kernels - doing it on our
+  interim paths now = throwaway work. CONFIRMED, skipping:
+  * xn16/lo16 + half-input GEMV variants: Strata's xn16 lives in the
+    fused GR read path (fused_gr / GR_UP75 family) = row 2.2 (sm_86
+    switch set). Our HC prefill chain is the interim GEMV chain; 2.2
+    ports their real kernels (buffer types come with them). §14's
+    PF_HC_REGION only demands the scratch be IN the region - satisfied.
+  * attn_h fp16 FA2 planes: row C REPLACES prefill attention with
+    qsa_prompt_attn (v3 IMMA / v2 FP16 MMAs - its own fp16/int8 data
+    path). An fp16 variant of our interim FA2 is deleted by C2.
+  * y_h fp16 GEMM outputs: only meaningful in a device-resident chain
+    (our dense path is host-mediated, residual math on host = fp32
+    like their 'mixed'). Rows B (lm acc on device) + 2.3 (graphs).
+  * Hh: VERIFIED NOT in Strata's MMQ path - prefill.cpp:2113/2275-2281
+    take Xs/Hh only when fp16_bufs(mp) (the FP16 dense path / pf_wmma);
+    the MMQ layout is H fp32 + Hq q8_1 - which is exactly our tree.
+  PART A already landed the layout-side fp16 facts (no fp32 GEMM-input
+  buffer: g_gtXf fp16 = their GEMM_SCRATCH uint16, weights fp16).
+- NEXT = row 1.3 core: C1/C2 qsa_prompt_attn TC (2.07 s/chunk qsa-att),
   D1 indexer, B lm_run. 500 tk/s gate lives there.
