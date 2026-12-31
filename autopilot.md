@@ -1,3 +1,5 @@
-Correct way to invoke autopilot.bat: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
-Use 180 seconds timeout for test_long.bat and 60 seconds for test_short.bat
-Do not combine autopilot bat script with build commands or grep lines. Use them all separately!
+- Correct way to invoke autopilot.bat: cmd /c autopilot.bat <test.bat> (NOT bare autopilot.bat, NOT cmd //c)
+- Use 180 seconds timeout for test_long.bat and 60 seconds for test_short.bat
+- Do not combine autopilot bat script with build commands or grep lines. Use them all separately!
+- NEVER use external env vars like "MSYS2_ARG_CONV_EXCL" There is no MSYS2 installed here! This is Windows, not Linux!
+- Do not assume there are external tools here like: bash.exe. Do not rely on them, do not use them. Only use internal tools of OMP.
